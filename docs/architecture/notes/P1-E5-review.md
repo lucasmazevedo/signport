@@ -93,6 +93,29 @@ The overshoot per oversized response was at most one chunk (64 KiB). Successive 
 - `test_repeated_oversized_responses_cannot_bypass_the_budget`
 - `test_cumulative_byte_budget_is_shared_by_concurrent_requests` (its bound is now "limit + one chunk per in-flight request")
 
+### Final review — definitive exhaustion (head `566d2cb`)
+**Verdict: confirmed (two gaps).**
+
+**Evidence, reproduced before the fix:**
+1. `fetch()` called `budget.take()` before waiting for the process slot and the per-validation semaphore. A request that was **waiting** while another one exhausted the raw budget then **connected**: the lab server received it, and it was refused only afterwards, by the `Content-Length` check.
+2. `count_decoded()` rejected the excess without recording the exhaustion. With a decoded limit lower than the raw limit, the next attempt was still allowed.
+
+**Fix** (`network/client.py`, `_Budget`):
+- **Definitive flag:** `exhausted` is set by `count_raw` and by `count_decoded` as soon as either budget is exceeded. It is definitive for that validation, whatever the relative values of the two limits.
+- **`ensure_open()`:** refuses once `exhausted` is set or either counter has reached its limit. It is called by `take()` (no new attempt) and again **right before `_request()`**, after every wait, without counting the attempt again.
+- **Decoded counter:** the rejected excess is still not counted as delivered, because it was never handed over.
+
+**Tests:**
+- `test_a_waiting_request_never_connects_after_the_budget_is_exhausted[semaphore|process-slot]`:
+  - the waiting request never connects (the server sees only the first request);
+  - each attempt is counted exactly once (`used == 2`);
+  - the process slots are released.
+- `test_decoded_exhaustion_before_raw_is_definitive`: once the decoded budget is exhausted, no later request connects. The rejected bytes are counted as raw (`raw == 1200`) but not as delivered (`decoded == 600`).
+
+**Mutations:**
+- **C38** (`take()` does not check exhaustion), **C48** (no re-check before connecting) and **C49** (decoded exhaustion not recorded) are detected.
+- **C50** (raw exhaustion not recorded in the flag) is **equivalent**: the raw counter itself already exceeds its limit, so `ensure_open()` refuses anyway. The flag is a redundant guard for that path, and C50 is reported as equivalent, not counted.
+
 ## E5-REV-04 — Cancellation of DNS and Happy Eyeballs
 **Verdict: no defect found.** The behaviour is confirmed by tests. One part remains a documented limitation.
 
@@ -156,6 +179,9 @@ The overshoot per oversized response was at most one chunk (64 KiB). Successive 
 | C45 | declared CRLs not collected when the library stops ear | detected |
 | C46 | PDF: a failed collection aborts the validation | detected |
 | C47 | certificate: a failed collection aborts the validation | detected |
+| C48 | no budget re-check before connecting | detected |
+| C49 | decoded exhaustion not definitive | detected |
+| C50 | raw exhaustion flag not set | equivalent (not counted) |
 
 **Final count (re-run after all the review changes, `src/` restored byte-identical after every run):**
 
@@ -163,9 +189,12 @@ The overshoot per oversized response was at most one chunk (64 KiB). Successive 
 |---|---|---|---|
 | E5a | 32/32 | 0 | 0 |
 | E5b | 30/30 | 0 | 0 |
-| E5c | 47/47 | 0 | 0 |
+| E5c | 49/49 | 1 (C50) | 0 |
 
-The total is **109 detected**. The original C23 form ("fetched evidence not classified") is **equivalent/obsolete** under the two-phase architecture and is not counted; see "C23 — Resolution" above.
+The total is **111 detected, 2 equivalent, 0 pending**:
+- after the final review, C38 was retargeted and C48 and C49 were added;
+- the original C23 form ("fetched evidence not classified") is **equivalent/obsolete** under the two-phase architecture and is not counted (see "C23 — Resolution" above);
+- C50 (the raw exhaustion flag) is equivalent, because it is a redundant guard (see "Final review — definitive exhaustion").
 
 Mutation targets that moved with this review:
 - C32 and C33 now point to `count_raw` / `count_decoded`.
@@ -175,7 +204,7 @@ Mutation targets that moved with this review:
 | Check | Result |
 |---|---|
 | `ruff check`, `ruff format --check`, `pyright` (strict) | clean |
-| Engine (`SIGNPORT_REQUIRE_OPENSSL=1`, `SIGNPORT_REQUIRE_LEGACY_ENGINE=1`) | 632 passed, 0 skipped |
+| Engine (`SIGNPORT_REQUIRE_OPENSSL=1`, `SIGNPORT_REQUIRE_LEGACY_ENGINE=1`) | 635 passed, 0 skipped (632 before the final budget review) |
 | Protocol (P0) | 279 passed |
 | `git diff --check` | clean |
 | `uv.lock`, `pyproject.toml`, `packages/` | unchanged in this review |
