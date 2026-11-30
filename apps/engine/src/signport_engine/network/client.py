@@ -24,9 +24,17 @@ a test fails if that hook stops being called.
   (``trust_env=False``), no cookies.
 - No compression (NET-R04): ``Accept-Encoding: identity`` is requested, ``auto_decompress``
   is off and any other ``Content-Encoding`` is refused. Nothing is ever inflated.
-- Sizes (NET-R03): ``Content-Length`` checked first; bytes counted while streaming against the
-  per-response limit (CRL / OCSP) AND a cumulative per-validation budget (raw and delivered
-  bytes), checked before each chunk is kept.
+- Sizes (NET-R03, E5-REV-03): ``Content-Length`` is checked first, against the per-response
+  limit and against what is left of the cumulative per-validation budget (refused unread).
+  While streaming, every body chunk the stream delivers is counted in the RAW budget before
+  anything else, including the chunk that causes a rejection; only kept bytes count as
+  delivered (DECODED). An exhausted budget refuses every new attempt before it connects.
+  Counted: HTTP body bytes as delivered by aiohttp (after chunked de-framing). Not counted, and
+  not part of the guarantee: status line and headers (bounded by aiohttp's parser limits), chunk
+  framing, TLS/TCP overhead, request bytes, DNS, and the read-ahead aiohttp buffers for a
+  connection but never hands over (bounded per connection by its stream buffer; connections are
+  closed after each response). Overshoot of the counters is bounded by one chunk per in-flight
+  request.
 - Time (NET-R05): one deadline per validation covers everything (waiting for the process
   slot and the per-validation semaphore, DNS, connect, TLS, read); each request also has its
   own timeout. Attempts are counted when they start, successful or not. The process-wide
@@ -53,6 +61,7 @@ from signport_engine.network.policy import EgressDenied, EgressPolicy
 
 Lookup = Callable[[str], Awaitable[list[str]]]
 MIB = 1024 * 1024
+_CHUNK = 64 * 1024  # largest body chunk handed over by the stream at once
 
 
 class FetchFailed(Exception):
@@ -247,16 +256,24 @@ class _Budget:
             raise FetchFailed("validation fetch budget exhausted (time)")
         if self.used >= self.limits.max_requests:
             raise FetchFailed("validation fetch budget exhausted (requests)")
+        if self.raw >= self.limits.max_total_raw_bytes or self.decoded >= self.limits.max_total_decoded_bytes:
+            raise FetchFailed("validation fetch budget exhausted (bytes)")  # no new attempt
         self.used += 1  # an attempt counts whether or not it succeeds
         return remaining
 
-    def consume(self, raw: int, decoded: int) -> None:
-        if self.raw + raw > self.limits.max_total_raw_bytes:
+    def remaining_raw(self) -> int:
+        return self.limits.max_total_raw_bytes - self.raw
+
+    def count_raw(self, received: int) -> None:
+        """Every body byte the stream delivered counts, INCLUDING a chunk that is then rejected."""
+        self.raw += received
+        if self.raw > self.limits.max_total_raw_bytes:
             raise FetchFailed("validation fetch budget exhausted (bytes)")
-        if self.decoded + decoded > self.limits.max_total_decoded_bytes:
+
+    def count_decoded(self, kept: int) -> None:
+        if self.decoded + kept > self.limits.max_total_decoded_bytes:
             raise FetchFailed("validation fetch budget exhausted (decoded bytes)")
-        self.raw += raw
-        self.decoded += decoded
+        self.decoded += kept
 
 
 class GuardedHttpClient:
@@ -389,10 +406,13 @@ class GuardedHttpClient:
             declared = resp.content_length
             if declared is not None and declared > max_bytes:
                 raise FetchFailed("response too large (declared)")
+            if declared is not None and declared > self.budget.remaining_raw():
+                raise FetchFailed("validation fetch budget exhausted (bytes, declared)")  # unread
             out = bytearray()
-            async for chunk in resp.content.iter_chunked(64 * 1024):
+            async for chunk in resp.content.iter_chunked(_CHUNK):
+                self.budget.count_raw(len(chunk))  # counted first, even if it is then rejected
                 if len(out) + len(chunk) > max_bytes:
                     raise FetchFailed("response too large")
-                self.budget.consume(len(chunk), len(chunk))
+                self.budget.count_decoded(len(chunk))
                 out += chunk
             return bytes(out)

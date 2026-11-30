@@ -647,7 +647,7 @@ def test_cumulative_byte_budget_is_shared_by_concurrent_requests(
     results, used_raw, used_decoded = run(go())
     assert sum(isinstance(r, bytes) for r in results) == 1
     assert all("budget exhausted" in str(r) for r in results if isinstance(r, FetchFailed))
-    assert used_raw <= raw
+    assert used_raw <= raw + 3 * 600  # rejected chunks count too: at most one per in-flight request
     assert used_decoded <= decoded
 
 
