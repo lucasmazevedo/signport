@@ -133,3 +133,23 @@ def timestamped_pdfs(pdf: bytes, pki: LabPki) -> tuple[bytes, bytes]:
         )
     )
     return with_signature_ts, doc.getvalue()
+
+
+def pyhanko_signed(pdf: bytes, signer: Issued, chain: tuple[Issued, ...], field_name: str) -> bytes:
+    """An incremental PAdES signature by a synthetic signer (pyHanko's SimpleSigner), so a PDF
+    can carry several signatures. Test-only; the Engine's own signing flow is not involved."""
+    from io import BytesIO
+
+    from asn1crypto import x509 as asn1_x509
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+    from pyhanko.sign import fields, signers
+    from pyhanko_certvalidator.registry import SimpleCertificateStore
+
+    signing = signers.SimpleSigner(
+        signing_cert=asn1_x509.Certificate.load(signer.der),
+        signing_key=_asn1_key(signer),
+        cert_registry=SimpleCertificateStore.from_certs([asn1_x509.Certificate.load(c.der) for c in chain]),
+    )
+    meta = signers.PdfSignatureMetadata(field_name=field_name, subfilter=fields.SigSeedSubFilter.PADES)
+    out = run(signers.async_sign_pdf(IncrementalPdfFileWriter(BytesIO(pdf)), meta, signer=signing))
+    return out.getvalue()

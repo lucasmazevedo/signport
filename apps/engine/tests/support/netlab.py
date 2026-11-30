@@ -227,6 +227,11 @@ def net_pki(base: str, *, leaf_ocsp: bool = False, ca_issuers: bool = False) -> 
     return NetPki(root, ca, leaf, base)
 
 
+def lab_leaf(ca: Issued, name: str, *, crl_url: str | None = None, ocsp_url: str | None = None) -> Issued:
+    """Another synthetic end entity under the lab CA (optionally without any CRL DP)."""
+    return _cert(name, ca, ca=False, crl_url=crl_url, ocsp_url=ocsp_url)
+
+
 def gzip_bomb(size: int) -> bytes:
     return gzip.compress(b"\0" * size, compresslevel=9)
 
@@ -291,9 +296,12 @@ def tls_lab(tmp: Path, hostname: str) -> TlsLab:
 # ------------------------------------------------------------------ network guard for online tests
 
 
+LAB_HOSTS: frozenset[str] = frozenset({"127.0.0.1"})  # a test may widen it (monkeypatch)
+
+
 @pytest.fixture
 def lab_network_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
-    """Only loopback connections (the lab servers) are allowed; any real DNS lookup, default
+    """Only connections to ``LAB_HOSTS`` (loopback lab servers) are allowed; any real DNS lookup, default
     certvalidator fetcher or system-trust fallback fails the test and is recorded."""
     attempts: list[str] = []
     real_connect = socket.socket.connect
@@ -302,7 +310,7 @@ def lab_network_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     def guarded(real: Callable[..., object]) -> Callable[..., object]:
         def connect(sock: socket.socket, address: object) -> object:
             host = address[0] if isinstance(address, tuple) else address  # type: ignore[index]
-            if host not in ("127.0.0.1",):
+            if host not in LAB_HOSTS:
                 attempts.append(f"connect {host}")
                 raise AssertionError(f"forbidden connection to {host}")
             return real(sock, address)

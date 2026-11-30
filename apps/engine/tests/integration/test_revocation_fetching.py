@@ -775,3 +775,313 @@ def test_only_the_ocsp_request_leaves_the_engine(tmp_path: Path, server: LabServ
     assert single["req_cert"]["serial_number"].native == lab.pki.leaf.cert.serial_number
     assert request["optional_signature"].native is None  # unsigned: no requestor identity
     assert [g.native for g in [request["tbs_request"]["requestor_name"]]] == [None]
+
+
+# ------------------------------------------------------------------ E5-REV-01 / E5-REV-02
+
+
+def test_ocsp_produced_during_the_operation_is_current(tmp_path: Path, server: LabServer, pdf: bytes) -> None:
+    """E5-REV-01: the responder signs its answer AFTER the validation started (producedAt later
+    than the instant captured at the start). Legitimate evidence: it must not be NOT_CURRENT."""
+    lab = make_lab(tmp_path, server, leaf_ocsp=True)
+    server.routes["/root.crl"] = Route(body=crl(lab.pki.root))
+
+    def respond_now(_request: bytes) -> bytes:  # producedAt = the responder's clock at signing
+        now = dt.datetime.now(dt.UTC)
+        return ocsp_response(
+            lab.pki.leaf,
+            lab.pki.ca,
+            lab.pki.ca,
+            this_update=now - dt.timedelta(seconds=1),
+            next_update=now + dt.timedelta(hours=1),
+        )
+
+    server.routes["/ocsp"] = Route(respond=respond_now, delay=1.5)  # crosses a clock second
+    from support.engine import engine_env
+
+    engine = service(engine_env(tmp_path / "engine2", ENGINE_REVOCATION_FETCH="on"))
+    vs = ValidationService(engine, _trust(lab), network=lab.options())
+    signed = signed_pdf(pdf, lab.pki.leaf, lab.pki.chain)
+    report = run(vs.validate_pdf(signed, expected_sha256=sha256_hex(signed)))
+    [sig] = report.signatures
+    assert sig.checks["revocation"].status is CheckStatus.PASSED, sig.checks["revocation"]
+    assert report.decision is Decision.VALID
+    lab.server.routes["/ocsp"] = Route(respond=respond_now, delay=1.5)
+    result = check(lab)  # CertificateService: same rule
+    assert rev(result) == ("passed", None)
+
+
+def test_late_evidence_revokes_an_earlier_signature(tmp_path: Path, server: LabServer, pdf: bytes) -> None:
+    """E5-REV-02: signature 1's signer has no CRL DP; signature 2's signer points at the CA's CRL,
+    which lists signer 1 as revoked. That CRL is only obtained while assessing signature 2, yet
+    the proven revocation of signer 1 must not be ignored because of the evaluation order."""
+    from support.netlab import lab_leaf
+
+    lab = make_lab(tmp_path, server)
+    first = lab_leaf(lab.pki.ca, "LAB SIGNER ONE")  # no CRL DP, no OCSP
+    second = lab_leaf(lab.pki.ca, "LAB SIGNER TWO", crl_url=f"{lab.pki.base}/ca.crl")
+    server.routes["/root.crl"] = Route(body=crl(lab.pki.root))
+    server.routes["/ca.crl"] = Route(body=crl(lab.pki.ca, (first.cert,)))
+    from support.engine import engine_env
+
+    engine = service(engine_env(tmp_path / "engine2", ENGINE_REVOCATION_FETCH="on"))
+    vs = ValidationService(engine, _trust(lab), network=lab.options())
+    from support.reports import pyhanko_signed
+
+    once = pyhanko_signed(pdf, first, (lab.pki.ca,), "Sig1")
+    twice = pyhanko_signed(once, second, (lab.pki.ca,), "Sig2")
+    report = run(vs.validate_pdf(twice, expected_sha256=sha256_hex(twice)))
+    first_sig, second_sig = report.signatures
+    assert first_sig.checks["revocation"].status is CheckStatus.FAILED, first_sig.checks["revocation"]
+    assert first_sig.checks["revocation"].code == C.REVOKED
+    assert first_sig.decision is Decision.INVALID
+    assert second_sig.checks["revocation"].status is CheckStatus.PASSED
+    assert report.decision is Decision.INVALID
+
+
+# ------------------------------------------------------------------ E5-REV-03: cumulative accounting
+
+
+def test_the_chunk_that_causes_a_rejection_is_counted(server: LabServer) -> None:
+    server.routes["/big"] = Route(body=b"x" * 4096, chunked=True)
+
+    async def go() -> tuple[int, int]:
+        async with _client(server) as http:
+            with pytest.raises(FetchFailed, match="too large"):
+                await http.fetch(f"http://{HOST}:{server.port}/big", max_bytes=1024)
+            return http.budget.raw, http.budget.decoded
+
+    raw, decoded = run(go())
+    assert raw > 1024  # delivered by the stream, counted although rejected
+    assert decoded == 0  # nothing was kept
+
+
+def test_an_exhausted_byte_budget_refuses_new_attempts(server: LabServer) -> None:
+    server.routes["/a"] = Route(body=b"a" * 600, chunked=True)
+    server.routes["/small"] = Route(body=b"s")
+
+    async def go() -> int:
+        async with _client(server, max_total_raw_bytes=1000) as http:
+            base = f"http://{HOST}:{server.port}"
+            assert await http.fetch(f"{base}/a", max_bytes=1024) == b"a" * 600
+            with pytest.raises(FetchFailed, match=r"exhausted \(bytes\)"):
+                await http.fetch(f"{base}/a", max_bytes=1024)  # counted, then over budget
+            for _ in range(3):  # no further attempt, not even a tiny one
+                with pytest.raises(FetchFailed, match=r"exhausted \(bytes\)"):
+                    await http.fetch(f"{base}/small", max_bytes=1024)
+            return http.budget.used
+
+    assert run(go()) == 2
+    assert [s.path for s in server.seen] == ["/a", "/a"]
+
+
+def test_declared_length_beyond_the_remaining_budget_is_refused_unread(server: LabServer) -> None:
+    server.routes["/a"] = Route(body=b"a" * 600)
+
+    async def go() -> int:
+        async with _client(server, max_total_raw_bytes=1000) as http:
+            base = f"http://{HOST}:{server.port}"
+            await http.fetch(f"{base}/a", max_bytes=1024)
+            with pytest.raises(FetchFailed, match=r"bytes, declared"):
+                await http.fetch(f"{base}/a", max_bytes=1024)
+            return http.budget.raw
+
+    assert run(go()) == 600  # the second body was never read
+
+
+def test_repeated_oversized_responses_cannot_bypass_the_budget(server: LabServer) -> None:
+    server.routes["/big"] = Route(body=b"x" * 3000, chunked=True)
+
+    async def go() -> tuple[int, list[str]]:
+        async with _client(server, max_total_raw_bytes=10_000, max_requests=20) as http:
+            reasons: list[str] = []
+            for _ in range(20):
+                try:
+                    await http.fetch(f"http://{HOST}:{server.port}/big", max_bytes=1024)
+                except FetchFailed as exc:
+                    reasons.append(str(exc))
+            return http.budget.raw, reasons
+
+    raw, reasons = run(go())
+    assert raw <= 10_000 + 3000  # at most one chunk beyond the budget is ever counted
+    assert len(server.seen) < 20  # the budget, not the attempt count, stopped it
+    assert reasons[-1] == "validation fetch budget exhausted (bytes)"
+
+
+# ------------------------------------------------------------------ E5-REV-04: DNS cancellation, candidates
+
+
+def test_cancelled_dns_resolution_never_connects(server: LabServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lookup runs in an executor thread (like getaddrinfo) and cannot be interrupted; its
+    late result must be discarded: no resolution recorded, no socket, slots and semaphore freed."""
+    import threading
+    import time as _time
+
+    server.routes["/x"] = Route(body=b"ok")
+    finished = threading.Event()
+    sockets: list[object] = []
+    real_make = client_module.GuardedConnector._make_socket  # pyright: ignore[reportPrivateUsage]
+
+    def counting_make(self: Any, addr_info: Any) -> Any:
+        sockets.append(addr_info)
+        return real_make(self, addr_info)
+
+    monkeypatch.setattr(client_module.GuardedConnector, "_make_socket", counting_make)
+
+    def blocking_lookup() -> list[str]:
+        _time.sleep(0.5)  # the "system resolver", not cancellable
+        finished.set()
+        return ["127.0.0.1"]
+
+    async def threaded_lookup(host: str) -> list[str]:
+        return await asyncio.get_running_loop().run_in_executor(None, blocking_lookup)
+
+    async def go() -> None:
+        async with GuardedHttpClient(
+            lab_policy(server.port), FetchLimits(concurrency=1), lookup=threaded_lookup
+        ) as http:
+            task = asyncio.create_task(http.fetch(f"http://{HOST}:{server.port}/x", max_bytes=10))
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.to_thread(finished.wait, 2)
+            await asyncio.sleep(0.1)  # give a late result every chance to act
+            resolver = http._resolver  # pyright: ignore[reportPrivateUsage]
+            assert resolver is not None
+            assert resolver.resolutions == {}  # the late answer was never recorded
+            assert PROCESS_SLOTS.active == 0
+            assert not http._semaphore.locked()  # pyright: ignore[reportPrivateUsage]
+
+    run(go())
+    assert finished.is_set()
+    assert sockets == []
+    assert server.seen == []
+
+
+def test_multiple_candidates_are_each_checked_and_failed_sockets_closed(
+    server: LabServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deterministic multi-candidate connection: the first candidate (127.0.0.2, nothing
+    listening) is refused by the kernel, aiohttp moves to the next (127.0.0.1). Every candidate
+    went through the socket factory, and every socket created is closed afterwards."""
+    import ipaddress
+
+    from support import netlab
+
+    monkeypatch.setattr(netlab, "LAB_HOSTS", frozenset({"127.0.0.1", "127.0.0.2"}))
+    server.routes["/x"] = Route(body=b"ok")
+    created: list[socket.socket] = []
+    real_make = client_module.GuardedConnector._make_socket  # pyright: ignore[reportPrivateUsage]
+
+    def recording_make(self: Any, addr_info: Any) -> socket.socket:
+        sock = real_make(self, addr_info)
+        created.append(sock)
+        return sock
+
+    monkeypatch.setattr(client_module.GuardedConnector, "_make_socket", recording_make)
+    policy = client_module.EgressPolicy(
+        allowed_ports=frozenset({server.port}), extra_allowed_networks=(ipaddress.ip_network("127.0.0.0/30"),)
+    )
+
+    async def go() -> bytes:
+        lookup = fake_lookup({HOST: ["127.0.0.2", "127.0.0.1"]})
+        async with GuardedHttpClient(policy, lookup=lookup) as http:
+            return await http.fetch(f"http://{HOST}:{server.port}/x", max_bytes=10)
+
+    assert run(go()) == b"ok"
+    assert len(created) == 2  # both candidates were tried, each through the factory
+    assert all(s.fileno() == -1 for s in created)  # the refused one and the used one: closed
+    assert len(server.seen) == 1
+
+
+def test_collected_crl_revocation_is_not_hidden_by_a_collected_ocsp_good(
+    tmp_path: Path, server: LabServer
+) -> None:
+    """Spike S1 with ONLINE evidence: the signer declares both an OCSP responder ("good") and a
+    CRL DP (CRL lists it as revoked). certvalidator stops at the first "good"; only the
+    complementary classification of the COLLECTED evidence, in the definitive pass, sees the
+    proven revocation. Ignoring the collected evidence there would yield a false ``valid``."""
+    from support.netlab import lab_leaf
+
+    lab = make_lab(tmp_path, server)
+    both = lab_leaf(
+        lab.pki.ca, "LAB SIGNER BOTH", crl_url=f"{lab.pki.base}/ca.crl", ocsp_url=f"{lab.pki.base}/ocsp"
+    )
+    server.routes["/root.crl"] = Route(body=crl(lab.pki.root))
+    server.routes["/ca.crl"] = Route(body=crl(lab.pki.ca, (both.cert,)))
+    server.routes["/ocsp"] = Route(body=ocsp_response(both, lab.pki.ca, lab.pki.ca))
+    result = run(lab.certs.validate(both.der, list(lab.pki.chain)))
+    assert {s.path for s in server.seen} >= {"/ocsp", "/ca.crl"}  # both were collected
+    assert rev(result) == ("failed", C.REVOKED)
+    assert result["decision"] == "invalid"
+
+
+def test_two_phase_contract_of_an_online_pdf_validation(
+    tmp_path: Path, server: LabServer, pdf: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Collection (with fetchers) then ONE definitive offline pass: no fetchers, one explicit
+    instant for every signature, all collected evidence available, and that very instant is the
+    one reported and persisted."""
+    from signport_engine.validation import service as service_module
+
+    lab = make_lab(tmp_path, server)
+    serve_good_crls(lab)
+    calls: list[dict[str, Any]] = []
+    real = service_module.assess_pdf_signatures
+
+    async def spy(pdf_bytes: bytes, **kw: Any) -> Any:
+        calls.append(kw)
+        return await real(pdf_bytes, **kw)
+
+    monkeypatch.setattr(service_module, "assess_pdf_signatures", spy)
+    from support.engine import engine_env
+
+    engine = service(engine_env(tmp_path / "engine2", ENGINE_REVOCATION_FETCH="on"))
+    vs = ValidationService(engine, _trust(lab), network=lab.options())
+    signed = signed_pdf(pdf, lab.pki.leaf, lab.pki.chain)
+    report = run(vs.validate_pdf(signed, expected_sha256=sha256_hex(signed)))
+    collection, definitive = calls
+    assert collection["fetchers"] is not None
+    assert definitive.get("fetchers") is None  # the definitive pass never touches the network
+    collected = definitive["collected"]
+    assert {hashlib.sha256(c).hexdigest() for c in collected.crls} == {
+        hashlib.sha256(server.routes[p].body).hexdigest() for p in ("/root.crl", "/ca.crl")
+    }
+    assert definitive["moment"] >= collection["moment"]
+    assert report.decision is Decision.VALID
+    assert report.created_at == definitive["moment"]
+    assert report.checked_at == definitive["moment"]
+    stored = vs.get(report.validation_id)
+    assert stored.created_at == definitive["moment"]
+    assert stored.checked_at == definitive["moment"]
+
+
+def test_a_failed_collection_still_evaluates_the_gathered_evidence(
+    tmp_path: Path, server: LabServer, pdf: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The collection pass breaks AFTER obtaining a CRL that revokes the signer: the definitive
+    evaluation still runs on what was gathered, so the proven revocation is reported."""
+    from signport_engine.network.fetchers import GuardedFetchers
+    from signport_engine.validation.certificate import ValidationExecutionError
+
+    lab = make_lab(tmp_path, server)
+    server.routes["/root.crl"] = Route(body=crl(lab.pki.root))
+    server.routes["/ca.crl"] = Route(body=crl(lab.pki.ca, (lab.pki.leaf.cert,)))
+    real = GuardedFetchers.collect_crls
+
+    async def collect_then_break(self: GuardedFetchers, certificates: Any) -> None:
+        await real(self, certificates)
+        raise ValidationExecutionError("simulated collection failure")
+
+    monkeypatch.setattr(GuardedFetchers, "collect_crls", collect_then_break)
+    from support.engine import engine_env
+
+    engine = service(engine_env(tmp_path / "engine2", ENGINE_REVOCATION_FETCH="on"))
+    vs = ValidationService(engine, _trust(lab), network=lab.options())
+    signed = signed_pdf(pdf, lab.pki.leaf, lab.pki.chain)
+    report = run(vs.validate_pdf(signed, expected_sha256=sha256_hex(signed)))
+    assert report.decision is Decision.INVALID
+    [sig] = report.signatures
+    assert sig.checks["revocation"].code == C.REVOKED
+    assert rev(check(lab)) == ("failed", C.REVOKED)  # CertificateService: same rule
