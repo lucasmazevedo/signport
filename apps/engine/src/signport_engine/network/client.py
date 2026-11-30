@@ -28,7 +28,9 @@ a test fails if that hook stops being called.
   limit and against what is left of the cumulative per-validation budget (refused unread).
   While streaming, every body chunk the stream delivers is counted in the RAW budget before
   anything else, including the chunk that causes a rejection; only kept bytes count as
-  delivered (DECODED). An exhausted budget refuses every new attempt before it connects.
+  delivered (DECODED). Exhausting either budget is definitive for the validation: it refuses
+  every new attempt, and it is checked again right before connecting, after any wait for the
+  semaphore or the process slot (``_Budget.ensure_open``), without counting the attempt twice.
   Counted: HTTP body bytes as delivered by aiohttp (after chunked de-framing). Not counted, and
   not part of the guarantee: status line and headers (bounded by aiohttp's parser limits), chunk
   framing, TLS/TCP overhead, request bytes, DNS, and the read-ahead aiohttp buffers for a
@@ -246,6 +248,7 @@ class _Budget:
     used: int = 0
     raw: int = 0
     decoded: int = 0
+    exhausted: str | None = None  # once set, definitive for this validation
 
     def __post_init__(self) -> None:
         self.deadline = time.monotonic() + self.limits.total_timeout
@@ -256,10 +259,19 @@ class _Budget:
             raise FetchFailed("validation fetch budget exhausted (time)")
         if self.used >= self.limits.max_requests:
             raise FetchFailed("validation fetch budget exhausted (requests)")
-        if self.raw >= self.limits.max_total_raw_bytes or self.decoded >= self.limits.max_total_decoded_bytes:
-            raise FetchFailed("validation fetch budget exhausted (bytes)")  # no new attempt
+        self.ensure_open()  # no new attempt once a byte budget is exhausted
         self.used += 1  # an attempt counts whether or not it succeeds
         return remaining
+
+    def ensure_open(self) -> None:
+        """Checked again right before connecting: a request that waited (semaphore, process slot)
+        while another one exhausted a byte budget never connects. Counts nothing."""
+        if self.exhausted is None and self.raw >= self.limits.max_total_raw_bytes:
+            self.exhausted = "validation fetch budget exhausted (bytes)"
+        if self.exhausted is None and self.decoded >= self.limits.max_total_decoded_bytes:
+            self.exhausted = "validation fetch budget exhausted (decoded bytes)"
+        if self.exhausted is not None:
+            raise FetchFailed(self.exhausted)
 
     def remaining_raw(self) -> int:
         return self.limits.max_total_raw_bytes - self.raw
@@ -268,10 +280,13 @@ class _Budget:
         """Every body byte the stream delivered counts, INCLUDING a chunk that is then rejected."""
         self.raw += received
         if self.raw > self.limits.max_total_raw_bytes:
+            self.exhausted = self.exhausted or "validation fetch budget exhausted (bytes)"
             raise FetchFailed("validation fetch budget exhausted (bytes)")
 
     def count_decoded(self, kept: int) -> None:
         if self.decoded + kept > self.limits.max_total_decoded_bytes:
+            # The excess is rejected (never delivered), but the exhaustion is definitive.
+            self.exhausted = self.exhausted or "validation fetch budget exhausted (decoded bytes)"
             raise FetchFailed("validation fetch budget exhausted (decoded bytes)")
         self.decoded += kept
 
@@ -367,6 +382,7 @@ class GuardedHttpClient:
                 await self._acquire_process_slot()
                 try:
                     async with self._semaphore, asyncio.timeout(self.limits.request_timeout):
+                        self.budget.ensure_open()  # after every wait, before connecting
                         return await self._request(url, method, body, content_type, accept, max_bytes)
                 finally:
                     PROCESS_SLOTS.release()
