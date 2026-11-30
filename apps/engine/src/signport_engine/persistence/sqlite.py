@@ -45,6 +45,8 @@ from signport_engine.persistence.repository import (
     PreparationRecord,
     PreparationStatus,
     RegistryState,
+    ValidationRow,
+    ValidationStatus,
 )
 
 _GENESIS = bytes(32)
@@ -120,6 +122,26 @@ MIGRATIONS: tuple[str, ...] = (
     ) STRICT;
     CREATE TABLE blob_intents (path TEXT PRIMARY KEY, created_at TEXT NOT NULL) STRICT;
     """,
+    # v2 (E5b): encrypted validation reports. Additive only: E3-E4 tables and data are untouched.
+    # The key-catalog upgrade (validation-report counters, catalog format 2) is done separately
+    # under the exclusive maintenance lock by sync_key_registry().
+    """
+    CREATE TABLE validations (
+      validation_id TEXT PRIMARY KEY,
+      status TEXT NOT NULL CHECK (status IN ('completed','failed')),
+      decision TEXT CHECK (decision IN ('valid','invalid','indeterminate')),
+      artifact_sha256 TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      report_envelope BLOB,
+      report_key_id TEXT,
+      report_removed_at TEXT,
+      mac_key_id TEXT NOT NULL,
+      row_mac BLOB NOT NULL,
+      CHECK ((report_envelope IS NULL) = (report_key_id IS NULL)),
+      CHECK ((report_envelope IS NULL) = (report_removed_at IS NOT NULL))
+    ) STRICT;
+    CREATE INDEX validations_created ON validations(created_at)
+    """,
 )
 
 _COLUMNS = [f.name for f in dataclasses.fields(PreparationRecord)]
@@ -133,7 +155,12 @@ _TIME_FIELDS = {
     "terminal_at",
 }
 _PREP_SELECT = "SELECT * FROM preparations WHERE preparation_id = ?"
-_ENVELOPE_PURPOSES = (Purpose.STATE, Purpose.ARTIFACT)
+_ENVELOPE_PURPOSES = (Purpose.STATE, Purpose.ARTIFACT, Purpose.VALIDATION_REPORT)
+# Catalog format 2 (E5b) is authenticated under a different label, so an Engine built before
+# migration v2 (which only knows format 1) fails closed on a migrated database instead of
+# operating without knowing about validation reports.
+_CATALOG_FORMAT = 2
+_CATALOG_LABELS = {1: b"key-catalog\x00", 2: b"key-catalog\x00v2\x00"}
 
 
 def ensure_local_filesystem(path: Path, mountinfo: Path = Path("/proc/self/mountinfo")) -> None:
@@ -169,6 +196,24 @@ def _db_errors() -> Generator[None]:
         ) from None
     except sqlite3.DatabaseError:
         raise StateIntegrityError("database error") from None
+
+
+def pending_migrations(db_path: Path) -> bool:
+    """Read-only: does opening this database apply a schema migration? (decides the lock mode)."""
+    if not db_path.exists():
+        return True
+    uri = f"file:{db_path}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error:
+        return True
+    try:
+        row = conn.execute("SELECT max(version) FROM schema_migrations").fetchone()
+    except sqlite3.Error:
+        return True
+    finally:
+        conn.close()
+    return row is None or row[0] is None or int(row[0]) < len(MIGRATIONS)
 
 
 class _Macs:
@@ -275,20 +320,28 @@ class SqlitePreparationRepository(NonceReservation):
                 raise ConfigurationError("SQLite WAL journal mode is unavailable on this filesystem")
         finally:
             conn.close()
+        # ONE transaction for everything a schema change implies (callers that may migrate hold
+        # the EXCLUSIVE maintenance lock): DDL, migration records, the instance binding and, when
+        # any migration ran, the authenticated key catalog (verification of the previous one,
+        # new counters, new format, generation + 1). Nothing is visible before the commit, so a
+        # crash or a failure leaves the previous schema and catalog exactly as they were, and no
+        # committed state ever pairs a new schema with an old catalog.
         with self._tx() as conn, _db_errors():
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations "
                 "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT"
             )
             applied = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
+            if applied and max(applied) > len(MIGRATIONS):
+                raise ConfigurationError("database schema is newer than this Engine; refusing to run")
+            migrated = False
+            now = self._clock.now()
             for version, sql in enumerate(MIGRATIONS, start=1):
                 if version not in applied:
                     for statement in filter(str.strip, sql.split(";")):
                         conn.execute(statement)
-                    conn.execute(
-                        "INSERT INTO schema_migrations VALUES (?, ?)",
-                        (version, to_rfc3339(dt.datetime.now(dt.UTC))),
-                    )
+                    conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (version, to_rfc3339(now)))
+                    migrated = True
             row = conn.execute("SELECT value FROM engine_meta WHERE key = 'instance_id'").fetchone()
             if row is None:
                 conn.execute("INSERT INTO engine_meta VALUES ('instance_id', ?)", (self._instance_id,))
@@ -296,6 +349,8 @@ class SqlitePreparationRepository(NonceReservation):
                 raise ConfigurationError(
                     "ENGINE_INSTANCE_ID does not match the one bound to this data directory"
                 )
+            if migrated:
+                self._sync_in(conn, self._keyring, now)
 
     def schema_version(self) -> int:
         return int(self._rows("SELECT max(version) FROM schema_migrations", ())[0][0])
@@ -343,7 +398,7 @@ class SqlitePreparationRepository(NonceReservation):
         the catalog together with the rows it lists is NOT detected (accepted risk, REV-04)."""
         entries, counters = self._registry_contents(conn)
         doc = {
-            "v": 1,
+            "v": _CATALOG_FORMAT,
             "i": self._instance_id,
             "g": generation,
             "a": active_key_id,
@@ -351,7 +406,7 @@ class SqlitePreparationRepository(NonceReservation):
             "e": entries,
             "c": counters,
         }
-        mac = self._macs.tag(active_key_id, b"key-catalog\x00", _canonical(doc))
+        mac = self._macs.tag(active_key_id, _CATALOG_LABELS[_CATALOG_FORMAT], _canonical(doc))
         conn.execute(
             "INSERT INTO engine_meta VALUES ('key_catalog', ?) "
             "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -377,7 +432,10 @@ class SqlitePreparationRepository(NonceReservation):
             raise StateIntegrityError("key catalog is malformed") from None
         if not isinstance(mac_key, str) or not self._keyring.has(mac_key):
             raise ConfigurationError("the key registry is authenticated by a key missing from the keyring")
-        self._macs.verify(mac_key, b"key-catalog\x00", _canonical(doc), mac)
+        label = _CATALOG_LABELS.get(doc.get("v"))  # type: ignore[arg-type]
+        if label is None:
+            raise StateIntegrityError("unknown key catalog format")
+        self._macs.verify(mac_key, label, _canonical(doc), mac)
         entries, counters = self._registry_contents(conn)
         if doc.get("i") != self._instance_id or doc.get("e") != entries or doc.get("c") != counters:
             raise StateIntegrityError("key registry does not match its authenticated catalog")
@@ -406,7 +464,11 @@ class SqlitePreparationRepository(NonceReservation):
             raise ConfigurationError("the active key id was retired and cannot be used again")
         # Identity errors above are reported first (clearer diagnostics); every path fails closed.
         doc = self._verify_catalog(conn)
-        return current and doc is not None and doc["a"] == keyring.active_key_id
+        if doc is None or doc["a"] != keyring.active_key_id or doc["v"] != _CATALOG_FORMAT:
+            return False  # new install, active-key change, or catalog format upgrade (E5b)
+        have = {(r[0], r[1]) for r in conn.execute("SELECT key_id, purpose FROM nonce_counters")}
+        wanted = {(kid, p.value) for kid in keyring.key_ids if kid in rows for p in _ENVELOPE_PURPOSES}
+        return current and wanted <= have  # e.g. validation-report counters after migration v2
 
     def verify_key_registry(self, keyring: Keyring) -> bool:
         """Read-only startup check (REV-17); True when the registry already matches the keyring."""
@@ -423,25 +485,36 @@ class SqlitePreparationRepository(NonceReservation):
         """Register new keys (with their nonce counters, REV-18) and the active key, bumping the
         authenticated generation. Callers hold the EXCLUSIVE maintenance lock (REV-17)."""
         with self._tx() as conn, _db_errors():
-            if self._check_keyring(conn, keyring):
-                return
-            doc = self._verify_catalog(conn)
-            registered = {r[0] for r in conn.execute("SELECT key_id FROM key_registry")}
-            first = to_rfc3339(now)
-            for kid in sorted(keyring.key_ids - registered):
-                fp = keyring.fingerprint(kid)
-                conn.execute(
-                    "INSERT INTO key_registry VALUES (?, ?, ?, NULL, ?)",
-                    (kid, fp, first, self._registry_mac(kid, fp, first, None)),
-                )
-                for purpose in _ENVELOPE_PURPOSES:
+            self._sync_in(conn, keyring, now)
+        if not self.verify_key_registry(keyring):
+            raise StateIntegrityError("key registry did not converge")
+
+    def _sync_in(self, conn: sqlite3.Connection, keyring: Keyring, now: dt.datetime) -> None:
+        """Registry changes inside the caller's transaction (no commit here)."""
+        if self._check_keyring(conn, keyring):
+            return
+        doc = self._verify_catalog(conn)  # format 1 is accepted here, once, to be upgraded
+        registered = {r[0] for r in conn.execute("SELECT key_id FROM key_registry")}
+        first = to_rfc3339(now)
+        for kid in sorted(keyring.key_ids - registered):
+            fp = keyring.fingerprint(kid)
+            conn.execute(
+                "INSERT INTO key_registry VALUES (?, ?, ?, NULL, ?)",
+                (kid, fp, first, self._registry_mac(kid, fp, first, None)),
+            )
+        # Counters for every envelope purpose and every key whose material is configured.
+        # Existing rows are never touched (no reset, no rewind): only missing ones are created
+        # at 0, e.g. the validation-report counters introduced by migration v2.
+        have = {(r[0], r[1]) for r in conn.execute("SELECT key_id, purpose FROM nonce_counters")}
+        for kid in sorted(keyring.key_ids):
+            fp = keyring.fingerprint(kid)
+            for purpose in _ENVELOPE_PURPOSES:
+                if (kid, purpose.value) not in have:
                     conn.execute(
                         "INSERT INTO nonce_counters VALUES (?, ?, 0, ?)",
                         (kid, purpose.value, self._counter_mac(kid, fp, purpose.value, 0)),
                     )
-            self._write_catalog(conn, (doc["g"] if doc else 0) + 1, keyring.active_key_id)
-        if not self.verify_key_registry(keyring):
-            raise StateIntegrityError("key registry did not converge")
+        self._write_catalog(conn, (doc["g"] if doc else 0) + 1, keyring.active_key_id)
 
     def registry_state(self) -> RegistryState:
         """The verified registry (REV-15): generation, active key and the full key history."""
@@ -554,6 +627,14 @@ class SqlitePreparationRepository(NonceReservation):
                 )
             }
             ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM preparation_events")}
+            # E5b: validation reports (sealed reports and the MAC of every row, tombstones included)
+            ids |= {
+                r[0]
+                for r in conn.execute(
+                    "SELECT DISTINCT report_key_id FROM validations WHERE report_key_id IS NOT NULL"
+                )
+            }
+            ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM validations")}
         return ids
 
     # ------------------------------------------------------------------ rows, MACs and the event chain
@@ -1150,3 +1231,141 @@ class SqlitePreparationRepository(NonceReservation):
                         failure_reason=reason,
                     )
         return ids
+
+    # ------------------------------------------------------------------ validation reports (E5b)
+    def _validation_mac(self, key_id: str, row: ValidationRow) -> bytes:
+        envelope = row.report_envelope
+        data = _canonical(
+            {
+                "i": self._instance_id,
+                "v": row.validation_id,
+                "s": row.status.value,
+                "d": row.decision,
+                "a": row.artifact_sha256,
+                "c": to_rfc3339(row.created_at),
+                "k": row.report_key_id,
+                "r": to_rfc3339(row.report_removed_at) if row.report_removed_at else None,
+                "e": hashlib.sha256(envelope).hexdigest() if envelope is not None else None,
+            }
+        )
+        return self._macs.tag(key_id, b"validation-row\x00", data)
+
+    def _validation_from(self, r: sqlite3.Row) -> ValidationRow:
+        try:
+            row = ValidationRow(
+                validation_id=r["validation_id"],
+                status=ValidationStatus(r["status"]),
+                decision=r["decision"],
+                artifact_sha256=r["artifact_sha256"],
+                created_at=from_rfc3339(r["created_at"]),
+                report_envelope=r["report_envelope"],
+                report_key_id=r["report_key_id"],
+                report_removed_at=from_rfc3339(r["report_removed_at"]) if r["report_removed_at"] else None,
+            )
+        except ValueError:
+            raise StateIntegrityError("validation row is malformed") from None
+        if not hmac.compare_digest(self._validation_mac(r["mac_key_id"], row), r["row_mac"]):
+            raise StateIntegrityError("validation row failed authentication")
+        return row
+
+    def _write_validation(self, conn: sqlite3.Connection, row: ValidationRow, *, insert: bool) -> None:
+        mac_key = self._macs.active_key_id
+        values = (
+            row.status.value,
+            row.decision,
+            row.artifact_sha256,
+            to_rfc3339(row.created_at),
+            row.report_envelope,
+            row.report_key_id,
+            to_rfc3339(row.report_removed_at) if row.report_removed_at else None,
+            mac_key,
+            self._validation_mac(mac_key, row),
+        )
+        if insert:
+            conn.execute(
+                "INSERT INTO validations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (row.validation_id, *values)
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE validations SET status = ?, decision = ?, artifact_sha256 = ?, created_at = ?, "
+                "report_envelope = ?, report_key_id = ?, report_removed_at = ?, mac_key_id = ?, row_mac = ? "
+                "WHERE validation_id = ?",
+                (*values, row.validation_id),
+            )
+            if cur.rowcount != 1:
+                raise StateIntegrityError("validation row vanished")
+
+    def create_validation(self, row: ValidationRow) -> None:
+        if row.report_envelope is None or row.report_key_id is None or row.report_removed_at is not None:
+            raise ValueError("a new validation must carry its sealed report")
+        with self._tx() as conn, _db_errors():
+            self._write_validation(conn, row, insert=True)
+
+    def _load_validation(self, conn: sqlite3.Connection, validation_id: str) -> ValidationRow:
+        r = conn.execute("SELECT * FROM validations WHERE validation_id = ?", (validation_id,)).fetchone()
+        if r is None:
+            raise EngineError(ErrorCode.NOT_FOUND, "Validation not found.")
+        return self._validation_from(r)
+
+    def get_validation(self, validation_id: str) -> ValidationRow:
+        with self._read() as conn, _db_errors():
+            return self._load_validation(conn, validation_id)
+
+    def validation_reports_due(self, *, created_before: dt.datetime, limit: int) -> list[str]:
+        return self._ids(
+            "SELECT validation_id FROM validations WHERE report_envelope IS NOT NULL AND created_at < ? "
+            "ORDER BY created_at, validation_id LIMIT ?",
+            (to_rfc3339(created_before), limit),
+        )
+
+    def remove_validation_report(self, validation_id: str, *, now: dt.datetime) -> None:
+        """Retention: drop the sealed report, keep an authenticated tombstone (REV-12 pattern)."""
+        with self._tx() as conn, _db_errors():
+            row = self._load_validation(conn, validation_id)
+            if row.report_envelope is None:
+                return
+            tomb = dataclasses.replace(row, report_envelope=None, report_key_id=None, report_removed_at=now)
+            self._write_validation(conn, tomb, insert=False)
+
+    def validations_purge_due(self, *, removed_before: dt.datetime, limit: int) -> list[str]:
+        return self._ids(
+            "SELECT validation_id FROM validations WHERE report_removed_at IS NOT NULL AND "
+            "report_removed_at < ? ORDER BY report_removed_at, validation_id LIMIT ?",
+            (to_rfc3339(removed_before), limit),
+        )
+
+    def purge_validation(self, validation_id: str) -> None:
+        with self._tx() as conn, _db_errors():
+            row = self._load_validation(conn, validation_id)
+            if row.report_envelope is not None:
+                raise StateIntegrityError("refusing to purge a validation that still holds its report")
+            conn.execute("DELETE FROM validations WHERE validation_id = ?", (validation_id,))
+
+    def validation_rewrap_candidates(self, *, active_key_id: str, limit: int) -> list[str]:
+        return self._ids(
+            "SELECT validation_id FROM validations WHERE mac_key_id != ?1 "
+            "OR (report_key_id IS NOT NULL AND report_key_id != ?1) ORDER BY validation_id LIMIT ?2",
+            (active_key_id, limit),
+        )
+
+    def replace_validation_sealed(
+        self, validation_id: str, *, report_envelope: bytes | None, report_key_id: str | None
+    ) -> None:
+        """Rewrap: new envelope (or the same tombstone) re-authenticated with the active key.
+        A no-op when the row is already current (REV-01 pattern)."""
+        with self._tx() as conn, _db_errors():
+            row = self._load_validation(conn, validation_id)
+            mac_key = conn.execute(
+                "SELECT mac_key_id FROM validations WHERE validation_id = ?", (validation_id,)
+            ).fetchone()[0]
+            if (report_envelope, report_key_id) == (row.report_envelope, row.report_key_id) and (
+                mac_key == self._macs.active_key_id
+            ):
+                return
+            if (report_envelope is None) != (row.report_envelope is None):
+                raise StateIntegrityError("rewrap cannot add or remove a report")
+            self._write_validation(
+                conn,
+                dataclasses.replace(row, report_envelope=report_envelope, report_key_id=report_key_id),
+                insert=False,
+            )

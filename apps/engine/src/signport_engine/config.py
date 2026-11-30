@@ -41,6 +41,9 @@ class EngineSettings:
     )
     lock_timeout_seconds: float = 30.0
     max_pdf_bytes: int = 20 * MIB
+    validation_retention_seconds: int = 7 * 86400  # E5b: sealed reports, counted from creation
+    validation_tombstone_retention_seconds: int = 30 * 86400  # E5b: tombstones, from report removal
+    validation_timeout_seconds: int = 60  # E5b: whole validation; exceeding it -> status "failed"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "EngineSettings":
@@ -67,4 +70,11 @@ class EngineSettings:
             orphan_grace_seconds=_int(env, "ENGINE_ORPHAN_GRACE_SECONDS", 3600, 0, 86400),
             completion_grace_seconds=_int(env, "ENGINE_COMPLETION_GRACE_SECONDS", 300, 0, 3600),
             lock_timeout_seconds=_int(env, "ENGINE_LOCK_TIMEOUT_MS", 30_000, 0, 600_000) / 1000,
+            validation_retention_seconds=_int(
+                env, "ENGINE_VALIDATION_RETENTION_SECONDS", 7 * 86400, 0, 365 * 86400
+            ),
+            validation_timeout_seconds=_int(env, "ENGINE_VALIDATION_TIMEOUT_SECONDS", 60, 1, 600),
+            validation_tombstone_retention_seconds=_int(
+                env, "ENGINE_VALIDATION_TOMBSTONE_RETENTION_SECONDS", 30 * 86400, 0, 365 * 86400
+            ),
         )

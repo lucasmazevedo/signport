@@ -57,11 +57,12 @@ from signport_engine.persistence.repository import (
     TERMINAL,
     ArtifactInfo,
     ClaimKind,
+    EngineRepository,
     PreparationRecord,
-    PreparationRepository,
     PreparationStatus,
+    ValidationRow,
 )
-from signport_engine.persistence.sqlite import SqlitePreparationRepository
+from signport_engine.persistence.sqlite import SqlitePreparationRepository, pending_migrations
 from signport_engine.state.model import decode_state, encode_state, is_compatible_pyhanko
 from signport_engine.storage.blobs import EncryptedBlobStore
 
@@ -141,6 +142,23 @@ def completion_binding(
     return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def validation_aad(instance_id: str, row: ValidationRow) -> AadContext:
+    """AAD of a sealed validation report (E5b): installation, validation id and, through the
+    envelope kind, the validation-report purpose; plus the document hash, execution status and
+    creation time. A report cannot be moved to another validation, document or installation."""
+    return AadContext(
+        instance_id, row.validation_id, (row.artifact_sha256, row.status.value, to_rfc3339(row.created_at))
+    )
+
+
+@contextlib.contextmanager
+def _combined(*managers: contextlib.AbstractContextManager[None]) -> Generator[None]:
+    with contextlib.ExitStack() as stack:
+        for manager in managers:
+            stack.enter_context(manager)
+        yield
+
+
 @contextlib.contextmanager
 def _guard() -> Generator[None]:
     """Normalize errors at the service boundary (REV-14): no internal detail leaks to clients."""
@@ -156,7 +174,7 @@ class PreparationService:
     def __init__(
         self,
         settings: EngineSettings,
-        repository: PreparationRepository,
+        repository: EngineRepository,
         cipher: EnvelopeCipher,
         blobs: EncryptedBlobStore,
         keyring: Keyring,
@@ -215,6 +233,27 @@ class PreparationService:
         with self._lock.exclusive():
             self._require_current()
             yield
+
+    def operation(self) -> contextlib.AbstractContextManager[None]:
+        """Public entry for other Engine services (E5b validation): the same shared maintenance
+        lock, keyring freshness check and error normalisation as every normal operation."""
+        return _combined(_guard(), self._shared())
+
+    @property
+    def settings(self) -> EngineSettings:
+        return self._s
+
+    @property
+    def repository(self) -> EngineRepository:
+        return self._repo
+
+    @property
+    def cipher(self) -> EnvelopeCipher:
+        return self._cipher
+
+    @property
+    def clock(self) -> Clock:
+        return self._clock
 
     def _owner(self) -> str:
         return f"{self._owner_prefix}:{uuid.uuid4().hex}"
@@ -632,6 +671,20 @@ class PreparationService:
             for tmp in self._blobs.stale_temporaries(time.time() - max(grace, _TMP_MIN_AGE_SECONDS)):
                 tmp.unlink(missing_ok=True)
                 stats["orphans_removed"] += 1
+            # E5b: validation reports. The sealed report is removed after its retention, counted
+            # from creation (an authenticated tombstone remains); the tombstone is purged after its
+            # own retention, counted from the removal. Neither clock is restarted by rewrap or any
+            # key maintenance: both use timestamps that are never rewritten.
+            report_cutoff = now - dt.timedelta(seconds=self._s.validation_retention_seconds)
+            stats["validation_reports_removed"] = 0
+            for vid in self._repo.validation_reports_due(created_before=report_cutoff, limit=limit):
+                self._repo.remove_validation_report(vid, now=now)
+                stats["validation_reports_removed"] += 1
+            stats["validations_purged"] = 0
+            tomb_cutoff = now - dt.timedelta(seconds=self._s.validation_tombstone_retention_seconds)
+            for vid in self._repo.validations_purge_due(removed_before=tomb_cutoff, limit=limit):
+                self._repo.purge_validation(vid)
+                stats["validations_purged"] += 1
             return stats
 
     # ------------------------------------------------------------------ keys (REV-01, REV-02, REV-10)
@@ -651,11 +704,29 @@ class PreparationService:
             for _ in range(_MAX_REWRAP_ROUNDS):
                 ids = self._repo.rewrap_candidates(active_key_id=active, limit=batch)
                 if not ids:
-                    return done
+                    break
                 for pid in ids:
                     self._rewrap_one(pid, active)
                     done += 1
+            else:
+                raise EngineError(ErrorCode.INTERNAL_ERROR, "Rewrap did not converge.")
+            for _ in range(_MAX_REWRAP_ROUNDS):  # E5b: validation reports, same guarantees
+                ids = self._repo.validation_rewrap_candidates(active_key_id=active, limit=batch)
+                if not ids:
+                    return done
+                for vid in ids:
+                    self._rewrap_validation(vid, active)
+                    done += 1
             raise EngineError(ErrorCode.INTERNAL_ERROR, "Rewrap did not converge.")
+
+    def _rewrap_validation(self, vid: str, active: str) -> None:
+        row = self._repo.get_validation(vid)
+        envelope, key_id = row.report_envelope, row.report_key_id
+        if envelope is not None and parse_envelope(envelope).key_id != active:
+            aad = validation_aad(self._s.instance_id, row)
+            plain = self._cipher.open(EnvelopeKind.VALIDATION_REPORT, envelope, aad)
+            envelope, key_id = self._cipher.seal(EnvelopeKind.VALIDATION_REPORT, plain, aad), active
+        self._repo.replace_validation_sealed(vid, report_envelope=envelope, report_key_id=key_id)
 
     def _rewrap_one(self, pid: str, active: str) -> None:
         r = self._repo.get(pid)
@@ -719,14 +790,26 @@ def open_engine(
     settings = EngineSettings.from_env(env)
     settings.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     keyring = load_keyring(env, settings.data_dir, settings.instance_id)
-    repo = SqlitePreparationRepository(
-        settings.data_dir / "engine.sqlite3",
-        instance_id=settings.instance_id,
-        keyring=keyring,
-        busy_timeout_ms=settings.busy_timeout_ms,
-        clock=clock,
-    )
     lock = MaintenanceLock(settings.data_dir, timeout_seconds=settings.lock_timeout_seconds)
+    db_path = settings.data_dir / "engine.sqlite3"
+
+    def open_repository() -> SqlitePreparationRepository:
+        return SqlitePreparationRepository(
+            db_path,
+            instance_id=settings.instance_id,
+            keyring=keyring,
+            busy_timeout_ms=settings.busy_timeout_ms,
+            clock=clock,
+        )
+
+    with lock.shared():
+        migrate = pending_migrations(db_path)
+    if migrate:  # schema migrations (e.g. v2, E5b) run only under the exclusive maintenance lock
+        with lock.exclusive():
+            repo = open_repository()
+            repo.sync_key_registry(keyring, now=(clock or SystemClock()).now())
+    else:
+        repo = open_repository()
     with lock.shared():  # read-only verification (REV-17)
         current = repo.verify_key_registry(keyring)
     if not current:  # registering keys or changing the active key needs effective exclusion

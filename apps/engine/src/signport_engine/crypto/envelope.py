@@ -46,10 +46,15 @@ class EnvelopeKind(IntEnum):
     PREPARATION_STATE = 1
     PREPARED_PDF = 2
     SIGNED_ARTIFACT = 3
+    VALIDATION_REPORT = 4  # E5b: a new kind; the meaning of kinds 1-3 is unchanged
 
     @property
     def purpose(self) -> Purpose:
-        return Purpose.STATE if self is EnvelopeKind.PREPARATION_STATE else Purpose.ARTIFACT
+        if self is EnvelopeKind.PREPARATION_STATE:
+            return Purpose.STATE
+        if self is EnvelopeKind.VALIDATION_REPORT:
+            return Purpose.VALIDATION_REPORT
+        return Purpose.ARTIFACT
 
 
 class NonceReservation(Protocol):
