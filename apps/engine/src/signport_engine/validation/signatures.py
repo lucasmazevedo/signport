@@ -22,6 +22,7 @@ from pyhanko.sign.validation.pdf_embedded import EmbeddedPdfSignature
 from pyhanko.sign.validation.status import SignatureCoverageLevel
 
 from signport_engine.errors import EngineError, ErrorCode
+from signport_engine.network.fetchers import GuardedFetchers
 from signport_engine.validation import checks as C
 from signport_engine.validation.certificate import ValidationExecutionError, assess_certificate
 from signport_engine.validation.checks import Check, Decision, decide
@@ -132,6 +133,7 @@ async def assess_pdf_signatures(
     moment: dt.datetime,
     extra_certificates: Sequence[bytes] = (),
     limits: EvidenceLimits | None = None,
+    fetchers: GuardedFetchers | None = None,
 ) -> list[SignatureAssessment]:
     limits = limits or EvidenceLimits()
     evidence.check(limits)
@@ -200,6 +202,7 @@ async def assess_pdf_signatures(
                 *(asn1_x509.Certificate.load(d) for d in extra_certificates),
             ],
             moment=t,
+            fetchers=fetchers,
         )
         try:
             status = await async_validate_pdf_signature(
@@ -224,6 +227,7 @@ async def assess_pdf_signatures(
             evidence=evidence,
             moment=t,
             limits=limits,
+            fetchers=fetchers,
         )
         coverage, modifications = _coverage(status.coverage)
         checks = {"integrity": integrity, "coverage": coverage, "modifications": modifications, **cert.checks}

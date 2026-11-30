@@ -126,9 +126,14 @@ def test_validation_context_is_created_only_by_the_factory() -> None:
                     "moment",
                     "allow_fetching",
                 } <= kwargs
-                assert not kwargs & {"extra_trust_roots", "revocation_mode", "fetcher_backend", "fetchers"}
+                assert not kwargs & {"extra_trust_roots", "revocation_mode", "fetcher_backend"}
+                # E5c: fetching only together with the guarded fetchers, never otherwise
                 allow = next(k.value for k in call.keywords if k.arg == "allow_fetching")
-                assert isinstance(allow, ast.Constant) and allow.value is False  # noqa: PT018
+                assert ast.unparse(allow) == "fetchers is not None"
+                fetchers = next(k.value for k in call.keywords if k.arg == "fetchers")
+                assert ast.unparse(fetchers) == "fetchers.fetchers() if fetchers is not None else None"
+                moment = next(k.value for k in call.keywords if k.arg == "moment")
+                assert ast.unparse(moment) == "None if fetchers is not None else moment"
 
 
 def test_no_forbidden_validation_shortcuts_in_src() -> None:
@@ -150,12 +155,16 @@ def test_no_forbidden_validation_shortcuts_in_src() -> None:
         imports = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         imports |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         assert not names & set(forbidden), (path, names & set(forbidden))
-        network = {"certifi", "requests", "httpx", "aiohttp", "socket", "urllib", "http"}
-        if path.is_relative_to(SRC / "validation"):  # E5a: the validation package never touches the network
-            assert not any(i.split(".")[0] in network for i in imports), path
-        else:  # elsewhere only service.py may import socket, for gethostname() in lease owners
-            allowed = {"socket"} if path == SRC / "service.py" else set()
-            assert not any(i.split(".")[0] in network - allowed for i in imports), path
+        network = {"certifi", "requests", "httpx", "aiohttp", "socket", "urllib", "http", "ssl"}
+        if path.is_relative_to(SRC / "network"):  # E5c: the only package allowed to open sockets
+            allowed = {"aiohttp", "socket", "ssl", "urllib"}
+        elif path == SRC / "service.py":  # gethostname() for lease owners
+            allowed = {"socket"}
+        elif path == SRC / "validation" / "service.py":  # TLS context type for test overrides only
+            allowed = {"ssl"}
+        else:
+            allowed = set()
+        assert not any(i.split(".")[0] in network - allowed for i in imports), path
 
 
 def test_no_network_modules_or_requests_installed() -> None:

@@ -22,6 +22,7 @@ from pyhanko_certvalidator import CertificateValidator
 from pyhanko_certvalidator import errors as cv_errors
 
 from signport_engine.errors import EngineError, ErrorCode
+from signport_engine.network.fetchers import GuardedFetchers
 from signport_engine.validation import checks as C
 from signport_engine.validation.checks import Check, Decision, decide
 from signport_engine.validation.context import build_validation_context
@@ -201,6 +202,7 @@ async def assess_certificate(
     evidence: RevocationEvidence,
     moment: dt.datetime,
     limits: EvidenceLimits | None = None,
+    fetchers: GuardedFetchers | None = None,
 ) -> CertificateAssessment:
     limits = limits or EvidenceLimits()
     evidence.check(limits)
@@ -214,6 +216,7 @@ async def assess_certificate(
         evidence=evidence,
         other_certs=[asn1_x509.Certificate.load(_der(c)) for c in pool],
         moment=t,
+        fetchers=fetchers,
     )
     validator = CertificateValidator(asn1_x509.Certificate.load(_der(leaf)), validation_context=context)
     library = LibraryOutcome.OK
@@ -237,7 +240,11 @@ async def assess_certificate(
         path, complete = validated, True
     else:
         path, complete = build_path(leaf, pool, trust, profile.max_chain_length)
-    classified = classify_path(path, crls=evidence.crls, ocsps=evidence.ocsps, moment=t)
+    crls, ocsps = evidence.crls, evidence.ocsps
+    if fetchers is not None:  # fetched items go through exactly the same classification (E5a)
+        fetched_crls, fetched_ocsps = fetchers.fetched_evidence()
+        crls, ocsps = (*crls, *fetched_crls), (*ocsps, *fetched_ocsps)
+    classified = classify_path(path, crls=crls, ocsps=ocsps, moment=t)
     chain = _chain(library)
     if _weak_key(path, profile):
         chain = Check.failed(C.WEAK_KEY)

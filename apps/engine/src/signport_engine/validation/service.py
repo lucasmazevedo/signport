@@ -12,19 +12,26 @@ certificate cannot be identified) are raised and produce no report. Execution fa
 """
 
 import asyncio
+import contextlib
 import datetime as dt
 import hashlib
 import re
+import ssl
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from cryptography.hazmat.primitives.serialization import Encoding
 
 from signport_engine.clock import Clock, to_rfc3339
+from signport_engine.config import EngineSettings
 from signport_engine.crypto.envelope import EnvelopeKind
 from signport_engine.errors import EngineError, ErrorCode, StateIntegrityError
 from signport_engine.ids import require_uuid, uuid7
+from signport_engine.network.client import FetchLimits, GuardedHttpClient, Lookup
+from signport_engine.network.fetchers import GuardedFetchers
+from signport_engine.network.policy import EgressPolicy
 from signport_engine.persistence.repository import ValidationRow, ValidationStatus
 from signport_engine.service import SUPPORTED_POLICIES, PreparationService, validation_aad
 from signport_engine.validation.certificate import ValidationExecutionError, assess_certificate
@@ -96,6 +103,31 @@ def _document_decision(signatures: Sequence[SignatureResult]) -> Decision:
     return Decision.VALID
 
 
+@dataclass(frozen=True)
+class NetworkOptions:
+    """Egress configuration. Production uses the defaults; tests inject a controlled resolver,
+    a widened policy for their local servers and a TLS context trusting their synthetic CA.
+    None of these can be set from the environment."""
+
+    policy: EgressPolicy = field(default_factory=EgressPolicy)
+    lookup: Lookup | None = None
+    ssl_context: ssl.SSLContext | None = None
+
+    def client(self, settings: EngineSettings) -> GuardedHttpClient:
+        limits = FetchLimits(
+            request_timeout=settings.revocation_request_timeout_seconds,
+            total_timeout=settings.revocation_total_timeout_seconds,
+            concurrency=settings.revocation_concurrency,
+            max_requests=settings.revocation_max_requests,
+            max_crl_bytes=settings.revocation_max_crl_bytes,
+            max_ocsp_bytes=settings.revocation_max_ocsp_bytes,
+            process_concurrency=settings.revocation_process_concurrency,
+            max_total_raw_bytes=settings.revocation_max_total_raw_bytes,
+            max_total_decoded_bytes=settings.revocation_max_total_decoded_bytes,
+        )
+        return GuardedHttpClient(self.policy, limits, lookup=self.lookup, ssl_context=self.ssl_context)
+
+
 class ValidationService:
     def __init__(
         self,
@@ -104,11 +136,13 @@ class ValidationService:
         *,
         profile: ValidationProfile = SYNTHETIC_PROFILE,
         limits: EvidenceLimits | None = None,
+        network: NetworkOptions | None = None,
     ) -> None:
         self._engine = engine
         self._trust = trust
         self._profile = profile
         self._limits = limits or EvidenceLimits()
+        self._network = network or NetworkOptions()
 
     @property
     def trust_bundle_version(self) -> str:
@@ -168,32 +202,52 @@ class ValidationService:
         if artifact_sha256 != expected_sha256:
             raise EngineError(ErrorCode.DOCUMENT_HASH_MISMATCH, "PDF does not match the expected hash.")
         evidence = evidence or RevocationEvidence()
+        online = settings.revocation_fetch  # validate_pdf is always a current-time validation
+        fetched: tuple[bytes, ...] = ()
+        clock: Clock = self._engine.clock
+        created = clock.now()
+        vid = uuid7()
+        try:
+            async with (
+                asyncio.timeout(settings.validation_timeout_seconds),
+                contextlib.AsyncExitStack() as stack,
+            ):
+                fetchers = None
+                if online:  # no HTTP session at all in offline mode
+                    fetchers = GuardedFetchers(
+                        await stack.enter_async_context(self._network.client(settings))
+                    )
+                try:
+                    assessed = await assess_pdf_signatures(
+                        pdf,
+                        trust=self._trust,
+                        profile=self._profile,
+                        evidence=evidence,
+                        moment=created,
+                        extra_certificates=extra_certificates,
+                        limits=self._limits,
+                        fetchers=fetchers,
+                    )
+                finally:
+                    if fetchers is not None:
+                        fetched_crls, fetched_ocsps = fetchers.fetched_evidence()
+                        fetched = (*fetched_crls, *fetched_ocsps)
+        except (ValidationExecutionError, TimeoutError):
+            assessed = None
         context = ReportContext(
             trust_bundle_id=self._trust.bundle_id,
             trust_bundle_version=self._trust.version,
             trust_manifest_sha256=self._trust.manifest_sha256,
             profile=self._profile.name,
-            revocation_source="offline",
+            revocation_source="online" if online else "offline",
             evidence_sha256=tuple(
-                sorted(hashlib.sha256(item).hexdigest() for item in (*evidence.crls, *evidence.ocsps))
+                sorted(
+                    {hashlib.sha256(item).hexdigest() for item in (*evidence.crls, *evidence.ocsps, *fetched)}
+                )
             ),
             expected_certificate_sha256=expected_certificate_sha256,
         )
-        clock: Clock = self._engine.clock
-        created = clock.now()
-        vid = uuid7()
-        try:
-            async with asyncio.timeout(settings.validation_timeout_seconds):
-                assessed = await assess_pdf_signatures(
-                    pdf,
-                    trust=self._trust,
-                    profile=self._profile,
-                    evidence=evidence,
-                    moment=created,
-                    extra_certificates=extra_certificates,
-                    limits=self._limits,
-                )
-        except (ValidationExecutionError, TimeoutError):
+        if assessed is None:
             report = ValidationReport(
                 validation_id=vid,
                 status=ValidationStatus.FAILED,
@@ -299,11 +353,15 @@ class CertificateService:
         *,
         profile: ValidationProfile = SYNTHETIC_PROFILE,
         limits: EvidenceLimits | None = None,
+        settings: EngineSettings | None = None,
+        network: NetworkOptions | None = None,
     ) -> None:
         self._trust = trust
         self._clock = clock
         self._profile = profile
         self._limits = limits or EvidenceLimits()
+        self._settings = settings
+        self._network = network or NetworkOptions()
 
     def inspect(self, certificate_der: bytes) -> dict[str, object]:
         if len(certificate_der) > self._limits.max_certificate_bytes:
@@ -351,16 +409,26 @@ class CertificateService:
         moment = validation_time or self._clock.now()
         if moment.tzinfo is None:
             raise EngineError(ErrorCode.VALIDATION_FAILED, "validation_time must be timezone-aware.")
+        # Online fetching only for CURRENT-time validation (D11); a historic instant uses only the
+        # evidence explicitly supplied.
+        online = self._settings is not None and self._settings.revocation_fetch and validation_time is None
         try:
-            a = await assess_certificate(
-                certificate_der,
-                intermediates=list(chain_der),
-                trust=self._trust,
-                profile=self._profile,
-                evidence=evidence or RevocationEvidence(),
-                moment=moment,
-                limits=self._limits,
-            )
+            async with contextlib.AsyncExitStack() as stack:
+                fetchers = None
+                if online:
+                    assert self._settings is not None  # noqa: S101
+                    http = await stack.enter_async_context(self._network.client(self._settings))
+                    fetchers = GuardedFetchers(http)
+                a = await assess_certificate(
+                    certificate_der,
+                    intermediates=list(chain_der),
+                    trust=self._trust,
+                    profile=self._profile,
+                    evidence=evidence or RevocationEvidence(),
+                    moment=moment,
+                    limits=self._limits,
+                    fetchers=fetchers,
+                )
         except ValidationExecutionError:
             raise EngineError(
                 ErrorCode.SERVICE_UNAVAILABLE, "Certificate validation could not run."
@@ -420,4 +488,7 @@ def open_validation(
 ) -> tuple[ValidationService, CertificateService]:
     """Build both services. The trust bundle is mandatory and verified (fail safe)."""
     trust = load_trust_store_from_env(env)
-    return ValidationService(engine, trust), CertificateService(trust, engine.clock)
+    return (
+        ValidationService(engine, trust),
+        CertificateService(trust, engine.clock, settings=engine.settings),
+    )
