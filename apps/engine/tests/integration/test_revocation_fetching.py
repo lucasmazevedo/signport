@@ -1085,3 +1085,61 @@ def test_a_failed_collection_still_evaluates_the_gathered_evidence(
     [sig] = report.signatures
     assert sig.checks["revocation"].code == C.REVOKED
     assert rev(check(lab)) == ("failed", C.REVOKED)  # CertificateService: same rule
+
+
+# ------------------------------------------------------------------ final review: definitive exhaustion
+
+
+def _queued_after_exhaustion(server: LabServer, **limits: Any) -> tuple[list[bytes | BaseException], int]:
+    """The first request exhausts the raw budget while the second one is still WAITING (for the
+    per-validation semaphore or the process slot, depending on ``limits``)."""
+    server.routes["/big"] = Route(body=b"x" * 1200, chunked=True, delay=0.2)
+    server.routes["/small"] = Route(body=b"s")
+
+    async def go() -> tuple[list[bytes | BaseException], int]:
+        async with _client(server, max_total_raw_bytes=1000, **limits) as http:
+            base = f"http://{HOST}:{server.port}"
+            first = asyncio.create_task(http.fetch(f"{base}/big", max_bytes=4096))
+            await asyncio.sleep(0.05)
+            second = asyncio.create_task(http.fetch(f"{base}/small", max_bytes=4096))
+            results = await asyncio.gather(first, second, return_exceptions=True)
+            return list(results), http.budget.used
+
+    return run(go())
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [{"concurrency": 1}, {"concurrency": 4, "process_concurrency": 1}],
+    ids=["semaphore", "process-slot"],
+)
+def test_a_waiting_request_never_connects_after_the_budget_is_exhausted(
+    server: LabServer, limits: dict[str, Any]
+) -> None:
+    results, used = _queued_after_exhaustion(server, **limits)
+    assert all(isinstance(r, FetchFailed) and "exhausted (bytes)" in str(r) for r in results), results
+    assert [s.path for s in server.seen] == ["/big"]  # the waiting request never connected
+    assert used == 2  # each attempt counted exactly once
+    assert PROCESS_SLOTS.active == 0
+
+
+def test_decoded_exhaustion_before_raw_is_definitive(server: LabServer) -> None:
+    server.routes["/a"] = Route(body=b"a" * 600)
+    server.routes["/small"] = Route(body=b"s")
+
+    async def go() -> tuple[int, int, int]:
+        async with _client(server, max_total_raw_bytes=10**6, max_total_decoded_bytes=1000) as http:
+            base = f"http://{HOST}:{server.port}"
+            assert await http.fetch(f"{base}/a", max_bytes=4096) == b"a" * 600
+            with pytest.raises(FetchFailed, match=r"exhausted \(decoded bytes\)"):
+                await http.fetch(f"{base}/a", max_bytes=4096)  # would exceed the decoded budget
+            for _ in range(2):  # definitive: not even a 1-byte response afterwards
+                with pytest.raises(FetchFailed, match="exhausted"):
+                    await http.fetch(f"{base}/small", max_bytes=4096)
+            return http.budget.used, http.budget.decoded, http.budget.raw
+
+    used, decoded, raw = run(go())
+    assert [s.path for s in server.seen] == ["/a", "/a"]  # no connection after exhaustion
+    assert used == 2
+    assert decoded == 600  # the rejected bytes were never delivered
+    assert raw == 1200  # but they were received and counted
