@@ -30,7 +30,20 @@ Validação (E5):
 - Revogação `CRL_OR_OCSP_REQUIRED` para a folha e as intermediárias.
 - A classificação complementar de evidências só mantém ou rebaixa a decisão da biblioteca.
 - Ausência de evidência nunca resulta em `valid`.
-- Sem rede na E5a; a busca online (E5c) fica desligada por padrão e passa só pelo cliente restrito.
+- Busca online de revogação (E5c):
+  - desligada por padrão; `ENGINE_REVOCATION_FETCH=on` a liga, e só para validação no instante atual;
+  - passa exclusivamente por `signport_engine.network` (único pacote que abre sockets), via `aiohttp`, sem redirects, sem proxies do ambiente e sem compressão;
+  - o resolvedor é controlado; cada endereço candidato é verificado antes do connect TCP, de novo no `socket_factory` e, por fim, como peer efetivo antes do envio da requisição;
+  - sem AIA e sem os fetchers padrão do certvalidator.
+  - Limites configuráveis:
+    - `ENGINE_REVOCATION_REQUEST_TIMEOUT_MS` (10000) e `ENGINE_REVOCATION_TOTAL_TIMEOUT_MS` (30000);
+    - `ENGINE_REVOCATION_CONCURRENCY` (4 por validação) e `ENGINE_REVOCATION_PROCESS_CONCURRENCY` (16 por processo);
+    - `ENGINE_REVOCATION_MAX_REQUESTS` (20);
+    - `ENGINE_REVOCATION_MAX_CRL_BYTES` (16 MiB) e `ENGINE_REVOCATION_MAX_OCSP_BYTES` (256 KiB);
+    - `ENGINE_REVOCATION_MAX_TOTAL_RAW_BYTES` e `ENGINE_REVOCATION_MAX_TOTAL_DECODED_BYTES` (32 MiB cada, cumulativos por validação).
+  - `ENGINE_REVOCATION_MAX_REDIRECTS`, se definido, tem de ser 0.
+  - Toda evidência obtida passa pelos mesmos controles da E5a. Indisponibilidade nunca resulta em `valid`.
+  - Privacidade: consultas OCSP enviam o CertID (hashes do emissor e número de série) ao responder externo. O PDF nunca sai do Engine; não há cookies nem telemetria, e URLs e respostas não são registradas em log.
 - E5b — relatórios:
   - `ValidationService` e `CertificateService` (`open_validation(env, engine)`) exigem `ENGINE_TRUST_BUNDLE_DIR` + `ENGINE_TRUST_BUNDLE_SHA256`.
   - Relatórios são cifrados (finalidade HKDF `validation-report`, envelope kind 4, AAD com instalação, id, finalidade, hash do documento, status e criação) e têm metadados autenticados por MAC.
