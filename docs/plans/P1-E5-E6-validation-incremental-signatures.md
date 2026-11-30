@@ -3,7 +3,8 @@
 Estado:
 - **Aprovado em 30/11/2026** com as decisões da §17, que prevalecem sobre o texto das demais seções onde houver divergência.
 - E5a autorizada na `feat/engine-validation`.
-- E5b, E5c e E6 aguardam autorização própria.
+- E5 (E5a, E5b, E5c) concluída: PR #4 mergeado como `2575413` em 30/11/2026.
+- E6a autorizada em 30/11/2026 na `feat/engine-incremental-signatures`; E6b aguarda autorização própria. Ajustes da E6a na §18.
 
 Base:
 - `main` em `9dfa036`: E3–E4 mergeadas pelo PR #3, CI verde, 248 testes do Engine e 279 da P0.
@@ -674,3 +675,28 @@ Nenhuma mudança de contrato da P0 é proposta para esta etapa. I2, I3 e I4 fica
   1. `docs(engine): define validation and incremental signature implementation plan`;
   2. os commits de implementação da E5a, **somente após a revisão da E5a**.
 - `ROADMAP.md` e `apps/engine/AGENTS.md` são atualizados neste commit documental (I10). O SPEC §25.2 muda em E5c (D1).
+
+
+---
+
+## 18. E6a — ajustes após a E5 e o spike S2 (30/11/2026)
+
+### 18.1 Spike S2 (pyHanko 0.38.2, código instalado)
+| # | Observação | Consequência |
+|---|---|---|
+| S2.1 | Com certificação P=1, o `PdfSigner` recusa a preparação com um erro genérico | O Engine verifica antes, com mensagem própria (M2) |
+| S2.2 | Com P=2 e P=3, a preparação mantém o prefixo, e o diff analysis da assinatura anterior contra o PDF preparado (placeholder zerado) resulta em `FORM_FILLING` | A pós-condição de diff analysis funciona com o placeholder |
+| S2.3 | Para P=3, o `StandardDiffPolicy` registra em log que "não foi desenhado" para esse nível | Limitação registrada; o resultado continua sendo exigido ≤ DocMDP |
+| S2.4 | FieldMDP `/Action /All` de uma aprovação anterior: o `PdfSigner` prepara **sem objeção**; só o diff analysis acusa `SuspiciousModification` | Confirma B9: pré-verificação do Engine e pós-condição |
+| S2.5 | `/Lock` com `/P 1` numa aprovação anterior: o `PdfSigner` prepara; o diff analysis dá `FORM_FILLING` contra DocMDP `NO_CHANGES` | Recusa na pré-verificação; a pós-condição compara o nível com o DocMDP cumulativo |
+| S2.6 | `EmbeddedPdfSignature.fieldmdp` só lê o `/Reference`, nunca o `/Lock` do campo (TODO no código) | O Engine lê o `/Lock` de cada campo assinado com `FieldMDPSpec.from_pdf_object` |
+| S2.7 | `FieldMDPSpec.is_locked` trata nomes hierárquicos por prefixo (`pai.filho`) | Os nomes comparados são sempre os nomes completos |
+| S2.8 | `validate_sig_integrity` verifica a assinatura CMS e o `messageDigest`, sem confiança | Integridade criptográfica das anteriores sem misturar com confiança (D7) |
+
+### 18.2 Ajustes
+- O `preparation_id` passa a ser gerado **antes** da preparação, para formar o nome único do campo (§5.2). Nenhuma mudança de contrato: a P0 não expõe o nome do campo.
+- O DocMDP cumulativo é o menor P entre a certificação e os `/Lock /P` das assinaturas anteriores.
+- Os conjuntos travados são a união dos FieldMDP de todas as assinaturas anteriores (`/Reference` e `/Lock`).
+- Assinaturas de carimbo de documento (`/DocTimeStamp`) anteriores também precisam estar íntegras: estrutura, assinatura do token e `messageImprint` igual ao digest do ByteRange. Elas não trazem restrições MDP.
+- As pós-condições (prefixo, campos AcroForm preservados, diff analysis de cada anterior) rodam sobre o PDF preparado, sobre o finalizado e na adoção do artefato pela recuperação (M14).
+- Contratos da P0 inalterados; nenhuma dependência nova.

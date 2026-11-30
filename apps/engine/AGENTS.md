@@ -11,9 +11,8 @@ Python 3.13.18 (patch exato em `.python-version`) gerenciado por uv sem alterar 
 API canônica (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`; não criar aliases nem rotas fora do contrato.
 
 Estado:
-- P1 E0–E4 concluídas (PR #2 `6539868`, PR #3 `9dfa036`).
-- E5 (validação) em andamento na `feat/engine-validation`: a E5a, fundação offline, está autorizada. E5b e E5c aguardam autorização.
-- E6 vai para a `feat/engine-incremental-signatures`.
+- P1 E0–E5 concluídas (PR #2 `6539868`, PR #3 `9dfa036`, PR #4 `2575413`).
+- E6 na `feat/engine-incremental-signatures`: E6a (preparação sobre PDFs já assinados) em andamento; E6b (validação de múltiplas assinaturas) aguarda autorização.
 
 Planos:
 - `docs/plans/P1-engine-cryptographic-core.md`;
@@ -23,7 +22,15 @@ Planos:
 Notas:
 - `docs/architecture/notes/P1-E2-pyhanko-spike.md`;
 - `docs/architecture/notes/P1-E3-E4-persistence-finalization.md`;
-- `docs/architecture/notes/P1-E3-E4-code-review.md`.
+- `docs/architecture/notes/P1-E3-E4-code-review.md`;
+- `docs/architecture/notes/P1-E5a-validation-foundation.md`, `P1-E5b-validation-reports.md`, `P1-E5c-online-revocation-fetching.md` e `P1-E5-review.md`.
+
+Assinaturas incrementais (E6a):
+- O campo de assinatura é sempre novo, com nome único por preparação (`SignPort-<id da preparação sem hífens>`); campos vazios existentes nunca são reutilizados; nome já existente → `DOCUMENT_INVALID`.
+- Antes de preparar, cada assinatura anterior precisa ser estruturalmente íntegra (ByteRange e cobertura de revisão) e criptograficamente íntegra (CMS e `messageDigest`). Corrupção bloqueia; falta de confiança atual (cadeia, revogação) não bloqueia.
+- DocMDP e FieldMDP são cumulativos: certificação P=1, `/Lock /P 1` ou um FieldMDP (`/Reference` ou `/Lock` do campo) que trave o novo campo recusam a preparação. O pyHanko não aplica `/Lock` nem FieldMDP de aprovações ao assinar (B9): a verificação é do Engine.
+- Pós-condições: prefixo idêntico ao original, campos AcroForm preservados e diff analysis de cada assinatura anterior (para o seu `/Reference` e o seu `/Lock`) sem alteração não permitida; repetidas sobre o PDF finalizado e na recuperação.
+- `certify` nunca é verdadeiro: o Engine não certifica documentos na API v1.
 
 Validação (E5):
 - Todo `ValidationContext` sai de uma única fábrica, com trust store explícito. Nunca use raízes do sistema/`certifi`, `extra_trust_roots`, o parâmetro legado `revocation_mode` nem os fetchers padrão do certvalidator.
