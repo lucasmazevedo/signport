@@ -1,0 +1,324 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Validation report model (E5b) and its explicit mapping to the P0 contracts.
+
+Separated concepts (never conflated):
+- execution ``status`` (``completed`` / ``failed``) vs. the ``decision`` (``valid`` /
+  ``invalid`` / ``indeterminate``): ``completed`` never means ``valid``;
+- per-signature dimensions: integrity, coverage, chain, validity period, revocation, key usage,
+  modifications, expected policy and timestamp, each with its own status and code;
+- diagnostics (internal reasons such as evidence classification details) are kept in the
+  sealed report only and never exposed through the P0 view.
+
+The persisted form is canonical JSON inside a ``validation-report`` envelope; it carries the
+internal codes, which are mapped one by one to P0 ``Check.code`` values by ``P0_CODES``.
+"""
+
+import datetime as dt
+import hashlib
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from signport_engine.clock import from_rfc3339, to_rfc3339
+from signport_engine.errors import StateIntegrityError
+from signport_engine.persistence.repository import ValidationStatus
+from signport_engine.validation import checks as C
+from signport_engine.validation.checks import Check, CheckStatus, Decision
+
+REPORT_FORMAT = 1
+P0_CHECKS = (
+    "integrity",
+    "coverage",
+    "chain",
+    "validity_period",
+    "revocation",
+    "key_usage",
+    "policy",
+    "timestamp",
+    "modifications",
+)
+
+# Codes introduced by E5b (report level).
+COVERAGE_INCOMPLETE = "COVERAGE_INCOMPLETE"
+MODIFICATIONS_NOT_EVALUATED = "MODIFICATIONS_NOT_EVALUATED"  # documents with later revisions: E6
+POLICY_NOT_EVALUATED = "POLICY_NOT_EVALUATED"  # ICP-Brasil policy is E7: never "passed" before
+EXPECTED_CERTIFICATE_MISMATCH = "EXPECTED_CERTIFICATE_MISMATCH"
+SIGNER_CERTIFICATE_EXTERNAL = "SIGNER_CERTIFICATE_EXTERNAL"
+NOT_EVALUATED = "NOT_EVALUATED"
+TIMESTAMP_NOT_EVALUATED = "TIMESTAMP_NOT_EVALUATED"  # present, not validated: never temporal evidence
+
+# Internal code -> P0 Check.code. Explicit and closed: an unmapped code cannot reach a report.
+P0_CODES: Mapping[str, str] = {
+    code: code
+    for code in (
+        C.CHAIN_NOT_FOUND,
+        C.CHAIN_INVALID,
+        C.CHAIN_NOT_EVALUATED,
+        C.WEAK_ALGORITHM,
+        C.WEAK_KEY,
+        C.CERT_EXPIRED,
+        C.CERT_NOT_YET_VALID,
+        C.VALIDITY_NOT_EVALUATED,
+        C.KEY_USAGE_INVALID,
+        C.KEY_USAGE_FORBIDDEN,
+        C.EXTENDED_KEY_USAGE_INVALID,
+        C.REVOKED,
+        C.CERTIFICATE_ON_HOLD,
+        C.REVOCATION_REJECTED_BY_LIBRARY,
+        C.REVOCATION_SOURCE_UNAVAILABLE,
+        C.REVOCATION_EVIDENCE_INVALID,
+        C.REVOCATION_EVIDENCE_NOT_CURRENT,
+        C.REVOCATION_EVIDENCE_CONFLICT,
+        C.REVOCATION_STATUS_UNKNOWN,
+        C.REVOCATION_CHECK_FAILED,
+        C.REVOCATION_NOT_EVALUATED,
+        C.DIGEST_MISMATCH,
+        C.SIGNATURE_INVALID,
+        C.TRUST_CHECK_FAILED,
+        COVERAGE_INCOMPLETE,
+        MODIFICATIONS_NOT_EVALUATED,
+        POLICY_NOT_EVALUATED,
+        EXPECTED_CERTIFICATE_MISMATCH,
+        SIGNER_CERTIFICATE_EXTERNAL,
+        NOT_EVALUATED,
+        TIMESTAMP_NOT_EVALUATED,
+    )
+}
+_SHORT_TEXT = re.compile(r"^[^\x00-\x1f\x7f]{1,200}$")
+
+
+def p0_code(code: str) -> str:
+    try:
+        return P0_CODES[code]
+    except KeyError:
+        raise ValueError(f"internal code {code!r} has no P0 mapping") from None
+
+
+@dataclass(frozen=True)
+class SignatureResult:
+    field_name: str  # the name reported through P0 (possibly a deterministic substitute, D14)
+    signer_certificate_sha256: str  # never invented: a signature without one is refused upstream
+    checks: Mapping[str, Check]  # exactly P0_CHECKS
+    decision: Decision
+    diagnostics: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if tuple(self.checks) != P0_CHECKS:
+            raise ValueError("a signature result carries exactly the P0 dimensions, in order")
+        if not re.fullmatch(r"[0-9a-f]{64}", self.signer_certificate_sha256):
+            raise ValueError("signer certificate fingerprint must be a SHA-256 hex digest")
+
+
+@dataclass(frozen=True)
+class ReportContext:
+    """The context a historical report was produced in. It is sealed with the report and never
+    recomputed, so a later trust-bundle or configuration change does not alter old reports."""
+
+    trust_bundle_id: str
+    trust_bundle_version: str
+    trust_manifest_sha256: str
+    profile: str
+    revocation_source: str  # "offline" (E5a/E5b) or "online" (E5c, current-time only)
+    evidence_sha256: tuple[str, ...]  # supplied (and, online, fetched) CRL/OCSP items
+    expected_certificate_sha256: str | None = None
+
+    def encode(self) -> dict[str, object]:
+        return {
+            "trust_bundle_id": self.trust_bundle_id,
+            "trust_bundle_version": self.trust_bundle_version,
+            "trust_manifest_sha256": self.trust_manifest_sha256,
+            "profile": self.profile,
+            "revocation_source": self.revocation_source,
+            "evidence_sha256": list(self.evidence_sha256),
+            "expected_certificate_sha256": self.expected_certificate_sha256,
+        }
+
+    @classmethod
+    def decode(cls, doc: dict[str, Any]) -> "ReportContext":
+        if set(doc) != set(cls("", "", "", "", "", ()).encode()):
+            raise ValueError("unexpected context fields")
+        if doc["revocation_source"] not in ("offline", "online"):
+            raise ValueError("unknown revocation mode")
+        expected = doc["expected_certificate_sha256"]
+        return cls(
+            trust_bundle_id=_text(doc["trust_bundle_id"]),
+            trust_bundle_version=_text(doc["trust_bundle_version"]),
+            trust_manifest_sha256=_text(doc["trust_manifest_sha256"]),
+            profile=_text(doc["profile"]),
+            revocation_source=_text(doc["revocation_source"]),
+            evidence_sha256=tuple(_text(e) for e in doc["evidence_sha256"]),
+            expected_certificate_sha256=_text(expected) if expected is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class ValidationReport:
+    validation_id: str
+    status: ValidationStatus
+    artifact_sha256: str
+    decision: Decision | None
+    signatures: tuple[SignatureResult, ...]
+    trust_bundle_version: str
+    checked_at: dt.datetime | None
+    created_at: dt.datetime
+    expected_policy: str | None = None
+    diagnostics: tuple[str, ...] = field(default=())
+    context: ReportContext | None = None  # always set by the service; sealed, never in the P0 view
+
+    def __post_init__(self) -> None:
+        completed = self.status is ValidationStatus.COMPLETED
+        if completed != (self.decision is not None) or completed != (self.checked_at is not None):
+            raise ValueError("completed reports carry a decision and checked_at; failed ones carry neither")
+        if not completed and self.signatures:
+            raise ValueError("a failed validation carries no signature results")
+        if completed and not self.signatures and self.decision is not Decision.INVALID:
+            raise ValueError("a document without signatures is invalid (D5)")
+
+    # ------------------------------------------------------------------ P0 view
+    def to_p0(self) -> dict[str, object]:
+        out: dict[str, object] = {
+            "validation_id": self.validation_id,
+            "status": self.status.value,
+            "artifact_sha256": self.artifact_sha256,
+            "decision": self.decision.value if self.decision is not None else None,
+            "signatures": [
+                {
+                    "field_name": s.field_name,
+                    "signer_certificate_sha256": s.signer_certificate_sha256,
+                    "decision": s.decision.value,
+                    "checks": {name: _p0_check(s.checks[name]) for name in P0_CHECKS},
+                }
+                for s in self.signatures
+            ],
+            "trust_bundle_version": self.trust_bundle_version,
+            "checked_at": to_rfc3339(self.checked_at) if self.checked_at else None,
+        }
+        if self.expected_policy is not None:
+            out["policy"] = self.expected_policy
+        return out
+
+    # ------------------------------------------------------------------ persisted (sealed) form
+    def encode(self) -> bytes:
+        doc = {
+            "format": REPORT_FORMAT,
+            "validation_id": self.validation_id,
+            "status": self.status.value,
+            "artifact_sha256": self.artifact_sha256,
+            "decision": self.decision.value if self.decision is not None else None,
+            "trust_bundle_version": self.trust_bundle_version,
+            "checked_at": to_rfc3339(self.checked_at) if self.checked_at else None,
+            "created_at": to_rfc3339(self.created_at),
+            "expected_policy": self.expected_policy,
+            "diagnostics": list(self.diagnostics),
+            "context": self.context.encode() if self.context is not None else None,
+            "signatures": [
+                {
+                    "field_name": s.field_name,
+                    "signer_certificate_sha256": s.signer_certificate_sha256,
+                    "decision": s.decision.value,
+                    "checks": {n: [c.status.value, c.code] for n, c in s.checks.items()},
+                    "diagnostics": list(s.diagnostics),
+                }
+                for s in self.signatures
+            ],
+        }
+        return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+    @classmethod
+    def decode(cls, data: bytes) -> "ValidationReport":
+        """Strict: any unknown field, value or missing key is an integrity failure."""
+        try:
+            doc: dict[str, Any] = json.loads(data.decode("ascii"), object_pairs_hook=_no_duplicates)
+            if doc.pop("format") != REPORT_FORMAT or set(doc) != _REPORT_KEYS:
+                raise ValueError("unexpected report fields")
+            signatures = tuple(_decode_signature(s) for s in doc["signatures"])
+            return cls(
+                validation_id=_text(doc["validation_id"]),
+                status=ValidationStatus(doc["status"]),
+                artifact_sha256=_text(doc["artifact_sha256"]),
+                decision=Decision(doc["decision"]) if doc["decision"] is not None else None,
+                signatures=signatures,
+                trust_bundle_version=_text(doc["trust_bundle_version"]),
+                checked_at=from_rfc3339(doc["checked_at"]) if doc["checked_at"] else None,
+                created_at=from_rfc3339(doc["created_at"]),
+                expected_policy=doc["expected_policy"],
+                diagnostics=tuple(_text(d) for d in doc["diagnostics"]),
+                context=ReportContext.decode(doc["context"]) if doc["context"] is not None else None,
+            )
+        except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
+            raise StateIntegrityError("validation report is malformed") from None
+
+
+_REPORT_KEYS = {
+    "validation_id",
+    "status",
+    "artifact_sha256",
+    "decision",
+    "trust_bundle_version",
+    "checked_at",
+    "created_at",
+    "expected_policy",
+    "diagnostics",
+    "signatures",
+    "context",
+}
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError("expected text")
+    return value
+
+
+def _decode_signature(s: dict[str, Any]) -> SignatureResult:
+    if set(s) != {"field_name", "signer_certificate_sha256", "decision", "checks", "diagnostics"}:
+        raise ValueError("unexpected signature fields")
+    raw = s["checks"]
+    if set(raw) != set(P0_CHECKS):
+        raise ValueError("unexpected check names")
+    checks = {name: Check(CheckStatus(raw[name][0]), raw[name][1]) for name in P0_CHECKS}  # P0 order
+    return SignatureResult(
+        field_name=_text(s["field_name"]),
+        signer_certificate_sha256=_text(s["signer_certificate_sha256"]),
+        checks=checks,
+        decision=Decision(s["decision"]),
+        diagnostics=tuple(_text(d) for d in s["diagnostics"]),
+    )
+
+
+def _p0_check(check: Check) -> dict[str, str]:
+    out = {"status": check.status.value}
+    if check.code is not None:
+        out["code"] = p0_code(check.code)
+    return out
+
+
+def reported_field_names(names: Sequence[str]) -> list[str]:
+    """D14: deterministic substitutes for names that are not a valid P0 ``ShortText``
+    (control characters or more than 200 characters). The real name is never altered for the
+    structural analysis. Substitutes are unique and cannot collide with a valid real name."""
+    out: list[str] = []
+    taken = {n for n in names if _SHORT_TEXT.fullmatch(n)}
+    for index, name in enumerate(names):
+        if _SHORT_TEXT.fullmatch(name) and name not in out:
+            out.append(name)
+            continue
+        digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()
+        width = 12
+        candidate = f"field-{index + 1}-{digest[:width]}"
+        while candidate in taken or candidate in out:
+            width += 4
+            candidate = f"field-{index + 1}-{digest[:width]}"
+        out.append(candidate)
+    return out
