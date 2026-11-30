@@ -2,7 +2,7 @@
 
 Date: 30/11/2026. Branch `feat/engine-validation`, on top of E5b (`db74de6`…`d0d30fc`). Plan: `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (§17, D1/D11/D12). Synthetic servers, resolvers and certificates only; the CI never contacts an external host.
 
-The review items NET-R01 to NET-R05 are answered in [Review verifications](#review-verifications-net-r01net-r05).
+The review items NET-R01 to NET-R05 are answered in [Review verifications](#review-verifications-net-r01net-r05). The later review E5-REV-01 to E5-REV-04 (two-phase online validation, evidence consolidation, budget accounting, DNS cancellation) is in `P1-E5-review.md`.
 
 ## Architecture
 | Module | Role |
@@ -51,6 +51,11 @@ The review items NET-R01 to NET-R05 are answered in [Review verifications](#revi
 | `ENGINE_REVOCATION_MAX_REDIRECTS` | must be 0 if set |
 
 ## Integration with the ValidationContext and E5a
+- **Two phases (E5-REV-01/02):**
+  1. an online **collection** pass gathers evidence, and its verdicts are discarded;
+  2. the **definitive** evaluation is **offline**, over supplied plus collected evidence, at one instant taken after every fetch. The library, the classification and the report all use that instant.
+- **Explicit CRL collection:** the collection pass also fetches the CRLs every certificate on the path declares, even when certvalidator stops at an OCSP "good" and does not ask for them (spike S1 online).
+- **Failed collection:** a failure of the collection pass does not prevent the definitive evaluation of what was gathered.
 - **What fetchers do:** they only obtain evidence. They never decide validity.
 - **Classification:** every CRL and OCSP response fetched is classified exactly like supplied evidence (authenticity, authorisation, scope, date coherence, permanent revocation vs suspension, conflicts). The library verdict remains authoritative and is never promoted.
 - **OCSP:** requests are built by certvalidator's `format_ocsp_request` (CertID, with a nonce, unsigned). Responses are processed by `process_ocsp_response_data`, which checks the nonce when the responder echoes one.
@@ -100,7 +105,12 @@ Layers 2 and 4 use aiohttp's private `_wrap_create_connection`, which is pinned 
 **Not covered by a test:** cancelling the alternative connections of a real multi-address Happy Eyeballs race. The lab only listens on 127.0.0.1, so a race between two reachable addresses cannot be reproduced. This behaviour is aiohappyeyeballs' own; it closes the losing sockets (`impl.py`, `_connect_sock`).
 
 ### NET-R03 — Cumulative limits
-**Status:** added. `_Budget.consume` keeps a per-validation counter of raw bytes and of delivered (decoded) bytes, 32 MiB each by default and configurable. It is checked **before** each chunk is kept.
+**Status:** added, then made exact by E5-REV-03. `_Budget` keeps a per-validation counter of raw bytes and of delivered (decoded) bytes, 32 MiB each by default and configurable.
+- Every chunk the stream delivers is counted first, including the one that causes a rejection.
+- An exhausted budget refuses new attempts.
+- A `Content-Length` beyond the remaining budget is refused unread.
+
+What is and is not counted is listed in `P1-E5-review.md`.
 
 - **Concurrency safety:** the budget is touched only from the event-loop thread, with no `await` between the check and the update, so it stays consistent under concurrent requests (`test_cumulative_byte_budget_is_shared_by_concurrent_requests`, parametrised for each of the two limits).
 - **Individual limits unchanged:** CRL 16 MiB, OCSP 256 KiB, 20 attempts, concurrency 4 per validation and 16 per process, 10 s per request, 30 s global.
@@ -227,7 +237,7 @@ Re-run after the NET-R changes:
 - E5a: 32/32 detected, after N55 was retargeted to `allow_fetching=fetchers is not None`.
 - E5b: 30/30 detected.
 
-The E5 total is 98 mutations, all detected.
+The E5 total was 98 mutations, all detected. After the E5-REV review the batteries are E5a 32, E5b 30 and E5c 47 (109). C23 was retargeted and C37–C47 were added; see `P1-E5-review.md`.
 
 ## Residual risks and limitations
 - **Site-specific translation prefixes** (NET-R01): a network-specific NAT64 or other translation inside `2000::/3` cannot be recognised by the application. Infrastructure egress filtering is needed (P8).
@@ -239,3 +249,5 @@ The E5 total is 98 mutations, all detected.
 - **Process limit:** process-wide concurrency is per Engine process. Several processes multiply it.
 - **Privacy:** OCSP reveals the checked certificate to its responder (see Privacy). Fetching is off by default.
 - **Availability:** OCSP for certificates without AIA, delta CRLs and indirect CRLs remain unsupported (E5a). There is no cross-validation cache; each validation fetches again, within its budget.
+- **Not exhaustive:** online collection is not an exhaustive query of every revocation source (`P1-E5-review.md`, E5-REV-02).
+- **Cancellation and clock skew:** cancelling a validation does not interrupt a pending system DNS lookup; its result is discarded. Responder clock skew ahead of the Engine yields `NOT_CURRENT`, and no tolerance is applied.
