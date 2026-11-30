@@ -1,6 +1,6 @@
 # Plano P1 — SignPort Engine Cryptographic Core
 
-Estado: **aprovado** em 27/11/2026 com requisitos complementares (§§11–12). E0–E2 concluídos e mergeados (PR #2, `6539868`); E3–E10 não iniciados. Plano detalhado de E3–E6: `docs/plans/P1-E3-E6-persistence-finalization-validation.md` (aprovado em 27/11/2026; E3–E4 em implementação na `feat/engine-persistence`, E5–E6 na futura `feat/engine-validation`). Base: SPEC v2.3.1, ROADMAP (P0 concluída em `d736a88`, PR #1), ADR-0003, ADR-0013, ADR-0014, contratos `packages/protocol` (279 testes).
+Estado: **aprovado** em 27/11/2026 com requisitos complementares (§§11–12). E0–E2 concluídos e mergeados (PR #2, `6539868`); E3–E10 não iniciados. Plano detalhado de E3–E6: `docs/plans/P1-E3-E6-persistence-finalization-validation.md` (aprovado em 27/11/2026; E3–E4 mergeadas no PR #3, `9dfa036`). E5–E6 detalhadas em `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (aprovado em 30/11/2026): E5 na `feat/engine-validation` e E6 na `feat/engine-incremental-signatures`. Base: SPEC v2.3.1, ROADMAP (P0 concluída em `d736a88`, PR #1), ADR-0003, ADR-0013, ADR-0014, contratos `packages/protocol` (279 testes).
 
 ## 1. Objetivo e escopo
 

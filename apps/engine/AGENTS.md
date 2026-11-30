@@ -10,7 +10,27 @@ Python 3.13.18 (patch exato em `.python-version`) gerenciado por uv sem alterar 
 
 API canônica (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`; não criar aliases nem rotas fora do contrato.
 
-Estado: P1 E0–E2 concluídas; E3–E4 (persistência e finalização) em revisão na `feat/engine-persistence`. Planos: `docs/plans/P1-engine-cryptographic-core.md` e `docs/plans/P1-E3-E6-persistence-finalization-validation.md`; achados: `docs/architecture/notes/P1-E2-pyhanko-spike.md`.
+Estado:
+- P1 E0–E4 concluídas (PR #2 `6539868`, PR #3 `9dfa036`).
+- E5 (validação) em andamento na `feat/engine-validation`: a E5a, fundação offline, está autorizada. E5b e E5c aguardam autorização.
+- E6 vai para a `feat/engine-incremental-signatures`.
+
+Planos:
+- `docs/plans/P1-engine-cryptographic-core.md`;
+- `docs/plans/P1-E3-E6-persistence-finalization-validation.md`;
+- `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (decisões D1–D14 na §17).
+
+Notas:
+- `docs/architecture/notes/P1-E2-pyhanko-spike.md`;
+- `docs/architecture/notes/P1-E3-E4-persistence-finalization.md`;
+- `docs/architecture/notes/P1-E3-E4-code-review.md`.
+
+Validação (E5):
+- Todo `ValidationContext` sai de uma única fábrica, com trust store explícito. Nunca use raízes do sistema/`certifi`, `extra_trust_roots`, o parâmetro legado `revocation_mode` nem os fetchers padrão do certvalidator.
+- Revogação `CRL_OR_OCSP_REQUIRED` para a folha e as intermediárias.
+- A classificação complementar de evidências só mantém ou rebaixa a decisão da biblioteca.
+- Ausência de evidência nunca resulta em `valid`.
+- Sem rede na E5a; a busca online (E5c) fica desligada por padrão e passa só pelo cliente restrito.
 
 Configuração (falha segura: sem configuração válida o Engine não inicia):
 - `ENGINE_DATA_DIR` (absoluto, local, 0700; nunca NFS/SMB) e `ENGINE_INSTANCE_ID` (UUID gravado no banco na primeira inicialização).

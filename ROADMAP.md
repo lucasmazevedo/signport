@@ -2,7 +2,12 @@
 Canonical implementation order (ADR-0013). SPEC.md §§13, 21 and 28 detail gates and releases and must follow this file. No gate is complete without recorded evidence.
 
 - [x] P0 — Protocol: schemas, error taxonomy, native envelope, authorization contracts, OpenAPI (Engine and P1.5 Hub endpoints), fixtures and contract checks. Evidence: PR #1 merged as `d736a88` (27/11/2026), 279 contract tests, 4 CI checks green.
-- [ ] P1 — Engine PoC: synthetic certificate, external CMS digest, signed PDF, independent verification and policy report. Plan: `docs/plans/P1-engine-cryptographic-core.md` (approved 27/11/2026); E0–E2 in review.
+- [ ] P1 — Engine PoC: synthetic certificate, external CMS digest, signed PDF, independent verification and policy report. Plan: `docs/plans/P1-engine-cryptographic-core.md` (approved 27/11/2026).
+  - [x] E0–E2 (bootstrap, interrupted signing spike, external RSA flow): PR #2 merged as `6539868`.
+  - [x] E3–E4 (secure persistence and finalization): PR #3 merged as `9dfa036` (27/11/2026); 248 Engine tests, 279 Protocol tests, 42 targeted mutations, review REV-01..REV-19.
+  - [ ] E5 (validation): plan `docs/plans/P1-E5-E6-validation-incremental-signatures.md` approved 30/11/2026; E5a in progress on `feat/engine-validation`.
+  - [ ] E6 (incremental signatures): next PR, `feat/engine-incremental-signatures`.
+  - [ ] E7–E10 (ICP-Brasil policy, VALIDAR evidence, HTTP API).
 - [ ] P1.5 — Authorization Foundation (inside `apps/hub`, no new service): Laravel bootstrap, installation identity, JWS issuance/validation, JWKS, authorization persistence, atomic single-use online consumption, expiration, revocation, binding to preparation/digest/algorithm/certificate/user/tenant/attempt, minimal audit, concurrency and replay tests. Also evaluate external reconciliation and anchoring of Engine state in the Hub, which addresses the accepted risk of coordinated rollback (E3–E4 review, REV-02/REV-04).
 - [ ] P2 — Desktop: A1/A3 Windows, consent, authorized digest, SoftHSM and real token; VALIDAR evidence.
 - [ ] P3 — Extension: Chrome/Edge, Native Messaging, multi-instance trust/revocation and security tests.
