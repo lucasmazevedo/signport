@@ -12,7 +12,6 @@ certificate cannot be identified) are raised and produce no report. Execution fa
 """
 
 import asyncio
-import contextlib
 import datetime as dt
 import hashlib
 import re
@@ -179,6 +178,35 @@ class ValidationService:
             extra_certificates=extra_certificates,
         )
 
+    async def _collect(
+        self,
+        pdf: bytes,
+        evidence: RevocationEvidence,
+        extra_certificates: Sequence[bytes],
+        clock: Clock,
+        gathered: list[RevocationEvidence],
+    ) -> None:
+        """Online COLLECTION pass: walks every signature with the guarded fetchers only to gather
+        evidence; its verdicts are discarded. Whatever was fetched is appended to ``gathered``
+        (local to one validation) even if the pass fails, for the report; the failure propagates."""
+        fetchers: GuardedFetchers | None = None
+        try:
+            async with self._network.client(self._engine.settings) as http:
+                fetchers = GuardedFetchers(http)
+                await assess_pdf_signatures(
+                    pdf,
+                    trust=self._trust,
+                    profile=self._profile,
+                    evidence=evidence,
+                    moment=clock.now(),
+                    extra_certificates=extra_certificates,
+                    limits=self._limits,
+                    fetchers=fetchers,
+                )
+        finally:
+            if fetchers is not None:
+                gathered.append(RevocationEvidence(*fetchers.fetched_evidence()))
+
     async def validate_pdf(
         self,
         pdf: bytes,
@@ -203,37 +231,37 @@ class ValidationService:
             raise EngineError(ErrorCode.DOCUMENT_HASH_MISMATCH, "PDF does not match the expected hash.")
         evidence = evidence or RevocationEvidence()
         online = settings.revocation_fetch  # validate_pdf is always a current-time validation
-        fetched: tuple[bytes, ...] = ()
+        gathered: list[RevocationEvidence] = []
         clock: Clock = self._engine.clock
         created = clock.now()
         vid = uuid7()
         try:
-            async with (
-                asyncio.timeout(settings.validation_timeout_seconds),
-                contextlib.AsyncExitStack() as stack,
-            ):
-                fetchers = None
+            async with asyncio.timeout(settings.validation_timeout_seconds):
                 if online:  # no HTTP session at all in offline mode
-                    fetchers = GuardedFetchers(
-                        await stack.enter_async_context(self._network.client(settings))
-                    )
-                try:
-                    assessed = await assess_pdf_signatures(
-                        pdf,
-                        trust=self._trust,
-                        profile=self._profile,
-                        evidence=evidence,
-                        moment=created,
-                        extra_certificates=extra_certificates,
-                        limits=self._limits,
-                        fetchers=fetchers,
-                    )
-                finally:
-                    if fetchers is not None:
-                        fetched_crls, fetched_ocsps = fetchers.fetched_evidence()
-                        fetched = (*fetched_crls, *fetched_ocsps)
+                    try:
+                        async with asyncio.timeout(settings.revocation_total_timeout_seconds):
+                            await self._collect(pdf, evidence, extra_certificates, clock, gathered)
+                    except (ValidationExecutionError, TimeoutError):
+                        pass  # collection incomplete: what was gathered is still evaluated
+                    # E5-REV-01: the definitive instant is taken AFTER every fetch, so evidence
+                    # produced during the operation is not "issued after" the evaluated instant.
+                    # Library, complementary classification and report all use this one instant.
+                    created = clock.now()
+                # E5-REV-02: one definitive OFFLINE evaluation over everything gathered, so a
+                # revocation proven by evidence fetched for a later signature is never ignored.
+                assessed = await assess_pdf_signatures(
+                    pdf,
+                    trust=self._trust,
+                    profile=self._profile,
+                    evidence=evidence,
+                    collected=gathered[0] if gathered else None,
+                    moment=created,
+                    extra_certificates=extra_certificates,
+                    limits=self._limits,
+                )
         except (ValidationExecutionError, TimeoutError):
             assessed = None
+        collected = gathered[0] if gathered else RevocationEvidence()
         context = ReportContext(
             trust_bundle_id=self._trust.bundle_id,
             trust_bundle_version=self._trust.version,
@@ -242,7 +270,10 @@ class ValidationService:
             revocation_source="online" if online else "offline",
             evidence_sha256=tuple(
                 sorted(
-                    {hashlib.sha256(item).hexdigest() for item in (*evidence.crls, *evidence.ocsps, *fetched)}
+                    {
+                        hashlib.sha256(item).hexdigest()
+                        for item in (*evidence.crls, *evidence.ocsps, *collected.crls, *collected.ocsps)
+                    }
                 )
             ),
             expected_certificate_sha256=expected_certificate_sha256,
@@ -412,23 +443,43 @@ class CertificateService:
         # Online fetching only for CURRENT-time validation (D11); a historic instant uses only the
         # evidence explicitly supplied.
         online = self._settings is not None and self._settings.revocation_fetch and validation_time is None
+        supplied = evidence or RevocationEvidence()
         try:
-            async with contextlib.AsyncExitStack() as stack:
-                fetchers = None
-                if online:
-                    assert self._settings is not None  # noqa: S101
-                    http = await stack.enter_async_context(self._network.client(self._settings))
-                    fetchers = GuardedFetchers(http)
-                a = await assess_certificate(
-                    certificate_der,
-                    intermediates=list(chain_der),
-                    trust=self._trust,
-                    profile=self._profile,
-                    evidence=evidence or RevocationEvidence(),
-                    moment=moment,
-                    limits=self._limits,
-                    fetchers=fetchers,
-                )
+            collected: RevocationEvidence | None = None
+            if online:
+                assert self._settings is not None  # noqa: S101
+                fetchers: GuardedFetchers | None = None
+                try:
+                    async with (
+                        asyncio.timeout(self._settings.revocation_total_timeout_seconds),
+                        self._network.client(self._settings) as http,
+                    ):
+                        fetchers = GuardedFetchers(http)
+                        await assess_certificate(  # COLLECTION pass only; its verdict is discarded
+                            certificate_der,
+                            intermediates=list(chain_der),
+                            trust=self._trust,
+                            profile=self._profile,
+                            evidence=supplied,
+                            moment=moment,
+                            limits=self._limits,
+                            fetchers=fetchers,
+                        )
+                except (ValidationExecutionError, TimeoutError):
+                    pass  # collection incomplete: what was gathered is still evaluated
+                if fetchers is not None:
+                    collected = RevocationEvidence(*fetchers.fetched_evidence())
+                moment = self._clock.now()  # E5-REV-01: the definitive instant follows every fetch
+            a = await assess_certificate(  # definitive, offline, over supplied + collected
+                certificate_der,
+                intermediates=list(chain_der),
+                trust=self._trust,
+                profile=self._profile,
+                evidence=supplied,
+                moment=moment,
+                limits=self._limits,
+                collected=collected,
+            )
         except ValidationExecutionError:
             raise EngineError(
                 ErrorCode.SERVICE_UNAVAILABLE, "Certificate validation could not run."

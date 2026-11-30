@@ -126,6 +126,19 @@ class GuardedFetchers:
     def fetchers(self) -> Fetchers:
         return Fetchers(ocsp_fetcher=self.ocsp, crl_fetcher=self.crl, cert_fetcher=self.certificates)
 
+    async def collect_crls(self, certificates: Iterable[x509.Certificate]) -> None:
+        """Fetch the CRLs every certificate on the path declares, even when certvalidator stopped
+        at an OCSP "good" and never asked for them (spike S1): the definitive pass must see a
+        published permanent revocation. Same fetcher, URL cache and budget; a source that cannot
+        be obtained simply stays missing."""
+        for cert in certificates:
+            if not cert.crl_distribution_points:
+                continue
+            try:
+                await self.crl.fetch(cert)
+            except CRLFetchError:
+                continue
+
     def fetched_evidence(self) -> tuple[tuple[bytes, ...], tuple[bytes, ...]]:
         """Everything fetched so far, as DER: it is classified like supplied evidence (E5a)."""
         return (

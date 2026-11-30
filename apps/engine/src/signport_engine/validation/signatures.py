@@ -134,9 +134,13 @@ async def assess_pdf_signatures(
     extra_certificates: Sequence[bytes] = (),
     limits: EvidenceLimits | None = None,
     fetchers: GuardedFetchers | None = None,
+    collected: RevocationEvidence | None = None,
 ) -> list[SignatureAssessment]:
+    """With ``fetchers`` this is the online COLLECTION pass (its verdicts are discarded by the
+    services). The definitive evaluation is offline, over ``evidence`` plus ``collected``."""
     limits = limits or EvidenceLimits()
     evidence.check(limits)
+    combined = evidence.merged(collected) if collected is not None else evidence
     try:
         reader = PdfFileReader(BytesIO(pdf), strict=True)
         embedded = list(reader.embedded_signatures)
@@ -177,6 +181,7 @@ async def assess_pdf_signatures(
                 evidence=evidence,
                 moment=t,
                 limits=limits,
+                collected=collected,
             )
             checks = {
                 "integrity": Check.indeterminate(SIGNER_CERTIFICATE_EXTERNAL),
@@ -196,7 +201,7 @@ async def assess_pdf_signatures(
             continue
         context = build_validation_context(
             trust=trust,
-            evidence=evidence,
+            evidence=combined,
             other_certs=[
                 *sig.other_embedded_certs,
                 *(asn1_x509.Certificate.load(d) for d in extra_certificates),
@@ -228,6 +233,7 @@ async def assess_pdf_signatures(
             moment=t,
             limits=limits,
             fetchers=fetchers,
+            collected=collected,
         )
         coverage, modifications = _coverage(status.coverage)
         checks = {"integrity": integrity, "coverage": coverage, "modifications": modifications, **cert.checks}

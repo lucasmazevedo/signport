@@ -203,9 +203,13 @@ async def assess_certificate(
     moment: dt.datetime,
     limits: EvidenceLimits | None = None,
     fetchers: GuardedFetchers | None = None,
+    collected: RevocationEvidence | None = None,
 ) -> CertificateAssessment:
+    """``evidence`` is what the client supplied (bounded by ``limits``). ``collected`` is evidence
+    already fetched online (bounded by the network budget), evaluated together with it."""
     limits = limits or EvidenceLimits()
     evidence.check(limits)
+    combined = evidence.merged(collected) if collected is not None else evidence
     if len(intermediates) > limits.max_certificates:
         raise EngineError(ErrorCode.PAYLOAD_TOO_LARGE, "Too many certificates.")
     leaf = _load(certificate_der, limits)
@@ -213,7 +217,7 @@ async def assess_certificate(
     t = moment.astimezone(dt.UTC)
     context = build_validation_context(
         trust=trust,
-        evidence=evidence,
+        evidence=combined,
         other_certs=[asn1_x509.Certificate.load(_der(c)) for c in pool],
         moment=t,
         fetchers=fetchers,
@@ -240,11 +244,11 @@ async def assess_certificate(
         path, complete = validated, True
     else:
         path, complete = build_path(leaf, pool, trust, profile.max_chain_length)
-    crls, ocsps = evidence.crls, evidence.ocsps
-    if fetchers is not None:  # fetched items go through exactly the same classification (E5a)
-        fetched_crls, fetched_ocsps = fetchers.fetched_evidence()
-        crls, ocsps = (*crls, *fetched_crls), (*ocsps, *fetched_ocsps)
-    classified = classify_path(path, crls=crls, ocsps=ocsps, moment=t)
+    if fetchers is not None:  # collection pass: also the CRLs the library did not ask for (S1)
+        await fetchers.collect_crls([asn1_x509.Certificate.load(_der(c)) for c in path])
+    # Supplied AND collected evidence go through exactly the same classification (E5a). With
+    # ``fetchers`` this is only the collection pass, whose verdict the services discard.
+    classified = classify_path(path, crls=combined.crls, ocsps=combined.ocsps, moment=t)
     chain = _chain(library)
     if _weak_key(path, profile):
         chain = Check.failed(C.WEAK_KEY)

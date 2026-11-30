@@ -81,6 +81,10 @@ class RevocationEvidence:
     crls: tuple[bytes, ...] = ()
     ocsps: tuple[bytes, ...] = ()
 
+    def merged(self, other: "RevocationEvidence") -> "RevocationEvidence":
+        """Supplied plus collected (online) evidence, for the definitive offline evaluation."""
+        return RevocationEvidence(self.crls + other.crls, self.ocsps + other.ocsps)
+
     def check(self, limits: EvidenceLimits) -> None:
         """Bounds and well-formedness. Supplied evidence that is not valid DER is a bad request;
         it never reaches certvalidator (whose constructor would raise on it)."""
