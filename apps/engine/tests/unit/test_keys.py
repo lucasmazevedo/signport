@@ -101,7 +101,9 @@ def test_subkeys_are_separated_by_purpose_and_key() -> None:
     raw = {kid: base64.urlsafe_b64decode(new_key() + "=") for kid in ("k1", "k2")}
     ring = Keyring("k1", raw, instance_id=INSTANCE)
     subkeys = {(k, p): ring.subkey(k, p) for k in raw for p in Purpose}
-    assert len(set(subkeys.values())) == len(subkeys) == 6
+    assert (
+        len(set(subkeys.values())) == len(subkeys) == 2 * len(Purpose)
+    )  # all distinct (4 purposes since E5b)
     assert all(len(v) == 32 for v in subkeys.values())
     assert raw["k1"] not in subkeys.values()  # master never used directly
 

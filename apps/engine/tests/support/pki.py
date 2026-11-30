@@ -34,7 +34,7 @@ class Issued:
         return self.cert.public_bytes(serialization.Encoding.PEM)
 
 
-def _name(cn: str) -> x509.Name:
+def synthetic_name(cn: str) -> x509.Name:
     return x509.Name(
         [
             x509.NameAttribute(NameOID.COUNTRY_NAME, "BR"),
@@ -48,7 +48,7 @@ def new_key(bits: int = 2048) -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(public_exponent=65537, key_size=bits)
 
 
-def _ski(key: rsa.RSAPrivateKey) -> x509.SubjectKeyIdentifier:
+def subject_key_id(key: rsa.RSAPrivateKey) -> x509.SubjectKeyIdentifier:
     return x509.SubjectKeyIdentifier.from_public_key(key.public_key())
 
 
@@ -75,8 +75,8 @@ def make_root(cn: str = "SYNTHETIC ROOT CA - NOT ICP-BRASIL") -> Issued:
     key = new_key(3072)
     cert = (
         x509.CertificateBuilder()
-        .subject_name(_name(cn))
-        .issuer_name(_name(cn))
+        .subject_name(synthetic_name(cn))
+        .issuer_name(synthetic_name(cn))
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(NOW - dt.timedelta(days=30))
@@ -85,7 +85,7 @@ def make_root(cn: str = "SYNTHETIC ROOT CA - NOT ICP-BRASIL") -> Issued:
         .add_extension(
             x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True
         )
-        .add_extension(_ski(key), critical=False)
+        .add_extension(subject_key_id(key), critical=False)
         .sign(key, hashes.SHA256())
     )
     return Issued(cert, key)
@@ -95,7 +95,7 @@ def make_intermediate(root: Issued, cn: str = "SYNTHETIC INTERMEDIATE CA") -> Is
     key = new_key(3072)
     cert = (
         x509.CertificateBuilder()
-        .subject_name(_name(cn))
+        .subject_name(synthetic_name(cn))
         .issuer_name(root.cert.subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
@@ -105,7 +105,7 @@ def make_intermediate(root: Issued, cn: str = "SYNTHETIC INTERMEDIATE CA") -> Is
         .add_extension(
             x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True
         )
-        .add_extension(_ski(key), critical=False)
+        .add_extension(subject_key_id(key), critical=False)
         .add_extension(
             x509.AuthorityKeyIdentifier.from_issuer_public_key(root.key.public_key()), critical=False
         )
@@ -129,7 +129,7 @@ def make_end_entity(
     key = new_key(bits)
     builder = (
         x509.CertificateBuilder()
-        .subject_name(_name(cn))
+        .subject_name(synthetic_name(cn))
         .issuer_name(issuer.cert.subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
@@ -146,7 +146,7 @@ def make_end_entity(
             x509.SubjectAlternativeName([x509.OtherName(ICP_HOLDER_OID, SYNTHETIC_HOLDER_VALUE)]),
             critical=False,
         )
-        .add_extension(_ski(key), critical=False)
+        .add_extension(subject_key_id(key), critical=False)
         .add_extension(
             x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer.key.public_key()), critical=False
         )
@@ -204,7 +204,7 @@ def reissue_same_key(original: Issued, issuer: Issued, cn: str = "TITULAR SINTET
     """A distinct certificate (new serial/subject) for the SAME key pair (REV-14)."""
     cert = (
         x509.CertificateBuilder()
-        .subject_name(_name(cn))
+        .subject_name(synthetic_name(cn))
         .issuer_name(issuer.cert.subject)
         .public_key(original.key.public_key())
         .serial_number(x509.random_serial_number())
@@ -214,7 +214,7 @@ def reissue_same_key(original: Issued, issuer: Issued, cn: str = "TITULAR SINTET
         .add_extension(
             x509.KeyUsage(True, True, False, False, False, False, False, False, False), critical=True
         )
-        .add_extension(_ski(original.key), critical=False)
+        .add_extension(subject_key_id(original.key), critical=False)
         .sign(issuer.key, hashes.SHA256())
     )
     return Issued(cert, original.key)

@@ -24,6 +24,15 @@ def _int(env: Mapping[str, str], name: str, default: int, lo: int, hi: int) -> i
     return value
 
 
+def _on_off(env: Mapping[str, str], name: str) -> bool:
+    value = env.get(name, "off")
+    if value not in ("on", "off"):
+        raise ConfigurationError(f"{name} must be 'on' or 'off'")
+    if env.get("ENGINE_REVOCATION_MAX_REDIRECTS", "0") != "0":
+        raise ConfigurationError("ENGINE_REVOCATION_MAX_REDIRECTS must be 0: redirects are never followed")
+    return value == "on"
+
+
 @dataclass(frozen=True, slots=True)
 class EngineSettings:
     data_dir: Path
@@ -41,6 +50,20 @@ class EngineSettings:
     )
     lock_timeout_seconds: float = 30.0
     max_pdf_bytes: int = 20 * MIB
+    validation_retention_seconds: int = 7 * 86400  # E5b: sealed reports, counted from creation
+    validation_tombstone_retention_seconds: int = 30 * 86400  # E5b: tombstones, from report removal
+    validation_timeout_seconds: int = 60  # E5b: whole validation; exceeding it -> status "failed"
+    # E5c: online revocation fetching (disabled by default; current-time validation only)
+    revocation_fetch: bool = False
+    revocation_request_timeout_seconds: float = 10.0
+    revocation_total_timeout_seconds: float = 30.0
+    revocation_concurrency: int = 4
+    revocation_max_requests: int = 20
+    revocation_max_crl_bytes: int = 16 * MIB
+    revocation_max_ocsp_bytes: int = 256 * 1024
+    revocation_process_concurrency: int = 16
+    revocation_max_total_raw_bytes: int = 32 * MIB  # per validation, all responses together
+    revocation_max_total_decoded_bytes: int = 32 * MIB
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "EngineSettings":
@@ -67,4 +90,33 @@ class EngineSettings:
             orphan_grace_seconds=_int(env, "ENGINE_ORPHAN_GRACE_SECONDS", 3600, 0, 86400),
             completion_grace_seconds=_int(env, "ENGINE_COMPLETION_GRACE_SECONDS", 300, 0, 3600),
             lock_timeout_seconds=_int(env, "ENGINE_LOCK_TIMEOUT_MS", 30_000, 0, 600_000) / 1000,
+            validation_retention_seconds=_int(
+                env, "ENGINE_VALIDATION_RETENTION_SECONDS", 7 * 86400, 0, 365 * 86400
+            ),
+            validation_timeout_seconds=_int(env, "ENGINE_VALIDATION_TIMEOUT_SECONDS", 60, 1, 600),
+            revocation_fetch=_on_off(env, "ENGINE_REVOCATION_FETCH"),
+            revocation_request_timeout_seconds=_int(
+                env, "ENGINE_REVOCATION_REQUEST_TIMEOUT_MS", 10_000, 100, 60_000
+            )
+            / 1000,
+            revocation_total_timeout_seconds=_int(
+                env, "ENGINE_REVOCATION_TOTAL_TIMEOUT_MS", 30_000, 100, 300_000
+            )
+            / 1000,
+            revocation_concurrency=_int(env, "ENGINE_REVOCATION_CONCURRENCY", 4, 1, 32),
+            revocation_max_requests=_int(env, "ENGINE_REVOCATION_MAX_REQUESTS", 20, 1, 200),
+            revocation_max_crl_bytes=_int(env, "ENGINE_REVOCATION_MAX_CRL_BYTES", 16 * MIB, 1024, 64 * MIB),
+            revocation_max_ocsp_bytes=_int(
+                env, "ENGINE_REVOCATION_MAX_OCSP_BYTES", 256 * 1024, 1024, 4 * MIB
+            ),
+            revocation_process_concurrency=_int(env, "ENGINE_REVOCATION_PROCESS_CONCURRENCY", 16, 1, 256),
+            revocation_max_total_raw_bytes=_int(
+                env, "ENGINE_REVOCATION_MAX_TOTAL_RAW_BYTES", 32 * MIB, 1024, 256 * MIB
+            ),
+            revocation_max_total_decoded_bytes=_int(
+                env, "ENGINE_REVOCATION_MAX_TOTAL_DECODED_BYTES", 32 * MIB, 1024, 256 * MIB
+            ),
+            validation_tombstone_retention_seconds=_int(
+                env, "ENGINE_VALIDATION_TOMBSTONE_RETENTION_SECONDS", 30 * 86400, 0, 365 * 86400
+            ),
         )

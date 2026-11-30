@@ -71,6 +71,47 @@ class PreparationRecord:
     failure_reason: str | None = None  # internal reason code, never client data
 
 
+class ValidationStatus(StrEnum):
+    """Execution status of a validation (P0 ``ValidationStatus``). NOT the verdict."""
+
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class ValidationRow:
+    """Persisted, MAC-authenticated metadata of one validation report (E5b).
+
+    The report itself (signatures, checks, diagnostics) is only stored sealed in
+    ``report_envelope``. After retention the envelope is removed and ``report_removed_at`` is
+    set (a tombstone), so retention removal is distinguishable from unexpected loss.
+    """
+
+    validation_id: str
+    status: ValidationStatus
+    decision: str | None
+    artifact_sha256: str
+    created_at: dt.datetime
+    report_envelope: bytes | None
+    report_key_id: str | None
+    report_removed_at: dt.datetime | None = None
+
+
+class ValidationRepository(Protocol):
+    """Storage-independent persistence of validation reports."""
+
+    def create_validation(self, row: ValidationRow) -> None: ...
+    def get_validation(self, validation_id: str) -> ValidationRow: ...
+    def validation_reports_due(self, *, created_before: dt.datetime, limit: int) -> list[str]: ...
+    def remove_validation_report(self, validation_id: str, *, now: dt.datetime) -> None: ...
+    def validations_purge_due(self, *, removed_before: dt.datetime, limit: int) -> list[str]: ...
+    def purge_validation(self, validation_id: str) -> None: ...
+    def validation_rewrap_candidates(self, *, active_key_id: str, limit: int) -> list[str]: ...
+    def replace_validation_sealed(
+        self, validation_id: str, *, report_envelope: bytes | None, report_key_id: str | None
+    ) -> None: ...
+
+
 @dataclass(frozen=True)
 class RegistryState:
     """Verified key registry (REV-15/REV-17): authenticated generation, active key, full history."""
@@ -190,3 +231,8 @@ class PreparationRepository(NonceReservation, Protocol):
         now: dt.datetime,
     ) -> PreparationRecord: ...
     def invalidate_non_terminal(self, *, reason: str, now: dt.datetime) -> list[str]: ...
+
+
+class EngineRepository(PreparationRepository, ValidationRepository, Protocol):
+    """The Engine's store: preparations and validation reports in one authenticated database
+    (shared key registry, nonce counters and maintenance lock)."""

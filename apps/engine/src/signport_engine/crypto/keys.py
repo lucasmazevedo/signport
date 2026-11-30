@@ -41,6 +41,7 @@ class Purpose(StrEnum):
     STATE = "state"  # preparation state envelopes
     ARTIFACT = "artifact"  # prepared and signed PDFs stored by the Engine
     METADATA_MAC = "metadata-mac"  # row_mac, event chain, nonce counters, key registry
+    VALIDATION_REPORT = "validation-report"  # encrypted validation reports (E5b)
 
 
 def _decode_key(value: str, where: str) -> bytes:

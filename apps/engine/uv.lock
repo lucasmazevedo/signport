@@ -534,6 +534,7 @@ name = "signport-engine"
 version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
+    { name = "aiohttp" },
     { name = "asn1crypto" },
     { name = "cryptography" },
     { name = "pyhanko" },
@@ -551,6 +552,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = "==3.14.5" },
     { name = "asn1crypto", specifier = "==1.5.1" },
     { name = "cryptography", specifier = "==50.0.2" },
     { name = "pyhanko", specifier = "==0.38.2" },

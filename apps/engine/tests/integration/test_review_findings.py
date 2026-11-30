@@ -1171,7 +1171,8 @@ def test_rev18_counters_exist_from_key_registration(tmp_path: Path) -> None:
     service(env)
     with raw_db(env) as conn:
         rows = sorted(conn.execute("SELECT key_id, purpose, next_counter FROM nonce_counters").fetchall())
-    assert rows == [("k1", "artifact", 0), ("k1", "state", 0)]
+    # E5b added the validation-report purpose: one counter per envelope purpose
+    assert rows == [("k1", "artifact", 0), ("k1", "state", 0), ("k1", "validation-report", 0)]
     assert repository(env).nonce_key_ids() == set()  # registered, never used
 
 

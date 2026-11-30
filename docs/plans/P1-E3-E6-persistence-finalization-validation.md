@@ -194,6 +194,9 @@ Regras:
 
 ## 8. E5 — Validação
 
+> A partir de 30/11/2026, as §§8–9 são detalhadas e, onde divergirem, substituídas por `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (decisões D1–D14, §17).
+
+
 1. **Trust stores explícitos.** O `TrustStore` é carregado de diretório com manifesto versionado (SHA-256 por certificado, nome e versão do bundle).
    - Sempre há `trust_roots` não vazio; usar `extra_trust_roots` é proibido.
    - Teste: construir a validação sem trust store é impossível (erro de tipo e de execução), e o caminho de raízes do sistema dispara `DeprecationWarning`, que vira erro no pytest.

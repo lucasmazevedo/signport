@@ -61,6 +61,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history: the schema v2 migration test runs the previous Engine (9dfa036) from Git.
+          fetch-depth: 0
       # uv pinned by version and by the SHA-256 of the official x86_64 Linux archive.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
@@ -86,4 +88,5 @@ jobs:
       - name: Pytest (includes OpenSSL independent verification)
         env:
           SIGNPORT_REQUIRE_OPENSSL: '1'
+          SIGNPORT_REQUIRE_LEGACY_ENGINE: '1'
         run: uv run --locked pytest

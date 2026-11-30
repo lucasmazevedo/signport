@@ -10,7 +10,58 @@ Python 3.13.18 (patch exato em `.python-version`) gerenciado por uv sem alterar 
 
 API canônica (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`; não criar aliases nem rotas fora do contrato.
 
-Estado: P1 E0–E2 concluídas; E3–E4 (persistência e finalização) em revisão na `feat/engine-persistence`. Planos: `docs/plans/P1-engine-cryptographic-core.md` e `docs/plans/P1-E3-E6-persistence-finalization-validation.md`; achados: `docs/architecture/notes/P1-E2-pyhanko-spike.md`.
+Estado:
+- P1 E0–E4 concluídas (PR #2 `6539868`, PR #3 `9dfa036`).
+- E5 (validação) em andamento na `feat/engine-validation`: a E5a, fundação offline, está autorizada. E5b e E5c aguardam autorização.
+- E6 vai para a `feat/engine-incremental-signatures`.
+
+Planos:
+- `docs/plans/P1-engine-cryptographic-core.md`;
+- `docs/plans/P1-E3-E6-persistence-finalization-validation.md`;
+- `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (decisões D1–D14 na §17).
+
+Notas:
+- `docs/architecture/notes/P1-E2-pyhanko-spike.md`;
+- `docs/architecture/notes/P1-E3-E4-persistence-finalization.md`;
+- `docs/architecture/notes/P1-E3-E4-code-review.md`.
+
+Validação (E5):
+- Todo `ValidationContext` sai de uma única fábrica, com trust store explícito. Nunca use raízes do sistema/`certifi`, `extra_trust_roots`, o parâmetro legado `revocation_mode` nem os fetchers padrão do certvalidator.
+- Revogação `CRL_OR_OCSP_REQUIRED` para a folha e as intermediárias.
+- A classificação complementar de evidências só mantém ou rebaixa a decisão da biblioteca.
+- Ausência de evidência nunca resulta em `valid`.
+- Busca online de revogação (E5c):
+  - desligada por padrão; `ENGINE_REVOCATION_FETCH=on` a liga, e só para validação no instante atual;
+  - passa exclusivamente por `signport_engine.network` (único pacote que abre sockets), via `aiohttp`, sem redirects, sem proxies do ambiente e sem compressão;
+  - o resolvedor é controlado; cada endereço candidato é verificado antes do connect TCP, de novo no `socket_factory` e, por fim, como peer efetivo antes do envio da requisição;
+  - sem AIA e sem os fetchers padrão do certvalidator.
+  - Limites configuráveis:
+    - `ENGINE_REVOCATION_REQUEST_TIMEOUT_MS` (10000) e `ENGINE_REVOCATION_TOTAL_TIMEOUT_MS` (30000);
+    - `ENGINE_REVOCATION_CONCURRENCY` (4 por validação) e `ENGINE_REVOCATION_PROCESS_CONCURRENCY` (16 por processo);
+    - `ENGINE_REVOCATION_MAX_REQUESTS` (20);
+    - `ENGINE_REVOCATION_MAX_CRL_BYTES` (16 MiB) e `ENGINE_REVOCATION_MAX_OCSP_BYTES` (256 KiB);
+    - `ENGINE_REVOCATION_MAX_TOTAL_RAW_BYTES` e `ENGINE_REVOCATION_MAX_TOTAL_DECODED_BYTES` (32 MiB cada, cumulativos por validação).
+  - `ENGINE_REVOCATION_MAX_REDIRECTS`, se definido, tem de ser 0.
+  - Toda evidência obtida passa pelos mesmos controles da E5a. Indisponibilidade nunca resulta em `valid`.
+  - Privacidade: consultas OCSP enviam o CertID (hashes do emissor e número de série) ao responder externo. O PDF nunca sai do Engine; não há cookies nem telemetria, e URLs e respostas não são registradas em log.
+- E5b — relatórios:
+  - `ValidationService` e `CertificateService` (`open_validation(env, engine)`) exigem `ENGINE_TRUST_BUNDLE_DIR` + `ENGINE_TRUST_BUNDLE_SHA256`.
+  - Relatórios são cifrados (finalidade HKDF `validation-report`, envelope kind 4, AAD com instalação, id, finalidade, hash do documento, status e criação) e têm metadados autenticados por MAC.
+  - O PDF submetido nunca é persistido.
+  - `completed` nunca significa `valid`; documento sem assinaturas é `invalid`; falha de execução é `failed`.
+  - Política ICP-Brasil nunca é aprovada antes da E7.
+  - Opcionais:
+    - `ENGINE_VALIDATION_RETENTION_SECONDS` (7 dias; o relatório vira um tombstone autenticado; remoção por retenção dá `NOT_FOUND`, perda inesperada dá `INTERNAL_ERROR`);
+    - `ENGINE_VALIDATION_TOMBSTONE_RETENTION_SECONDS` (30 dias após a remoção; tombstones nunca ficam indefinidamente);
+    - `ENGINE_VALIDATION_TIMEOUT_SECONDS` (60).
+  - Rewrap e manutenção de chaves não reiniciam nenhum dos prazos.
+  - Timestamps presentes não são validados nem usados como evidência temporal.
+- Migração de schema v2:
+  - roda só sob o lock exclusivo, numa única transação SQLite: verificação do catálogo anterior, DDL, contadores, catálogo formato 2 com geração + 1 e registro da migração; nada fica visível antes do commit;
+  - cria apenas os contadores ausentes de `validation-report` (nunca altera os existentes);
+  - reescreve o catálogo no formato 2 com geração + 1, de modo que o Engine anterior (E3–E4) recusa o banco migrado;
+  - o Engine recusa schema mais novo que o seu.
+  - Reinicie todos os processos após atualizar.
 
 Configuração (falha segura: sem configuração válida o Engine não inicia):
 - `ENGINE_DATA_DIR` (absoluto, local, 0700; nunca NFS/SMB) e `ENGINE_INSTANCE_ID` (UUID gravado no banco na primeira inicialização).
