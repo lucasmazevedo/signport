@@ -31,6 +31,24 @@ Validação (E5):
 - A classificação complementar de evidências só mantém ou rebaixa a decisão da biblioteca.
 - Ausência de evidência nunca resulta em `valid`.
 - Sem rede na E5a; a busca online (E5c) fica desligada por padrão e passa só pelo cliente restrito.
+- E5b — relatórios:
+  - `ValidationService` e `CertificateService` (`open_validation(env, engine)`) exigem `ENGINE_TRUST_BUNDLE_DIR` + `ENGINE_TRUST_BUNDLE_SHA256`.
+  - Relatórios são cifrados (finalidade HKDF `validation-report`, envelope kind 4, AAD com instalação, id, finalidade, hash do documento, status e criação) e têm metadados autenticados por MAC.
+  - O PDF submetido nunca é persistido.
+  - `completed` nunca significa `valid`; documento sem assinaturas é `invalid`; falha de execução é `failed`.
+  - Política ICP-Brasil nunca é aprovada antes da E7.
+  - Opcionais:
+    - `ENGINE_VALIDATION_RETENTION_SECONDS` (7 dias; o relatório vira um tombstone autenticado; remoção por retenção dá `NOT_FOUND`, perda inesperada dá `INTERNAL_ERROR`);
+    - `ENGINE_VALIDATION_TOMBSTONE_RETENTION_SECONDS` (30 dias após a remoção; tombstones nunca ficam indefinidamente);
+    - `ENGINE_VALIDATION_TIMEOUT_SECONDS` (60).
+  - Rewrap e manutenção de chaves não reiniciam nenhum dos prazos.
+  - Timestamps presentes não são validados nem usados como evidência temporal.
+- Migração de schema v2:
+  - roda só sob o lock exclusivo, numa única transação SQLite: verificação do catálogo anterior, DDL, contadores, catálogo formato 2 com geração + 1 e registro da migração; nada fica visível antes do commit;
+  - cria apenas os contadores ausentes de `validation-report` (nunca altera os existentes);
+  - reescreve o catálogo no formato 2 com geração + 1, de modo que o Engine anterior (E3–E4) recusa o banco migrado;
+  - o Engine recusa schema mais novo que o seu.
+  - Reinicie todos os processos após atualizar.
 
 Configuração (falha segura: sem configuração válida o Engine não inicia):
 - `ENGINE_DATA_DIR` (absoluto, local, 0700; nunca NFS/SMB) e `ENGINE_INSTANCE_ID` (UUID gravado no banco na primeira inicialização).
