@@ -2,6 +2,13 @@
 
 Date: 01/12/2026. Branch `feat/engine-incremental-signatures`, on top of E6a (`13663bb`, `bc3e2d2`, `2353ed7`). The plan is `docs/plans/P1-E5-E6-validation-incremental-signatures.md` §§6–7, D9, 17.2 and 18. Synthetic PKI and PDFs only, no network. The P0 contracts are unchanged.
 
+> **Review E6-REV-01 to E6-REV-05** (after this note): see `P1-E6-review.md`. Changes:
+> - a dimension that was not evaluated is `indeterminate/NOT_EVALUATED`, never `passed`;
+> - limits are applied to every revision;
+> - `MAX_PRIOR_SIGNATURES` bounds the signatures of a document, removed ones included;
+> - MDP values, `/Lock`, FieldMDP and `/Perms` are read strictly;
+> - the timeout scope is documented (E10 backlog).
+
 ## Architecture: one interpretation, two consumers
 `pdf/prior_signatures.py` is the **only** place that interprets the PDF-level signature rules. It holds:
 - the structure per revision;

@@ -700,3 +700,14 @@ Nenhuma mudança de contrato da P0 é proposta para esta etapa. I2, I3 e I4 fica
 - Assinaturas de carimbo de documento (`/DocTimeStamp`) anteriores também precisam estar íntegras: estrutura, assinatura do token e `messageImprint` igual ao digest do ByteRange. Elas não trazem restrições MDP.
 - As pós-condições (prefixo, campos AcroForm preservados, diff analysis de cada anterior) rodam sobre o PDF preparado, sobre o finalizado e na adoção do artefato pela recuperação (M14).
 - Contratos da P0 inalterados; nenhuma dependência nova.
+
+## 19. Backlog da E10 registrado na revisão da E6 (E6-REV-05, 01/12/2026)
+A análise estrutural do PDF (`analyse_pdf` → `pdf/prior_signatures.analyse_document`) é síncrona e CPU-bound, e roda **antes** de `asyncio.timeout(validation_timeout_seconds)` em `ValidationService.validate_pdf`. O timeout atual não a abrange, e `asyncio.timeout()` não interrompe operações síncronas (nem as CPU-bound dentro do bloco). Hoje ela é limitada apenas pelos limites estruturais (64 revisões, 20 assinaturas por documento, 10.000 campos e profundidade 32 por revisão, ciclos e referências malformadas) e pelo limite de tamanho do PDF. Nesta etapa não se implementam subprocessos, sandbox nem novo isolamento.
+
+Itens da E10 (API HTTP), a detalhar no plano da E9–E10:
+- **Limites efetivos de CPU** por validação/preparação (tempo de CPU, não só tempo de parede).
+- **Limites de memória** por processamento de documento não confiável.
+- **Deadline do processamento completo** (análise estrutural, pyHanko, CMS, revogação e persistência), aplicado de fora do código síncrono.
+- **Isolamento de documentos não confiáveis** (processo de trabalho com limites de recursos, sem acesso à rede salvo o fetcher guardado, sem acesso ao armazenamento além do necessário).
+
+Relação com a P8 (distribuição): os limites de CPU e memória e o isolamento dependem do empacotamento (Compose, serviço Windows/MSI): limites de contêiner ou cgroup, usuário sem privilégios, sistema de arquivos somente leitura e política de rede. A E10 define os controles da aplicação e os pontos de configuração; a P8 os aplica e documenta por plataforma.

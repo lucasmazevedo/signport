@@ -14,6 +14,11 @@ All PDFs and certificates are synthetic: pyHanko's own signer creates the prior 
 | **R05** — limits of the heuristic analysis | **Documentation corrected** (see residual risks): the policy is fail-closed for unknown or suspicious changes, but it does not guarantee that every manipulation is detected. Limitation S2.3 accepted; pyHanko's policy is not relaxed | — | — |
 | **R06** — limits and stability | **Strengthened.** Limits now apply before any CMS is parsed (revisions → fields/depth/cycles → number of signatures). Malformed `/Fields`/`/Kids` entries are refused: **new finding** — pyHanko only skipped them when reading but hit an `AssertionError` when inserting the field, which escaped the error handling; pyHanko assertions during preparation now also map to `DOCUMENT_INVALID`. Mutations run in an isolated git worktree with its own environment | `field_names`, `_embedded`, `_reader`, `external_signing.py` | `test_cyclic_field_hierarchy_is_refused`, `test_too_deep_field_hierarchy_is_refused`, `test_malformed_field_references_are_refused[direct-number, indirect-number]`, `test_limits_signatures_revisions_and_fields` |
 
+> **Review E6-REV-01 to E6-REV-05** (after this note): see `P1-E6-review.md`. Changes for preparation:
+> - the form-tree limits apply to every revision;
+> - the signature limit (20) counts every signature of the document, removed ones included, and a document that already has 20 cannot receive another;
+> - `/Lock`, FieldMDP and MDP levels are read strictly.
+
 ## Architecture
 | Piece | Role |
 |---|---|
