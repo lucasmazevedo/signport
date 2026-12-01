@@ -74,8 +74,12 @@ def _pdf_checks(
     coverage: Check,
 ) -> tuple[Check, Check, Check, tuple[str, ...]]:
     """(integrity, coverage, modifications, diagnostics) of one signature from the E6 analysis.
-    Integrity combines pyHanko's verdict with the analysis and never promotes either."""
-    if not a.integrity.passed and integrity.status is C.CheckStatus.PASSED:
+    Integrity combines pyHanko's verdict with the analysis and never promotes either. When the
+    analysis did NOT evaluate integrity (structure rejected first), the caller's verdict stands
+    only if it was itself executed (pyHanko's validation); a caller without one passes the
+    analysis's own outcome, so nothing unevaluated is ever reported as passed (E6-REV-01)."""
+    executed = a.integrity.code != pdfsig.NOT_EVALUATED
+    if executed and not a.integrity.passed and integrity.status is C.CheckStatus.PASSED:
         integrity = _as_check(a.integrity)
     diagnostics: tuple[str, ...] = (f"signed-revision:{a.embedded.signed_revision}",)
     if a.prior is not None:
@@ -131,8 +135,8 @@ async def _document_timestamp(
             sig.field_name, None, {"integrity": Check.failed(C.SIGNER_CERTIFICATE_MISSING)}, Decision.INVALID
         )
     integrity, coverage, modifications, diagnostics = _pdf_checks(
-        a, analysis, integrity=Check.passed(), coverage=Check.passed()
-    )
+        a, analysis, integrity=_as_check(a.integrity), coverage=Check.passed()
+    )  # no second layer for a timestamp: its integrity is exactly what the analysis evaluated
     checks = {
         "integrity": integrity,
         "coverage": coverage,

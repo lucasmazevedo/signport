@@ -71,6 +71,7 @@ DOCMDP_VIOLATION = "DOCMDP_VIOLATION"
 FIELDMDP_VIOLATION = "FIELDMDP_VIOLATION"
 MODIFICATION_UNCLASSIFIED = "MODIFICATION_UNCLASSIFIED"
 SIGNATURE_REMOVED = "SIGNATURE_REMOVED"
+NOT_EVALUATED = "NOT_EVALUATED"  # the check was not executed (never reported as passed)
 
 PASSED, FAILED, INDETERMINATE = "passed", "failed", "indeterminate"
 
@@ -119,6 +120,8 @@ class Outcome:
 
 
 OK = Outcome(PASSED)
+# E6-REV-01: a dimension that was not executed is indeterminate, never ``OK``.
+UNEVALUATED = Outcome(INDETERMINATE, NOT_EVALUATED, "not evaluated: the signature structure was rejected")
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,18 +243,32 @@ def _reader(pdf: bytes) -> PdfFileReader:
 
 
 def field_names(reader: PdfFileReader) -> frozenset[str]:
-    """Every fully qualified field name in /AcroForm (terminal and non-terminal), with limits on
-    the number of fields and the depth, and refusal of cycles and of malformed entries (a
-    /Fields or /Kids entry that is not an indirect reference to a dictionary): pyHanko would
-    skip some of them when reading and assert on them when writing (E6-R06)."""
+    """Every fully qualified field name of the CURRENT /AcroForm (see ``_walk_fields``)."""
+    return _walk_fields(reader.root)
+
+
+def _walk_fields(root: object) -> frozenset[str]:
+    """Every fully qualified field name in /AcroForm (terminal and non-terminal) of one revision's
+    catalog, with limits on the number of fields and the depth, and refusal of cycles, duplicated
+    references and malformed entries (a /Fields or /Kids entry that is not an indirect reference
+    to a dictionary): pyHanko would skip some of them when reading and assert on them when
+    writing (E6-R06). Applied to EVERY revision before any signature is parsed (E6-REV-03)."""
     names: set[str] = set()
     try:
-        acroform = reader.root.get("/AcroForm")
+        root = root.get_object() if isinstance(root, generic.IndirectObject) else root
+        if not isinstance(root, generic.DictionaryObject):
+            raise PriorSignatureError("document catalog is not a dictionary")
+        acroform = root.get("/AcroForm")
         if acroform is None:
             return frozenset()
-        roots = acroform.get_object().get("/Fields")
+        acroform = acroform.get_object()
+        if not isinstance(acroform, generic.DictionaryObject):
+            raise PriorSignatureError("malformed /AcroForm")
+        roots = acroform.get("/Fields")
         if roots is None:
             return frozenset()
+    except PriorSignatureError:
+        raise
     except Exception:  # noqa: BLE001
         raise PriorSignatureError("form fields could not be read") from None
     seen: set[object] = set()
@@ -296,12 +313,27 @@ def field_names(reader: PdfFileReader) -> frozenset[str]:
 
 
 def _mdp(value: object) -> MDPPerm:
-    try:
-        return MDPPerm(int(value))  # type: ignore[call-overload]
-    except (TypeError, ValueError):
-        raise PriorSignatureError(
-            "invalid or unknown DocMDP permission level", MODIFICATION_UNCLASSIFIED, INDETERMINATE
-        ) from None
+    """A PDF integer 1, 2 or 3, nothing else: a real (2.0), a string ("2"), a boolean or a name
+    is refused, never converted (E6-REV-04)."""
+    if isinstance(value, int) and not isinstance(value, bool) and value in (1, 2, 3):
+        return MDPPerm(int(value))
+    raise _unreadable("invalid or unknown DocMDP permission level")
+
+
+def _fieldmdp(params: object) -> FieldMDPSpec:
+    """A FieldMDP dictionary (/Reference TransformParams or /Lock), strictly: /Action is a known
+    name and, unless /All, /Fields is an array of text strings. pyHanko's reader would keep
+    any /Fields value and fail (or match nothing) later (E6-REV-04)."""
+    if not isinstance(params, generic.DictionaryObject):
+        raise _unreadable("FieldMDP parameters are not a dictionary")
+    action = params.get("/Action")
+    if not isinstance(action, generic.NameObject) or action not in ("/All", "/Include", "/Exclude"):
+        raise _unreadable("invalid or unknown FieldMDP /Action")
+    if action != "/All":
+        names = params.get("/Fields")
+        if not isinstance(names, generic.ArrayObject) or not all(isinstance(n, str) for n in names):
+            raise _unreadable("invalid or unknown FieldMDP /Fields")
+    return FieldMDPSpec.from_pdf_object(params)
 
 
 def _ref(obj: object) -> tuple[int, int]:
@@ -424,10 +456,12 @@ def _references(sig_object: generic.DictionaryObject) -> tuple[MDPPerm | None, F
         seen.add(method)
         params = entry.get("/TransformParams")
         params = params.get_object() if params is not None else generic.DictionaryObject()
+        if not isinstance(params, generic.DictionaryObject):
+            raise _unreadable("signature /TransformParams is not a dictionary")
         if method == "/DocMDP":
             docmdp = _mdp(params.get("/P", 2))  # /P defaults to 2 (ISO 32000-1, Table 254)
         else:
-            fieldmdp = FieldMDPSpec.from_pdf_object(params)
+            fieldmdp = _fieldmdp(params)
     return docmdp, fieldmdp
 
 
@@ -439,10 +473,14 @@ def _describe(
     value_ref = _value(sig)
     try:
         historical = reader.get_historical_resolver(revision)
-        field_then = historical(field_ref.reference)
+        try:  # a field created after the signature does not exist at its revision (E6-REV-02)
+            field_then = historical(field_ref.reference)
+        except Exception:  # noqa: BLE001
+            field_then = None
         if not isinstance(field_then, generic.DictionaryObject):
             raise PriorSignatureError("signature field missing at its signed revision")
-        if _ref(field_then.raw_get("/V")) != _ref(value_ref):
+        value_then = field_then.raw_get("/V") if "/V" in field_then else None
+        if value_then is None or _ref(value_then) != _ref(value_ref):
             raise PriorSignatureError("the signature field value changed after signing")
         sig_then = historical(value_ref.reference)
         if not isinstance(sig_then, generic.DictionaryObject):
@@ -450,10 +488,11 @@ def _describe(
         docmdp, fieldmdp = _references(sig_then)
         lock = lock_p = None
         lock_dict = field_then.get("/Lock")
-        if lock_dict is not None:
+        if lock_dict is not None:  # present: a dictionary with /Action (ISO 32000, Table 233)
             lock_dict = lock_dict.get_object()
-            if "/Action" in lock_dict:
-                lock = FieldMDPSpec.from_pdf_object(lock_dict)
+            if not isinstance(lock_dict, generic.DictionaryObject) or "/Action" not in lock_dict:
+                raise _unreadable("signature field /Lock could not be read (malformed)")
+            lock = _fieldmdp(lock_dict)
             if "/P" in lock_dict:
                 lock_p = _mdp(lock_dict["/P"])
     except PriorSignatureError:
@@ -484,9 +523,14 @@ def _perms_docmdp(root: object) -> tuple[int, int] | None:
     if perms is None:
         return None
     perms = perms.get_object()
-    if not isinstance(perms, generic.DictionaryObject) or "/DocMDP" not in perms:
+    if not isinstance(perms, generic.DictionaryObject):  # malformed, not "no DocMDP" (E6-REV-04)
+        raise _unreadable("/Perms is not a dictionary")
+    if "/DocMDP" not in perms:
         return None
-    return _ref(perms.raw_get("/DocMDP"))
+    docmdp = perms.raw_get("/DocMDP")
+    if not isinstance(docmdp, generic.IndirectObject):
+        raise _unreadable("/Perms /DocMDP is not a reference to a signature")
+    return _ref(docmdp)
 
 
 def _modifications(
@@ -550,15 +594,29 @@ def _embedded(reader: PdfFileReader, exclude: str | None) -> list[tuple[Embedded
     return sorted(found, key=lambda item: item[0].signed_revision)
 
 
-def _removed(
-    reader: PdfFileReader, current: set[tuple[int, int]], exclude: str | None
-) -> tuple[RemovedSignature, ...]:
-    """Signatures filled in some earlier revision whose signature object is no longer reachable
-    from any current signature field (removed, emptied or hidden)."""
+def _history(
+    reader: PdfFileReader, exclude: str | None
+) -> tuple[frozenset[str], dict[tuple[int, int], tuple[str, int, Any]]]:
+    """Every revision's form tree under the same limits as the current one (fields, depth,
+    cycles, duplicated references, malformed entries), and every signature object filled in any
+    revision, keyed by its object reference (E6-REV-03). The number of DISTINCT signatures over
+    the whole history (removed ones included) is limited before any CMS is parsed. Returns the
+    current field names and, per signature object, the last revision that showed it."""
     last_seen: dict[tuple[int, int], tuple[str, int, Any]] = {}
-    try:
-        for revision in range(reader.xrefs.total_revisions):
+    current: frozenset[str] = frozenset()
+    total = reader.xrefs.total_revisions
+    for revision in range(total):
+        try:
             historical = reader.get_historical_resolver(revision)
+            root = historical.root
+        except Exception:  # noqa: BLE001
+            raise PriorSignatureError("earlier revisions could not be read") from None
+        names = _walk_fields(root)  # limits and cycles BEFORE pyHanko walks the tree
+        if revision == total - 1:
+            current = names
+        if not names:
+            continue
+        try:
             for name, _v, ref in enumerate_sig_fields(historical, filled_status=True):
                 if name == exclude:
                     continue
@@ -566,10 +624,24 @@ def _removed(
                 if not isinstance(node, generic.DictionaryObject):
                     raise PriorSignatureError("signature field is not a dictionary")
                 last_seen[_ref(node.raw_get("/V"))] = (name, revision, node)
-    except PriorSignatureError:
-        raise
-    except Exception:  # noqa: BLE001
-        raise PriorSignatureError("earlier revisions' signature fields could not be read") from None
+        except PriorSignatureError:
+            raise
+        except Exception:  # noqa: BLE001
+            raise PriorSignatureError("earlier revisions' signature fields could not be read") from None
+        if len(last_seen) > MAX_PRIOR_SIGNATURES:
+            raise PriorSignatureError("too many prior signatures")
+    return current, last_seen
+
+
+def _removed(
+    reader: PdfFileReader,
+    last_seen: dict[tuple[int, int], tuple[str, int, Any]],
+    current: set[tuple[int, int]],
+) -> tuple[RemovedSignature, ...]:
+    """Signatures filled in some earlier revision whose signature object is no longer reachable
+    from any current signature field (removed, emptied or hidden). A signature that disappears
+    only in an intermediate revision and comes back is current: the changes after it (its
+    removal and reinsertion) are judged by its diff analysis."""
     removed: list[RemovedSignature] = []
     for value_ref, (name, revision, node) in sorted(last_seen.items(), key=lambda kv: kv[1][1]):
         if value_ref in current:
@@ -598,7 +670,9 @@ def analyse_document(pdf: bytes, *, exclude: str | None = None) -> DocumentAnaly
     """Per-signature outcomes (never raises for them); raises ``PriorSignatureError`` only for
     document-level problems: malformed PDF or form tree, limits, unreadable signatures."""
     reader = _reader(pdf)
-    names = field_names(reader)  # limits, cycles and depth before any CMS is parsed
+    # Limits, cycles and depth of EVERY revision, and the number of distinct signatures over the
+    # whole history, before any CMS is parsed (E6-REV-03).
+    names, last_seen = _history(reader, exclude)
     embedded = _embedded(reader, exclude)
     try:
         current_certification = _perms_docmdp(reader.root)
@@ -607,7 +681,10 @@ def analyse_document(pdf: bytes, *, exclude: str | None = None) -> DocumentAnaly
     value_refs = [_ref(sig.sig_field.raw_get("/V")) for sig, _ in embedded]
     analyses: list[SignatureAnalysis] = []
     for index, (sig, field_ref) in enumerate(embedded):
-        structure = integrity = restrictions = modifications = OK
+        # Only the structure is always evaluated; the other dimensions are UNEVALUATED until their
+        # check actually runs (E6-REV-01): a skipped check is never reported as passed.
+        structure = OK
+        integrity = restrictions = modifications = UNEVALUATED
         prior: PriorSignature | None = None
         try:
             _byte_range(sig, len(pdf))
@@ -617,10 +694,7 @@ def analyse_document(pdf: bytes, *, exclude: str | None = None) -> DocumentAnaly
         except PriorSignatureError as exc:
             structure = Outcome.of(exc)
         if structure.passed:
-            try:
-                _integrity(sig)
-            except PriorSignatureError as exc:
-                integrity = Outcome.of(exc)
+            integrity = integrity_outcome(sig)
             if str(sig.sig_object.get("/SubFilter")) not in _SUBFILTERS:  # see ``recognized``
                 # pyHanko's own enumeration would silently skip it: never accepted, never dropped
                 structure = Outcome(FAILED, SIGNATURE_STRUCTURE_INVALID, "unsupported signature /SubFilter")
@@ -639,6 +713,7 @@ def analyse_document(pdf: bytes, *, exclude: str | None = None) -> DocumentAnaly
                 else:
                     kind = "certification" if certified_then else "approval"
                 prior = _describe(reader, sig, field_ref, kind, len(pdf))
+                restrictions = OK
             except PriorSignatureError as exc:
                 if exc.code == SIGNATURE_STRUCTURE_INVALID:
                     structure = Outcome.of(exc)
@@ -646,9 +721,10 @@ def analyse_document(pdf: bytes, *, exclude: str | None = None) -> DocumentAnaly
                     restrictions = Outcome.of(exc)
             except Exception:  # noqa: BLE001
                 restrictions = Outcome.of(_unreadable("certification (DocMDP) data could not be read"))
-        if structure.passed and prior is None and restrictions.passed:
+        if structure.passed and prior is None and restrictions is UNEVALUATED:
             restrictions = Outcome.of(_unreadable("prior signature restrictions could not be read"))
         if prior is not None and structure.passed:
+            modifications = OK
             try:
                 _modifications(reader, sig, prior, prior.own_docmdp)
             except PriorSignatureError as exc:
@@ -676,7 +752,7 @@ def analyse_document(pdf: bytes, *, exclude: str | None = None) -> DocumentAnaly
             MODIFICATION_NOT_PERMITTED,
             "/Perms /DocMDP is not associated with a certification signature",
         )
-    removed = _removed(reader, set(value_refs), exclude)
+    removed = _removed(reader, last_seen, set(value_refs))
     return DocumentAnalysis(tuple(analyses), removed, names, document)
 
 
@@ -716,6 +792,11 @@ def check_new_field(document: SignedDocument, name: str) -> None:
     # Non-terminal names are in ``field_names`` too, so a parent of a hierarchy collides here.
     if name in document.field_names:
         raise PriorSignatureError("a form field with the new signature field name already exists")
+    # MAX_PRIOR_SIGNATURES bounds the signatures of a DOCUMENT (removed ones included). The
+    # Engine never produces a document it would itself refuse: a document that already has the
+    # maximum cannot receive another signature (E6-REV-03).
+    if len(document.signatures) >= MAX_PRIOR_SIGNATURES:
+        raise PriorSignatureError("too many signatures to add another one")
     if document.cumulative_docmdp is MDPPerm.NO_CHANGES:
         raise PriorSignatureError("DocMDP of a prior signature forbids any change", DOCMDP_VIOLATION)
     for prior in document.signatures:

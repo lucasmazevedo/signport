@@ -266,6 +266,11 @@ class ValidationService:
         # E6b: the structural analysis runs ONCE, offline, before any network use; a document
         # rejected at document level (limits, cycles, malformed form tree) raises here, with no
         # external request. Both passes reuse it.
+        # E6-REV-05: it is synchronous and CPU-bound, and runs OUTSIDE ``validation_timeout``;
+        # asyncio.timeout cannot interrupt synchronous work anyway. It is bounded only by the
+        # structural limits (64 revisions, 20 signatures, 10,000 fields per revision, depth 32)
+        # and the PDF size limit. Effective CPU/memory limits, a whole-processing deadline and
+        # isolation of untrusted documents are E10 backlog (plan §19), related to P8.
         analysis = analyse_pdf(pdf)
         online = settings.revocation_fetch  # validate_pdf is always a current-time validation
         gathered: list[RevocationEvidence] = []
