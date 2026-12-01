@@ -52,6 +52,7 @@ from signport_engine.pdf.external_signing import (
     complete_external_signature,
     prepare_external_signature,
     sha256_hex,
+    signature_field_name,
 )
 from signport_engine.persistence.repository import (
     TERMINAL,
@@ -320,6 +321,9 @@ class PreparationService:
         expires = expires_at or now + dt.timedelta(seconds=self._s.preparation_ttl_seconds)
         if not now < expires <= now + dt.timedelta(seconds=self._s.max_preparation_ttl_seconds):
             raise EngineError(ErrorCode.VALIDATION_FAILED, "expires_at outside the allowed window.")
+        # E6a: the id exists before the preparation so that the new signature field gets a
+        # name unique to this preparation (never an existing field, never a reused empty one).
+        pid = uuid7()
         prepared = await prepare_external_signature(
             pdf,
             expected_document_sha256=expected_document_sha256,
@@ -328,9 +332,9 @@ class PreparationService:
             digest_algorithm=digest_algorithm,
             signature_algorithm=signature_algorithm,
             max_pdf_bytes=self._s.max_pdf_bytes,
+            field_name=signature_field_name(pid),
         )
         with _guard(), self._shared():
-            pid = uuid7()
             pdf_ref = f"prepared/{pid}.bin"
             self._repo.register_intent(pdf_ref, now=now)  # protects the file before it exists (REV-07)
             self._blobs.put(

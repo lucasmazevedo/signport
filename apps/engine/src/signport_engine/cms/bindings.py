@@ -20,6 +20,7 @@ from signport_engine.cms.raw_signature import require_supported_algorithms, veri
 from signport_engine.errors import EngineError, ErrorCode, StateIntegrityError
 from signport_engine.pdf.byte_range import ByteRange, check_reserved_region
 from signport_engine.pdf.external_signing import PreparedSignature, sha256_hex
+from signport_engine.pdf.prior_signatures import PriorSignatureError, verify_prior_signatures
 from signport_engine.pdf.signature_field import bind_signature_field, extract_cms
 
 _EXPECTED_ATTRS = ("content_type", "message_digest", "signing_certificate_v2")
@@ -209,4 +210,13 @@ def verify_signed_artifact(
         and hashlib.sha256(signature).hexdigest() != expected_signature_sha256
     ):
         raise StateIntegrityError("CMS signature differs from the expected one")
+    # E6a: the signatures that were already in the document are still intact and the update
+    # (now finalized) is permitted by each of them (also before recovery adopts an artifact).
+    # The expected prior signatures are reconstructed from the authenticated prepared PDF (no
+    # redundant persisted copy): the finalized PDF must carry exactly the same ones (E6-R02).
+    try:
+        expected = verify_prior_signatures(prepared.prepared_pdf, new_field_name=prepared.field_name)
+        verify_prior_signatures(signed_pdf, new_field_name=prepared.field_name, before=expected)
+    except PriorSignatureError as exc:
+        raise StateIntegrityError(f"prior signature check failed after finalization: {exc}") from None
     return signature
