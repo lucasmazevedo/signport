@@ -34,7 +34,7 @@ Everything is read through pyHanko's object model: `PdfFileReader`, `EmbeddedPdf
 - **No certification:** `certify=False` is explicit, and an AST test makes sure it is the only `certify` argument and is `False`.
 
 ## Prior signatures (before preparing)
-For each filled signature field, in document order:
+For each filled signature field, in signed-revision order (since E6b-R01; previously `/Fields` order, so "the certification is the first signature" depended on field order):
 1. **Structure:** `EmbeddedPdfSignature.evaluate_signature_coverage()` must be `ENTIRE_FILE` or `ENTIRE_REVISION`. That means a standard `/ByteRange` whose gap is exactly the hex `/Contents`, ending at the `%%EOF`/`startxref` of the signed revision, with the xref covered. Anything else is refused.
 2. **Cryptographic integrity**, with no trust involved (D7):
    - for approval and certification signatures, `validate_sig_integrity` checks the CMS signature over the signed attributes and `messageDigest` = ByteRange digest, for a detached `id-data` CMS;
