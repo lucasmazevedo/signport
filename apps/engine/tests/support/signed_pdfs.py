@@ -59,7 +59,7 @@ def pyhanko_sign(
 
 
 def sign_field_with_raw_lock(
-    pdf: bytes, signer: Issued, chain: tuple[Issued, ...], field_name: str, lock: dict[str, Any]
+    pdf: bytes, signer: Issued, chain: tuple[Issued, ...], field_name: str, lock: dict[str, Any] | Any
 ) -> bytes:
     """Create a field whose /Lock is written VERBATIM (possibly malformed or unknown), then sign
     it with pyHanko. pyHanko would refuse to sign over a /Lock it cannot read, so its own reading
@@ -73,8 +73,11 @@ def sign_field_with_raw_lock(
     fields.append_signature_field(writer, SigFieldSpec(field_name))
     form = writer.root["/AcroForm"]["/Fields"]
     field = next(f.get_object() for f in form if f.get_object().get("/T") == field_name)
-    entries = {generic.NameObject(k): v for k, v in lock.items()}
-    field["/Lock"] = writer.add_object(generic.DictionaryObject(entries))
+    if isinstance(lock, dict):  # pyright: ignore[reportUnnecessaryIsInstance]
+        entries = {generic.NameObject(k): v for k, v in lock.items()}
+        field["/Lock"] = writer.add_object(generic.DictionaryObject(entries))
+    else:  # a /Lock that is not even a dictionary
+        field["/Lock"] = writer.add_object(lock)
     writer.update_container(field)
     staged = BytesIO()
     writer.write(staged)

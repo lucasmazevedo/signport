@@ -675,11 +675,63 @@ def test_a_later_lock_does_not_change_the_restrictions(pki: LabPki, pdf: bytes) 
             "/Fields": generic.ArrayObject(),
             "/P": generic.NameObject("/Two"),
         },
+        # E6-REV-04: values convertible to a level, or a /Lock without its required entries,
+        # are never read as "no restriction" nor converted
+        {
+            "/Type": generic.NameObject("/SigFieldLock"),
+            "/Action": generic.NameObject("/All"),
+            "/P": generic.TextStringObject("2"),
+        },
+        {
+            "/Type": generic.NameObject("/SigFieldLock"),
+            "/Action": generic.NameObject("/All"),
+            "/P": generic.FloatObject("2.5"),
+        },
+        {
+            "/Type": generic.NameObject("/SigFieldLock"),
+            "/Action": generic.NameObject("/All"),
+            "/P": generic.BooleanObject(True),
+        },
+        {
+            "/Type": generic.NameObject("/SigFieldLock"),
+            "/Action": generic.NameObject("/All"),
+            "/P": generic.NumberObject(0),
+        },
+        {"/Type": generic.NameObject("/SigFieldLock"), "/P": generic.NumberObject(1)},
+        {"/Type": generic.NameObject("/SigFieldLock")},
+        {"/Type": generic.NameObject("/SigFieldLock"), "/Action": generic.TextStringObject("/All")},
+        {"/Type": generic.NameObject("/SigFieldLock"), "/Action": generic.NameObject("/Include")},
+        {
+            "/Type": generic.NameObject("/SigFieldLock"),
+            "/Action": generic.NameObject("/Include"),
+            "/Fields": generic.NumberObject(1),
+        },
+        {
+            "/Type": generic.NameObject("/SigFieldLock"),
+            "/Action": generic.NameObject("/Exclude"),
+            "/Fields": generic.ArrayObject([generic.NumberObject(1)]),
+        },
+        generic.ArrayObject([generic.NameObject("/All")]),
     ],
-    ids=["unknown-action", "permission-7", "permission-not-a-number"],
+    ids=[
+        "unknown-action",
+        "permission-7",
+        "permission-not-a-number",
+        "permission-string",
+        "permission-real",
+        "permission-boolean",
+        "permission-0",
+        "no-action-only-p",
+        "empty-lock",
+        "action-not-a-name",
+        "include-without-fields",
+        "fields-not-an-array",
+        "fields-not-strings",
+        "lock-not-a-dictionary",
+    ],
 )
 def test_malformed_restrictions_at_the_signed_revision_are_refused(
-    pki: LabPki, pdf: bytes, lock: dict[str, Any]
+    pki: LabPki, pdf: bytes, lock: dict[str, Any] | generic.ArrayObject
 ) -> None:
     from support.signed_pdfs import sign_field_with_raw_lock
 
@@ -1050,6 +1102,8 @@ def test_reference_entries_are_parsed_strictly() -> None:
     all_fields = {"/Action": generic.NameObject("/All")}
     for bad in (
         _sig_with(_reference("/Bogus", {})),  # unknown method
+        _sig_with(_reference("/Bogus", all_fields)),  # unknown method with FieldMDP-like params
+        _sig_with(_reference("/Bogus", {"/P": generic.NumberObject(1)})),  # ... DocMDP-like params
         _sig_with(_reference("/FieldMDP", all_fields), _reference("/FieldMDP", all_fields)),  # ambiguous
         _sig_with(_reference("/DocMDP", {"/P": generic.NumberObject(9)})),  # unknown level
     ):
@@ -1094,3 +1148,18 @@ def test_pyhanko_assertions_never_escape_as_internal_errors(
     with pytest.raises(EngineError) as err:
         prepare(pki, _rewrite(pdf, junk))
     assert err.value.code is ErrorCode.DOCUMENT_INVALID
+
+
+def test_signature_limit_boundary_the_engine_never_produces_what_it_refuses(pki: LabPki, pdf: bytes) -> None:
+    """E6-REV-03: MAX_PRIOR_SIGNATURES (20) bounds the signatures of a DOCUMENT, removed ones
+    included, for preparation and validation alike. With 19 the Engine prepares and finalizes
+    the 20th, and the result is accepted by the analysis validation uses; with 20 it refuses to
+    add a 21st; a document with 21 is refused."""
+    doc = pdf
+    for i in range(ps.MAX_PRIOR_SIGNATURES - 1):
+        doc = approve(doc, pki, f"S{i}")
+    signed = finish(pki, prepare(pki, doc))
+    assert len(ps.analyse_document(signed).signatures) == ps.MAX_PRIOR_SIGNATURES  # not refused
+    refused(pki, signed, "too many signatures to add another one", field_name="SignPort-" + "f" * 32)
+    with pytest.raises(ps.PriorSignatureError, match="too many prior signatures"):
+        ps.analyse_document(approve(signed, pki, "Extra"))
