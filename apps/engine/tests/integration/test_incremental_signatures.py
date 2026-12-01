@@ -599,8 +599,8 @@ def test_document_timestamp_imprint_must_match_the_byte_range(pki: LabPki, pdf: 
 
     _, with_doc_ts = timestamped_pdfs(pdf, pki)
     tampered = bytearray(with_doc_ts)
-    pos = bytes(tampered).rindex(b"/ETSI.RFC3161")
-    tampered[pos + 1 : pos + 5] = b"etsi"  # same length, inside the timestamp revision
+    pos = bytes(tampered).rindex(b"/Adobe.PPKLite") + len(b"/Adobe.PPKLit")  # timestamp's /Filter
+    tampered[pos : pos + 1] = b"f"  # covered by the timestamp, checked by nobody but the digest
     refused(pki, bytes(tampered), "tampered")
 
 
@@ -729,7 +729,7 @@ def _rewrite(pdf: bytes, edit: Any) -> bytes:
 def _described_first(pdf: bytes) -> ps.PriorSignature:
     """The restrictions of the first signature as the Engine resolves them (no diff analysis)."""
     reader = ps._reader(pdf)  # pyright: ignore[reportPrivateUsage]
-    sig, field_ref = ps._embedded(reader, len(pdf), None)[0]  # pyright: ignore[reportPrivateUsage]
+    sig, field_ref = ps._embedded(reader, None)[0]  # pyright: ignore[reportPrivateUsage]
     return ps._describe(reader, sig, field_ref, "approval", len(pdf))  # pyright: ignore[reportPrivateUsage]
 
 

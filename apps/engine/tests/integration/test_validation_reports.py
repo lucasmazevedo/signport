@@ -34,8 +34,8 @@ from signport_engine.validation import checks as C
 from signport_engine.validation.checks import CheckStatus, Decision
 from signport_engine.validation.policy import RevocationEvidence
 from signport_engine.validation.report import (
+    COVERAGE_INCOMPLETE,
     EXPECTED_CERTIFICATE_MISMATCH,
-    MODIFICATIONS_NOT_EVALUATED,
     POLICY_NOT_EVALUATED,
     SIGNER_CERTIFICATE_EXTERNAL,
     TIMESTAMP_NOT_EVALUATED,
@@ -309,18 +309,19 @@ def test_cms_without_signer_certificate(ctx: Ctx, pki: LabPki, pdf: bytes) -> No
     assert r.decision is not Decision.VALID
 
 
-def test_later_revisions_are_not_approved_before_e6(ctx: Ctx, pki: LabPki, pdf: bytes) -> None:
-    """Bytes after the signed revision: the signature still covers its revision, but the later
-    content is not classified until E6, so the document is never approved automatically."""
+def test_bytes_after_the_last_revision_are_uncovered(ctx: Ctx, pki: LabPki, pdf: bytes) -> None:
+    """Bytes appended after the signed revision that do not form a revision (E6b, plan §6.2):
+    pyHanko still reports ENTIRE_REVISION, but nothing covers them, so coverage fails. This
+    replaced the pre-E6 result (modifications indeterminate / MODIFICATIONS_NOT_EVALUATED)."""
     signed = signed_pdf(pdf, pki.signer, pki.chain_der)
     r = validate(ctx, signed + b"\n1 0 obj\n<< >>\nendobj\n", evidence=good(pki))
     s = r.signatures[0]
-    assert s.checks["coverage"].status is CheckStatus.PASSED
-    assert (s.checks["modifications"].status, s.checks["modifications"].code) == (
-        CheckStatus.INDETERMINATE,
-        MODIFICATIONS_NOT_EVALUATED,
+    assert (s.checks["coverage"].status, s.checks["coverage"].code) == (
+        CheckStatus.FAILED,
+        COVERAGE_INCOMPLETE,
     )
-    assert r.decision is Decision.INDETERMINATE
+    assert s.checks["modifications"].status is CheckStatus.INDETERMINATE
+    assert r.decision is Decision.INVALID
 
 
 # ------------------------------------------------------------------ certificate services

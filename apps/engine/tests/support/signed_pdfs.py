@@ -120,3 +120,35 @@ def add_empty_field(pdf: bytes, field_name: str) -> bytes:
     out = BytesIO()
     writer.write(out)
     return out.getvalue()
+
+
+def rewrite(pdf: bytes, edit: Any) -> bytes:
+    """One incremental update made by ``edit(writer)`` (synthetic later revision)."""
+    writer = IncrementalPdfFileWriter(BytesIO(pdf))
+    edit(writer)
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def change_page_content(pdf: bytes) -> bytes:
+    """A later revision that replaces the first page's content stream (a forbidden change)."""
+    from pyhanko.pdf_utils import generic
+
+    def edit(writer: IncrementalPdfFileWriter) -> None:
+        page = writer.root["/Pages"]["/Kids"][0].get_object()
+        page["/Contents"] = writer.add_object(generic.StreamObject(stream_data=b"BT (ALTERED) Tj ET"))
+        writer.update_container(page)
+
+    return rewrite(pdf, edit)
+
+
+def hide_field(pdf: bytes, name: str) -> bytes:
+    """A later revision that removes a (signed) field from /AcroForm /Fields."""
+
+    def edit(writer: IncrementalPdfFileWriter) -> None:
+        form = writer.root["/AcroForm"]["/Fields"]
+        form.remove(next(f for f in form if f.get_object()["/T"] == name))
+        writer.update_container(form)
+
+    return rewrite(pdf, edit)
