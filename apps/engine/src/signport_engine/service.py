@@ -64,7 +64,8 @@ from signport_engine.persistence.repository import (
     ValidationRow,
 )
 from signport_engine.persistence.sqlite import SqlitePreparationRepository, pending_migrations
-from signport_engine.state.model import decode_state, encode_state, is_compatible_pyhanko
+from signport_engine.policies.icp_brasil.binding import check_state_policy
+from signport_engine.state.model import decode_state_document, encode_state, is_compatible_pyhanko
 from signport_engine.storage.blobs import EncryptedBlobStore
 
 SUPPORTED_POLICIES = frozenset({"icpbr-pades-rb"})  # declared only; policy attributes arrive in E7
@@ -278,12 +279,13 @@ class PreparationService:
         pdf = self._blobs.get(
             r.prepared_blob, EnvelopeKind.PREPARED_PDF, self._aad(r.preparation_id, r.prepared_pdf_sha256)
         )
-        prepared, pyhanko_version = decode_state(state, pdf)
-        if not is_compatible_pyhanko(pyhanko_version):  # REV-14: never finish with another engine build
+        decoded = decode_state_document(state, pdf)
+        if not is_compatible_pyhanko(decoded.pyhanko_version):  # REV-14: never finish with another build
             raise EngineError(
                 ErrorCode.CONFLICT, "Prepared by an incompatible Engine version; prepare again."
             )
-        return prepared
+        check_state_policy(r.policy, decoded)  # E7b.1: v1 legacy / v2 policy binding (D-06, E-1)
+        return decoded.prepared
 
     def _verify_for(
         self, r: PreparationRecord, prepared: PreparedSignature, *, cert: str, sig_alg: str, dig_alg: str
@@ -705,6 +707,7 @@ class PreparationService:
         """Re-seal everything sealed with a non-active key; resumable, idempotent, exclusive."""
         with _guard(), self._exclusive():
             active, done = self._keyring.active_key_id, 0
+            self._repo.retag_lpa_acceptance()  # E7b.1: authenticated LPA state follows the active key
             for _ in range(_MAX_REWRAP_ROUNDS):
                 ids = self._repo.rewrap_candidates(active_key_id=active, limit=batch)
                 if not ids:
