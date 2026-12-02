@@ -445,3 +445,70 @@ def test_a_perms_dictionary_without_docmdp_is_not_a_certification(
     r = validate(vs, sign(rewrite(pdf, edit), pki, "A"), pki)
     assert "kind:approval" in r.signatures[0].diagnostics
     assert r.decision is Decision.VALID
+
+
+# ------------------------------------------------------------------ D26: the fail-closed barrier in _describe
+
+
+@pytest.mark.parametrize("dependency", ["_references", "_fieldmdp"])
+def test_an_unexpected_failure_reading_restrictions_is_never_no_restriction(
+    vs: ValidationService, pki: LabPki, pdf: bytes, monkeypatch: pytest.MonkeyPatch, dependency: str
+) -> None:
+    """Fault injection: a dependency ``_describe`` calls while interpreting a VALID signature's
+    restrictions (its /Reference, or its /Lock FieldMDP) raises an unexpected exception. Only the
+    dependency is replaced; the generic ``except`` in ``_describe`` runs unmodified and must turn
+    the failure into "restrictions could not be read" (indeterminate), never "no restrictions":
+    incremental preparation is refused and the report does not approve the signature."""
+    from support.signed_pdfs import FieldMDPAction, FieldMDPSpec
+
+    from signport_engine.pdf.external_signing import prepare_external_signature
+
+    doc = pyhanko_sign(
+        pdf,
+        pki.other_signer,
+        (pki.intermediate,),
+        "A",
+        field_mdp=FieldMDPSpec(FieldMDPAction.INCLUDE, ["Other"]),
+    )
+    baseline = validate(vs, doc, pki)
+    assert baseline.decision is Decision.VALID  # the document itself is fine
+
+    calls: list[str] = []
+
+    def unexpected(*_a: object, **_k: object) -> Any:
+        calls.append(dependency)
+        raise RuntimeError("unexpected failure (injected)")
+
+    monkeypatch.setattr(pdfsig, dependency, unexpected)
+
+    [a] = pdfsig.analyse_document(doc).signatures
+    assert calls  # the injected dependency ran inside _describe and failed
+    assert a.structure.passed  # the signature itself is intact
+    assert a.integrity.passed
+    assert a.prior is None  # no restriction set was produced from the failure
+    assert (a.restrictions.status, a.restrictions.code, a.restrictions.reason) == (
+        pdfsig.INDETERMINATE,
+        pdfsig.MODIFICATION_UNCLASSIFIED,
+        "prior signature restrictions could not be read",
+    )
+    assert (a.modifications.status, a.modifications.code) == (pdfsig.INDETERMINATE, pdfsig.NOT_EVALUATED)
+
+    with pytest.raises(EngineError) as err:  # incremental preparation is not authorized
+        run(
+            prepare_external_signature(
+                doc,
+                expected_document_sha256=sha256_hex(doc),
+                certificate_der=pki.signer.der,
+                chain_der=pki.chain_der,
+                field_name="SignPort-" + "0" * 32,
+            )
+        )
+    assert err.value.code is ErrorCode.DOCUMENT_INVALID
+    assert "restrictions could not be read" in err.value.message
+
+    r = validate(vs, doc, pki)  # the definitive report does not approve it
+    [s] = r.signatures
+    assert check(s, "modifications") == (CheckStatus.INDETERMINATE, pdfsig.MODIFICATION_UNCLASSIFIED)
+    assert check(s, "integrity") == (CheckStatus.PASSED, None)  # not mistaken for corruption
+    assert s.decision is Decision.INDETERMINATE
+    assert r.decision is Decision.INDETERMINATE
