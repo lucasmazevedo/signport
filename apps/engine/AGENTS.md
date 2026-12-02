@@ -13,7 +13,7 @@ API canônica (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`; não criar
 Estado:
 - P1 E0–E6 concluídas (PR #2 `6539868`, PR #3 `9dfa036`, PR #4 `2575413`, PR #5 `3b72bcb`).
 - E7a concluída e aprovada (decisões D-01..D-14, erratas E-1..E-8, ADR-0015) na `feat/engine-icp-brasil`.
-- E7b.1 (fundação de políticas: registro, provisionamento, LPA, estado v2, estados legados) autorizada; a geração AD-RB permanece desabilitada até a E7b.2.
+- E7b.1 (fundação de políticas: registro, provisionamento, LPA, estado v2, estados legados) implementada como checkpoint e **em revisão** (E7B1-R01..R08 abertas; `docs/plans/P1-E7-development-handoff.md`); a geração AD-RB permanece desabilitada até a E7b.2.
 - E7b.2, E7c e E8 aguardam autorização específica. E8 é o único lugar onde um certificado real pode ser usado, e só pelo procedimento do plano.
 
 Planos:
