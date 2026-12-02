@@ -33,6 +33,7 @@ from support.netlab import (
 from support.reports import signed_pdf
 from support.revocation import crl, ocsp_response, write_bundle
 
+from signport_engine.errors import EngineError, ErrorCode
 from signport_engine.network import client as client_module
 from signport_engine.network.client import PROCESS_SLOTS, FetchFailed, FetchLimits, GuardedHttpClient
 from signport_engine.network.policy import EgressDenied
@@ -837,6 +838,10 @@ def test_late_evidence_revokes_an_earlier_signature(tmp_path: Path, server: LabS
     assert first_sig.decision is Decision.INVALID
     assert second_sig.checks["revocation"].status is CheckStatus.PASSED
     assert report.decision is Decision.INVALID
+    # E6b: the later signature is a permitted change for the first one (modifications are
+    # classified offline, in the definitive pass, with the same analysis as E6a)
+    assert first_sig.checks["modifications"].status is CheckStatus.PASSED
+    assert second_sig.checks["modifications"].status is CheckStatus.PASSED
 
 
 # ------------------------------------------------------------------ E5-REV-03: cumulative accounting
@@ -1143,3 +1148,78 @@ def test_decoded_exhaustion_before_raw_is_definitive(server: LabServer) -> None:
     assert used == 2
     assert decoded == 600  # the rejected bytes were never delivered
     assert raw == 1200  # but they were received and counted
+
+
+def test_the_pdf_analysis_runs_once_for_both_passes(
+    tmp_path: Path, server: LabServer, pdf: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E6b keeps the E5 two-phase model: the offline structural analysis runs ONCE, before the
+    online collection pass, and both passes reuse it (no redundant analysis)."""
+    from signport_engine.pdf import prior_signatures as pdfsig
+
+    lab = make_lab(tmp_path, server)
+    serve_good_crls(lab)
+    signed = signed_pdf(pdf, lab.pki.leaf, lab.pki.chain)  # E6a also uses the analysis: before counting
+    calls: list[int] = []
+    real = pdfsig.analyse_document
+
+    def counting(pdf_bytes: bytes, **kw: Any) -> Any:
+        calls.append(len(pdf_bytes))
+        return real(pdf_bytes, **kw)
+
+    monkeypatch.setattr(pdfsig, "analyse_document", counting)
+    from support.engine import engine_env
+
+    engine = service(engine_env(tmp_path / "engine2", ENGINE_REVOCATION_FETCH="on"))
+    vs = ValidationService(engine, _trust(lab), network=lab.options())
+    report = run(vs.validate_pdf(signed, expected_sha256=sha256_hex(signed)))
+    assert report.decision is Decision.VALID
+    assert calls == [len(signed)]
+
+
+def _online(tmp_path: Path, lab: Any) -> ValidationService:
+    from support.engine import engine_env
+
+    engine = service(engine_env(tmp_path / "online", ENGINE_REVOCATION_FETCH="on"))
+    return ValidationService(engine, _trust(lab), network=lab.options())
+
+
+def test_a_structurally_rejected_document_makes_no_external_request(
+    tmp_path: Path, server: LabServer, pdf: bytes
+) -> None:
+    """E6b-R05: a document rejected at document level (here a duplicated /Fields reference) is
+    refused before the online collection pass: no request at all."""
+    from support.signed_pdfs import rewrite
+
+    lab = make_lab(tmp_path, server)
+    serve_good_crls(lab)
+    signed = signed_pdf(pdf, lab.pki.leaf, lab.pki.chain)
+
+    def duplicate(writer: Any) -> None:
+        form = writer.root["/AcroForm"]["/Fields"]
+        form.append(form[0])
+        writer.update_container(form)
+
+    doc = rewrite(signed, duplicate)
+    with pytest.raises(EngineError) as err:
+        run(_online(tmp_path, lab).validate_pdf(doc, expected_sha256=sha256_hex(doc)))
+    assert err.value.code is ErrorCode.DOCUMENT_INVALID
+    assert server.seen == []
+
+
+def test_a_signature_with_broken_integrity_makes_no_external_request(
+    tmp_path: Path, server: LabServer, pdf: bytes
+) -> None:
+    """E6b-R05: revocation evidence cannot change the verdict of a signature whose bytes do not
+    match, so the collection pass does not fetch for it."""
+    lab = make_lab(tmp_path, server)
+    serve_good_crls(lab)
+    tampered = bytearray(signed_pdf(pdf, lab.pki.leaf, lab.pki.chain))
+    pos = bytes(tampered).rindex(b"/Adobe.PPKLite") + len(b"/Adobe.PPKLit")  # covered /Filter
+    tampered[pos : pos + 1] = b"f"
+    doc = bytes(tampered)
+    report = run(_online(tmp_path, lab).validate_pdf(doc, expected_sha256=sha256_hex(doc)))
+    [s] = report.signatures
+    assert s.checks["integrity"].code == "DIGEST_MISMATCH"
+    assert report.decision is Decision.INVALID
+    assert server.seen == []

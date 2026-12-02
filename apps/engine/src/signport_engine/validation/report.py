@@ -23,6 +23,7 @@ from typing import Any
 
 from signport_engine.clock import from_rfc3339, to_rfc3339
 from signport_engine.errors import StateIntegrityError
+from signport_engine.pdf import prior_signatures as pdfsig
 from signport_engine.persistence.repository import ValidationStatus
 from signport_engine.validation import checks as C
 from signport_engine.validation.checks import Check, CheckStatus, Decision
@@ -42,7 +43,7 @@ P0_CHECKS = (
 
 # Codes introduced by E5b (report level).
 COVERAGE_INCOMPLETE = "COVERAGE_INCOMPLETE"
-MODIFICATIONS_NOT_EVALUATED = "MODIFICATIONS_NOT_EVALUATED"  # documents with later revisions: E6
+MODIFICATIONS_NOT_EVALUATED = "MODIFICATIONS_NOT_EVALUATED"  # pre-E6 reports only (kept to decode them)
 POLICY_NOT_EVALUATED = "POLICY_NOT_EVALUATED"  # ICP-Brasil policy is E7: never "passed" before
 EXPECTED_CERTIFICATE_MISMATCH = "EXPECTED_CERTIFICATE_MISMATCH"
 SIGNER_CERTIFICATE_EXTERNAL = "SIGNER_CERTIFICATE_EXTERNAL"
@@ -84,6 +85,15 @@ P0_CODES: Mapping[str, str] = {
         SIGNER_CERTIFICATE_EXTERNAL,
         NOT_EVALUATED,
         TIMESTAMP_NOT_EVALUATED,
+        # E6b: structure per revision and modifications (pdf/prior_signatures.py)
+        pdfsig.BYTE_RANGE_INVALID,
+        pdfsig.SIGNATURE_STRUCTURE_INVALID,
+        pdfsig.INTEGRITY_NOT_VERIFIED,
+        pdfsig.MODIFICATION_NOT_PERMITTED,
+        pdfsig.DOCMDP_VIOLATION,
+        pdfsig.FIELDMDP_VIOLATION,
+        pdfsig.MODIFICATION_UNCLASSIFIED,
+        pdfsig.SIGNATURE_REMOVED,
     )
 }
 _SHORT_TEXT = re.compile(r"^[^\x00-\x1f\x7f]{1,200}$")

@@ -16,6 +16,7 @@ instructions must be empty), no visual appearance, no signature policy (E7).
 
 import base64
 import hashlib
+import re
 from dataclasses import dataclass
 from io import BytesIO
 from typing import cast
@@ -40,12 +41,25 @@ from signport_engine.cms.raw_signature import (
     verify_raw_rsa_signature,
 )
 from signport_engine.errors import EngineError, ErrorCode
+from signport_engine.pdf.prior_signatures import (
+    PriorSignatureError,
+    check_new_field,
+    inspect_prior_signatures,
+    verify_prior_signatures,
+)
 
 DEFAULT_FIELD_NAME = "SignPortSignature1"
+# A single top-level partial name (no '.'): never a hierarchical name, never an existing field.
+_FIELD_NAME = re.compile(r"[A-Za-z0-9_-]{1,200}")
 DEFAULT_MAX_PDF_BYTES = 20 * 1024 * 1024
 _MD = "sha256"
 # RSASSA-PKCS1-v1_5 with SHA-256 (OID 1.2.840.113549.1.1.11), never PSS.
 _MECHANISM = algos.SignedDigestAlgorithm({"algorithm": "sha256_rsa"})
+
+
+def signature_field_name(preparation_id: str) -> str:
+    """``SignPort-<preparation id without hyphens>``: unique per preparation (E6a)."""
+    return "SignPort-" + preparation_id.replace("-", "")
 
 
 def sha256_hex(data: bytes) -> str:
@@ -147,7 +161,17 @@ async def prepare_external_signature(
             ErrorCode.DOCUMENT_HASH_MISMATCH, "Stored document hash differs from the expected one."
         )
 
+    if not _FIELD_NAME.fullmatch(field_name):
+        raise EngineError(ErrorCode.INTERNAL_ERROR, "Invalid signature field name.")
     crypto_cert, signer_cert, chain = _load_certificates(certificate_der, chain_der)
+    # E6a: prior signatures intact (structure + cryptography, not trust) and the cumulative
+    # DocMDP / FieldMDP / /Lock constraints allow a NEW field with this name. Checked here,
+    # before pyHanko, which does not enforce FieldMDP or /Lock when signing (B9).
+    try:
+        before = inspect_prior_signatures(pdf)
+        check_new_field(before, field_name)
+    except PriorSignatureError as exc:
+        raise EngineError(ErrorCode.DOCUMENT_INVALID, f"Cannot add a signature: {exc}.") from None
     modulus_bytes = (rsa_public_key(crypto_cert).key_size + 7) // 8
     ext_signer = _external_signer(signer_cert, chain, signature_value=modulus_bytes)
 
@@ -156,13 +180,14 @@ async def prepare_external_signature(
             field_name=field_name,
             md_algorithm=_MD,
             subfilter=fields.SigSeedSubFilter.PADES,
+            certify=False,  # the Engine never certifies documents (API v1)
         ),
         signer=ext_signer,
     )
     writer = _open_incremental(pdf)
     try:
         prep_digest, tbs_document, output = await pdf_signer.async_digest_doc_for_signing(writer)
-    except (PdfError, ValueError, KeyError, TypeError):
+    except (PdfError, ValueError, KeyError, TypeError, AssertionError):  # untrusted structure
         raise EngineError(ErrorCode.DOCUMENT_INVALID, "PDF could not be prepared for signing.") from None
     if tbs_document.post_sign_instructions is not None:  # LTV/timestamps are out of P1 scope
         raise EngineError(ErrorCode.INTERNAL_ERROR, "Unexpected post-signing instructions.")
@@ -170,6 +195,12 @@ async def prepare_external_signature(
     signed_attrs = await ext_signer.signed_attrs(prep_digest.document_digest, _MD, use_pades=True)
     output.seek(0)
     prepared_pdf = output.read()
+    # Post-conditions: existing revisions byte-identical, form fields = old ones + the new one,
+    # and every prior signature still intact with the appended update permitted by it.
+    try:
+        verify_prior_signatures(prepared_pdf, new_field_name=field_name, before=before, original=pdf)
+    except PriorSignatureError as exc:
+        raise EngineError(ErrorCode.DOCUMENT_INVALID, f"Cannot add a signature: {exc}.") from None
     return PreparedSignature(
         field_name=field_name,
         document_sha256=document_sha256,

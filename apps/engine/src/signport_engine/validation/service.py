@@ -31,6 +31,7 @@ from signport_engine.ids import require_uuid, uuid7
 from signport_engine.network.client import FetchLimits, GuardedHttpClient, Lookup
 from signport_engine.network.fetchers import GuardedFetchers
 from signport_engine.network.policy import EgressPolicy
+from signport_engine.pdf.prior_signatures import DocumentAnalysis
 from signport_engine.persistence.repository import ValidationRow, ValidationStatus
 from signport_engine.service import SUPPORTED_POLICIES, PreparationService, validation_aad
 from signport_engine.validation.certificate import ValidationExecutionError, assess_certificate
@@ -50,7 +51,12 @@ from signport_engine.validation.report import (
     ValidationReport,
     reported_field_names,
 )
-from signport_engine.validation.signatures import SignatureAssessment, assess_pdf_signatures
+from signport_engine.validation.signatures import (
+    SIGNATURE_KIND,
+    SignatureAssessment,
+    analyse_pdf,
+    assess_pdf_signatures,
+)
 from signport_engine.validation.trust import TrustStore, load_trust_store_from_env
 
 _ARTIFACT_REF = re.compile(r"^artifacts/([0-9a-f-]{36})/([0-9a-f]{64})\.bin$")
@@ -62,7 +68,7 @@ def _signature_result(
     a: SignatureAssessment,
     reported_name: str,
     *,
-    is_last: bool,
+    is_expected_target: bool,
     expected_policy: str | None,
     expected_certificate_sha256: str | None,
 ) -> SignatureResult:
@@ -72,7 +78,7 @@ def _signature_result(
         )
     if (
         expected_certificate_sha256 is not None
-        and is_last
+        and is_expected_target
         and (a.signer_certificate_sha256 != expected_certificate_sha256)
     ):
         policy = Check.failed(EXPECTED_CERTIFICATE_MISMATCH)  # D4: identity, not integrity
@@ -91,6 +97,23 @@ def _signature_result(
     )
 
 
+def expected_targets(assessed: Sequence[SignatureAssessment]) -> frozenset[int]:
+    """The signatures the expected certificate is compared with (D4, E6b-R01): the signer
+    signature(s) of the LATEST signed revision, by the document's structure, not by list position.
+    A /DocTimeStamp has a TSA, never the expected signer, so it is never a target. Removed or
+    unrecognized signatures stay candidates: when the latest signature cannot be evaluated, an
+    earlier one is never selected in its place. Several signer signatures in that revision
+    (structurally ambiguous) are all compared, never one chosen silently."""
+    signers = [i for i, a in enumerate(assessed) if a.kind == SIGNATURE_KIND]
+    if not signers:
+        return frozenset()
+    revisions = [assessed[i].signed_revision for i in signers]
+    if None in revisions:  # an unreadable removed signature: its revision is unknown
+        return frozenset(signers)
+    latest = max(r for r in revisions if r is not None)
+    return frozenset(i for i in signers if assessed[i].signed_revision == latest)
+
+
 def _document_decision(signatures: Sequence[SignatureResult]) -> Decision:
     if not signatures:
         return Decision.INVALID  # D5
@@ -100,6 +123,14 @@ def _document_decision(signatures: Sequence[SignatureResult]) -> Decision:
     if Decision.INDETERMINATE in decisions:
         return Decision.INDETERMINATE
     return Decision.VALID
+
+
+def _document_diagnostics(
+    signatures: Sequence[SignatureResult], *, missing_expected: bool
+) -> tuple[str, ...]:
+    if not signatures:
+        return ("no-signatures",)
+    return ("expected-signature-not-found",) if missing_expected else ()
 
 
 @dataclass(frozen=True)
@@ -185,6 +216,7 @@ class ValidationService:
         extra_certificates: Sequence[bytes],
         clock: Clock,
         gathered: list[RevocationEvidence],
+        analysis: DocumentAnalysis,
     ) -> None:
         """Online COLLECTION pass: walks every signature with the guarded fetchers only to gather
         evidence; its verdicts are discarded. Whatever was fetched is appended to ``gathered``
@@ -202,6 +234,7 @@ class ValidationService:
                     extra_certificates=extra_certificates,
                     limits=self._limits,
                     fetchers=fetchers,
+                    analysis=analysis,
                 )
         finally:
             if fetchers is not None:
@@ -230,6 +263,15 @@ class ValidationService:
         if artifact_sha256 != expected_sha256:
             raise EngineError(ErrorCode.DOCUMENT_HASH_MISMATCH, "PDF does not match the expected hash.")
         evidence = evidence or RevocationEvidence()
+        # E6b: the structural analysis runs ONCE, offline, before any network use; a document
+        # rejected at document level (limits, cycles, malformed form tree) raises here, with no
+        # external request. Both passes reuse it.
+        # E6-REV-05: it is synchronous and CPU-bound, and runs OUTSIDE ``validation_timeout``;
+        # asyncio.timeout cannot interrupt synchronous work anyway. It is bounded only by the
+        # structural limits (64 revisions, 20 signatures, 10,000 fields per revision, depth 32)
+        # and the PDF size limit. Effective CPU/memory limits, a whole-processing deadline and
+        # isolation of untrusted documents are E10 backlog (plan §19), related to P8.
+        analysis = analyse_pdf(pdf)
         online = settings.revocation_fetch  # validate_pdf is always a current-time validation
         gathered: list[RevocationEvidence] = []
         clock: Clock = self._engine.clock
@@ -240,7 +282,7 @@ class ValidationService:
                 if online:  # no HTTP session at all in offline mode
                     try:
                         async with asyncio.timeout(settings.revocation_total_timeout_seconds):
-                            await self._collect(pdf, evidence, extra_certificates, clock, gathered)
+                            await self._collect(pdf, evidence, extra_certificates, clock, gathered, analysis)
                     except (ValidationExecutionError, TimeoutError):
                         pass  # collection incomplete: what was gathered is still evaluated
                     # E5-REV-01: the definitive instant is taken AFTER every fetch, so evidence
@@ -258,6 +300,7 @@ class ValidationService:
                     moment=created,
                     extra_certificates=extra_certificates,
                     limits=self._limits,
+                    analysis=analysis,
                 )
         except (ValidationExecutionError, TimeoutError):
             assessed = None
@@ -294,11 +337,15 @@ class ValidationService:
             )
         else:
             names = reported_field_names([a.field_name for a in assessed])
+            targets = expected_targets(assessed)
+            # An expected signer with no signer signature at all (e.g. only a document timestamp)
+            # is a document-level failure, never a comparison with the TSA certificate.
+            missing_expected = bool(assessed) and expected_certificate_sha256 is not None and not targets
             signatures = tuple(
                 _signature_result(
                     a,
                     names[i],
-                    is_last=i == len(assessed) - 1,
+                    is_expected_target=i in targets,
                     expected_policy=expected_policy,
                     expected_certificate_sha256=expected_certificate_sha256,
                 )
@@ -308,13 +355,13 @@ class ValidationService:
                 validation_id=vid,
                 status=ValidationStatus.COMPLETED,
                 artifact_sha256=artifact_sha256,
-                decision=_document_decision(signatures),
+                decision=Decision.INVALID if missing_expected else _document_decision(signatures),
                 signatures=signatures,
                 trust_bundle_version=self._trust.version,
                 checked_at=created,
                 created_at=created,
                 expected_policy=expected_policy,
-                diagnostics=() if signatures else ("no-signatures",),
+                diagnostics=_document_diagnostics(signatures, missing_expected=missing_expected),
                 context=context,
             )
         self._persist(report)
