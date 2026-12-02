@@ -225,13 +225,7 @@ G01 and G14 were retargeted to the restructured code; G17–G25 cover the review
 
 **Earlier batteries**, re-run in the worktree. Five E5 mutations (N63, B15, B27, B28, C44) no longer matched the restructured text and were re-anchored to the same logic; all five are detected.
 
-| Battery | Detected | Equivalent | Obsolete | Surviving, not equivalent | Pending |
-|---|---|---|---|---|---|
-| E6b | 25/25 | — | — | 0 | 0 |
-| E6a | 39/39 | D06 (documented in the E6a note) | — | 0 | 0 |
-| E5a | 32/32 | — | — | 0 | 0 |
-| E5b | 29/29 | — | B21 | 0 | 0 |
-| E5c | 49/50 | C50 (and the original C23, documented in E5) | — | 0 | 0 |
+*Superseded:* the final mutation results for all batteries, after the E6 review, are in the single table of `P1-E6-review.md`. At the end of E6b they were E6b 25/25, E6a 39/39, E5a 32/32, E5b 29/29 and E5c 49/50.
 
 - **N63 reclassified: not equivalent, now detected.** In the previous round N63 ("pyHanko integrity not checked") was recorded as equivalent because the analysis computes the same integrity. That holds only when the analysis computes it. For a signature whose **structure** is already rejected (for example bytes after the last revision), the analysis does not compute integrity, and pyHanko's verdict is what reports altered signed bytes. `test_integrity_is_reported_even_when_the_structure_fails` covers that path, and N63 is detected. The earlier "equivalent" classification was wrong.
 - **B21 is obsolete:** the logic it mutated (deriving `modifications` from pyHanko's coverage) was removed in E6b. G04 covers the replacement. It is neither counted as detected nor as equivalent.

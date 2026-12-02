@@ -164,13 +164,13 @@ Runs used isolated git worktrees, one per battery and each with its own environm
 - **Example:** a `/Lock` that is not a dictionary. These checks reject inputs that the old code also ended up rejecting, through the generic `except` in `_describe`, once they caused an exception later. Mutating them would be equivalent.
 - **The gaps were the values accepted silently,** such as `"2"`, `2.5`, `/Lock` without `/Action`, or `/Action` as a string. Those are what H07–H11 mutate.
 
-**Earlier batteries:**
+**All batteries** (the single canonical table for E6; the E6b note points here):
 
 | Battery | Detected | Equivalent | Obsolete | Surviving, not equivalent | Pending |
 |---|---|---|---|---|---|
 | E6R | 12/12 | — | — | 0 | 0 |
 | E6b | 25/25 | — | — | 0 | 0 |
-| E6a | 38/39 | D06 | — | **D26** | 0 |
+| E6a | 39/39 | D06 | — | 0 | 0 |
 | E5a | 32/32 | — | — | 0 | 0 |
 | E5b | 29/29 | — | B21 | 0 | 0 |
 | E5c | 49/50 | C50 (and original C23) | — | 0 | 0 |
@@ -184,27 +184,41 @@ Runs used isolated git worktrees, one per battery and each with its own environm
   - an unknown method with plausible FieldMDP-like or DocMDP-like parameters must still be refused (`test_reference_entries_are_parsed_strictly`);
   - 21 filled fields sharing **one** signature object are refused before any parse (`test_many_fields_sharing_one_signature_object_are_refused_before_parsing`). That is a real amplification shape the history limit does not cover.
 - **D09, D39 and G02 (E6b)** were re-anchored to the edited lines, and all are detected.
-- **D26 survives and is not equivalent.** It turns the generic `except` in `_describe` (unreadable restrictions → indeterminate) into a permissive default.
-  - After REV-04 and the REV-02 correction, every malformed input we could build is rejected by an explicit check before reaching it. The one input that did reach it (a field created after the signature) is now an explicit structural failure (H12).
-  - It remains a fail-closed guard for unexpected exceptions from pyHanko's object model.
-  - No test was written only to kill it.
+- **D26 is detected (final verification).** D26 turns the generic `except` in `_describe` (unreadable restrictions → indeterminate) into a permissive default. After the strict readers, no input we could build reaches that `except`, so the previous round recorded D26 as surviving and not equivalent.
+  - **The barrier is kept on purpose.** It is fail-closed against unexpected failures while restrictions are read.
+  - **The new test injects a fault.** `test_an_unexpected_failure_reading_restrictions_is_never_no_restriction` uses `monkeypatch` to replace **a dependency** that `_describe` calls, either `_references` (interpreting `/Reference`) or `_fieldmdp` (interpreting the field's `/Lock`). The replacement raises a `RuntimeError` while a **valid** signature is read; the `except` itself is not touched.
+  - **The test proves five things:**
+    - the injected dependency ran and failed inside `_describe`;
+    - no restriction set was produced (`prior is None`), with `restrictions=indeterminate/MODIFICATION_UNCLASSIFIED` ("prior signature restrictions could not be read") and `modifications=NOT_EVALUATED`;
+    - the signature's own structure and integrity stay `passed`, so it is not mistaken for corruption;
+    - incremental preparation is refused (`DOCUMENT_INVALID`);
+    - the definitive report gives `indeterminate` for the signature and the document, whereas the same document without the fault is `valid`.
+  - **D26 was re-run against that test** in the isolated worktree and is detected. H07, H10 and H12, the mutations directly related to `_describe`, were re-run as well and are still detected.
 
-**Total detected:** E6R 12 + E6b 25 + E6a 38 + E5a 32 + E5b 29 + E5c 49 = **185**.
+**Total detected:** E6R 12 + E6b 25 + E6a 39 + E5a 32 + E5b 29 + E5c 49 = **186**.
 - **Equivalent:** C50, original C23, D06.
 - **Obsolete:** B21.
-- **Surviving, not equivalent:** D26 (defensive guard, documented).
+- **Surviving, not equivalent:** none.
 - **Pending:** none.
 
 ## Results
 | Check | Result |
 |---|---|
 | `ruff check`, `ruff format --check`, `pyright` (strict) | clean |
-| Engine (`SIGNPORT_REQUIRE_OPENSSL=1`, `SIGNPORT_REQUIRE_LEGACY_ENGINE=1`) | **787 passed**, 0 skipped (755 before this review + 32) |
+| Engine (`SIGNPORT_REQUIRE_OPENSSL=1`, `SIGNPORT_REQUIRE_LEGACY_ENGINE=1`) | **789 passed**, 0 skipped (755 before this review + 34) |
 | Protocol (P0) | **279 passed** |
 | `git diff --check` | clean |
 | `uv.lock`, `pyproject.toml`, `packages/` | unchanged |
 
 ## Residual risks
+**Accepted limitations, unchanged:**
+- **pyHanko's diff analysis is heuristic.** Fail-closed, but not every manipulation is guaranteed to be detected.
+- **Annotations under DocMDP P=3:** rejected by `StandardDiffPolicy` (S2.3), which is the conservative side.
+- **D14:** a removed or unrecognized signature without a certificate refuses the whole request.
+- **No temporal trust in the TSA.** For a supported `/DocTimeStamp`, the **mathematical integrity** of the token is evaluated: the token signature and the `messageImprint` against the ByteRange digest. **Temporal trust** is not implemented: the TSA chain, the time-stamping policy and use of the time as evidence. So `timestamp` stays `indeterminate/TIMESTAMP_NOT_EVALUATED`, and a document timestamp is never approved (E7).
+- **No effective CPU or memory limits yet**, nor isolation: planned for E10/P8 (plan §19).
+
+**From this review:**
 - **Diff analysis is heuristic** (R05): intermediate discontinuities rely on pyHanko's diff analysis; not every manipulation is guaranteed to be detected.
 - **No isolation or effective resource limits yet** (REV-05, E10/P8): a document within the structural limits can still be costly to analyse, and the analysis is outside the validation timeout.
 - **Integrity on a rejected structure:** it comes from pyHanko alone; the analysis's second layer does not run there, by design.
