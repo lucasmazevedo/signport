@@ -128,6 +128,8 @@ Cada etapa termina com testes verdes em CI e evidência registrada. Nenhuma etap
   - Nenhuma normalização do PDF após a assinatura.
 
 ### E7 — Política ICP-Brasil PAdES AD-RB
+> Detalhada e corrigida em `docs/plans/P1-E7-E8-icp-brasil-policy-interoperability.md` (E7a, 02/12/2026), que prevalece após aprovada. O levantamento mostrou que a PA vigente exige `/Filter /PBAD_PAdES` e `/SubFilter /PBAD.PAdES` (não `ETSI.CAdES.detached`) e o hash **interno** da PA no `sigPolicyHash` (DOC-ICP-15.03 v9.1).
+
 - Levantar no ITI, com fonte e data registradas: a versão vigente do DOC-ICP-15.03 e as alterações (inclusive IN 34/2025 citada na SPEC), o OID da política PAdES AD-RB, a LPA (artefato e hash) e os atributos obrigatórios e proibidos.
 - Implementar `signature_policy_identifier` com o hash da política, `signing-certificate-v2`, a ausência de `signingTime` (uso de `/M`) e o subfilter `ETSI.CAdES.detached`.
 - Implementar uma verificação local de política, sem afirmar conformidade: `policy` e `validation_status=experimental`.
