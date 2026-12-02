@@ -12,8 +12,9 @@ API canônica (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`; não criar
 
 Estado:
 - P1 E0–E6 concluídas (PR #2 `6539868`, PR #3 `9dfa036`, PR #4 `2575413`, PR #5 `3b72bcb`).
-- E7a (fundação normativa ICP-Brasil e planejamento do Policy Registry) autorizada na `feat/engine-icp-brasil`: somente documentação e spikes isolados.
-- E7b, E7c e E8 aguardam autorização específica. E8 é o único lugar onde um certificado real pode ser usado, e só pelo procedimento do plano.
+- E7a concluída e aprovada (decisões D-01..D-14, erratas E-1..E-8, ADR-0015) na `feat/engine-icp-brasil`.
+- E7b.1 (fundação de políticas: registro, provisionamento, LPA, estado v2, estados legados) autorizada; a geração AD-RB permanece desabilitada até a E7b.2.
+- E7b.2, E7c e E8 aguardam autorização específica. E8 é o único lugar onde um certificado real pode ser usado, e só pelo procedimento do plano.
 
 Planos:
 - `docs/plans/P1-engine-cryptographic-core.md`;
@@ -29,6 +30,8 @@ Implementação normativa (E7 em diante):
 - Não usar certificados, PDFs ou dados pessoais reais sem autorização; CPF/CNPJ de teste são sintéticos e nunca inferidos de texto livre do Subject.
 - Não declarar homologação institucional, nem aprovação do ITI; aceitação no VALIDAR é evidência de amostra, não certificação.
 - Preservar as garantias de E0–E6 (digests, assinatura externa sem double hashing, estado imutável, verificação independente, idempotência, recuperação, assinaturas incrementais, revogação estrita, trust store explícito).
+- Registro de políticas (ADR-0015): entradas imutáveis em código; artefatos oficiais (PA, LPA, `.p7s`, intermediárias, evidências) somente do diretório provisionado pelo operador com manifesto de hash fixado; nunca baixar políticas; nunca versionar arquivos oficiais no Git (L08). Hash interno da PA ≠ hash do arquivo. LPA só autenticada com assinatura, CNPJ do ITI no otherName 2.16.76.1.3.3, cadeia até âncora da política, revogação estrita e `nextUpdate` vigente; aceitação monotônica sob o lock exclusivo.
+- AlgorithmIdentifier: SHA-2 de digest (`digestAlgorithms`, `SignerInfo.digestAlgorithm`, hash da política) gerado sem parâmetros (RFC 5754 §2); `sha256WithRSAEncryption` com NULL (RFC 4055 §5); DigestInfo do PKCS#1 v1.5 com NULL (RFC 8017); ESSCertIDv2 omite o default SHA-256 (RFC 5035). Validação aceita ausente e NULL onde a RFC exige.
 
 Notas:
 - `docs/architecture/notes/P1-E2-pyhanko-spike.md`;

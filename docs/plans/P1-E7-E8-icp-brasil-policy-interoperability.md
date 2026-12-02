@@ -1,9 +1,9 @@
 # P1 — E7–E8: política ICP-Brasil AD-RB e interoperabilidade (plano)
 
 Estado:
-- **Proposto em 02/12/2026 (E7a).** Aguarda revisão. As decisões da §20 precisam de aprovação antes de qualquer código de produção.
-- E7a autorizada na `feat/engine-icp-brasil`, com commits apenas documentais e locais (sem push).
-- E7b, E7c e E8 aguardam autorização específica.
+- **Aprovado em 02/12/2026** (direção arquitetural, decisões D-01..D-14 com os refinamentos da §21, erratas E-1..E-8 aplicadas, ADR-0015). A §21 prevalece sobre o texto anterior onde houver divergência.
+- E7a concluída na `feat/engine-icp-brasil` (commits documentais locais, sem push).
+- E7b dividida: **E7b.1 — Policy Foundation** autorizada em 02/12/2026; **E7b.2 — AD-RB Signature Generation**, E7c e E8 aguardam autorização específica.
 
 Base:
 - `main` em `3b72bcb` (E6 mergeada pelo PR #5; 789 testes do Engine, 279 da P0, 186 mutações detectadas).
@@ -59,6 +59,11 @@ Inventário completo na nota (§1) e no manifesto. As que fundamentam este plano
 - DOC-ICP-15.03 v9.1 (IN 03/2021 com IN 33/2025 e IN 34/2025): Tabelas A.1, A.14, A.15 e A.18; Anexo 2, Título 11; extensões 2.1–2.5.
 - DOC-ICP-15.01 v4.0: 2.2.1.3, 2.2.1.4, 2.2.2.2, 2.2.2.3, 2.2.2.6, 2.2.3.1–2.2.3.3, 2.2.3.8, 2.2.3.10, 2.2.3.11 e 2.2.3.12.
 - DOC-ICP-15.02 v4.0: perfil PAdES (signingTime e signerLocation proibidos; `/M` e `/Location`).
+- DOC-ICP-15 **v4.0** (Res. CG ICP-Brasil nº 182, 18/02/2021): §6.12 referências temporais (substitui a v3.0 de 2015 como referência normativa).
+- DOC-ICP-01.01 **v6.0** (IN 22/2022 consolidada, IN 35/2026): item 2, algoritmos (obrigatória por DOC-ICP-15.01 2.2.3.1 f e 2.5.1).
+- DOC-ICP-12 v2.1 (Res. 172/2020): somente para carimbo do tempo (fora da E7).
+- Nota Técnica ITI nº 16/2025: motivo da revogação da AD-RB PAdES 1.2.
+- RFC 3125 §3.1, ETSI TR 102 272 v1.1.1, ETSI TS 101 733 v1.7.4 §5.8.1 (hash da política); RFC 5035 (ESSCertIDv2); RFC 5652; RFC 5754 §2 e RFC 4055 §5 (parâmetros de AlgorithmIdentifier); RFC 8017 §9.2 (DigestInfo); ETSI TS 102 778-3 v1.2.1 (PAdES-EPES; a ICP-Brasil substitui o SubFilter `ETSI.CAdES.detached` por `PBAD.PAdES`).
 - DOC-ICP-04 v8.3: 7.1.2.2–7.1.2.4 e 7.1.4.1.
 - LPA_PAdES (ciclo até 01/01/2027) e as PAs PAdES AD-RB 1.0–1.3, com hashes conferidos com os publicados pelo ITI.
 
@@ -116,7 +121,7 @@ As questões Q-01 a Q-09 estão na nota (§10). As que afetam decisões:
 
 - **Registro de políticas em código, imutável e versionado (D-04).** Um módulo `policies/icp_brasil` com entradas congeladas: OID, versão, formato, período, hash interno, hash do arquivo, URL, regras e estado de suporte. Os valores são copiados dos artefatos oficiais e cobertos por testes que recalculam o hash interno a partir de um artefato fornecido pelo operador ou pelo laboratório, nunca baixado.
 - **Preparação AD-RB via `PdfCMSEmbedder` (D-03).** É a API documentada do pyHanko para controlar o dicionário de assinatura (`/Filter`). O `PdfSigner` não permite trocar o `/Filter` na 0.38.2.
-- **A política fica vinculada pelos bytes congelados.** O OID e o hash ficam nos atributos assinados DER persistidos, e o `/Filter`/`/SubFilter` no PDF preparado, cujo SHA-256 já é verificado. O schema do estado não muda (§11.2).
+- **A política fica vinculada por estado autenticado explícito (errata E-1).** O estado da preparação v2 (`signport-engine/preparation-state/v2`, AEAD) registra a identidade normativa, o perfil de geração, o hash do registro e o contexto da LPA. A finalização recalcula o atributo de política esperado a partir do registro e compara byte a byte com os atributos congelados; os bytes congelados sozinhos não bastam (validação circular). Sem migração de banco.
 - **Avaliação de política própria do Engine.** O pyHanko não entende políticas. A avaliação nunca promove falha criptográfica ou estrutural (regra E5: só mantém ou rebaixa).
 - **Trust bundle `icp-brasil` separado do sintético.** Carregado de diretório do operador com hash fixado (E5), sem raízes do sistema. As âncoras aceitas por política são subconjunto do bundle (D-09).
 - **Contratos P0 inalterados em E7b/E7c (D-07).** Diagnósticos novos usam `Check.code`, que é livre pelo padrão `^[A-Z][A-Z0-9_]*$`. Mudanças aditivas da P0 ficam como proposta (§13).
@@ -133,7 +138,7 @@ Estados: Implementado, Parcial, Não implementado, Não aplicável, Dependente d
 | R-04 | signingCertificateV2 só do signatário, hashAlgorithm omitido | A.14; T11 5.2.1.1.4; A.1 n.4 | Implementado (gerado); validação não implementada | Verificar "signer only" e o hash | E7c | T-G04, T-V20 |
 | R-05 | sigPolicyId com OID e hash interno da PA | A.14; T11 5.2.1.1.2; A.1 n.2 | **Não implementado** | Atributo ausente; conjunto fixo em 3 | E7b: provider; bindings por política | T-G05..T-G08 |
 | R-06 | Hash da PA sem `parameters` | A.1 n.3 (recomendação) | Não implementado | asn1crypto codifica NULL por padrão | E7b: `parameters: None` no sigPolicyHash | T-G09 |
-| R-07 | digestAlgorithms/digestAlgorithm sem `parameters` | A.1 n.3 (recomendação) | Parcial (NULL presente) | Depende do pyHanko | Manter; decisão D-08 após E8 | T-E8-05 |
+| R-07 | digestAlgorithms/digestAlgorithm sem `parameters` | RFC 5754 §2 (MUST gerar ausente); A.1 n.3 | **Não conforme** (NULL presente, via asn1crypto/pyHanko) | Campos não assinados | E7b.2: recodificar só esses dois campos antes de embutir o CMS, mantendo atributos e assinatura byte-idênticos (D-08 corrigida, errata E-8) | T-G14 |
 | R-08 | Qualificador único `spuri` (se usado) | A.1 n.1 | Não implementado | — | E7b: um spuri com a URL da PA | T-G10 |
 | R-09 | signingTime proibido | A.14; 15.02 | Implementado (não gera) | Validação não rejeita | E7c rejeita presença | T-V12 |
 | R-10 | signingCertificate v1, signerLocation e adbe-revInfo proibidos | A.14 | Implementado (não gera) | Validação não rejeita | E7c | T-V13 |
@@ -150,7 +155,7 @@ Estados: Implementado, Parcial, Não implementado, Não aplicável, Dependente d
 | R-21 | Validar cada assinatura em múltiplas assinaturas | 15.01 2.2.3.8 b | Implementado (E6b) | Avaliação de política por assinatura | E7c | T-V21 |
 | R-22 | Resultado aprovado/reprovado/indeterminado e identificação dos signatários | 15.01 2.2.3.10 | Parcial (valid/invalid/indeterminate) | Mapeamento documentado | E7c | T-V22 |
 | R-23 | Não validar sem os dados do 2.2.3.1 | 15.01 2.2.3.3 | Implementado (ausência → indeterminate) | — | Política ausente no registro → indeterminate | T-V05 |
-| R-24 | Restrições temporais Tdec/Tref | 15.01 2.2.3.11 | Não implementado | DCN (Q-04) | E7c conservador (D-10) | T-V18 |
+| R-24 | Restrições temporais Tdec/Tref | 15.01 2.2.3.11; DOC-ICP-15 v4.0 §6.12 | Não implementado | — | E7c: Tref = instante da validação; `/M` (Tdec) só como checagem de consistência (D-10 revisada, errata E-2) | T-V18 |
 | R-25 | Alerta sobre scripts no PDF | 15.01 2.2.1.4 | Não implementado | Sem campo na P0 | Diagnóstico futuro (D-13) | — |
 | R-26 | KU com digitalSignature; nonRepudiation opcional | DOC-ICP-04 7.1.2.4 f | Parcial (perfil sintético exige nonRepudiation) | Perfil ICP | E7c perfil `icp-brasil` (D-11) | T-C05..T-C07 |
 | R-27 | otherName 2.16.76.1.3.1 (PF) | DOC-ICP-04 7.1.2.2–7.1.2.3 | Não implementado (`icp_brasil_holder_cpf` nunca emitido) | Extração | E7c (D-12) | T-H01..T-H12 |
@@ -239,6 +244,12 @@ A decisão continua sendo o pior resultado. A aprovação de política nunca tra
 
 ### 10.3 Tempo
 
+Referência normativa revisada (errata E-2): DOC-ICP-15 **v4.0** §6.12 (Tabelas 2 e 3) e DOC-ICP-15.01 v4.0 2.2.3.11. Tdec é o instante **declarado** pelo signatário (no PAdES, entrada `/M`; Tabela 3: fonte não confiável). Tref é o instante de verificação do certificado (carimbo do tempo, se houver; Tabela 3: confiável). Ivu vai de Tivc até min(Trc, Ttvc). Devem valer Tdec ∈ Ivu, Tref ∈ Ivu e Tdec < Tref.
+
+- **RB sem carimbo:** Tref = instante da validação; Tref ∈ Ivu já é verificado pelas dimensões `validity_period` e `revocation` (E5).
+- **`/M` presente:** Tdec ∈ Ivu e Tdec < Tref são verificados apenas como consistência da declaração; violação → `failed` (declaração incompatível com o certificado); cumprimento não prova nada sobre o instante real.
+- **`/M` ausente** (P na Tabela A.18): as restrições com Tdec não podem ser avaliadas → `indeterminate`.
+- **Período de assinatura da PA:** a regra detalhada (uso de Tdec e Tref contra o período) é proposta nova e fica **submetida à revisão** (§21.3), não aplicada.
 - **Sem tempo confiável na RB.** `/M` e signingTime (proibido) nunca provam o instante da assinatura.
 - **Instante de validação.** A RB é avaliada no instante da validação (decisão E5: atual, com a mesma regra de revogação estrita). Validade da cadeia e período da política são medidos nesse instante.
 - **Conformidade histórica** (assinado quando a política e o certificado eram válidos) exige evidência temporal (AD-RT/DocTimeStamp com confiança temporal, ainda não implementada). Sem ela, o resultado é `indeterminate`.
@@ -255,9 +266,9 @@ A decisão continua sendo o pior resultado. A aprovação de política nunca tra
 
 ### 11.2 Persistência
 
-- O schema do `PreparationState` não muda. O OID e o hash da política estão no `signed_attrs_der` congelado, e `/Filter`/`/SubFilter` no PDF preparado, cujo SHA-256 já é verificado.
-- A coluna `policy` continua com o id P0.
-- Nenhuma migração de banco é necessária para E7b. A E7c grava evidência nova apenas dentro do relatório cifrado: o formato interno do relatório ganha campos versionados, e a decisão sobre a versão do formato fica com a E7c (E5b já prevê o versionamento).
+- **Errata E-1:** o estado passa a ter a versão `signport-engine/preparation-state/v2` (membros exatos, parsing estrito, AEAD inalterado e AAD inalterada) com `policy_id`, `policy_internal_id`, OID, versão, algoritmo e hash interno, hash do arquivo, `generation_profile`, hash do registro e contexto da LPA. v1 continua decodificável como v1 e nunca é reinterpretado como v2.
+- A coluna `policy` continua com o id P0 e precisa ser igual a `policy_id` do estado v2 (`row_mac`).
+- O estado de aceitação da LPA fica em `engine_meta` autenticado (ADR-0015). Nenhuma migração de schema SQLite é necessária. A E7c grava evidência nova apenas dentro do relatório cifrado (formato interno versionado, decisão da E7c).
 
 ### 11.3 Recuperação e preparações pendentes
 
@@ -265,8 +276,8 @@ A decisão continua sendo o pior resultado. A aprovação de política nunca tra
   - que o sigPolicyId congelado corresponde a uma entrada `generate` do registro do Engine em execução (OID, hash interno e algoritmo);
   - que o dicionário do PDF preparado tem os valores mandados.
   Divergência resulta em `StateIntegrityError`, que falha fechado.
-- **Preparações anteriores à E7b** não têm sigPolicyId. Na completação após a atualização são recusadas com erro explícito, e o cliente prepara de novo (D-06). O TTL padrão é de 600 s, e a P1 não tem implantação em produção.
-- **Política revogada entre a preparação e a completação** (snapshot da LPA atualizado): a completação é recusada (D-05).
+- **Preparações anteriores à E7b** (estado v1 rotulado `icpbr-pades-rb`, sem sigPolicyId): quando a geração AD-RB estiver habilitada (E7b.2), a completação é recusada com `CONFLICT`, sem transição de estado; o registro continua consultável e cancelável e expira pelo TTL; a recuperação não adota esses artefatos como AD-RB; nada é regerado (D-06, errata E-4). Enquanto a geração AD-RB estiver desabilitada, o comportamento E6 é mantido e documentado como rótulo sem conteúdo normativo (F-01).
+- **Vigência na completação:** exige LPA autenticada e aceita, não vencida, e política não revogada; um hash de LPA diferente, mas autenticado e aceito, não invalida a preparação por si só (D-05, errata E-3).
 
 ### 11.4 Assinaturas incrementais
 
@@ -325,7 +336,7 @@ Versionamento: um minor do protocolo (`1.0.0-draft.N+1`) com período de compati
 
 Commits locais, sem push nem PR.
 
-## 15. Plano E7b — geração AD-RB (após autorização)
+## 15. Plano E7b — geração AD-RB (dividida em E7b.1 e E7b.2; ver §21.4)
 
 ### Entregas
 
@@ -531,6 +542,11 @@ Só então `GET /v1/policies` pode anunciar `iti_validated_samples` (E9).
 | T-X01..T-X03 | OpenSSL `cms -verify` sobre o ByteRange; `asn1parse` dos atributos; verificação independente do digest dos atributos | E7b |
 | T-R01..T-R05 | Regressões E0–E6 completas; preparação incremental sobre PBAD; validação de assinatura E6 (`ETSI.CAdES.detached`) inalterada | E7b/E7c |
 | T-E8-01..T-E8-06 | Procedimento §17 | E8 |
+| T-G14 | `digestAlgorithms` e `SignerInfo.digestAlgorithm` sem parâmetros; `signatureAlgorithm` com NULL; atributos e assinatura byte-idênticos após a recodificação | E7b.2 |
+| T-R06..T-R10 | Inventário E6 com PBAD; mistos PBAD/ETSI; recusa antes do `PdfCMSEmbedder` (P=1, `/Lock`); equivalência estrutural; binding por perfil | E7b.2 |
+| T-P09..T-P15 | Estado v2: adulteração, `policy_id` ≠ coluna, entrada ausente, hash divergente, perfil incompatível, atributo ≠ esperado, recuperação com política divergente | E7b.1/E7b.2 |
+| T-L01..T-L12 | LPA: íntegra, `.p7s`/LPA adulterados, CNPJ divergente, sem intermediária, raiz fora da política, signatário revogado, sem evidência, `nextUpdate` vencido, rollback, entrada ausente, resumo divergente | E7b.1 |
+| T-N13..T-N16 | Estado v1: CONFLICT sem transição, recuperação não adota, relatório `POLICY_ABSENT`/`POLICY_EXPECTED_ABSENT`, nenhuma geração genérica rotulada | E7b.1/E7b.2/E7c |
 
 **Mutações.** As baterias E7B (M-B01..13) e E7C (M-C01..18) rodam em worktrees isoladas, como na E6. Equivalentes e obsoletas são documentadas separadamente, e não se criam testes artificiais para elevar o placar.
 
@@ -551,20 +567,21 @@ Só então `GET /v1/policies` pode anunciar `iti_validated_samples` (E9).
 
 | ID | Decisão | Recomendação |
 |---|---|---|
-| D-01 | Versão a implementar primeiro | Gerar só AD-RB PAdES 1.3; validar 1.3; 1.0/1.1 `recognized_only`; 1.2 revogada |
-| D-02 | Valores de `/Filter` e `/SubFilter` | Seguir a PA (`PBAD_PAdES`/`PBAD.PAdES`); comparar com o par ETSI somente como evidência na E8 |
-| D-03 | Mecanismo da preparação | `PdfCMSEmbedder` (API documentada) com as mesmas pré e pós-condições E6; sem monkeypatch do pyHanko |
-| D-04 | Registro de políticas | Constantes congeladas em código, com fonte e teste de integridade; artefatos opcionais do operador verificados por hash; nenhum download |
-| D-05 | Vigência da política e LPA | Snapshot da LPA fornecido pelo operador (DER + p7s), verificado offline contra o bundle ICP. Com o snapshot ausente ou vencido: validação `indeterminate` e preparação recusada |
-| D-06 | Preparações pré-E7b | Recusar na completação, com erro explícito |
-| D-07 | Contratos | P0 inalterada em E7b/E7c; `icpbr-pades-rb` = versão de geração atual (1.3); propostas P-01..P-05 para versão futura |
-| D-08 | NULL em `digestAlgorithms` | Manter o comportamento do pyHanko até a evidência E8; omitir no sigPolicyHash |
-| D-09 | Trust bundle ICP | Bundle `icp-brasil` do operador (script com hashes fixados); âncoras por política v5/v12; sem outras raízes (v10/v11 fora) |
-| D-10 | Tempo na RB | Avaliar no instante da validação; `/M` nunca prova tempo; histórico indeterminate até haver carimbo com confiança temporal |
-| D-11 | Perfil de certificado ICP | KU digitalSignature obrigatório; nonRepudiation e keyEncipherment opcionais; keyCertSign/cRLSign proibidos; EKU não usado para recusar (a PA não o exige), apenas reportado |
-| D-12 | CPF do titular | Somente do otherName 2.16.76.1.3.1 de certificado PF, nos formatos e regras do S5; PJ não preenche; nunca do Subject |
-| D-13 | Alerta de scripts (15.01 2.2.1.4) | Diagnóstico de documento futuro (P5/P0 nova); fora de E7 |
-| D-14 | ADR | Registrar ADR-0015 ("Registro de políticas ICP-Brasil e artefatos normativos fixados") após aprovar D-02..D-05 e D-09 |
+| D-01 | Versão a implementar primeiro | **Aprovada.** Gerar só AD-RB PAdES 1.3; validar 1.3; 1.0/1.1 `recognized_only`; 1.2 revogada |
+| D-02 | Valores de `/Filter` e `/SubFilter` | **Aprovada.** Seguir a PA (`PBAD_PAdES`/`PBAD.PAdES`); comparar com o par ETSI somente como evidência na E8 |
+| D-03 | Mecanismo da preparação | **Aprovada** (implementação na E7b.2). `PdfCMSEmbedder` (API documentada) com as mesmas pré e pós-condições E6; sem monkeypatch do pyHanko |
+| D-04 | Registro de políticas | **Aprovada.** Constantes congeladas em código, com fonte e teste de integridade; artefatos opcionais do operador verificados por hash; nenhum download |
+| D-05 | Vigência da política e LPA | **Aprovada com refinamentos (E-3):** snapshot provisionado pelo operador (DER, p7s, intermediárias, evidências) com manifesto fixado; autenticação em sete condições (ADR-0015); sem tolerância após `nextUpdate`; ausente/vencido/não autenticado → validação `indeterminate`, preparação e completação recusadas |
+| D-05b | Proteção contra rollback da LPA | **Aprovada:** estado de aceitação autenticado em `engine_meta` (HMAC), atualização monotônica sob o lock exclusivo; rollback coordenado de todo o armazenamento não é detectado (risco aceito) |
+| D-06 | Preparações pré-E7b | **Aprovada:** `CONFLICT` na completação de estado v1 rotulado `icpbr-pades-rb` quando a geração AD-RB estiver habilitada; sem transição, sem regeneração, sem adoção na recuperação (E-4) |
+| D-07 | Contratos | **Aprovada.** P0 inalterada em E7b/E7c; `icpbr-pades-rb` = versão de geração atual (1.3); propostas P-01..P-05 para versão futura |
+| D-08 | Parâmetros de AlgorithmIdentifier | **Aprovada na versão da errata E-8:** gerar SHA-2 sem parâmetros em `SignedData.digestAlgorithms`, `SignerInfo.digestAlgorithm` e `sigPolicyHash`; manter NULL em `sha256WithRSAEncryption` e no DigestInfo do PKCS#1; ESSCertIDv2 omite o default (tabela §21.2) |
+| D-09 | Trust bundle ICP | **Aprovada.** Bundle `icp-brasil` do operador (script com hashes fixados); âncoras por política v5/v12; sem outras raízes (v10/v11 fora) |
+| D-10 | Tempo na RB | **Aprovada com revisão para DOC-ICP-15 v4.0 (E-2, §10.3):** Tref = instante da validação; `/M` = Tdec declarado, só consistência; histórico indeterminate até haver carimbo com confiança temporal |
+| D-11 | Perfil de certificado ICP | **Aprovada** com perfil separado do sintético, sem enfraquecer PKIX, EKU aplicável, extensões críticas, cadeia ou revogação. KU digitalSignature obrigatório; nonRepudiation e keyEncipherment opcionais; keyCertSign/cRLSign proibidos; EKU não usado para recusar (a PA não o exige), apenas reportado |
+| D-12 | CPF do titular | **Aprovada.** Somente do otherName 2.16.76.1.3.1 de certificado PF, nos formatos e regras do S5; PJ não preenche; nunca do Subject |
+| D-13 | Alerta de scripts (15.01 2.2.1.4) | **Adiada**, com backlog obrigatório (ROADMAP E7c) e rastreabilidade normativa |
+| D-14 | ADR | **Aprovada:** ADR-0015 criado (`docs/architecture/ADR-0015-icp-brasil-policy-registry.md`) |
 
 ### Propostas de ajuste da SPEC (não aplicadas)
 
@@ -572,4 +589,39 @@ Só então `GET /v1/policies` pode anunciar `iti_validated_samples` (E9).
 - **S-2 (§10):** registrar que, sem carimbo do tempo, a validação AD-RB só se afirma no instante da validação.
 - **S-3 (plano P1 §E7):** substituir "subfilter `ETSI.CAdES.detached`" pela referência a este plano.
 
+S-1 e S-3 aprovadas e aplicadas (SPEC §10; plano P1 §E7); S-2 aprovada após a revisão do DOC-ICP-15 v4.0 e aplicada (SPEC §10).
+
 Nenhum requisito normativo nem contrato foi alterado em silêncio.
+
+## 21. Aprovação de 02/12/2026 e refinamentos (prevalece)
+
+### 21.1 Correções normativas
+
+- **DOC-ICP-15 v4.0** (Res. CG ICP-Brasil nº 182, 18/02/2021) substitui a v3.0 como referência. O §6.12 mantém as definições de Tdec, Tref e Ivu; a renumeração das tabelas (2 e 3) foi registrada. Q-04 e D-10 revistas a partir do texto da v4.0 (§10.3), sem cópia automática da interpretação anterior.
+- **Q-01 resolvida** pela Nota Técnica ITI nº 16/2025: a AD-RB PAdES 1.2 (IN 33/2025) foi revogada porque os valores de Filter e SubFilter tinham um espaço final; a 1.3 (IN 34/2025) corrige e vigora desde 23/07/2025. Verificado nos artefatos: a PA 1.2 traz `"PBAD_PAdES "` e `"PBAD.PAdES "` (UTF8String de 11 bytes); 1.1 e 1.3 trazem os valores sem espaço. A Nota cita a IN 33 como "de 10 de julho de 2025", e o texto da IN 33 é de 12/06/2025: divergência de data registrada, sem efeito técnico.
+- **Referências complementares concluídas** (versão, origem, seção e aplicabilidade no manifesto e na nota §11).
+
+### 21.2 Parâmetros de AlgorithmIdentifier (D-08 corrigida, E-8)
+
+| Campo | Regra | Fonte | Engine hoje | E7b.2 |
+|---|---|---|---|---|
+| `SignedData.digestAlgorithms` (SHA-256) | gerar **sem** parâmetros; aceitar ausente e NULL | RFC 5754 §2 | NULL | gerar sem |
+| `SignerInfo.digestAlgorithm` (SHA-256) | idem | RFC 5754 §2 | NULL | gerar sem |
+| `SignerInfo.signatureAlgorithm` (`sha256WithRSAEncryption`) | parâmetros **NULL**; aceitar ausente | RFC 4055 §5 | NULL | manter |
+| `sigPolicyHash.hashAlgorithm` (SHA-256) | sem parâmetros | RFC 5754 §2; DOC-ICP-15.03 A.1 n.3 | — | gerar sem (S3) |
+| `ESSCertIDv2.hashAlgorithm` | DEFAULT SHA-256: omitido em DER | RFC 5035 | omitido | manter |
+| DigestInfo do RSA PKCS#1 v1.5 | prefixo DER fixo **com** NULL | RFC 8017 §9.2 nota 1 | NULL (cryptography) | manter |
+
+NULL nunca é removido globalmente.
+
+### 21.3 Pendências submetidas à revisão (não aplicadas)
+
+- Regra detalhada do período de assinatura da PA na RB sem carimbo (Tdec e Tref contra o período; E7c).
+- Identidade do ITI na LPA: o CNPJ 04.039.532/0001-93 vem do otherName do certificado oficial observado e é corroborado pela página oficial do ITI (licitações e contratos → PNCP); confirmação formal com o ITI recomendada antes da E8.
+- EKU do certificado da LPA: recusar EKU presente que não inclua `clientAuth`, `emailProtection` ou `anyExtendedKeyUsage` (perfil de assinatura do DOC-ICP-04 7.1.2.4 f) [I].
+
+### 21.4 Divisão da E7b
+
+**E7b.1 — Policy Foundation (autorizada):** registro de políticas; provisionamento de artefatos pelo operador; parsing estrito de PA e LPA; autenticação da LPA; aceitação monotônica autenticada; estado v2 (codificação, leitura estrita, verificação do vínculo contra o registro); tratamento de estados v1 e v2 na completação; interfaces do perfil de certificado ICP para a LPA. A geração AD-RB permanece **desabilitada**; o mecanismo de preparação (`PdfSigner`) não muda.
+
+**E7b.2 — AD-RB Signature Generation (aguarda autorização):** `PdfCMSEmbedder`, dicionário PBAD, atributo de política, recodificação de `digestAlgorithms`, estado v2 gravado na preparação, binding por perfil na finalização e recuperação, ativação do CONFLICT para v1.

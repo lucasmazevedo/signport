@@ -20,7 +20,10 @@ All retrieved on 02/12/2026 by anonymous GET. Full URLs and SHA-256 in `sources.
 | IN ITI 34/2025 | Inclui novas versões das PAs PAdES | — | 17/07/2025 | — | Introduced PAdES AD-RB 1.3; approved DOC-ICP-15.03 v9.1 |
 | DOC-ICP-15.01 | Requisitos para Geração e Verificação | 4.0 (IN 01/2021) | 12/02/2021 | since 01/03/2021 | Generation and verification rules, result states |
 | DOC-ICP-15.02 | Perfil de Uso Geral | 4.0 (IN 02/2021) | 12/02/2021 | since 01/03/2021 | PAdES attribute and dictionary profile |
-| DOC-ICP-15 | Visão Geral | 3.0 | 25/08/2015 | — | Definitions (time references, item 6.12) |
+| DOC-ICP-15 | Visão Geral | **4.0** (Res. CG ICP-Brasil nº 182) | 18/02/2021 | since 2021 | Definitions (time references, item 6.12). Replaces v3.0 (2015), which E7a had cited by mistake (Q-09) |
+| DOC-ICP-01.01 | Padrões e Algoritmos Criptográficos | **6.0** (IN 22/2022 consolidated + IN 35/2026) | 30/01/2026 | — | Algorithms (mandatory reference of DOC-ICP-15.01 2.2.3.1 f and 2.5.1) |
+| DOC-ICP-12 | Requisitos das DPs das ACTs | 2.1 (Res. 172/2020, compiled) | — | — | Time-stamping only; out of E7 |
+| Nota Técnica ITI 16/2025 | Revocation of the 2025 PAdES policies (SEI 0746523) | — | 17/07/2025 | — | Q-01 |
 | DOC-ICP-04 | Requisitos Mínimos para as PCs | 8.3 (Res. 179/2020 consolidated, up to Res. 212/2025) | 30/01/2025 | — | Certificate profile, otherName layouts, KU/EKU |
 | DOC-ICP-04.01 | Atribuição de OID | IN 15/2020 + IN 28/2024 | 18/11/2020, 26/11/2024 | — | OID arcs |
 | LPA_PAdES | Lista de Políticas de Assinatura PAdES | cycle 03/10/2026 to 01/01/2027 | — | `nextUpdate` 2027-01-01 | Authoritative list of PAdES policies |
@@ -32,9 +35,9 @@ Every policy and LPA file matched the SHA-256 that the ITI publishes next to it 
 
 **Inaccessible or not analysed:**
 - `LPA_PAdES.xml` returned HTTP 404. The DER LPA is the machine form used.
-- DOC-ICP-01.01 (algorithms) and IN 35/2026 (post-quantum additions) were noted but not analysed. The PA's algorithm constraints are explicit, so E7a did not need them.
-- DOC-ICP-12 (time stamping) was not analysed. AD-RT is out of scope.
-- International standards (ETSI, RFC 3125/5035/5652) were not consulted directly. Behaviour was checked against the ICP-Brasil artifacts instead.
+- DOC-ICP-12.01 (time-stamp licence profile) was not analysed: only needed with time-stamps.
+
+**Analysed in the review of 02/12/2026 (§11):** DOC-ICP-15 v4.0, DOC-ICP-01.01 v6.0, DOC-ICP-12 v2.1, Nota Técnica 16/2025, the official LPA ASN.1 module `LPAv2.asn`, RFC 3125, RFC 3370, RFC 4055, RFC 5035, RFC 5652, RFC 5754, RFC 8017, ETSI TR 102 272, ETSI TS 102 778-3 and ETSI TS 101 733. All were accessible.
 
 **Earlier statements found to be stale:**
 - `docs/plans/P1-engine-cryptographic-core.md` §E7 says to use the `ETSI.CAdES.detached` subfilter. This contradicts the policy (§4).
@@ -66,7 +69,7 @@ Common rules for all four versions (Title 11 and the artifacts) [N][V]:
 - **Extension `br_ext_mandatedPdfSigDicEntries`** (OID 2.16.76.1.8.1, 5.2.1.1.6). In the artifacts it holds `Type = "Sig"`, `Filter = "PBAD_PAdES"`, `SubFilter = "PBAD.PAdES"`, and the presence of `Contents` and `ByteRange`.
 - **Revocation** for end-entity and CA certificates: CRL or OCSP. In the artifact this is `eitherCheck` (5.2.2.2).
 
-Why 1.2 was revoked is not stated in IN 34/2025. Q-01 tracks this.
+Why 1.2 was revoked is stated in Nota Técnica ITI nº 16/2025 (Q-01, resolved): its Filter and SubFilter values carried a trailing space. The artifact confirms it: PA 1.2 holds `"PBAD_PAdES "` and `"PBAD.PAdES "` (UTF8String, 11 bytes), while 1.1 and 1.3 hold the values without it [V].
 
 ### 2.1 The policy hash placed in a signature
 
@@ -80,7 +83,8 @@ The two values must never be confused. Spike S4 shows that a signature carrying 
 
 - **Qualifier [N].** Note 1 recommends `sigPolicyQualifiers`. When used, it must hold exactly one qualifier of type `spuri` (1.2.840.113549.1.9.16.5.1) pointing to the PA URL.
 - **Hash `AlgorithmIdentifier` [N].** Note 3 *recommends* omitting `parameters` in the SHA-2 `AlgorithmIdentifier` in `SignedData.digestAlgorithms`, `SignerInfo.digestAlgorithm` and `SignaturePolicyId.sigPolicyHash.hashAlgorithm`.
-  - **[V] Today:** asn1crypto 1.5.1 encodes `DigestAlgorithm({'algorithm': 'sha256'})` with an explicit NULL, so the Engine's current CMS (through pyHanko) carries NULL parameters in `digestAlgorithms` and `digestAlgorithm`. This is a recommendation gap, not a rule violation (R-1).
+  - **[V] Today:** asn1crypto 1.5.1 encodes `DigestAlgorithm({'algorithm': 'sha256'})` with an explicit NULL, so the Engine's current CMS (through pyHanko) carries NULL parameters in `digestAlgorithms` and `digestAlgorithm`.
+  - **[N] Errata E-8:** RFC 5754 §2 (cited by DOC-ICP-15.03 [11]) says implementations MUST *generate* SHA-2 AlgorithmIdentifiers with absent parameters and MUST accept both. R-1 is therefore a deviation from an RFC generation rule, not only from the ICP recommendation. Field-by-field rules are in the plan §21.2: `sha256WithRSAEncryption` keeps NULL (RFC 4055 §5), the PKCS#1 v1.5 DigestInfo keeps NULL (RFC 8017 §9.2), ESSCertIDv2 omits its default (RFC 5035).
   - **[V] Fix for the policy hash:** passing `'parameters': None` produces the encoding without NULL.
 - **ESSCertIDv2 [N].** Note 4: do not encode `ESSCertIDv2.hashAlgorithm` when it is the default SHA-256. The note is written for CAdES 2.1 policies; applying it to PAdES is an interpretation.
   - **[V]** pyHanko already omits it.
@@ -154,6 +158,7 @@ O = mandatory, P = optional, ND = forbidden.
   - 2.16.76.1.3.3: CNPJ (14);
   - 2.16.76.1.3.7: CEI of the PJ (12).
 - **Subject [N].** `CN` holds the holder's name (PF) or business name (PJ). The norm does not define the CPF as part of the CN, so the Engine must not parse it from there.
+- **`OU=<CNPJ>` in the Subject (errata E-7) [N].** By DOC-ICP-04 7.1.4.1 this OU is the CNPJ of the registration authority (AR) that identified the holder, never the holder's CNPJ. Example: the LPA signer's Subject has `OU=00394411000109` while its holder CNPJ (otherName 2.16.76.1.3.3) is `04039532000193`.
 - **Mapping to P0 `icp_brasil_holder_cpf`** [I, see the plan]:
   - filled only from 2.16.76.1.3.1 of a PF certificate;
   - never from 2.16.76.1.3.4, which is the PJ's responsible person, not the holder;
@@ -278,12 +283,36 @@ None of these is a critical defect: no conformance is claimed and the cryptograp
 
 | ID | Question | Why it matters | How to resolve |
 |---|---|---|---|
-| Q-01 | Why was AD-RB 1.2 revoked one month after publication, and what differs between 1.2 and 1.3? | Choice of version; validating 1.2 signatures made before 23/07/2025 | Compare artifacts byte by byte (E7b task); ask the ITI if unclear |
+| Q-01 | Why was AD-RB 1.2 revoked one month after publication, and what differs between 1.2 and 1.3? | Choice of version; validating 1.2 signatures made before 23/07/2025 | **Resolved (02/12/2026):** Nota Técnica 16/2025 — trailing space in Filter/SubFilter; confirmed in the artifact. The Nota dates IN 33 "10/07/2025", the IN text says 12/06/2025 (recorded, no technical effect) |
 | Q-02 | Is `/Filter /PBAD_PAdES` mandatory for acceptance by VALIDAR, and do common readers (Adobe) display such signatures? | Interoperability vs conformance | E8 evidence with both values; decision D-02 |
-| Q-03 | Do VALIDAR's checks depend on the NULL `parameters` recommendation (A.1 note 3)? | R-1 | E8 evidence |
-| Q-04 | What time reference does a validator use for AD-RB without a time-stamp (`/M` is claimed, untrusted)? DOC-ICP-15.01 2.2.3.11 requires Tdec ∈ Ivu, Tref ∈ Ivu and Tdec < Tref, using the DOC-ICP-15 item 6.12 definitions (not analysed). | Policy period and historical validity | Analyse DOC-ICP-15 v3.0 §6.12 in E7c; until then, validation at the current time only (E5 decision) |
+| Q-03 | Do VALIDAR's checks depend on the NULL `parameters` recommendation (A.1 note 3)? | R-1 | Superseded by RFC 5754 §2 (errata E-8): generate without parameters in E7b.2; E8 only confirms acceptance |
+| Q-04 | What time reference does a validator use for AD-RB without a time-stamp (`/M` is claimed, untrusted)? DOC-ICP-15.01 2.2.3.11 requires Tdec ∈ Ivu, Tref ∈ Ivu and Tdec < Tref, using the DOC-ICP-15 item 6.12 definitions. | Policy period and historical validity | **Mostly resolved by DOC-ICP-15 v4.0 §6.12** (errata E-2, plan §10.3): Tdec = declared `/M` (unreliable source), Tref = verification instant. Open: the signing-period rule (plan §21.3) |
 | Q-05 | Is an unknown or unlisted signed attribute (e.g. `cms-algorithm-protection`) forbidden under AD-RB? Table A.14 lists only some attributes. | Strictness of E7c | Treat as "not allowed by the profile" (indeterminate) until clarified [I] |
-| Q-06 | The LPA's `nextUpdate` (01/01/2027) passes during the project. How should validation behave with a stale LPA? | Policy revocation status | Plan D-05 |
+| Q-06 | The LPA's `nextUpdate` (01/01/2027) passes during the project. How should validation behave with a stale LPA? | Policy revocation status | **Decided** (D-05/D-05b, ADR-0015): no tolerance; indeterminate validation, refused generation |
 | Q-07 | Does VALIDAR's verification report distinguish RB conformance from cryptographic validity, and in which terms? | E8 acceptance criteria | E8 |
 | Q-08 | Redistribution rights for PA, LPA and root certificates (SPEC L08) | Packaging of the policy bundle | Legal review before P8; the Engine loads them from an operator-provided directory meanwhile |
-| Q-09 | Is DOC-ICP-15 v3.0 (2015) still the current overview, or was it consolidated by a later act? | Citation hygiene | Check the ITI normative index in E7b |
+| Q-09 | Is DOC-ICP-15 v3.0 (2015) still the current overview, or was it consolidated by a later act? | Citation hygiene | **Resolved:** v4.0, Res. CG ICP-Brasil nº 182 of 18/02/2021 (https://repositorio.iti.gov.br/resolucoes/Resolucao182_DOC-ICP-15.htm) |
+
+## 11. Complementary references (review of 02/12/2026)
+
+All retrieved on 02/12/2026; SHA-256 of the retrieved bytes in `sources.json`.
+
+| Reference | Version | Applicability | Requirement used |
+|---|---|---|---|
+| DOC-ICP-15 | 4.0 (Res. 182/2021) | E7c | §6.12, Tables 2–3: Tdec declared (`/M`, unreliable), Tref verification instant, Ivu |
+| DOC-ICP-01.01 | 6.0 (IN 22/2022 + IN 35/2026) | E7b, E7c | Item 2 "Assinaturas Digitais ICP-Brasil" (SHA-1/256/512, SHAKE-256; RSA/ECDSA/EdDSA, ml-dsa-44), end-user key RSA 2048, CA/CRL/OCSP suites. The PA 1.3 is stricter for the signature; DOC-ICP-01.01 governs the chain's algorithms |
+| DOC-ICP-12 | 2.1 (Res. 172/2020) | only with time-stamps | Chapter 7 (ETSI TS 101 861 + RFC 3161, nonce, accuracy, licence field, timeStamping EKU) |
+| Nota Técnica ITI 16/2025 | SEI 0746523 | E7b.1 registry | Revocation of PAdES 1.2: Filter/SubFilter with trailing space |
+| `LPAv2.asn` (ITI) | as published (sha256 matches `LPAv2_asn-sha256.txt`) | E7b.1 | `LPA ::= SEQUENCE { version Version DEFAULT v2(0), policyInfos SEQUENCE OF PolicyInfo, nextUpdate GeneralizedTime }`; `PolicyInfo ::= SEQUENCE { signingPeriod, revocationDate OPTIONAL, policyOID, policyURI IA5String, policyDigest OtherHashAlgAndValue }` |
+| RFC 3125 | 2001 | E7b, E7c | §3.1 `SignaturePolicy`; hash "calculated without the outer type and length fields"; `SigningPeriod` |
+| ETSI TR 102 272 | V1.1.1 (2003-12) | E7b, E7c | Same structure and hash rule as RFC 3125 (clause on SignaturePolicy) |
+| ETSI TS 101 733 | V1.7.4 (2008-07) | E7b, E7c | §5.8.1 signature-policy-identifier; ASN.1 policy hashed without outer T/L; a zero `hashValue` means "unknown" and must never be treated as a match; §5.7.3 signing-certificate-v2 |
+| ETSI TS 102 778-3 | V1.2.1 (2010-07) | E7b, E7c | PAdES-EPES: signature-policy-identifier shall be present (4.5.1), signing-time shall not be used (4.5.3), `/Cert` not used (4.4.3); 4.x(e) mandates `ETSI.CAdES.detached`, which ICP-Brasil replaces by `PBAD.PAdES` (national rule prevails for AD-RB; interoperability gate Q-02) |
+| RFC 5035 | 2007 | E7b, E7c | ESSCertIDv2 `hashAlgorithm DEFAULT {id-sha256}` |
+| RFC 5652 | 2009 | E7b, E7c | SignedData/SignerInfo; DER of signed attributes |
+| RFC 5754 | 2010 | E7b.2 | §2 SHA-2 AlgorithmIdentifier: generate absent, accept absent and NULL |
+| RFC 4055 | 2005 | E7b.2 | §5 sha*WithRSAEncryption parameters MUST be NULL, accept absent |
+| RFC 3370 | 2002 | E7c | rsaEncryption/sha1WithRSA parameters NULL |
+| RFC 8017 | 2016 | E7b.2 | §9.2 note 1: DigestInfo DER prefix with NULL |
+
+**ITI identity for the LPA signer.** DOC-ICP-15.03 Annex 3 4.4 requires an ITI legal-person certificate issued by an accredited AC. The observed LPA signer carries CNPJ 04039532000193 in otherName 2.16.76.1.3.3. The ITI's official page "Licitações e Contratos" links to `pncp.gov.br/app/pca/04039532000193`, which corroborates the CNPJ. Formal confirmation with the ITI is recommended before E8 (plan §21.3).
