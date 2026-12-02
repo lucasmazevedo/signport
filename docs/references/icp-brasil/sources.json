@@ -1,0 +1,223 @@
+{
+  "$comment": "Documentary manifest of the official ICP-Brasil sources consulted in P1 E7a. It is NOT the production Policy Registry and is never read by the Engine. No third-party file is stored in the repository: each entry records where the artifact was obtained, when, and the SHA-256 of the exact bytes retrieved, so anyone can re-download and compare. Hashes of HTML pages are omitted because the gov.br portal returns different bytes on every request (checked on 2026-12-02); for those entries the normative content is cited by version and item instead. The hash of a policy file below is the hash of the file; it is not the policy hash that goes into a signature (see internal_policy_hash).",
+  "manifest_version": 1,
+  "retrieved_at": "2026-12-02",
+  "retrieved_by": "P1 E7a research; anonymous HTTP(S) GET without credentials",
+  "sources": [
+    {
+      "id": "DOC-ICP-15.03",
+      "title": "Requisitos das Políticas de Assinatura Digital na ICP-Brasil",
+      "version": "9.1",
+      "published": "2025-07-17",
+      "effective": "Consolidated by IN ITI nº 03/2021 (in force 2021-03-01), amended by IN ITI nº 33/2025 (2025-06-12) and IN ITI nº 34/2025 (2025-07-17, approves v9.1)",
+      "url": "https://repositorio.iti.gov.br/instrucoes-normativas/IN2021_03_DOC-ICP-15.03.htm",
+      "sha256": "53b412894b755c2c0106915253d0e358effcd056ba707d41a3a93944742445a7",
+      "sha256_stability": "static file on repositorio.iti.gov.br; re-download to compare (the consolidated text may be republished when amended)",
+      "relevance": "Defines the policy formats, Tables A.14 (signed attributes, PAdES), A.15, A.18 (signature dictionary: Filter PBAD_PAdES, SubFilter PBAD.PAdES), A.19/A.4.x (DSS/VRI), Annex 2 Title 11 (PAdES AD-RB policy, versions 1.0–1.3), Annex extensions 2.1–2.6 (br-ext-mandatedPdfSigDicEntries 2.16.76.1.8.1).",
+      "sections": ["Tabela A.1 notas 1-5", "Tabela A.14", "Tabela A.18", "Anexo 2, Título 11, itens 1, 2, 4, 5.1, 5.2.1.1.2-5.2.1.1.6, 5.2.2.1.1-5.2.2.2.2, 5.2.3.1.1.1-5.2.3.1.1.2", "Extensões 2.1, 2.4, 2.5"]
+    },
+    {
+      "id": "IN-ITI-33-2025",
+      "title": "Instrução Normativa ITI nº 33, de 12 de junho de 2025 — inclui novas versões das Políticas de Assinatura Digital na ICP-Brasil",
+      "version": "as published",
+      "published": "2025-06-12",
+      "url": "https://repositorio.iti.gov.br/instrucoes-normativas/IN2025_33_DOC_ICP_15.03.htm",
+      "sha256": "eadd0811fd353cfe5d46a191c430c3dcdd0f0c71482ecc821271a850014796d0",
+      "relevance": "Introduced PAdES AD-RB v1.2 (OID 2.16.76.1.7.1.11.1.2), new algorithm set (RSA, ECDSA, EdDSA) and AC Raiz v5/v12 anchors."
+    },
+    {
+      "id": "IN-ITI-34-2025",
+      "title": "Instrução Normativa ITI nº 34, de 17 de julho de 2025 — inclui novas versões das Políticas de Assinatura PAdES na ICP-Brasil",
+      "version": "as published",
+      "published": "2025-07-17",
+      "url": "https://repositorio.iti.gov.br/instrucoes-normativas/IN2025_34_DOC_ICP_15.03.htm",
+      "sha256": "d424ae87e9f60351a964ace0940023db095168d18149a576decb38a8fb9bd539",
+      "relevance": "Introduced PAdES AD-RB v1.3 (OID 2.16.76.1.7.1.11.1.3), signing period 2025-07-23 to 2037-10-22; approved DOC-ICP-15.03 v9.1. The text does not state why v1.2 was revoked (see LPA revocationDate)."
+    },
+    {
+      "id": "DOC-ICP-15.01",
+      "title": "Requisitos para Geração e Verificação de Assinaturas Digitais na ICP-Brasil",
+      "version": "4.0",
+      "published": "2021-02-12",
+      "effective": "IN ITI nº 01/2021, in force 2021-03-01",
+      "url": "https://repositorio.iti.gov.br/instrucoes-normativas/IN2021_01_DOC-ICP-15.01.htm",
+      "sha256": "5302693848a3b8543ea45bc7e829b71648c6027ca248e1469d97ef25c5b2871b",
+      "relevance": "Mandatory signed attributes for PAdES (2.2.1.3 c), scripts warning (2.2.1.4), serial PAdES signatures (2.2.2.6 b, 2.2.3.8 b), verifier inputs (2.2.3.1), result states aprovado/reprovado/indeterminado (2.2.3.10), temporal constraints (2.2.3.11).",
+      "sections": ["2.2.1.3", "2.2.1.4", "2.2.2.2", "2.2.2.3", "2.2.2.6", "2.2.2.7", "2.2.3.1", "2.2.3.2", "2.2.3.3", "2.2.3.8", "2.2.3.10", "2.2.3.11", "2.2.3.12"]
+    },
+    {
+      "id": "DOC-ICP-15.02",
+      "title": "Perfil de Uso Geral para Assinaturas Digitais na ICP-Brasil",
+      "version": "4.0",
+      "published": "2021-02-12",
+      "effective": "IN ITI nº 02/2021",
+      "url": "https://repositorio.iti.gov.br/instrucoes-normativas/IN2021_02_DOC-ICP-15.02.htm",
+      "sha256": "154c9ed2ce7fb7c66e73d26ebf68b407c2ec0a8e3a584304b9bd1d59988f6943",
+      "relevance": "PAdES profile: signingTime and signerLocation forbidden (use /M and /Location), /Cert forbidden, dictionary values per DOC-ICP-15.03 Table A.18."
+    },
+    {
+      "id": "DOC-ICP-15",
+      "title": "Visão Geral sobre Assinaturas Digitais na ICP-Brasil",
+      "version": "3.0",
+      "published": "2015-08-25",
+      "url": "https://www.gov.br/iti/pt-br/central-de-conteudo/doc-icp-15-v-3-0-visao-geral-sobre-assin-dig-na-icp-brasil-pdf",
+      "sha256": "9282795a877113f4d911e5b0a4c4eda5bebda40e637f3d2309d6fb28b202c216",
+      "relevance": "Overview and time definitions referenced by DOC-ICP-15.01 2.2.3.11 (item 6.12). Latest version listed on the ITI 'documentos principais' page; whether a later consolidation exists was not confirmed (open question Q-09)."
+    },
+    {
+      "id": "DOC-ICP-04",
+      "title": "Requisitos Mínimos para as Políticas de Certificado na ICP-Brasil",
+      "version": "8.3",
+      "published": "2025-01-30",
+      "effective": "Resolução CG ICP-Brasil nº 179/2020 (consolidation) as amended up to Resolução nº 212/2025",
+      "url": "https://repositorio.iti.gov.br/resolucoes/Resolucao179_DOC-ICP-04.htm",
+      "sha256": "ded70a9953fe4e717ac51e3eac47adbde730fc71fd33d3a42204f7d78d2c07af",
+      "relevance": "Certificate policy OID arcs (Tabela 3: A1 2.16.76.1.2.1.n … A4 2.16.76.1.2.4.n), mandatory extensions (7.1.2.2), otherName encoding (7.1.2.2 a–g), SAN otherName layouts for PF (2.16.76.1.3.1, 3.6, 3.5), PJ (3.4, 3.2, 3.3, 3.7) (7.1.2.3), Key Usage/EKU for signature certificates (7.1.2.4 f).",
+      "sections": ["1.2.2 Tabela 3", "7.1.2.2", "7.1.2.3", "7.1.2.4 f", "7.1.4.1"]
+    },
+    {
+      "id": "DOC-ICP-04.01",
+      "title": "Atribuição de OID na ICP-Brasil",
+      "version": "consolidated by IN ITI nº 15/2020, amended by IN ITI nº 28/2024",
+      "published": "2020-11-18 / 2024-11-26",
+      "url": "https://repositorio.iti.gov.br/instrucoes-normativas/IN2020_15_DOC-ICP-04.01.htm",
+      "sha256": "367f466820a195ed3d8b8d0db65910be986496ba3cabe47ef134e6df5829f897",
+      "relevance": "OID arcs under 2.16.76.1 (policies 2.16.76.1.7, certificate fields 2.16.76.1.3, signature-policy extensions 2.16.76.1.8). Amendment: https://repositorio.iti.gov.br/instrucoes-normativas/IN2024-28_DOC_ICP_04.01.htm (sha256 4fae73452f71dab148a4af151ed7c10a8c76f20c51b80d038aff1b1dfc059397)."
+    },
+    {
+      "id": "LPA-PAdES",
+      "title": "Lista de Políticas de Assinatura PAdES (LPA_PAdES)",
+      "version": "LPA 2.0 format; nextUpdate 2027-01-01T00:00:00Z",
+      "published": "2026-10-03 (cycle 2026-10-03 to 2027-01-01, per the ITI listing page updated 2026-09-21)",
+      "url": "http://politicas.icpbrasil.gov.br/LPA_PAdES.der",
+      "sha256": "ffb2404d4700cedd434ff663c8730c63ef0aa8c9bcea4a47fda50fbaa1583317",
+      "published_sha256_url": "http://politicas.icpbrasil.gov.br/LPA_PAdES_der-sha256.txt",
+      "published_sha256_matches": true,
+      "detached_signature": {
+        "url": "http://politicas.icpbrasil.gov.br/LPA_PAdES.p7s",
+        "sha256": "9c31f830b154fda25f336dcd52e7f1ce8bbb257d8c28f9e0ee69f3dac71d138b",
+        "published_sha256_matches": true,
+        "observed": "CMS SignedData, sha256WithRSAEncryption, signingTime 2026-09-15T14:50:50Z, signer 'INSTITUTO NACIONAL DE TECNOLOGIA DA INFORMACAO' issued by 'Autoridade Certificadora da Presidencia da Republica v5'; mathematical verification over LPA_PAdES.der succeeded (chain not validated in E7a)."
+      },
+      "relevance": "Authoritative list of PAdES policy OIDs, signing periods, revocation dates, URIs and file hashes. The listed policyDigest is the SHA-256 of the policy FILE (LPA level), not the value placed in a signature.",
+      "transport_note": "Served over plain HTTP; integrity comes from the published hash and the LPA's CMS signature, never from the transport."
+    },
+    {
+      "id": "PA-PAdES-AD-RB-v1.3",
+      "title": "POLITICA ICP-BRASIL PARA ASSINATURA DIGITAL COM REFERENCIA BASICA NO FORMATO PDF, versão 1.3",
+      "version": "1.3",
+      "policy_oid": "2.16.76.1.7.1.11.1.3",
+      "published": "2025-07-23",
+      "signing_period": "2025-07-23 to 2037-10-22",
+      "status_in_lpa": "valid (no revocationDate)",
+      "url": "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_3.der",
+      "sha256": "23da544aef71f7a75dc85fa6e17a83875741e4baef41ec178258a5c86ace54dd",
+      "published_sha256_matches": true,
+      "matches_lpa_policy_digest": true,
+      "internal_policy_hash": {
+        "algorithm": "SHA-256",
+        "value": "23e4be4b9b362172e4ebb0e72b86a133ece5aad843d8651c6e38a0ba3f08fc60",
+        "recomputed": "SHA-256 over the DER of signPolicyHashAlg followed by signPolicyInfo; equals the embedded signPolicyHash"
+      }
+    },
+    {
+      "id": "PA-PAdES-AD-RB-v1.2",
+      "title": "POLITICA ICP-BRASIL PARA ASSINATURA DIGITAL COM REFERENCIA BASICA NO FORMATO PDF, versão 1.2",
+      "version": "1.2",
+      "policy_oid": "2.16.76.1.7.1.11.1.2",
+      "published": "2025-06-12",
+      "signing_period": "2025-06-12 to 2037-10-22",
+      "status_in_lpa": "revoked 2025-07-23",
+      "url": "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_2.der",
+      "sha256": "84ed4620c6531e4a4853adecc9e2496926c823418dd3141963ed9c4f9704a03d",
+      "published_sha256_matches": true,
+      "internal_policy_hash": {"algorithm": "SHA-256", "value": "bf22358c963b52971f18c822d8529c5163fe55fa8eed1068d327adc6bc082ee2", "recomputed": "equal"}
+    },
+    {
+      "id": "PA-PAdES-AD-RB-v1.1",
+      "title": "POLITICA ICP-BRASIL PARA ASSINATURA DIGITAL COM REFERENCIA BASICA NO FORMATO PDF, versão 1.1",
+      "version": "1.1",
+      "policy_oid": "2.16.76.1.7.1.11.1.1",
+      "published": "2018-05-14",
+      "signing_period": "2018-05-14 to 2029-03-02",
+      "status_in_lpa": "valid (no revocationDate)",
+      "url": "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_1.der",
+      "sha256": "95752d26ca974d46675ae7fb787b606a71ea941f26b59f6b6a321f97d63b9cb1",
+      "published_sha256_matches": true,
+      "matches_lpa_policy_digest": true,
+      "internal_policy_hash": {"algorithm": "SHA-256", "value": "44fc5816eb2d705d8c8f022a7f93b3fb49edfae1a7b9149ef6fab833e9bb63f8", "recomputed": "equal"}
+    },
+    {
+      "id": "PA-PAdES-AD-RB-v1.0",
+      "title": "POLITICA ICP-BRASIL PARA ASSINATURA DIGITAL COM REFERENCIA BASICA NO FORMATO PDF, versão 1.0",
+      "version": "1.0",
+      "policy_oid": "2.16.76.1.7.1.11.1",
+      "published": "2015-08-25",
+      "signing_period": "2015-08-25 to 2029-03-02",
+      "status_in_lpa": "valid (no revocationDate)",
+      "url": "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_0.der",
+      "sha256": "739a8249a24b681e4b2280e16055d254b26b684a7ac7bc0e5aca234cc0506bbd",
+      "published_sha256_matches": true,
+      "matches_lpa_policy_digest": true,
+      "internal_policy_hash": {"algorithm": "SHA-256", "value": "501d69b4b71fc6e57323c2c74131a9c8c62409be378ba788dc288555611b9e58", "recomputed": "equal"}
+    },
+    {
+      "id": "ICP-Brasil-root-v5",
+      "title": "Autoridade Certificadora Raiz Brasileira v5",
+      "version": "v5 (serial 01; 2016-03-02 to 2029-03-02)",
+      "url": "https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv5.crt",
+      "sha256": "5bd85f219695dabe6cf3d4bd713d9bd8e41b2323194022acf1acd658daef148a",
+      "certificate_der_sha256": "caa53fc6091c6951887c976e378f6ef89aa6377c55d97b6475422b71ed7e9b17",
+      "relevance": "Trust anchor named by PAdES AD-RB v1.0/1.1 (with v2) and v1.2/1.3 (with v12). The DER is byte-identical to the anchor embedded in PA_PAdES_AD_RB_v1_3.der and v1_1.der.",
+      "redistribution": "not verified (SPEC §23 L08); not stored in the repository"
+    },
+    {
+      "id": "ICP-Brasil-root-v12",
+      "title": "Autoridade Certificadora Raiz Brasileira v12",
+      "version": "v12 (serial E18FF4B61D07BD0F; 2024-10-22 to 2037-10-22)",
+      "url": "https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv12.crt",
+      "sha256": "ce6c66c73e41b12881ea8a9b8cb7efef9a482ea012c3cd3b843667e37a7a145c",
+      "certificate_der_sha256": "d8478e37ce19c690cf657381e68fe600e4e1a042536830f06847e03e554c4b01",
+      "relevance": "Trust anchor named by PAdES AD-RB v1.2/1.3. Byte-identical to the anchor embedded in PA_PAdES_AD_RB_v1_3.der.",
+      "redistribution": "not verified (SPEC §23 L08); not stored in the repository"
+    },
+    {
+      "id": "ITI-AD-RB-page",
+      "title": "ITI — Assinatura digital com Referência Básica (AD-RB): table of CAdES, XAdES and PAdES policy versions",
+      "version": "page updated 2025-07-23",
+      "url": "https://www.gov.br/iti/pt-br/assuntos/repositorio/assinatura-digital-com-referencia-basica-ad-rb",
+      "sha256": null,
+      "relevance": "Index of policy files and their status (PAdES 1.0, 1.1, 1.3 VIGENTE; 1.2 REVOGADA)."
+    },
+    {
+      "id": "ITI-LPA-page",
+      "title": "ITI — Lista de Políticas de Assinatura",
+      "version": "page updated 2026-09-21",
+      "url": "https://www.gov.br/iti/pt-br/assuntos/repositorio/lista-de-politicas-de-assinatura",
+      "sha256": null,
+      "relevance": "Index of LPA files per format and cycle (PAdES LPA cycle 2026-10-03 to 2027-01-01)."
+    },
+    {
+      "id": "ITI-AC-Raiz-repository",
+      "title": "ITI — Repositório AC-Raiz (root certificates and CRLs)",
+      "version": "page updated 2026-11-13",
+      "url": "https://www.gov.br/iti/pt-br/assuntos/repositorio/repositorio-ac-raiz",
+      "sha256": null,
+      "relevance": "Official list of ICP-Brasil roots (v1..v13; v10 SSL, v11 code signing) and AC-Raiz CRLs."
+    },
+    {
+      "id": "VALIDAR-developer-guide",
+      "title": "VALIDAR — Guia de Orientações aos Desenvolvedores",
+      "version": "as retrieved (notes of 2020-04-30 and 2020-07-24)",
+      "url": "https://validar.iti.gov.br/guia-desenvolvedor.html",
+      "sha256": null,
+      "relevance": "VALIDAR accepts PAdES ICP-Brasil and recommends the RB or RT policies; ITI gives no support on producing signatures; no programmatic API is described for this use. Upload sends the PDF to the ITI."
+    }
+  ],
+  "not_consulted_or_inaccessible": [
+    {"id": "PA_PAdES_AD_RB XML/LPA_PAdES.xml", "reason": "http://politicas.icpbrasil.gov.br/LPA_PAdES.xml returned 404; the DER LPA is the normative machine form used"},
+    {"id": "DOC-ICP-01.01 (algorithms)", "reason": "not needed for E7a: the PA algorithm constraints are explicit; IN ITI nº 35/2026 (post-quantum additions) noted, not analysed"},
+    {"id": "DOC-ICP-12 (time-stamping)", "reason": "AD-RT/ACT out of scope of E7"},
+    {"id": "ETSI EN 319 142 / ETSI TS 102 778 / RFC 3125 / RFC 5035 / RFC 5652", "reason": "international standards referenced by DOC-ICP-15.03; behaviour verified against the official ICP-Brasil artifacts instead"}
+  ]
+}
