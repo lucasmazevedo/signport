@@ -1,0 +1,1153 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""E7b.1 — ICP-Brasil policy foundation (ADR-0015): registry, artifacts, provisioning, LPA
+authentication, monotonic acceptance, normative context, preparation state v2 and legacy states.
+
+Synthetic PKI, policies and LPAs only (support/icp_policy.py); no official artifact, no network.
+"""
+
+import contextlib
+import dataclasses
+import datetime as dt
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import run
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import ExtendedKeyUsageOID
+from support.engine import (
+    CrashAt,
+    FakeClock,
+    SimulatedCrash,
+    engine_env,
+    new_key,
+    repository,
+    service,
+    sign_view,
+)
+from support.icp_policy import (
+    SYNTHETIC_CNPJ,
+    LpaItem,
+    gentime,
+    lpa_signer,
+    octet,
+    oid,
+    pdf_entries,
+    seq,
+    sign_lpa,
+    synthetic_lpa,
+    synthetic_pa,
+    synthetic_registry_entry,
+    tlv,
+    utf8,
+    write_bundle,
+)
+from support.pki import NOW, LabPki, make_intermediate, make_root
+from support.revocation import crl, no_network, trust_store
+
+from signport_engine.errors import ConfigurationError, EngineError, ErrorCode, StateIntegrityError
+from signport_engine.locking import MaintenanceLock
+from signport_engine.pdf.external_signing import PreparedSignature, sha256_hex
+from signport_engine.persistence.repository import PreparationStatus
+from signport_engine.policies.icp_brasil import binding as binding_mod
+from signport_engine.policies.icp_brasil.acceptance import LpaAcceptance
+from signport_engine.policies.icp_brasil.artifacts import (
+    ArtifactError,
+    check_lpa_against_registry,
+    parse_lpa,
+    parse_policy_artifact,
+    verify_policy_artifact,
+)
+from signport_engine.policies.icp_brasil.binding import binding_for, check_state_policy
+from signport_engine.policies.icp_brasil.bundle import PolicyBundle, load_policy_bundle
+from signport_engine.policies.icp_brasil.lpa import ITI_CNPJ, LpaStatus, authenticate_lpa
+from signport_engine.policies.icp_brasil.registry import (
+    REGISTRY,
+    RegistryError,
+    SignaturePolicy,
+    Support,
+    by_internal_id,
+    by_oid,
+    check_registry,
+    expected_policy_attribute,
+    generation_enabled,
+    generation_entry,
+    registry_sha256,
+)
+from signport_engine.policies.icp_brasil.state import (
+    ContextStatus,
+    PolicyContext,
+    PolicyStateError,
+    PolicyStatus,
+    UpdateKind,
+    accept_policy_bundle,
+    classify_update,
+    completion_refusal,
+    evaluate_policy_context,
+    generation_refusal,
+    policy_status,
+)
+from signport_engine.state.model import (
+    SCHEMA,
+    SCHEMA_V2,
+    PolicyBinding,
+    decode_state,
+    decode_state_document,
+    encode_state,
+)
+
+pytestmark = pytest.mark.usefixtures("no_network")
+_ = no_network
+
+POLICY_OID = "2.999.7.1.11.1.3"
+OTHER_OID = "2.999.7.1.11.1.4"
+PERIOD = (NOW - dt.timedelta(days=30), NOW + dt.timedelta(days=3650))
+
+
+# ------------------------------------------------------------------------------------ fixtures
+@dataclasses.dataclass
+class Lab:
+    pki: LabPki
+    root_sha: str
+    signer: Any
+    pa: bytes
+    entry: SignaturePolicy
+    registry: tuple[SignaturePolicy, ...]
+    crls: tuple[bytes, ...]
+
+
+@pytest.fixture(scope="module")
+def lab(pki: LabPki) -> Lab:
+    pa = synthetic_pa(POLICY_OID, PERIOD)
+    root_sha = hashlib.sha256(pki.root.der).hexdigest()
+    entry = synthetic_registry_entry(pa, POLICY_OID, PERIOD, (root_sha,))
+    signer = lpa_signer(pki.intermediate)
+    return Lab(
+        pki, root_sha, signer, pa, entry, check_registry([entry]), (crl(pki.root), crl(pki.intermediate))
+    )
+
+
+def make_lpa(
+    lab: Lab, *, next_update: dt.datetime | None = None, revoked: dt.datetime | None = None, **kw: Any
+) -> bytes:
+    item = LpaItem(POLICY_OID, PERIOD, hashlib.sha256(lab.pa).hexdigest(), revoked_at=revoked)
+    return synthetic_lpa([item], next_update or NOW + dt.timedelta(days=60), **kw)
+
+
+def bundle_dir(
+    tmp: Path,
+    lab: Lab,
+    *,
+    lpa: bytes | None = None,
+    signature: bytes | None = None,
+    signer: Any = None,
+    crls: tuple[bytes, ...] | None = None,
+    certificates: tuple[bytes, ...] | None = None,
+    name: str = "bundle",
+) -> tuple[Path, str]:
+    lpa = lpa if lpa is not None else make_lpa(lab)
+    signature = signature if signature is not None else sign_lpa(lpa, signer or lab.signer)
+    directory = tmp / name
+    digest = write_bundle(
+        directory,
+        lpa=lpa,
+        signature=signature,
+        policies=[lab.pa],
+        certificates=certificates if certificates is not None else (lab.pki.intermediate.der,),
+        crls=crls if crls is not None else lab.crls,
+    )
+    return directory, digest
+
+
+def load(tmp: Path, lab: Lab, **kw: Any) -> PolicyBundle:
+    directory, digest = bundle_dir(tmp, lab, **kw)
+    return load_policy_bundle(directory, expected_manifest_sha256=digest, registry=lab.registry)
+
+
+def authenticate(bundle: PolicyBundle, lab: Lab, tmp: Path, *, now: dt.datetime = NOW, **kw: Any) -> Any:
+    kw.setdefault("anchors", (lab.root_sha,))
+    kw.setdefault("expected_cnpj", SYNTHETIC_CNPJ)
+    return run(authenticate_lpa(bundle, trust=trust_store(tmp, [lab.pki.root]), now=now, **kw))
+
+
+# ------------------------------------------------------------------------------------ registry
+def test_registry_is_valid_immutable_and_hash_stable() -> None:
+    assert check_registry(REGISTRY) == REGISTRY
+    assert [p.version for p in REGISTRY] == ["1.0", "1.1", "1.2", "1.3"]
+    assert registry_sha256() == registry_sha256(REGISTRY)
+    generating = generation_entry("icpbr-pades-rb")
+    assert generating is not None
+    assert generating.version == "1.3"
+    assert generating.oid == "2.16.76.1.7.1.11.1.3"
+    assert generating.internal_hash == "23e4be4b9b362172e4ebb0e72b86a133ece5aad843d8651c6e38a0ba3f08fc60"
+    assert generating.file_sha256 == "23da544aef71f7a75dc85fa6e17a83875741e4baef41ec178258a5c86ace54dd"
+    assert (generating.pdf_filter, generating.pdf_subfilter) == ("PBAD_PAdES", "PBAD.PAdES")
+    # E7b.1: generation is designed but NOT enabled; nothing is supported for validation yet (E7c)
+    assert not generation_enabled("icpbr-pades-rb")
+    assert all(not p.generation_enabled and Support.VALIDATION not in p.support for p in REGISTRY)
+    for p in REGISTRY:
+        if p is not generating:
+            assert p.support == frozenset({Support.RECOGNIZED})
+            assert p.contract_id is None
+    revoked = by_oid("2.16.76.1.7.1.11.1.2")
+    assert revoked is not None
+    assert revoked.pdf_filter == "PBAD_PAdES "
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        generating.oid = "1.2.3"  # type: ignore[misc]
+
+
+def _registry_variant(e: SignaturePolicy, name: str) -> list[SignaturePolicy]:
+    replace = dataclasses.replace
+    variants: dict[str, list[SignaturePolicy]] = {
+        "duplicate-id": [e, e],
+        "duplicate-oid": [e, replace(e, internal_id="other-1")],
+        "same-hashes": [replace(e, internal_hash=e.file_sha256)],
+        "short-hash": [replace(e, internal_hash="00")],
+        "bad-oid": [replace(e, oid="1.2.x")],
+        "sha384": [replace(e, hash_algorithm="2.16.840.1.101.3.4.2.2")],
+        "no-anchors": [replace(e, trust_anchors=())],
+        "reversed-period": [replace(e, signing_period=(e.signing_period[1], e.signing_period[0]))],
+        "two-generators": [e, replace(e, internal_id="other-1", oid="2.999.1")],
+        "recognized-with-profile": [replace(e, support=frozenset({Support.RECOGNIZED}), contract_id=None)],
+        "generator-without-profile": [replace(e, generation_profile=None)],
+        "recognized-and-validation": [
+            replace(e, support=frozenset({Support.RECOGNIZED, Support.VALIDATION}))
+        ],
+        "policy-attribute-optional": [replace(e, mandatory_signed_attributes=())],
+        "empty": [],
+    }
+    return variants[name]
+
+
+@pytest.mark.parametrize(
+    ("variant", "message"),
+    [
+        ("duplicate-id", "duplicate internal policy id"),
+        ("duplicate-oid", "duplicate policy OID"),
+        ("same-hashes", "must differ"),
+        ("short-hash", "malformed policy hash"),
+        ("bad-oid", "malformed policy identity"),
+        ("sha384", "hash algorithm"),
+        ("no-anchors", "trust anchors"),
+        ("reversed-period", "period"),
+        ("two-generators", "two generation entries"),
+        ("recognized-with-profile", "generation fields on a non-generation entry"),
+        ("generator-without-profile", "without contract id or profile"),
+        ("recognized-and-validation", "recognized-only"),
+        ("policy-attribute-optional", "not mandatory"),
+        ("empty", "empty"),
+    ],
+)
+def test_registry_inconsistencies_are_build_errors(lab: Lab, variant: str, message: str) -> None:
+    with pytest.raises(RegistryError, match=message):
+        check_registry(_registry_variant(lab.entry, variant))
+
+
+def test_lookups_and_unknown_policies() -> None:
+    assert by_oid("2.999.404") is None
+    assert by_internal_id("nope") is None
+    assert generation_entry("unknown") is None
+    assert not generation_enabled("unknown")
+    recognized = by_oid("2.16.76.1.7.1.11.1.1")
+    assert recognized is not None
+    ctx = PolicyContext(ContextStatus.AVAILABLE, "x", None, None, None)
+    assert generation_refusal(None, ctx, NOW) == "POLICY_NOT_SUPPORTED_FOR_GENERATION"
+    assert generation_refusal(recognized, ctx, NOW) == "POLICY_NOT_SUPPORTED_FOR_GENERATION"
+    assert generation_refusal(generation_entry("icpbr-pades-rb"), ctx, NOW) == "POLICY_GENERATION_DISABLED"
+
+
+def test_expected_policy_attribute_matches_pyhanko_generation_and_uses_the_internal_hash() -> None:
+    """Cross-check with an independent producer: pyHanko's CAdES provider (as spike S3)."""
+    from asn1crypto import algos, cms, core
+    from pyhanko.sign.ades.api import CAdESSignedAttrSpec
+    from pyhanko.sign.ades.cades_asn1 import (
+        SignaturePolicyId,
+        SignaturePolicyIdentifier,
+        SigPolicyQualifierInfo,
+        SigPolicyQualifierInfos,
+    )
+
+    policy = generation_entry("icpbr-pades-rb")
+    assert policy is not None
+    spid = SignaturePolicyIdentifier(
+        {
+            "signature_policy_id": SignaturePolicyId(
+                {
+                    "sig_policy_id": policy.oid,
+                    "sig_policy_hash": algos.DigestInfo(
+                        {
+                            "digest_algorithm": algos.DigestAlgorithm(
+                                {"algorithm": "sha256", "parameters": None}
+                            ),
+                            "digest": bytes.fromhex(policy.internal_hash),
+                        }
+                    ),
+                    "sig_policy_qualifiers": SigPolicyQualifierInfos(
+                        [
+                            SigPolicyQualifierInfo(
+                                {
+                                    "sig_policy_qualifier_id": "sp_uri",
+                                    "sig_qualifier": core.IA5String(policy.url),
+                                }
+                            )
+                        ]
+                    ),
+                }
+            )
+        }
+    )
+    providers = list(
+        CAdESSignedAttrSpec(signature_policy_identifier=spid).prepare_providers(b"\x00" * 32, "sha256")
+    )
+    value = run(providers[0].build_attr_value())
+    produced = cms.CMSAttribute({"type": "signature_policy_identifier", "values": [value]}).dump(force=True)
+    expected = expected_policy_attribute(policy)
+    assert expected == produced
+    assert bytes.fromhex(policy.internal_hash) in expected
+    assert bytes.fromhex(policy.file_sha256) not in expected
+    assert bytes.fromhex("300b0609608648016503040201") in expected  # SHA-256 without parameters
+    assert bytes.fromhex("300d06096086480165030402010500") not in expected  # never NULL here
+
+
+# ----------------------------------------------------------------------------------- artifacts
+def test_policy_artifact_parses_and_matches_the_registry(lab: Lab) -> None:
+    art = verify_policy_artifact(lab.pa, lab.entry)
+    assert art.oid == POLICY_OID
+    assert art.internal_hash == lab.entry.internal_hash
+    assert art.file_sha256 == lab.entry.file_sha256 != art.internal_hash
+    assert dict(art.mandated_pdf_entries)["Filter"] == "PBAD_PAdES"
+
+
+def test_embedded_policy_hash_must_match_the_recomputed_one() -> None:
+    with pytest.raises(ArtifactError, match="embedded policy hash"):
+        parse_policy_artifact(synthetic_pa(POLICY_OID, PERIOD, corrupt_hash=True))
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("file_sha256", "0" * 64, "file hash"),
+        ("internal_hash", "1" * 64, "internal policy hash"),
+        ("internal_hash", "FILE", "internal policy hash"),  # registry carrying the FILE hash there
+        ("oid", OTHER_OID, "OID"),
+        ("signing_period", (PERIOD[0], PERIOD[1] + dt.timedelta(1)), "period"),
+        ("pdf_filter", "PBAD_PAdES ", "Filter"),
+    ],
+)
+def test_policy_artifact_mismatches(lab: Lab, field: str, value: object, message: str) -> None:
+    value = lab.entry.file_sha256 if value == "FILE" else value
+    with pytest.raises(ArtifactError, match=message):
+        verify_policy_artifact(lab.pa, dataclasses.replace(lab.entry, **{field: value}))
+
+
+def test_trailing_space_dictionary_values_are_detected() -> None:
+    """The defect that revoked AD-RB 1.2 (Nota Técnica ITI 16/2025) is caught against the registry."""
+    pa = synthetic_pa(POLICY_OID, PERIOD, entries=pdf_entries("PBAD_PAdES ", "PBAD.PAdES "))
+    entry = synthetic_registry_entry(pa, POLICY_OID, PERIOD, ("a" * 64,))
+    with pytest.raises(ArtifactError, match="Filter"):
+        verify_policy_artifact(pa, entry)
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (b"", "size"),
+        (b"\x30\x80\x00\x00", "indefinite"),
+        (synthetic_pa(POLICY_OID, PERIOD) + b"\x00", "trailing"),
+        (b"\x30\x81\x05" + b"\x00" * 5, "non-minimal"),
+        (b"\x30" + b"\x83" + (70000).to_bytes(3, "big") + b"\x00" * 70000, "size"),
+        (b"\x31\x00", "unexpected DER type"),
+    ],
+)
+def test_policy_artifacts_must_be_strict_der(data: bytes, message: str) -> None:
+    with pytest.raises(ArtifactError, match=message):
+        parse_policy_artifact(data)
+
+
+def test_mandated_entries_must_not_be_ambiguous() -> None:
+    twice = seq(
+        seq(utf8("Filter"), octet(utf8("PBAD_PAdES"))),
+        seq(utf8("Filter"), octet(utf8("Adobe.PPKLite"))),
+    )
+    with pytest.raises(ArtifactError, match="duplicate PdfEntry"):
+        parse_policy_artifact(synthetic_pa(POLICY_OID, PERIOD, entries=twice))
+    # two br-ext-mandatedPdfSigDicEntries extensions with different content
+    pa = synthetic_pa(POLICY_OID, PERIOD)
+    marker = seq(oid("2.16.76.1.8.1"), octet(pdf_entries()))
+    other = seq(oid("2.16.76.1.8.1"), octet(pdf_entries("Adobe.PPKLite", "ETSI.CAdES.detached")))
+    with pytest.raises(ArtifactError, match="ambiguous"):
+        parse_policy_artifact(rebuild_with_extensions(pa, marker, other))
+
+
+def rebuild_with_extensions(pa: bytes, *extensions: bytes) -> bytes:
+    period = (PERIOD[0], PERIOD[1])
+    info = seq(
+        oid(POLICY_OID),
+        gentime(period[0]),
+        tlv(0xA4, seq()),
+        utf8("SYNTHETIC"),
+        seq(seq(gentime(period[0]), gentime(period[1])), seq(tlv(0xA2, seq(*extensions)))),
+    )
+    digest = hashlib.sha256(seq(oid("2.16.840.1.101.3.4.2.1")) + info).digest()
+    assert pa  # the base artifact only documents the shape
+    return seq(seq(oid("2.16.840.1.101.3.4.2.1")), info, octet(digest))
+
+
+def test_lpa_parsing_and_registry_agreement(lab: Lab) -> None:
+    lpa = parse_lpa(make_lpa(lab))
+    assert lpa.entry(POLICY_OID) is not None
+    assert lpa.entry(OTHER_OID) is None
+    check_lpa_against_registry(lpa, lab.registry)
+    file_sha = hashlib.sha256(lab.pa).hexdigest()
+    with pytest.raises(ArtifactError, match="twice"):
+        parse_lpa(synthetic_lpa([LpaItem(POLICY_OID, PERIOD, file_sha)] * 2, NOW))
+    wrong_digest = parse_lpa(synthetic_lpa([LpaItem(POLICY_OID, PERIOD, lab.entry.internal_hash)], NOW))
+    with pytest.raises(ArtifactError, match="digest"):  # the LPA lists FILE hashes, never internal ones
+        check_lpa_against_registry(wrong_digest, lab.registry)
+    other_period = parse_lpa(synthetic_lpa([LpaItem(POLICY_OID, (PERIOD[0], NOW), file_sha)], NOW))
+    with pytest.raises(ArtifactError, match="period"):
+        check_lpa_against_registry(other_period, lab.registry)
+    for version in (0, 1):  # DEFAULT v2(0) is never DER-encoded; no other version exists
+        with pytest.raises(ArtifactError, match="version"):
+            parse_lpa(synthetic_lpa([LpaItem(POLICY_OID, PERIOD, file_sha)], NOW, version=version))
+
+
+# ------------------------------------------------------------------------------------ bundle
+def test_bundle_loads_and_verifies_every_artifact(tmp_path: Path, lab: Lab) -> None:
+    bundle = load(tmp_path, lab)
+    assert bundle.lpa.entry(POLICY_OID) is not None
+    assert [p.internal_id for p, _ in bundle.policies] == [lab.entry.internal_id]
+    assert bundle.certificates == (lab.pki.intermediate.der,)
+    assert bundle.crls == lab.crls
+
+
+def test_bundle_rejects_inconsistencies(tmp_path: Path, lab: Lab) -> None:
+    directory, digest = bundle_dir(tmp_path, lab)
+    with pytest.raises(ConfigurationError, match="configured hash"):
+        load_policy_bundle(directory, expected_manifest_sha256="0" * 64, registry=lab.registry)
+    (directory / "extra.der").write_bytes(b"x")
+    with pytest.raises(ConfigurationError, match="not listed"):
+        load_policy_bundle(directory, expected_manifest_sha256=digest, registry=lab.registry)
+    (directory / "extra.der").unlink()
+    (directory / "PA_0.der").write_bytes(lab.pa + b"x")
+    with pytest.raises(ConfigurationError, match="hash mismatch"):
+        load_policy_bundle(directory, expected_manifest_sha256=digest, registry=lab.registry)
+    with pytest.raises(ConfigurationError, match="absolute"):
+        load_policy_bundle(Path("relative"), expected_manifest_sha256=digest, registry=lab.registry)
+
+
+def _bundle_with_policies(
+    tmp: Path, lab: Lab, policies: list[bytes], registry: tuple[SignaturePolicy, ...]
+) -> None:
+    lpa = make_lpa(lab)
+    directory = tmp / "multi"
+    digest = write_bundle(directory, lpa=lpa, signature=sign_lpa(lpa, lab.signer), policies=policies)
+    load_policy_bundle(directory, expected_manifest_sha256=digest, registry=registry)
+
+
+def test_bundle_refuses_unknown_duplicate_or_ambiguous_policies(tmp_path: Path, lab: Lab) -> None:
+    unknown = synthetic_pa(OTHER_OID, PERIOD)
+    with pytest.raises(ConfigurationError, match="unknown to the registry"):
+        _bundle_with_policies(tmp_path / "a", lab, [unknown], lab.registry)
+    with pytest.raises(ConfigurationError, match="same content"):
+        _bundle_with_policies(tmp_path / "b", lab, [lab.pa, lab.pa], lab.registry)
+    variant = synthetic_pa(POLICY_OID, PERIOD, entries=pdf_entries("PBAD_PAdES", "PBAD.PAdES "))
+    with pytest.raises(ConfigurationError, match="two files for the same policy"):
+        _bundle_with_policies(tmp_path / "c", lab, [lab.pa, variant], lab.registry)
+
+
+def test_bundle_manifest_is_strict(tmp_path: Path, lab: Lab) -> None:
+    bad: dict[str, object] = {
+        "format": 1,
+        "bundle_id": "x",
+        "version": "1",
+        "lpa": {"file": "a.der", "sha256": "0" * 64},
+    }
+    digest = write_bundle(tmp_path / "m", lpa=b"", signature=b"", policies=[], manifest=bad)
+    with pytest.raises(ConfigurationError, match="unexpected or missing keys"):
+        load_policy_bundle(tmp_path / "m", expected_manifest_sha256=digest)
+    raw = b'{"format": 1, "format": 1}'
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "manifest.json").write_bytes(raw)
+    with pytest.raises(ConfigurationError, match="duplicate key"):
+        load_policy_bundle(tmp_path / "d", expected_manifest_sha256=hashlib.sha256(raw).hexdigest())
+
+
+# ------------------------------------------------------------------------- LPA authentication
+def test_valid_lpa_is_authenticated(tmp_path: Path, lab: Lab) -> None:
+    result = authenticate(load(tmp_path, lab), lab, tmp_path)
+    assert result.status is LpaStatus.AUTHENTICATED
+    assert result.reason == "LPA_AUTHENTICATED"
+    assert result.signer_certificate_sha256 == hashlib.sha256(lab.signer.der).hexdigest()
+
+
+def test_default_identity_is_the_iti_cnpj(tmp_path: Path, lab: Lab) -> None:
+    assert ITI_CNPJ == "04039532000193"
+    result = run(
+        authenticate_lpa(
+            load(tmp_path, lab), trust=trust_store(tmp_path, [lab.pki.root]), now=NOW, anchors=(lab.root_sha,)
+        )
+    )
+    assert result.reason == "LPA_SIGNER_IDENTITY_MISMATCH"  # the synthetic signer is not the ITI
+
+
+def test_signature_over_other_content_or_tampered_signature(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    other = make_lpa(lab, next_update=NOW + dt.timedelta(days=61))
+    mismatch = authenticate(
+        load(tmp_path / "a", lab, lpa=lpa, signature=sign_lpa(other, lab.signer)), lab, tmp_path
+    )
+    assert (mismatch.status, mismatch.reason) == (LpaStatus.FAILED, "LPA_CONTENT_MISMATCH")
+    sig = bytearray(sign_lpa(lpa, lab.signer))
+    sig[-5] ^= 0xFF  # inside the RSA signature value
+    tampered = authenticate(load(tmp_path / "b", lab, lpa=lpa, signature=bytes(sig)), lab, tmp_path)
+    assert tampered.status is LpaStatus.FAILED
+    assert tampered.reason == "LPA_SIGNATURE_INVALID"
+    garbage = authenticate(
+        load(tmp_path / "c", lab, lpa=lpa, signature=b"\x30\x03\x02\x01\x00"), lab, tmp_path
+    )
+    assert (garbage.status, garbage.reason) == (LpaStatus.FAILED, "LPA_SIGNATURE_MALFORMED")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "reason"),
+    [
+        ({"cnpj": "99888777000166"}, "LPA_SIGNER_IDENTITY_MISMATCH"),
+        # the expected CNPJ only in the Subject OU (the AR's CNPJ by DOC-ICP-04) is not an identity
+        ({"cnpj": "99888777000166", "subject_ou_cnpj": SYNTHETIC_CNPJ}, "LPA_SIGNER_IDENTITY_MISMATCH"),
+        ({"responsible": False}, "LPA_SIGNER_NOT_LEGAL_PERSON"),
+        ({"digital_signature": False}, "LPA_SIGNER_ROLE_INVALID"),
+        ({"eku": (ExtendedKeyUsageOID.SERVER_AUTH,)}, "LPA_SIGNER_ROLE_INVALID"),
+        ({"eku": (ExtendedKeyUsageOID.TIME_STAMPING,)}, "LPA_SIGNER_ROLE_INVALID"),
+        ({"policy": "2.16.76.1.2.101.1"}, "LPA_SIGNER_ROLE_INVALID"),  # S1 (sigilo), not signature
+        ({"eku": None}, "LPA_AUTHENTICATED"),  # EKU absent: no restriction
+        ({"eku": (ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,)}, "LPA_AUTHENTICATED"),
+    ],
+)
+def test_signer_identity_and_role(tmp_path: Path, lab: Lab, kwargs: dict[str, Any], reason: str) -> None:
+    signer = lpa_signer(lab.pki.intermediate, **kwargs)
+    assert authenticate(load(tmp_path, lab, signer=signer), lab, tmp_path).reason == reason
+
+
+def test_embedded_untrusted_chain_is_not_trusted(tmp_path: Path, lab: Lab) -> None:
+    rogue_root = make_root("ROGUE ROOT - NOT TRUSTED")
+    rogue_ca = make_intermediate(rogue_root, "ROGUE CA")
+    signer = lpa_signer(rogue_ca)
+    lpa = make_lpa(lab)
+    signature = sign_lpa(lpa, signer, chain=(rogue_ca, rogue_root))  # roots embedded in the CMS
+    bundle = load(
+        tmp_path,
+        lab,
+        lpa=lpa,
+        signature=signature,
+        certificates=(rogue_ca.der,),
+        crls=(crl(rogue_root), crl(rogue_ca)),
+    )
+    result = authenticate(bundle, lab, tmp_path)
+    assert result.status is not LpaStatus.AUTHENTICATED
+    assert "CHAIN" in result.reason
+
+
+def test_two_different_certificates_matching_the_signer_are_ambiguous(tmp_path: Path, lab: Lab) -> None:
+    """A second certificate with the signer's issuer and serial but another key: never guess."""
+    from asn1crypto import cms
+    from asn1crypto import x509 as asn1_x509
+    from cryptography.hazmat.primitives import hashes as crypto_hashes
+
+    lpa = make_lpa(lab)
+    twin = (
+        x509.CertificateBuilder()
+        .subject_name(lab.signer.cert.subject)
+        .issuer_name(lab.signer.cert.issuer)
+        .public_key(lab.pki.other_signer.key.public_key())
+        .serial_number(lab.signer.cert.serial_number)
+        .not_valid_before(lab.signer.cert.not_valid_before_utc)
+        .not_valid_after(lab.signer.cert.not_valid_after_utc)
+        .sign(lab.pki.intermediate.key, crypto_hashes.SHA256())
+    )
+    info = cms.ContentInfo.load(sign_lpa(lpa, lab.signer))
+    signed = info["content"]
+    certs = list(signed["certificates"])
+    certs.append(
+        cms.CertificateChoices(
+            {"certificate": asn1_x509.Certificate.load(twin.public_bytes(serialization.Encoding.DER))}
+        )
+    )
+    signed["certificates"] = cms.CertificateSet(certs)
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=info.dump(force=True)), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, "LPA_SIGNER_NOT_IDENTIFIED")
+
+
+def test_anchor_outside_the_lpa_profile_is_not_used(tmp_path: Path, lab: Lab) -> None:
+    result = authenticate(load(tmp_path, lab), lab, tmp_path, anchors=("f" * 64,))
+    assert (result.status, result.reason) == (LpaStatus.INDETERMINATE, "LPA_TRUST_UNAVAILABLE")
+
+
+def test_revoked_signer_fails(tmp_path: Path, lab: Lab) -> None:
+    crls = (crl(lab.pki.root), crl(lab.pki.intermediate, revoked=(lab.signer.cert,)))
+    result = authenticate(load(tmp_path, lab, crls=crls), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, "LPA_SIGNER_REVOCATION_FAILED")
+
+
+def test_missing_revocation_evidence_is_indeterminate_offline(tmp_path: Path, lab: Lab) -> None:
+    result = authenticate(load(tmp_path, lab, crls=()), lab, tmp_path)
+    assert result.status is LpaStatus.INDETERMINATE
+    assert result.reason == "LPA_SIGNER_REVOCATION_INDETERMINATE"
+
+
+def test_expired_signer_and_expired_lpa(tmp_path: Path, lab: Lab) -> None:
+    expired = lpa_signer(lab.pki.intermediate, not_after=NOW - dt.timedelta(days=1))
+    assert authenticate(load(tmp_path / "a", lab, signer=expired), lab, tmp_path).status is LpaStatus.FAILED
+    bundle = load(tmp_path / "b", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(hours=1)))
+    late = authenticate(bundle, lab, tmp_path, now=bundle.lpa.next_update + dt.timedelta(seconds=1))
+    assert (late.status, late.reason) == (LpaStatus.FAILED, "LPA_EXPIRED")  # no tolerance
+    on_time = authenticate(bundle, lab, tmp_path, now=bundle.lpa.next_update)
+    assert on_time.authenticated
+
+
+# ------------------------------------------------------------------------ acceptance and state
+def _store(tmp: Path) -> Any:
+    env = engine_env(tmp / "engine")
+    service(env)  # initialize and migrate
+    return env, repository(env), MaintenanceLock(Path(env["ENGINE_DATA_DIR"]), timeout_seconds=1)
+
+
+def accept(
+    store: Any, lock: Any, bundle: PolicyBundle, lab: Lab, tmp: Path, *, now: dt.datetime = NOW
+) -> LpaAcceptance:
+    return run(
+        accept_policy_bundle(
+            store,
+            lock,
+            bundle,
+            trust=trust_store(tmp, [lab.pki.root]),
+            now=now,
+            registry=lab.registry,
+            expected_cnpj=SYNTHETIC_CNPJ,
+            anchors=(lab.root_sha,),
+        )
+    )
+
+
+def test_acceptance_is_monotonic_idempotent_and_authenticated(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    assert store.lpa_acceptance() is None
+    first_bundle = load(tmp_path / "v1", lab)
+    first = accept(store, lock, first_bundle, lab, tmp_path)
+    assert first.sequence == 1
+    assert first.lpa_sha256 == first_bundle.lpa.sha256
+    assert first.registry_sha256 == registry_sha256(lab.registry)
+    assert store.lpa_acceptance() == first
+    assert accept(store, lock, first_bundle, lab, tmp_path) == first  # SAME: no write
+    newer = load(tmp_path / "v2", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
+    second = accept(store, lock, newer, lab, tmp_path)
+    assert second.sequence == 2
+    assert store.lpa_acceptance() == second
+    with pytest.raises(PolicyStateError, match="LPA_ROLLBACK_DETECTED"):
+        accept(store, lock, first_bundle, lab, tmp_path)
+    ambiguous = load(
+        tmp_path / "v3",
+        lab,
+        lpa=make_lpa(
+            lab,
+            next_update=NOW + dt.timedelta(days=90),
+        ),
+    )
+    # same nextUpdate, different bytes (other URI): never silently replaced
+    ambiguous = load(
+        tmp_path / "v3b",
+        lab,
+        lpa=synthetic_lpa(
+            [
+                LpaItem(
+                    POLICY_OID, PERIOD, hashlib.sha256(lab.pa).hexdigest(), uri="http://other.invalid/pa.der"
+                )
+            ],
+            NOW + dt.timedelta(days=90),
+        ),
+    )
+    with pytest.raises(PolicyStateError, match="LPA_AMBIGUOUS_UPDATE"):
+        accept(store, lock, ambiguous, lab, tmp_path)
+    assert store.lpa_acceptance() == second
+
+
+def test_unauthenticated_lpa_is_never_accepted(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    with pytest.raises(PolicyStateError, match="LPA_SIGNER_REVOCATION_INDETERMINATE"):
+        accept(store, lock, load(tmp_path, lab, crls=()), lab, tmp_path)
+    with pytest.raises(PolicyStateError, match="LPA_SIGNER_IDENTITY_MISMATCH"):
+        accept(
+            store,
+            lock,
+            load(tmp_path / "x", lab, signer=lpa_signer(lab.pki.intermediate, cnpj="99888777000166")),
+            lab,
+            tmp_path,
+        )
+    assert store.lpa_acceptance() is None
+
+
+def test_acceptance_state_is_authenticated(tmp_path: Path, lab: Lab) -> None:
+    env, store, lock = _store(tmp_path)
+    accept(store, lock, load(tmp_path, lab), lab, tmp_path)
+    db = Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3"
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        raw = conn.execute("SELECT value FROM engine_meta WHERE key = 'icp_lpa_acceptance'").fetchone()[0]
+        stored = json.loads(raw)
+        stored["doc"]["u"] = "2099-01-01T00:00:00Z"  # push nextUpdate forward without the key
+        conn.execute(
+            "UPDATE engine_meta SET value = ? WHERE key = 'icp_lpa_acceptance'", (json.dumps(stored),)
+        )
+    with pytest.raises(StateIntegrityError):
+        store.lpa_acceptance()
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE engine_meta SET value = '{' WHERE key = 'icp_lpa_acceptance'")
+    with pytest.raises(StateIntegrityError, match="malformed"):
+        store.lpa_acceptance()
+
+
+def test_acceptance_state_of_another_installation_is_refused(tmp_path: Path, lab: Lab) -> None:
+    key = new_key()
+    env = engine_env(tmp_path / "a", key=key)
+    service(env)
+    lock = MaintenanceLock(Path(env["ENGINE_DATA_DIR"]), timeout_seconds=1)
+    accept(repository(env), lock, load(tmp_path / "b", lab), lab, tmp_path)
+    other = engine_env(tmp_path / "c", key=key, ENGINE_INSTANCE_ID="01936f3c-0000-7000-8000-0000000000bb")
+    service(other)
+    with contextlib.closing(sqlite3.connect(Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as src:
+        row = src.execute("SELECT value FROM engine_meta WHERE key = 'icp_lpa_acceptance'").fetchone()[0]
+    with contextlib.closing(sqlite3.connect(Path(other["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as dst, dst:
+        dst.execute("INSERT INTO engine_meta VALUES ('icp_lpa_acceptance', ?)", (row,))
+    # refused: the metadata subkeys are installation-bound (REV-02), and the document also names
+    # its installation (defense in depth, equivalent while the subkeys stay bound)
+    with pytest.raises(StateIntegrityError):
+        repository(other).lpa_acceptance()
+
+
+def test_keys_still_sealing_data_must_stay_configured_after_rotation(
+    tmp_path: Path, pki: LabPki, pdf: bytes
+) -> None:
+    """Closes a gap found while re-running the E3-E4 battery (N21, pre-existing): after a rotation
+    without rewrap, removing the old key is refused even though the key catalog itself verifies."""
+    keyfile = tmp_path / "keys.json"
+    k1, k2 = new_key(), new_key()
+    env = engine_env(tmp_path / "engine")
+    env.pop("ENGINE_STATE_KEY", None)
+    env.pop("ENGINE_STATE_KEY_ID", None)
+    env["ENGINE_STATE_KEY_FILE"] = str(keyfile)
+
+    def ring(active: str, keys: dict[str, str]) -> None:
+        keyfile.write_text(json.dumps({"active_key_id": active, "keys": keys}))
+        keyfile.chmod(0o600)
+
+    ring("k1", {"k1": k1})
+    _prepare_view(service(env), pki, pdf)  # state sealed with k1
+    ring("k2", {"k1": k1, "k2": k2})
+    service(env)  # registry and catalog now authenticated by k2; no rewrap
+    ring("k2", {"k2": k2})
+    with pytest.raises(ConfigurationError, match="missing from the keyring"):
+        service(env)
+
+
+def test_store_compare_and_set_and_monotonicity(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    first = accept(store, lock, load(tmp_path, lab), lab, tmp_path)
+    concurrent = dataclasses.replace(first, sequence=1, next_update=first.next_update + dt.timedelta(days=1))
+    with pytest.raises(EngineError) as exc:  # another writer already advanced the sequence
+        store.store_lpa_acceptance(concurrent, expected_sequence=0)
+    assert exc.value.code is ErrorCode.CONFLICT
+    with pytest.raises(StateIntegrityError, match="advance by one"):
+        store.store_lpa_acceptance(dataclasses.replace(first, sequence=3), expected_sequence=1)
+    older = dataclasses.replace(first, sequence=2, next_update=first.next_update - dt.timedelta(days=1))
+    with pytest.raises(StateIntegrityError, match="monotonic"):
+        store.store_lpa_acceptance(older, expected_sequence=1)
+    assert store.lpa_acceptance() == first
+
+
+def test_concurrent_update_needs_the_exclusive_lock(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    holder = MaintenanceLock(Path(store_path(tmp_path)), timeout_seconds=0.2)
+    with holder.shared(), pytest.raises(EngineError) as exc:
+        accept(store, lock, load(tmp_path, lab), lab, tmp_path)
+    assert exc.value.code is ErrorCode.SERVICE_UNAVAILABLE
+    assert store.lpa_acceptance() is None
+
+
+def store_path(tmp: Path) -> str:
+    return str(tmp / "engine")
+
+
+def test_crash_during_update_leaves_the_previous_state(
+    tmp_path: Path, lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from signport_engine.persistence.sqlite import SqlitePreparationRepository
+
+    _, store, lock = _store(tmp_path)
+    first = accept(store, lock, load(tmp_path / "a", lab), lab, tmp_path)
+    real = SqlitePreparationRepository._write_lpa_doc  # pyright: ignore[reportPrivateUsage]
+
+    def crash(self: Any, conn: Any, doc: Any) -> None:
+        real(self, conn, doc)
+        raise SimulatedCrash("after_write_before_commit")
+
+    monkeypatch.setattr(SqlitePreparationRepository, "_write_lpa_doc", crash)
+    newer = load(tmp_path / "b", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
+    with pytest.raises(SimulatedCrash):
+        accept(store, lock, newer, lab, tmp_path)
+    assert store.lpa_acceptance() == first  # the transaction never committed
+
+
+def test_classify_update() -> None:
+    lpa = parse_lpa(synthetic_lpa([LpaItem(POLICY_OID, PERIOD, "a" * 64)], NOW))
+    base = LpaAcceptance(1, lpa.sha256, NOW, "m", "s", "r", NOW)
+    assert classify_update(None, lpa) is UpdateKind.FIRST
+    assert classify_update(base, lpa) is UpdateKind.SAME
+    assert (
+        classify_update(dataclasses.replace(base, lpa_sha256="x", next_update=NOW - dt.timedelta(1)), lpa)
+        is UpdateKind.NEWER
+    )
+    assert (
+        classify_update(dataclasses.replace(base, lpa_sha256="x", next_update=NOW + dt.timedelta(1)), lpa)
+        is UpdateKind.ROLLBACK
+    )
+    assert classify_update(dataclasses.replace(base, lpa_sha256="x"), lpa) is UpdateKind.AMBIGUOUS
+
+
+def context(store: Any, bundle: PolicyBundle | None, lab: Lab, tmp: Path, now: dt.datetime = NOW) -> Any:
+    return run(
+        evaluate_policy_context(
+            store,
+            bundle,
+            trust=trust_store(tmp, [lab.pki.root]),
+            now=now,
+            expected_cnpj=SYNTHETIC_CNPJ,
+            anchors=(lab.root_sha,),
+        )
+    )
+
+
+def test_runtime_context_states(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    first = load(tmp_path / "a", lab)
+    assert context(store, None, lab, tmp_path).status is ContextStatus.UNAVAILABLE
+    assert context(store, first, lab, tmp_path).reason == "LPA_NOT_ACCEPTED"
+    accept(store, lock, first, lab, tmp_path)
+    available = context(store, first, lab, tmp_path)
+    assert available.available
+    assert available.lpa is first.lpa
+    newer = load(tmp_path / "b", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
+    assert context(store, newer, lab, tmp_path).status is ContextStatus.NOT_ACCEPTED  # explicit update needed
+    accept(store, lock, newer, lab, tmp_path)
+    # a process still provisioned with the older LPA (stale process or restored config)
+    assert context(store, first, lab, tmp_path).status is ContextStatus.OUTDATED
+    late = context(store, newer, lab, tmp_path, now=newer.lpa.next_update + dt.timedelta(seconds=1))
+    assert (late.status, late.reason) == (ContextStatus.NOT_AUTHENTICATED, "LPA_EXPIRED")
+
+
+def test_policy_status_and_gates(tmp_path: Path, lab: Lab) -> None:
+    file_sha = hashlib.sha256(lab.pa).hexdigest()
+    revoked_at = NOW - dt.timedelta(days=1)
+    lpa = parse_lpa(
+        synthetic_lpa([LpaItem(POLICY_OID, PERIOD, file_sha, revoked_at=revoked_at)], NOW + dt.timedelta(30))
+    )
+    assert policy_status(lab.entry, lpa, NOW) is PolicyStatus.REVOKED
+    assert policy_status(lab.entry, lpa, revoked_at - dt.timedelta(seconds=1)) is PolicyStatus.ACTIVE
+    assert policy_status(lab.entry, lpa, PERIOD[0] - dt.timedelta(seconds=1)) is PolicyStatus.NOT_YET_VALID
+    clean = parse_lpa(make_lpa(lab))
+    assert policy_status(lab.entry, clean, PERIOD[1] + dt.timedelta(seconds=1)) is PolicyStatus.EXPIRED
+    assert policy_status(dataclasses.replace(lab.entry, oid=OTHER_OID), clean, NOW) is PolicyStatus.NOT_LISTED
+    _, store, lock = _store(tmp_path)
+    bundle = load(tmp_path / "a", lab)
+    accept(store, lock, bundle, lab, tmp_path)
+    ctx = context(store, bundle, lab, tmp_path)
+    assert generation_refusal(lab.entry, ctx, NOW) == "POLICY_GENERATION_DISABLED"
+    enabled = dataclasses.replace(lab.entry, generation_enabled=True)
+    assert generation_refusal(enabled, ctx, NOW) is None
+    assert generation_refusal(enabled, ctx, PERIOD[1] + dt.timedelta(1)) == "POLICY_EXPIRED"
+    assert completion_refusal(enabled, ctx, NOW) is None
+    unavailable = context(store, None, lab, tmp_path)
+    assert generation_refusal(enabled, unavailable, NOW) == unavailable.reason
+    assert completion_refusal(enabled, unavailable, NOW) == unavailable.reason
+    revoked_bundle = load(
+        tmp_path / "b",
+        lab,
+        lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90), revoked=NOW - dt.timedelta(hours=1)),
+    )
+    accept(store, lock, revoked_bundle, lab, tmp_path)
+    revoked_ctx = context(store, revoked_bundle, lab, tmp_path)
+    assert completion_refusal(enabled, revoked_ctx, NOW) == "POLICY_REVOKED"
+
+
+def test_a_different_accepted_lpa_does_not_invalidate_a_pending_binding(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    accept(store, lock, load(tmp_path / "a", lab), lab, tmp_path)
+    newer = load(tmp_path / "b", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
+    accept(store, lock, newer, lab, tmp_path)
+    enabled = dataclasses.replace(lab.entry, generation_enabled=True)
+    assert completion_refusal(enabled, context(store, newer, lab, tmp_path), NOW) is None
+
+
+def test_lpa_acceptance_follows_key_rotation(tmp_path: Path, lab: Lab) -> None:
+    keyfile = tmp_path / "keys.json"
+    k1, k2 = new_key(), new_key()
+    keyfile.write_text(json.dumps({"active_key_id": "k1", "keys": {"k1": k1}}))
+    keyfile.chmod(0o600)
+    env = engine_env(tmp_path / "engine")
+    env.pop("ENGINE_STATE_KEY", None)
+    env.pop("ENGINE_STATE_KEY_ID", None)
+    env["ENGINE_STATE_KEY_FILE"] = str(keyfile)
+    service(env)
+    lock = MaintenanceLock(Path(env["ENGINE_DATA_DIR"]), timeout_seconds=5)
+    accepted = accept(repository(env), lock, load(tmp_path / "b", lab), lab, tmp_path)
+    assert "k1" in repository(env).key_ids_referenced()
+    keyfile.write_text(json.dumps({"active_key_id": "k2", "keys": {"k1": k1, "k2": k2}}))
+    rotated = service(env)
+    rotated.rewrap()
+    assert "k1" not in repository(env).key_ids_referenced()
+    rotated.retire_key("k1")
+    keyfile.write_text(json.dumps({"active_key_id": "k2", "keys": {"k2": k2}}))
+    assert repository(env).lpa_acceptance() == accepted  # content and sequence unchanged
+
+
+# ------------------------------------------------------------------------------ state v2
+def _enabled(*_args: object, **_kwargs: object) -> bool:
+    return True  # simulates E7b.2 enabling AD-RB generation
+
+
+def _prepared(prepare: Any, attrs: bytes | None = None) -> PreparedSignature:
+    prepared: PreparedSignature = prepare()
+    return dataclasses.replace(prepared, signed_attrs_der=attrs) if attrs is not None else prepared
+
+
+def _attrs_with(policy_attribute: bytes) -> bytes:
+    from asn1crypto import cms
+
+    base = [
+        cms.CMSAttribute({"type": "content_type", "values": ["data"]}),
+        cms.CMSAttribute({"type": "message_digest", "values": [b"\x11" * 32]}),
+        cms.CMSAttribute.load(policy_attribute),
+    ]
+    return cms.CMSAttributes(base).dump(force=True)
+
+
+def _adrb() -> SignaturePolicy:
+    policy = generation_entry("icpbr-pades-rb")
+    assert policy is not None
+    return policy
+
+
+ADRB = _adrb()
+ENABLED = (dataclasses.replace(ADRB, generation_enabled=True),)
+
+
+def v2_binding(policy: SignaturePolicy = ADRB) -> PolicyBinding:
+    return binding_for(
+        policy, registry_sha256=registry_sha256(), lpa_sha256="a" * 64, lpa_next_update="2027-01-01T00:00:00Z"
+    )
+
+
+def test_state_v1_and_v2_roundtrip_strictly(prepare: Any) -> None:
+    prepared = _prepared(prepare)
+    v1 = decode_state_document(encode_state(prepared), prepared.prepared_pdf)
+    assert v1.schema == SCHEMA
+    assert v1.policy is None
+    v2 = decode_state_document(encode_state(prepared, v2_binding()), prepared.prepared_pdf)
+    assert v2.schema == SCHEMA_V2
+    assert v2.policy == v2_binding()
+    assert v2.prepared == prepared
+    assert decode_state(encode_state(prepared, v2_binding()), prepared.prepared_pdf)[0] == prepared
+
+
+def _mutate(data: bytes, member: str, value: object) -> bytes:
+    doc = json.loads(data)
+    if value is None:
+        doc.pop(member)
+    else:
+        doc[member] = value
+    return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        ("policy_oid", None),  # incomplete v2: never filled in
+        ("extra", "x"),
+        ("schema", "signport-engine/preparation-state/v3"),  # unknown version
+        ("schema", SCHEMA),  # v2 members are never accepted in a v1 state
+        ("policy_hash_hex", "ZZ"),
+        ("policy_oid", 7),
+        ("generation_profile", "adrb pades"),
+        ("lpa_next_update", "2027-01-01"),
+    ],
+)
+def test_state_v2_is_strict(prepare: Any, member: str, value: object) -> None:
+    prepared = _prepared(prepare)
+    data = _mutate(encode_state(prepared, v2_binding()), member, value)
+    with pytest.raises(StateIntegrityError):
+        decode_state_document(data, prepared.prepared_pdf)
+
+
+def test_v1_is_never_reinterpreted_as_v2(prepare: Any) -> None:
+    prepared = _prepared(prepare)
+    data = _mutate(encode_state(prepared), "schema", SCHEMA_V2)
+    with pytest.raises(StateIntegrityError, match="schema"):
+        decode_state_document(data, prepared.prepared_pdf)
+
+
+def test_invalid_binding_is_never_encoded(prepare: Any) -> None:
+    with pytest.raises(StateIntegrityError, match="policy_oid"):
+        encode_state(_prepared(prepare), dataclasses.replace(v2_binding(), policy_oid="x"))
+
+
+def _decoded(prepare: Any, policy_attr: bytes, binding: PolicyBinding | None) -> Any:
+    prepared = _prepared(prepare, _attrs_with(policy_attr))
+    return decode_state_document(encode_state(prepared, binding), prepared.prepared_pdf)
+
+
+def test_v1_state_follows_the_generation_switch(prepare: Any) -> None:
+    decoded = decode_state_document(encode_state(_prepared(prepare)), _prepared(prepare).prepared_pdf)
+    check_state_policy("icpbr-pades-rb", decoded)  # generation disabled: E6 behaviour kept (F-01)
+    with pytest.raises(EngineError) as exc:
+        check_state_policy("icpbr-pades-rb", decoded, ENABLED)
+    assert exc.value.code is ErrorCode.CONFLICT
+    assert "before ICP-Brasil policy support" in exc.value.message
+
+
+def test_v2_state_with_a_consistent_binding(prepare: Any) -> None:
+    decoded = _decoded(prepare, expected_policy_attribute(ADRB), v2_binding())
+    check_state_policy("icpbr-pades-rb", decoded, ENABLED)
+    unrelated = (
+        *ENABLED,
+        dataclasses.replace(
+            ADRB,
+            internal_id="x-9",
+            oid="2.999.9",
+            contract_id=None,
+            support=frozenset({Support.RECOGNIZED}),
+            generation_profile=None,
+        ),
+    )
+    check_state_policy("icpbr-pades-rb", decoded, check_registry(unrelated))  # unrelated change: still fine
+    with pytest.raises(EngineError) as exc:
+        check_state_policy("icpbr-pades-rb", decoded)  # this build: generation disabled
+    assert exc.value.code is ErrorCode.CONFLICT
+
+
+@pytest.mark.parametrize(
+    ("record_policy", "binding_change", "registry_change", "attr", "error"),
+    [
+        ("other-policy", {}, {}, "ok", StateIntegrityError),
+        ("icpbr-pades-rb", {"policy_internal_id": "icpbr-pades-rb-9.9"}, {}, "ok", StateIntegrityError),
+        ("icpbr-pades-rb", {"policy_hash_hex": "0" * 64}, {}, "ok", StateIntegrityError),
+        ("icpbr-pades-rb", {"policy_file_sha256": "0" * 64}, {}, "ok", StateIntegrityError),
+        ("icpbr-pades-rb", {"policy_oid": "2.16.76.1.7.1.11.1.2"}, {}, "ok", StateIntegrityError),
+        ("icpbr-pades-rb", {"generation_profile": "adrb-pades/2"}, {}, "ok", StateIntegrityError),
+        ("icpbr-pades-rb", {}, {"internal_hash": "1" * 64}, "ok", StateIntegrityError),
+        (
+            "icpbr-pades-rb",
+            {"generation_profile": "adrb-pades/9"},
+            {"generation_profile": "adrb-pades/9"},
+            "ok",
+            EngineError,
+        ),
+        ("icpbr-pades-rb", {}, {}, "file-hash", StateIntegrityError),  # frozen attribute with the LPA hash
+        ("icpbr-pades-rb", {}, {}, "missing", StateIntegrityError),
+    ],
+)
+def test_v2_binding_violations(
+    prepare: Any,
+    record_policy: str,
+    binding_change: dict[str, str],
+    registry_change: dict[str, str],
+    attr: str,
+    error: type[Exception],
+) -> None:
+    binding = dataclasses.replace(v2_binding(), **binding_change)
+    entry = dataclasses.replace(ENABLED[0], **registry_change)
+    attribute_policy = {
+        "ok": ADRB,
+        "file-hash": dataclasses.replace(ADRB, internal_hash=ADRB.file_sha256),
+        "missing": dataclasses.replace(ADRB, oid="2.999.1"),
+    }[attr]
+    decoded = _decoded(prepare, expected_policy_attribute(attribute_policy), binding)
+    with pytest.raises(error):
+        check_state_policy(record_policy, decoded, (entry,))
+
+
+# --------------------------------------------------------------- service: v1 legacy handling
+def _complete(svc: Any, view: Any, pki: LabPki) -> Any:
+    return run(
+        svc.complete(
+            view.record.preparation_id,
+            attempt_id="01936f3c-0000-7000-8000-00000000e7b1",
+            signature=sign_view(pki.signer, view),
+            signature_algorithm="RSA_PKCS1_V1_5",
+            certificate_sha256=view.record.certificate_sha256,
+        )
+    )
+
+
+def _prepare_view(svc: Any, pki: LabPki, pdf: bytes) -> Any:
+    return run(
+        svc.prepare(
+            pdf,
+            document_version_id="01936f3c-0000-7000-8000-0000000000e7",
+            expected_document_sha256=sha256_hex(pdf),
+            certificate_der=pki.signer.der,
+            chain_der=pki.chain_der,
+            policy="icpbr-pades-rb",
+        )
+    )
+
+
+def test_v1_preparations_complete_while_generation_is_disabled(
+    tmp_path: Path, pki: LabPki, pdf: bytes
+) -> None:
+    svc = service(engine_env(tmp_path / "engine"))
+    view = _prepare_view(svc, pki, pdf)
+    assert _complete(svc, view, pki).record.status is PreparationStatus.COMPLETED
+
+
+def test_v1_preparation_is_refused_without_transition_once_generation_is_enabled(
+    tmp_path: Path, pki: LabPki, pdf: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = service(engine_env(tmp_path / "engine"))
+    view = _prepare_view(svc, pki, pdf)
+    monkeypatch.setattr(binding_mod, "generation_enabled", _enabled)  # simulates E7b.2
+    with pytest.raises(EngineError) as exc:
+        _complete(svc, view, pki)
+    assert exc.value.code is ErrorCode.CONFLICT
+    record = svc.get(view.record.preparation_id).record
+    assert record.status is PreparationStatus.PREPARED
+    assert record.state_version == view.record.state_version
+    assert svc.cancel(view.record.preparation_id).status is PreparationStatus.CANCELLED
+
+
+def test_recovery_never_adopts_a_v1_artifact_once_generation_is_enabled(
+    tmp_path: Path, pki: LabPki, pdf: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, clock = engine_env(tmp_path / "engine"), FakeClock()
+    view = _prepare_view(service(env, clock=clock), pki, pdf)
+    with pytest.raises(SimulatedCrash):
+        _complete(service(env, clock=clock, faults=CrashAt("after_artifact_write")), view, pki)
+    clock.advance(61)
+    monkeypatch.setattr(binding_mod, "generation_enabled", _enabled)
+    assert run(service(env, clock=clock).recover_stale()) == []
+    assert (
+        service(env, clock=clock).get(view.record.preparation_id).record.status
+        is PreparationStatus.COMPLETING
+    )
+    monkeypatch.undo()
+    assert run(service(env, clock=clock).recover_stale()) == [view.record.preparation_id]
+
+
+def test_no_downloads_anywhere(no_network: list[str], tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    bundle = load(tmp_path / "a", lab)
+    accept(store, lock, bundle, lab, tmp_path)
+    context(store, bundle, lab, tmp_path)
+    authenticate(load(tmp_path / "b", lab, crls=()), lab, tmp_path)  # missing evidence: never fetched
+    assert no_network == []
