@@ -11,19 +11,32 @@ Python 3.13.18 (patch exato em `.python-version`) gerenciado por uv sem alterar 
 API canônica (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`; não criar aliases nem rotas fora do contrato.
 
 Estado:
-- P1 E0–E5 concluídas (PR #2 `6539868`, PR #3 `9dfa036`, PR #4 `2575413`).
-- E6 na `feat/engine-incremental-signatures`: E6a (preparação sobre PDFs já assinados) em andamento; E6b (validação de múltiplas assinaturas) aguarda autorização.
+- P1 E0–E6 concluídas (PR #2 `6539868`, PR #3 `9dfa036`, PR #4 `2575413`, PR #5 `3b72bcb`).
+- E7a (fundação normativa ICP-Brasil e planejamento do Policy Registry) autorizada na `feat/engine-icp-brasil`: somente documentação e spikes isolados.
+- E7b, E7c e E8 aguardam autorização específica. E8 é o único lugar onde um certificado real pode ser usado, e só pelo procedimento do plano.
 
 Planos:
 - `docs/plans/P1-engine-cryptographic-core.md`;
 - `docs/plans/P1-E3-E6-persistence-finalization-validation.md`;
-- `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (decisões D1–D14 na §17).
+- `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (decisões D1–D14 na §17);
+- `docs/plans/P1-E7-E8-icp-brasil-policy-interoperability.md` (E7a–E8; decisões pendentes na §20).
+
+Implementação normativa (E7 em diante):
+- Não inventar requisitos ICP-Brasil. Todo requisito cita documento, versão e item (manifesto `docs/references/icp-brasil/sources.json`). Fonte secundária nunca fundamenta sozinha uma decisão.
+- Não inventar OIDs, hashes ou identificadores de política. Cada valor vem de um artefato oficial cujo SHA-256 foi conferido e registrado; o hash que vai no `sigPolicyHash` é o hash interno da PA (DOC-ICP-15.03, Tabela A.1, nota 2), nunca o hash do arquivo publicado na LPA.
+- Não confiar exclusivamente em exemplos de terceiros, nem em outras bibliotecas como prova de conformidade.
+- Uma assinatura PAdES criptograficamente válida não está, por isso, em conformidade com uma política ICP-Brasil. Separe sempre validade criptográfica, confiança PKIX e conformidade normativa; aprovação normativa nunca promove falha criptográfica ou estrutural.
+- Não usar certificados, PDFs ou dados pessoais reais sem autorização; CPF/CNPJ de teste são sintéticos e nunca inferidos de texto livre do Subject.
+- Não declarar homologação institucional, nem aprovação do ITI; aceitação no VALIDAR é evidência de amostra, não certificação.
+- Preservar as garantias de E0–E6 (digests, assinatura externa sem double hashing, estado imutável, verificação independente, idempotência, recuperação, assinaturas incrementais, revogação estrita, trust store explícito).
 
 Notas:
 - `docs/architecture/notes/P1-E2-pyhanko-spike.md`;
 - `docs/architecture/notes/P1-E3-E4-persistence-finalization.md`;
 - `docs/architecture/notes/P1-E3-E4-code-review.md`;
-- `docs/architecture/notes/P1-E5a-validation-foundation.md`, `P1-E5b-validation-reports.md`, `P1-E5c-online-revocation-fetching.md` e `P1-E5-review.md`.
+- `docs/architecture/notes/P1-E5a-validation-foundation.md`, `P1-E5b-validation-reports.md`, `P1-E5c-online-revocation-fetching.md` e `P1-E5-review.md`;
+- `docs/architecture/notes/P1-E6a-incremental-preparation.md`, `P1-E6b-multi-signature-validation.md` e `P1-E6-review.md`;
+- `docs/architecture/notes/P1-E7a-icp-brasil-normative-foundation.md`.
 
 Assinaturas incrementais (E6a):
 - O campo de assinatura é sempre novo, com nome único por preparação (`SignPort-<id da preparação sem hífens>`); campos vazios existentes nunca são reutilizados; nome já existente → `DOCUMENT_INVALID`.
