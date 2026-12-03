@@ -94,13 +94,23 @@ def _previous_source(tmp: Path) -> Path:
 
 
 @pytest.fixture(scope="module")
-def legacy(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, str], dict[str, Any]]:
+def previous_src(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _previous_source(tmp_path_factory.mktemp("e7b1-previous"))
+
+
+def _previous_env(src: Path) -> dict[str, str]:
+    return {**os.environ, "PYTHONPATH": os.pathsep.join([str(src), str(ENGINE_ROOT / "tests")])}
+
+
+@pytest.fixture(scope="module")
+def legacy(
+    tmp_path_factory: pytest.TempPathFactory, previous_src: Path
+) -> tuple[dict[str, str], dict[str, Any]]:
     tmp = tmp_path_factory.mktemp("e7b1-legacy")
-    src = _previous_source(tmp)
     env = engine_env(tmp / "engine")
     proc = subprocess.run(
         [sys.executable, "-c", _SCRIPT, json.dumps(env)],
-        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(src), str(ENGINE_ROOT / "tests")])},
+        env=_previous_env(previous_src),
         capture_output=True,
         text=True,
         timeout=300,
@@ -179,3 +189,166 @@ def test_previous_engine_states_survive_key_rotation_and_cleanup(
     svc.cleanup()
     assert svc.get(data["pending"][0]).record.status is PreparationStatus.PREPARED
     assert svc.cancel(data["pending"][0]).status is PreparationStatus.CANCELLED
+
+
+# ------------------------------------------- E7B1-R03: the previous Engine cannot bypass activation
+_LONG_RUNNING = r"""
+import asyncio, base64, json, sys
+import signport_engine
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, utils
+from signport_engine.errors import EngineError
+from signport_engine.pdf.external_signing import sha256_hex
+from signport_engine.service import open_engine
+from support.pdfs import synthetic_pdf
+from support.pki import build_lab_pki
+
+env = json.loads(sys.argv[1])
+assert "/previous/" in signport_engine.__file__, signport_engine.__file__
+pki, pdf = build_lab_pki(), synthetic_pdf()
+svc = open_engine(env)
+
+def prepare():
+    return asyncio.run(svc.prepare(
+        pdf, document_version_id="01936f3c-0000-7000-8000-0000000000e6",
+        expected_document_sha256=sha256_hex(pdf), certificate_der=pki.signer.der,
+        chain_der=pki.chain_der, policy="icpbr-pades-rb"))
+
+pending = prepare()
+print("READY", flush=True)
+sys.stdin.readline()  # the current Engine opens the same data directory meanwhile
+outcomes = {}
+def attempt(name, call):
+    try:
+        call()
+        outcomes[name] = "OK"
+    except EngineError as exc:
+        outcomes[name] = exc.code.value
+    except Exception as exc:
+        outcomes[name] = type(exc).__name__
+
+digest = base64.b64decode(pending.signed_attributes_digest_b64)
+sig = pki.signer.key.sign(digest, padding.PKCS1v15(), utils.Prehashed(hashes.SHA256()))
+attempt("prepare", prepare)
+attempt("complete", lambda: asyncio.run(svc.complete(
+    pending.record.preparation_id, attempt_id="01936f3c-0000-7000-8000-0000000000e3", signature=sig,
+    signature_algorithm="RSA_PKCS1_V1_5", certificate_sha256=pending.record.certificate_sha256)))
+attempt("cancel", lambda: svc.cancel(pending.record.preparation_id))
+attempt("rewrap", lambda: svc.rewrap())
+attempt("restart", lambda: open_engine(env))
+print(json.dumps({"pending": pending.record.preparation_id, "outcomes": outcomes}), flush=True)
+"""
+
+_OPEN_ONLY = r"""
+import json, sys
+import signport_engine
+from signport_engine.service import open_engine
+assert "/previous/" in signport_engine.__file__, signport_engine.__file__
+try:
+    open_engine(json.loads(sys.argv[1]))
+    print("OPENED")
+except Exception as exc:
+    print("REFUSED", type(exc).__name__, exc)
+"""
+
+_DECODE_V2 = r"""
+import sys
+import signport_engine
+from signport_engine.state.model import decode_state
+assert "/previous/" in signport_engine.__file__, signport_engine.__file__
+state, pdf = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
+try:
+    decode_state(state, pdf)
+    print("DECODED")
+except Exception as exc:
+    print("REFUSED", type(exc).__name__, exc)
+"""
+
+
+def _catalog_format(env: dict[str, str]) -> int:
+    import contextlib
+    import sqlite3
+
+    with contextlib.closing(sqlite3.connect(Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as conn:
+        raw = conn.execute("SELECT value FROM engine_meta WHERE key = 'key_catalog'").fetchone()[0]
+    return int(json.loads(raw)["doc"]["v"])
+
+
+def test_previous_engine_running_before_activation_is_refused_after_it(
+    tmp_path: Path, previous_src: Path
+) -> None:
+    """A previous Engine (E6) process started BEFORE the current Engine opened the data
+    directory can neither prepare (it would label a generic PAdES as AD-RB), nor finish a legacy
+    preparation, nor do maintenance, nor restart, once the catalog was upgraded."""
+    env = engine_env(tmp_path / "engine")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _LONG_RUNNING, json.dumps(env)],
+        env=_previous_env(previous_src),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdin is not None
+        assert proc.stdout.readline().strip() == "READY"
+        assert _catalog_format(env) == 2
+        current = service(env)  # upgrade: catalog format 3, generation + 1 (exclusive lock)
+        assert _catalog_format(env) == 3
+        proc.stdin.write("go\n")
+        proc.stdin.flush()
+        out, err = proc.communicate(timeout=300)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 0, err[-2000:]
+    result = json.loads(out.strip().splitlines()[-1])
+    outcomes = result["outcomes"]
+    assert outcomes["prepare"] in {"INTERNAL_ERROR", "SERVICE_UNAVAILABLE"}
+    assert outcomes["complete"] in {"INTERNAL_ERROR", "SERVICE_UNAVAILABLE"}
+    assert outcomes["cancel"] in {"INTERNAL_ERROR", "SERVICE_UNAVAILABLE"}
+    assert outcomes["rewrap"] in {"INTERNAL_ERROR", "SERVICE_UNAVAILABLE"}
+    assert outcomes["restart"] == "StateIntegrityError"
+    record = current.get(result["pending"]).record
+    assert record.status is PreparationStatus.PREPARED  # nothing finished behind our back
+
+
+def test_previous_engine_cannot_start_on_an_upgraded_directory(
+    legacy: tuple[dict[str, str], dict[str, Any]], previous_src: Path
+) -> None:
+    env, _ = legacy
+    service(env)  # the current Engine has opened (and upgraded) the directory
+    proc = subprocess.run(
+        [sys.executable, "-c", _OPEN_ONLY, json.dumps(env)],
+        env=_previous_env(previous_src),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.startswith("REFUSED StateIntegrityError"), proc.stdout
+
+
+def test_previous_engine_never_reads_a_v2_state(tmp_path: Path, previous_src: Path, prepare: Any) -> None:
+    from signport_engine.policies.icp_brasil.binding import binding_for
+    from signport_engine.policies.icp_brasil.registry import generation_entry, registry_sha256
+    from signport_engine.state.model import encode_state
+
+    policy = generation_entry("icpbr-pades-rb")
+    assert policy is not None
+    prepared = prepare()
+    binding = binding_for(
+        policy, registry_sha256=registry_sha256(), lpa_sha256="a" * 64, lpa_next_update="2027-01-01T00:00:00Z"
+    )
+    (tmp_path / "state").write_bytes(encode_state(prepared, binding))
+    (tmp_path / "pdf").write_bytes(prepared.prepared_pdf)
+    proc = subprocess.run(
+        [sys.executable, "-c", _DECODE_V2, str(tmp_path / "state"), str(tmp_path / "pdf")],
+        env=_previous_env(previous_src),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.startswith("REFUSED StateIntegrityError"), proc.stdout

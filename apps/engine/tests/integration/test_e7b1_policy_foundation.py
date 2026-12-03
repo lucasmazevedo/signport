@@ -9,8 +9,10 @@ import contextlib
 import dataclasses
 import datetime as dt
 import hashlib
+import inspect
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,7 @@ from support.icp_policy import (
     octet,
     oid,
     pdf_entries,
+    reissue_with_extensions,
     seq,
     sign_lpa,
     synthetic_lpa,
@@ -53,6 +56,7 @@ from signport_engine.errors import ConfigurationError, EngineError, ErrorCode, S
 from signport_engine.locking import MaintenanceLock
 from signport_engine.pdf.external_signing import PreparedSignature, sha256_hex
 from signport_engine.persistence.repository import PreparationStatus
+from signport_engine.policies.icp_brasil import basis as basis_mod
 from signport_engine.policies.icp_brasil import binding as binding_mod
 from signport_engine.policies.icp_brasil.acceptance import LpaAcceptance
 from signport_engine.policies.icp_brasil.artifacts import (
@@ -62,11 +66,14 @@ from signport_engine.policies.icp_brasil.artifacts import (
     parse_policy_artifact,
     verify_policy_artifact,
 )
+from signport_engine.policies.icp_brasil.basis import OFFICIAL_BASIS, NormativeBasis
 from signport_engine.policies.icp_brasil.binding import binding_for, check_state_policy
 from signport_engine.policies.icp_brasil.bundle import PolicyBundle, load_policy_bundle
 from signport_engine.policies.icp_brasil.lpa import ITI_CNPJ, LpaStatus, authenticate_lpa
 from signport_engine.policies.icp_brasil.registry import (
     REGISTRY,
+    ROOT_V5,
+    ROOT_V12,
     RegistryError,
     SignaturePolicy,
     Support,
@@ -168,10 +175,21 @@ def load(tmp: Path, lab: Lab, **kw: Any) -> PolicyBundle:
     return load_policy_bundle(directory, expected_manifest_sha256=digest, registry=lab.registry)
 
 
-def authenticate(bundle: PolicyBundle, lab: Lab, tmp: Path, *, now: dt.datetime = NOW, **kw: Any) -> Any:
-    kw.setdefault("anchors", (lab.root_sha,))
-    kw.setdefault("expected_cnpj", SYNTHETIC_CNPJ)
-    return run(authenticate_lpa(bundle, trust=trust_store(tmp, [lab.pki.root]), now=now, **kw))
+@pytest.fixture(autouse=True)
+def synthetic_basis(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> NormativeBasis:
+    """Tests only: the synthetic registry, signer identity and anchors replace the build's basis
+    (a production process has no way to do this, E7B1-R04)."""
+    synthetic = NormativeBasis(lab.registry, SYNTHETIC_CNPJ, (lab.root_sha,))
+    monkeypatch.setattr(basis_mod, "_ACTIVE", synthetic)
+    return synthetic
+
+
+def use_basis(monkeypatch: pytest.MonkeyPatch, basis: NormativeBasis) -> None:
+    monkeypatch.setattr(basis_mod, "_ACTIVE", basis)
+
+
+def authenticate(bundle: PolicyBundle, lab: Lab, tmp: Path, *, now: dt.datetime = NOW) -> Any:
+    return run(authenticate_lpa(bundle, trust=trust_store(tmp, [lab.pki.root]), now=now))
 
 
 # ------------------------------------------------------------------------------------ registry
@@ -485,14 +503,27 @@ def test_valid_lpa_is_authenticated(tmp_path: Path, lab: Lab) -> None:
     assert result.signer_certificate_sha256 == hashlib.sha256(lab.signer.der).hexdigest()
 
 
-def test_default_identity_is_the_iti_cnpj(tmp_path: Path, lab: Lab) -> None:
+def test_default_identity_is_the_iti_cnpj(tmp_path: Path, lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     assert ITI_CNPJ == "04039532000193"
-    result = run(
-        authenticate_lpa(
-            load(tmp_path, lab), trust=trust_store(tmp_path, [lab.pki.root]), now=NOW, anchors=(lab.root_sha,)
-        )
-    )
+    assert NormativeBasis(REGISTRY, ITI_CNPJ, (ROOT_V5, ROOT_V12)) == OFFICIAL_BASIS
+    bundle = load(tmp_path, lab)
+    use_basis(monkeypatch, OFFICIAL_BASIS)
+    result = run(authenticate_lpa(bundle, trust=trust_store(tmp_path, [lab.pki.root]), now=NOW))
     assert result.reason == "LPA_SIGNER_IDENTITY_MISMATCH"  # the synthetic signer is not the ITI
+
+
+def test_identity_and_anchors_are_not_parameters_or_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E7B1-R04: no public entry point accepts a substitute identity or anchor, and no environment
+    variable is read for them (the basis is a constant of the build)."""
+    for function in (authenticate_lpa, accept_policy_bundle, evaluate_policy_context):
+        assert set(inspect.signature(function).parameters) <= {"store", "lock", "bundle", "trust", "now"}
+    monkeypatch.undo()  # the module's own value, without the synthetic fixture
+    assert basis_mod.current_basis() is OFFICIAL_BASIS
+    sources = Path(basis_mod.__file__).parent
+    for module in sources.glob("*.py"):
+        text = module.read_text()
+        assert "os.environ" not in text, module.name
+        assert "getenv" not in text, module.name
 
 
 def test_signature_over_other_content_or_tampered_signature(tmp_path: Path, lab: Lab) -> None:
@@ -521,11 +552,16 @@ def test_signature_over_other_content_or_tampered_signature(tmp_path: Path, lab:
         ({"cnpj": "99888777000166", "subject_ou_cnpj": SYNTHETIC_CNPJ}, "LPA_SIGNER_IDENTITY_MISMATCH"),
         ({"responsible": False}, "LPA_SIGNER_NOT_LEGAL_PERSON"),
         ({"digital_signature": False}, "LPA_SIGNER_ROLE_INVALID"),
-        ({"eku": (ExtendedKeyUsageOID.SERVER_AUTH,)}, "LPA_SIGNER_ROLE_INVALID"),
-        ({"eku": (ExtendedKeyUsageOID.TIME_STAMPING,)}, "LPA_SIGNER_ROLE_INVALID"),
+        ({"eku": (ExtendedKeyUsageOID.SERVER_AUTH,)}, "LPA_SIGNER_EKU_INCOMPATIBLE"),
+        ({"eku": (ExtendedKeyUsageOID.TIME_STAMPING,)}, "LPA_SIGNER_EKU_INCOMPATIBLE"),
+        ({"eku": (x509.ObjectIdentifier("2.999.1"),)}, "LPA_SIGNER_EKU_INCOMPATIBLE"),  # unknown only
         ({"policy": "2.16.76.1.2.101.1"}, "LPA_SIGNER_ROLE_INVALID"),  # S1 (sigilo), not signature
+        ({"ca": True}, "LPA_SIGNER_IS_CA"),
+        ({"cert_sign": True}, "LPA_SIGNER_IS_CA"),
         ({"eku": None}, "LPA_AUTHENTICATED"),  # EKU absent: no restriction
         ({"eku": (ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,)}, "LPA_AUTHENTICATED"),
+        ({"eku": (ExtendedKeyUsageOID.EMAIL_PROTECTION,)}, "LPA_AUTHENTICATED"),
+        ({"eku": (ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH)}, "LPA_AUTHENTICATED"),
     ],
 )
 def test_signer_identity_and_role(tmp_path: Path, lab: Lab, kwargs: dict[str, Any], reason: str) -> None:
@@ -582,8 +618,12 @@ def test_two_different_certificates_matching_the_signer_are_ambiguous(tmp_path: 
     assert (result.status, result.reason) == (LpaStatus.FAILED, "LPA_SIGNER_NOT_IDENTIFIED")
 
 
-def test_anchor_outside_the_lpa_profile_is_not_used(tmp_path: Path, lab: Lab) -> None:
-    result = authenticate(load(tmp_path, lab), lab, tmp_path, anchors=("f" * 64,))
+def test_anchor_outside_the_lpa_profile_is_not_used(
+    tmp_path: Path, lab: Lab, monkeypatch: pytest.MonkeyPatch, synthetic_basis: NormativeBasis
+) -> None:
+    bundle = load(tmp_path, lab)
+    use_basis(monkeypatch, dataclasses.replace(synthetic_basis, lpa_signer_anchors=("f" * 64,)))
+    result = authenticate(bundle, lab, tmp_path)
     assert (result.status, result.reason) == (LpaStatus.INDETERMINATE, "LPA_TRUST_UNAVAILABLE")
 
 
@@ -613,24 +653,14 @@ def test_expired_signer_and_expired_lpa(tmp_path: Path, lab: Lab) -> None:
 def _store(tmp: Path) -> Any:
     env = engine_env(tmp / "engine")
     service(env)  # initialize and migrate
+    _ENVS[str(tmp)] = env
     return env, repository(env), MaintenanceLock(Path(env["ENGINE_DATA_DIR"]), timeout_seconds=1)
 
 
 def accept(
     store: Any, lock: Any, bundle: PolicyBundle, lab: Lab, tmp: Path, *, now: dt.datetime = NOW
 ) -> LpaAcceptance:
-    return run(
-        accept_policy_bundle(
-            store,
-            lock,
-            bundle,
-            trust=trust_store(tmp, [lab.pki.root]),
-            now=now,
-            registry=lab.registry,
-            expected_cnpj=SYNTHETIC_CNPJ,
-            anchors=(lab.root_sha,),
-        )
-    )
+    return run(accept_policy_bundle(store, lock, bundle, trust=trust_store(tmp, [lab.pki.root]), now=now))
 
 
 def test_acceptance_is_monotonic_idempotent_and_authenticated(tmp_path: Path, lab: Lab) -> None:
@@ -690,23 +720,84 @@ def test_unauthenticated_lpa_is_never_accepted(tmp_path: Path, lab: Lab) -> None
     assert store.lpa_acceptance() is None
 
 
-def test_acceptance_state_is_authenticated(tmp_path: Path, lab: Lab) -> None:
-    env, store, lock = _store(tmp_path)
-    accept(store, lock, load(tmp_path, lab), lab, tmp_path)
-    db = Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3"
-    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
-        raw = conn.execute("SELECT value FROM engine_meta WHERE key = 'icp_lpa_acceptance'").fetchone()[0]
-        stored = json.loads(raw)
-        stored["doc"]["u"] = "2099-01-01T00:00:00Z"  # push nextUpdate forward without the key
-        conn.execute(
-            "UPDATE engine_meta SET value = ? WHERE key = 'icp_lpa_acceptance'", (json.dumps(stored),)
+def _catalog(env: dict[str, str]) -> dict[str, Any]:
+    with contextlib.closing(sqlite3.connect(Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as conn:
+        return json.loads(
+            conn.execute("SELECT value FROM engine_meta WHERE key = 'key_catalog'").fetchone()[0]
         )
-    with pytest.raises(StateIntegrityError):
-        store.lpa_acceptance()
-    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
-        conn.execute("UPDATE engine_meta SET value = '{' WHERE key = 'icp_lpa_acceptance'")
+
+
+def _put_catalog(env: dict[str, str], stored: dict[str, Any] | str) -> None:
+    raw = stored if isinstance(stored, str) else json.dumps(stored)
+    with contextlib.closing(sqlite3.connect(Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as conn, conn:
+        conn.execute("UPDATE engine_meta SET value = ? WHERE key = 'key_catalog'", (raw,))
+
+
+def test_acceptance_state_is_part_of_the_authenticated_catalog(tmp_path: Path, lab: Lab) -> None:
+    """E7B1-R02: the accepted LPA lives inside the authenticated key catalog (format 3); editing,
+    removing or nulling it without the key fails closed instead of resetting the history."""
+    env, store, lock = _store(tmp_path)
+    accepted = accept(store, lock, load(tmp_path, lab), lab, tmp_path)
+    original = _catalog(env)
+    assert original["doc"]["v"] == 3
+    assert original["doc"]["l"]["n"] == accepted.sequence
+    edits: list[tuple[str | None, Any]] = [
+        ("u", "2099-01-01T00:00:00Z"),  # push nextUpdate forward
+        (None, None),  # isolated removal of the LPA state (nulled)
+        ("n", 7),
+        ("", None),  # LPA member removed
+    ]
+    for member, value in edits:
+        tampered = json.loads(json.dumps(original))
+        if member is None:
+            tampered["doc"]["l"] = None
+        elif member == "":
+            del tampered["doc"]["l"]
+        else:
+            tampered["doc"]["l"][member] = value
+        _put_catalog(env, tampered)
+        with pytest.raises(StateIntegrityError):
+            store.lpa_acceptance()
+        with pytest.raises(StateIntegrityError):  # the Engine does not even start
+            service(env)
+    _put_catalog(env, "{")
     with pytest.raises(StateIntegrityError, match="malformed"):
         store.lpa_acceptance()
+    _put_catalog(env, original)
+    assert store.lpa_acceptance() == accepted
+    with contextlib.closing(sqlite3.connect(Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as conn, conn:
+        conn.execute("DELETE FROM engine_meta WHERE key = 'key_catalog'")
+    with pytest.raises(StateIntegrityError, match="missing"):  # never a silent new history
+        store.lpa_acceptance()
+
+
+def test_prerelease_lpa_state_row_is_refused(tmp_path: Path) -> None:
+    env, store, _ = _store(tmp_path)
+    with contextlib.closing(sqlite3.connect(Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as conn, conn:
+        conn.execute("INSERT INTO engine_meta VALUES ('icp_lpa_acceptance', '{}')")
+    with pytest.raises(StateIntegrityError, match="pre-release"):
+        store.lpa_acceptance()
+
+
+def test_earlier_authenticated_catalog_never_yields_an_older_usable_lpa(tmp_path: Path, lab: Lab) -> None:
+    """E7B1-R02: replaying an EARLIER authenticated catalog (a coordinated rollback of the
+    authenticated metadata, accepted risk REV-04) still cannot make an older LPA usable: the
+    provisioned, hash-pinned bundle is newer than the replayed record, so the context is not
+    available until the operator accepts the provisioned LPA again. Only a rollback of the
+    configuration together with the data directory escapes this (ADR-0015, P1.5)."""
+    env, store, lock = _store(tmp_path)
+    accept(store, lock, load(tmp_path / "a", lab), lab, tmp_path)
+    earlier = _catalog(env)
+    newer = load(tmp_path / "b", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
+    accepted = accept(store, lock, newer, lab, tmp_path)
+    _put_catalog(env, earlier)
+    replayed = store.lpa_acceptance()
+    assert replayed is not None
+    assert replayed.sequence == 1  # the documented limitation, explicitly
+    assert context(store, newer, lab, tmp_path).status is ContextStatus.NOT_ACCEPTED
+    again = accept(store, lock, newer, lab, tmp_path)
+    assert (again.lpa_sha256, again.sequence) == (accepted.lpa_sha256, 2)
+    assert context(store, newer, lab, tmp_path).available
 
 
 def test_acceptance_state_of_another_installation_is_refused(tmp_path: Path, lab: Lab) -> None:
@@ -717,12 +808,9 @@ def test_acceptance_state_of_another_installation_is_refused(tmp_path: Path, lab
     accept(repository(env), lock, load(tmp_path / "b", lab), lab, tmp_path)
     other = engine_env(tmp_path / "c", key=key, ENGINE_INSTANCE_ID="01936f3c-0000-7000-8000-0000000000bb")
     service(other)
-    with contextlib.closing(sqlite3.connect(Path(env["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as src:
-        row = src.execute("SELECT value FROM engine_meta WHERE key = 'icp_lpa_acceptance'").fetchone()[0]
-    with contextlib.closing(sqlite3.connect(Path(other["ENGINE_DATA_DIR"]) / "engine.sqlite3")) as dst, dst:
-        dst.execute("INSERT INTO engine_meta VALUES ('icp_lpa_acceptance', ?)", (row,))
-    # refused: the metadata subkeys are installation-bound (REV-02), and the document also names
-    # its installation (defense in depth, equivalent while the subkeys stay bound)
+    _put_catalog(other, _catalog(env))
+    # refused: the metadata subkeys are installation-bound (REV-02) and the catalog names its
+    # installation; the registry rows of the other installation do not match either
     with pytest.raises(StateIntegrityError):
         repository(other).lpa_acceptance()
 
@@ -780,6 +868,14 @@ def store_path(tmp: Path) -> str:
     return str(tmp / "engine")
 
 
+def engine_env_for(tmp: Path) -> dict[str, str]:
+    """The environment ``_store`` created (same data directory and key)."""
+    return _ENVS[str(tmp)]
+
+
+_ENVS: dict[str, dict[str, str]] = {}
+
+
 def test_crash_during_update_leaves_the_previous_state(
     tmp_path: Path, lab: Lab, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -787,13 +883,13 @@ def test_crash_during_update_leaves_the_previous_state(
 
     _, store, lock = _store(tmp_path)
     first = accept(store, lock, load(tmp_path / "a", lab), lab, tmp_path)
-    real = SqlitePreparationRepository._write_lpa_doc  # pyright: ignore[reportPrivateUsage]
+    real = SqlitePreparationRepository._write_catalog  # pyright: ignore[reportPrivateUsage]
 
-    def crash(self: Any, conn: Any, doc: Any) -> None:
-        real(self, conn, doc)
+    def crash(self: Any, *args: Any) -> None:
+        real(self, *args)
         raise SimulatedCrash("after_write_before_commit")
 
-    monkeypatch.setattr(SqlitePreparationRepository, "_write_lpa_doc", crash)
+    monkeypatch.setattr(SqlitePreparationRepository, "_write_catalog", crash)
     newer = load(tmp_path / "b", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
     with pytest.raises(SimulatedCrash):
         accept(store, lock, newer, lab, tmp_path)
@@ -814,19 +910,29 @@ def test_classify_update() -> None:
         is UpdateKind.ROLLBACK
     )
     assert classify_update(dataclasses.replace(base, lpa_sha256="x"), lpa) is UpdateKind.AMBIGUOUS
+    older = dataclasses.replace(base, lpa_sha256="x", next_update=NOW - dt.timedelta(1))
+    # E7B1-R01: a later nextUpdate alone does not prove the order
+    undone = dataclasses.replace(older, revocations=((POLICY_OID, NOW - dt.timedelta(2)),))
+    assert classify_update(undone, lpa) is UpdateKind.CONTRADICTORY  # revocation undone
+    revoked = parse_lpa(
+        synthetic_lpa([LpaItem(POLICY_OID, PERIOD, "a" * 64, revoked_at=NOW - dt.timedelta(3))], NOW)
+    )
+    assert classify_update(undone, revoked) is UpdateKind.CONTRADICTORY  # revocation re-dated
+    same_revocation = parse_lpa(
+        synthetic_lpa([LpaItem(POLICY_OID, PERIOD, "a" * 64, revoked_at=NOW - dt.timedelta(2))], NOW)
+    )
+    assert classify_update(undone, same_revocation) is UpdateKind.NEWER
+    dropped = dataclasses.replace(older, revocations=(("2.999.404", NOW - dt.timedelta(2)),))
+    assert classify_update(dropped, lpa) is UpdateKind.NEWER  # a revoked entry may leave the list
+    signed = dataclasses.replace(older, signed_at=NOW - dt.timedelta(hours=1))
+    assert classify_update(signed, lpa, NOW - dt.timedelta(hours=2)) is UpdateKind.CONTRADICTORY
+    assert classify_update(signed, lpa, NOW) is UpdateKind.NEWER
+    assert classify_update(signed, lpa, None) is UpdateKind.NEWER  # nothing to compare
 
 
 def context(store: Any, bundle: PolicyBundle | None, lab: Lab, tmp: Path, now: dt.datetime = NOW) -> Any:
-    return run(
-        evaluate_policy_context(
-            store,
-            bundle,
-            trust=trust_store(tmp, [lab.pki.root]),
-            now=now,
-            expected_cnpj=SYNTHETIC_CNPJ,
-            anchors=(lab.root_sha,),
-        )
-    )
+    trust = trust_store(tmp, [lab.pki.root])
+    return run(evaluate_policy_context(store, bundle, trust=trust, now=now))
 
 
 def test_runtime_context_states(tmp_path: Path, lab: Lab) -> None:
@@ -891,6 +997,10 @@ def test_a_different_accepted_lpa_does_not_invalidate_a_pending_binding(tmp_path
 
 
 def test_lpa_acceptance_follows_key_rotation(tmp_path: Path, lab: Lab) -> None:
+    """E7B1-R02: rotation, rewrap, retirement, restart and a crash during the rotation keep the
+    accepted LPA exactly; the catalog carries it and is re-authenticated by the active key."""
+    from signport_engine.persistence.sqlite import SqlitePreparationRepository
+
     keyfile = tmp_path / "keys.json"
     k1, k2 = new_key(), new_key()
     keyfile.write_text(json.dumps({"active_key_id": "k1", "keys": {"k1": k1}}))
@@ -902,14 +1012,56 @@ def test_lpa_acceptance_follows_key_rotation(tmp_path: Path, lab: Lab) -> None:
     service(env)
     lock = MaintenanceLock(Path(env["ENGINE_DATA_DIR"]), timeout_seconds=5)
     accepted = accept(repository(env), lock, load(tmp_path / "b", lab), lab, tmp_path)
-    assert "k1" in repository(env).key_ids_referenced()
+    assert _catalog(env)["doc"]["k"] == "k1"
+    keyfile.write_text(json.dumps({"active_key_id": "k2", "keys": {"k1": k1, "k2": k2}}))
+    real = SqlitePreparationRepository._write_catalog  # pyright: ignore[reportPrivateUsage]
+
+    def crash(self: Any, *args: Any) -> None:
+        real(self, *args)
+        raise SimulatedCrash("rotation_before_commit")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SqlitePreparationRepository, "_write_catalog", crash)
+        with pytest.raises(SimulatedCrash):
+            service(env)  # the rotation is one transaction: nothing changed
+    keyfile.write_text(json.dumps({"active_key_id": "k1", "keys": {"k1": k1}}))
+    assert repository(env).lpa_acceptance() == accepted
+    assert _catalog(env)["doc"]["k"] == "k1"
     keyfile.write_text(json.dumps({"active_key_id": "k2", "keys": {"k1": k1, "k2": k2}}))
     rotated = service(env)
+    assert _catalog(env)["doc"]["k"] == "k2"
     rotated.rewrap()
-    assert "k1" not in repository(env).key_ids_referenced()
     rotated.retire_key("k1")
     keyfile.write_text(json.dumps({"active_key_id": "k2", "keys": {"k2": k2}}))
+    service(env)  # restart after the rotation
     assert repository(env).lpa_acceptance() == accepted  # content and sequence unchanged
+    newer = load(tmp_path / "c", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
+    assert accept(repository(env), lock, newer, lab, tmp_path).sequence == 2
+
+
+def test_acceptance_by_a_process_with_an_outdated_keyring_is_refused(tmp_path: Path, lab: Lab) -> None:
+    keyfile = tmp_path / "keys.json"
+    k1, k2 = new_key(), new_key()
+    keyfile.write_text(json.dumps({"active_key_id": "k1", "keys": {"k1": k1}}))
+    keyfile.chmod(0o600)
+    env = engine_env(tmp_path / "engine")
+    env.pop("ENGINE_STATE_KEY", None)
+    env.pop("ENGINE_STATE_KEY_ID", None)
+    env["ENGINE_STATE_KEY_FILE"] = str(keyfile)
+    service(env)
+    stale = repository(env)  # keyring k1 only
+    keyfile.write_text(json.dumps({"active_key_id": "k2", "keys": {"k1": k1, "k2": k2}}))
+    service(env)  # rotation elsewhere
+    lock = MaintenanceLock(Path(env["ENGINE_DATA_DIR"]), timeout_seconds=5)
+    with pytest.raises(ConfigurationError):  # the catalog is authenticated by a key it lacks
+        accept(stale, lock, load(tmp_path / "b", lab), lab, tmp_path)
+    keyfile.write_text(json.dumps({"active_key_id": "k1", "keys": {"k1": k1, "k2": k2}}))
+    behind = repository(env)  # has the catalog key, but another active key
+    with pytest.raises(EngineError) as exc:
+        accept(behind, lock, load(tmp_path / "c", lab), lab, tmp_path)
+    assert exc.value.code is ErrorCode.SERVICE_UNAVAILABLE
+    keyfile.write_text(json.dumps({"active_key_id": "k2", "keys": {"k1": k1, "k2": k2}}))
+    assert repository(env).lpa_acceptance() is None
 
 
 # ------------------------------------------------------------------------------ state v2
@@ -1151,3 +1303,339 @@ def test_no_downloads_anywhere(no_network: list[str], tmp_path: Path, lab: Lab) 
     context(store, bundle, lab, tmp_path)
     authenticate(load(tmp_path / "b", lab, crls=()), lab, tmp_path)  # missing evidence: never fetched
     assert no_network == []
+
+
+# ------------------------------------------------------------- E7B1-R01: order of LPA snapshots
+def test_lpa_entry_with_an_incoherent_period_is_refused(lab: Lab) -> None:
+    file_sha = hashlib.sha256(lab.pa).hexdigest()
+    with pytest.raises(ArtifactError, match="LPA_ENTRY_INCOHERENT"):
+        parse_lpa(synthetic_lpa([LpaItem(OTHER_OID, (NOW, NOW), file_sha)], NOW + dt.timedelta(days=30)))
+
+
+@pytest.mark.parametrize(
+    ("next_update", "signed_at", "reason"),
+    [
+        (dt.timedelta(days=91), None, "LPA_DATES_INCOHERENT"),  # beyond the 90-day cycle
+        (dt.timedelta(days=90), None, "LPA_AUTHENTICATED"),
+        (dt.timedelta(days=30), dt.timedelta(minutes=5), "LPA_DATES_INCOHERENT"),  # signed in the future
+        (dt.timedelta(days=30), dt.timedelta(days=-61), "LPA_DATES_INCOHERENT"),  # cycle > 90 days
+        (dt.timedelta(days=30), dt.timedelta(days=-60), "LPA_AUTHENTICATED"),
+        (dt.timedelta(days=30), dt.timedelta(0), "LPA_AUTHENTICATED"),
+    ],
+)
+def test_lpa_dates_must_be_coherent(
+    tmp_path: Path, lab: Lab, next_update: dt.timedelta, signed_at: dt.timedelta | None, reason: str
+) -> None:
+    lpa = make_lpa(lab, next_update=NOW + next_update)
+    signature = sign_lpa(lpa, lab.signer, signing_time=None if signed_at is None else NOW + signed_at)
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=signature), lab, tmp_path)
+    assert result.reason == reason
+    if reason == "LPA_AUTHENTICATED" and signed_at is not None:
+        assert result.signed_at == NOW + signed_at
+
+
+def test_signing_time_attribute_must_be_single_valued(tmp_path: Path, lab: Lab) -> None:
+    from asn1crypto import cms
+
+    lpa = make_lpa(lab)
+    info = cms.ContentInfo.load(sign_lpa(lpa, lab.signer, signing_time=NOW))
+    attrs = info["content"]["signer_infos"][0]["signed_attrs"]
+    attrs = cms.CMSAttributes(
+        [*attrs, cms.CMSAttribute({"type": "signing_time", "values": [cms.Time({"utc_time": NOW})]})]
+    )
+    info["content"]["signer_infos"][0]["signed_attrs"] = attrs
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=info.dump(force=True)), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, "LPA_SIGNATURE_ATTRIBUTES_INVALID")
+
+
+def test_newer_lpa_contradicting_the_accepted_one_is_refused(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    revoked_at = NOW - dt.timedelta(days=1)
+    first = load(tmp_path / "a", lab, lpa=make_lpa(lab, revoked=revoked_at))
+    accepted = accept(store, lock, first, lab, tmp_path)
+    assert accepted.revocations == ((POLICY_OID, revoked_at),)
+    undone = load(tmp_path / "b", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
+    with pytest.raises(PolicyStateError, match="LPA_UPDATE_CONTRADICTS_ACCEPTED"):
+        accept(store, lock, undone, lab, tmp_path)
+    assert context(store, undone, lab, tmp_path).status is ContextStatus.NOT_ACCEPTED  # never used
+    kept = load(
+        tmp_path / "c", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90), revoked=revoked_at)
+    )
+    assert accept(store, lock, kept, lab, tmp_path).sequence == 2
+    assert store.lpa_acceptance().revocations == ((POLICY_OID, revoked_at),)
+
+
+def test_newer_lpa_signed_before_the_accepted_one_is_refused(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    lpa = make_lpa(lab)
+    first = load(tmp_path / "a", lab, lpa=lpa, signature=sign_lpa(lpa, lab.signer, signing_time=NOW))
+    assert accept(store, lock, first, lab, tmp_path).signed_at == NOW
+    later = make_lpa(lab, next_update=NOW + dt.timedelta(days=61))
+    earlier_signed = load(
+        tmp_path / "b",
+        lab,
+        lpa=later,
+        signature=sign_lpa(later, lab.signer, signing_time=NOW - dt.timedelta(days=1)),
+    )
+    with pytest.raises(PolicyStateError, match="LPA_UPDATE_CONTRADICTS_ACCEPTED"):
+        accept(store, lock, earlier_signed, lab, tmp_path)
+
+
+def test_acceptance_is_idempotent_after_a_crash_after_commit(tmp_path: Path, lab: Lab) -> None:
+    from signport_engine.persistence.sqlite import SqlitePreparationRepository
+
+    _, store, lock = _store(tmp_path)
+    bundle = load(tmp_path / "a", lab)
+    real = SqlitePreparationRepository.store_lpa_acceptance
+
+    def committed_then_crash(self: Any, *args: Any, **kwargs: Any) -> None:
+        real(self, *args, **kwargs)
+        raise SimulatedCrash("after_commit")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SqlitePreparationRepository, "store_lpa_acceptance", committed_then_crash)
+        with pytest.raises(SimulatedCrash):
+            accept(store, lock, bundle, lab, tmp_path)
+    stored = store.lpa_acceptance()
+    assert stored is not None
+    assert stored.sequence == 1
+    assert accept(store, lock, bundle, lab, tmp_path) == stored  # reprocessing: SAME, no write
+
+
+def test_concurrent_acceptances_are_serialized_and_monotonic(tmp_path: Path, lab: Lab) -> None:
+    _, store, _ = _store(tmp_path)
+    bundles = [
+        load(tmp_path / f"b{i}", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=d)))
+        for i, d in enumerate((70, 80, 80))
+    ]
+    bundles[2] = load(
+        tmp_path / "b2x",
+        lab,
+        lpa=synthetic_lpa(
+            [
+                LpaItem(
+                    POLICY_OID, PERIOD, hashlib.sha256(lab.pa).hexdigest(), uri="http://other.invalid/pa.der"
+                )
+            ],
+            NOW + dt.timedelta(days=80),
+        ),
+    )
+    barrier = threading.Barrier(len(bundles))
+    outcomes: list[str] = []
+
+    def worker(bundle: PolicyBundle) -> None:
+        lock = MaintenanceLock(Path(store_path(tmp_path)), timeout_seconds=30)
+        barrier.wait()
+        try:
+            accept(repository(engine_env_for(tmp_path)), lock, bundle, lab, tmp_path)
+            outcomes.append("accepted")
+        except PolicyStateError as exc:
+            outcomes.append(exc.reason)
+
+    threads = [threading.Thread(target=worker, args=(b,)) for b in bundles]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    final = store.lpa_acceptance()
+    assert final is not None
+    assert final.next_update == NOW + dt.timedelta(days=80)  # never moved backwards
+    assert final.sequence == outcomes.count("accepted")
+    assert set(outcomes) <= {"accepted", "LPA_ROLLBACK_DETECTED", "LPA_AMBIGUOUS_UPDATE"}
+    assert outcomes.count("LPA_AMBIGUOUS_UPDATE") + outcomes.count("accepted") >= 2
+
+
+# --------------------------------------------- E7B1-R04: role of the LPA signer certificate
+def _eku(values: list[str]) -> Any:
+    from asn1crypto import x509 as asn1_x509
+
+    return asn1_x509.Extension({"extn_id": "extended_key_usage", "critical": False, "extn_value": values})
+
+
+def _duplicated_eku(exts: list[Any]) -> list[Any]:
+    return [*exts, _eku(["client_auth"])]
+
+
+def _empty_eku(exts: list[Any]) -> list[Any]:
+    return [e for e in exts if e["extn_id"].native != "extended_key_usage"] + [_eku([])]
+
+
+@pytest.mark.parametrize("edit", [_duplicated_eku, _empty_eku], ids=["duplicated", "empty"])
+def test_ambiguous_eku_is_never_presumed_compatible(tmp_path: Path, lab: Lab, edit: Any) -> None:
+    signer = reissue_with_extensions(lpa_signer(lab.pki.intermediate), lab.pki.intermediate, edit)
+    result = authenticate(load(tmp_path, lab, signer=signer), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, "LPA_SIGNER_EKU_AMBIGUOUS")
+
+
+def test_malformed_signer_extensions_fail_closed(tmp_path: Path, lab: Lab) -> None:
+    from asn1crypto import x509 as asn1_x509
+
+    def duplicate_key_usage(exts: list[Any]) -> list[Any]:
+        ku = next(e for e in exts if e["extn_id"].native == "key_usage")
+        return [*exts, asn1_x509.Extension.load(ku.dump())]
+
+    signer = reissue_with_extensions(
+        lpa_signer(lab.pki.intermediate), lab.pki.intermediate, duplicate_key_usage
+    )
+    result = authenticate(load(tmp_path, lab, signer=signer), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, "LPA_SIGNER_CERTIFICATE_MALFORMED")
+
+
+# ------------------------------------------------- E7B1-R05: authentication is current, not cached
+def test_accepted_lpa_is_history_and_usability_is_decided_now(tmp_path: Path, lab: Lab) -> None:
+    """The accepted record stays; the context is re-evaluated at every use against the signer's
+    validity, the revocation evidence and the trust store (no reuse of an earlier result)."""
+    _, store, lock = _store(tmp_path)
+    short_crl = (crl(lab.pki.root), crl(lab.pki.intermediate, next_update=NOW + dt.timedelta(days=2)))
+    bundle = load(tmp_path / "a", lab, crls=short_crl)
+    accepted = accept(store, lock, bundle, lab, tmp_path)
+    assert context(store, bundle, lab, tmp_path).available
+    # the revocation evidence expires long before the LPA nextUpdate (NOW + 60 days)
+    stale = context(store, bundle, lab, tmp_path, now=NOW + dt.timedelta(days=3))
+    assert (stale.status, stale.reason) == (
+        ContextStatus.NOT_AUTHENTICATED,
+        "LPA_SIGNER_REVOCATION_INDETERMINATE",
+    )
+    assert store.lpa_acceptance() == accepted  # history unchanged
+    # a revocation learnt later: same LPA, new evidence provisioned (no re-acceptance needed)
+    revoking = (crl(lab.pki.root), crl(lab.pki.intermediate, revoked=(lab.signer.cert,)))
+    revoked = context(store, load(tmp_path / "b", lab, crls=revoking), lab, tmp_path)
+    assert (revoked.status, revoked.reason) == (
+        ContextStatus.NOT_AUTHENTICATED,
+        "LPA_SIGNER_REVOCATION_FAILED",
+    )
+    # a trust store without the anchor (configuration change)
+    other_root = make_root("UNRELATED ROOT")
+    no_anchor = run(
+        evaluate_policy_context(store, bundle, trust=trust_store(tmp_path / "t", [other_root]), now=NOW)
+    )
+    assert (no_anchor.status, no_anchor.reason) == (ContextStatus.NOT_AUTHENTICATED, "LPA_TRUST_UNAVAILABLE")
+
+
+def test_signer_expiring_before_next_update_ends_the_context(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    signer = lpa_signer(lab.pki.intermediate, not_after=NOW + dt.timedelta(days=5))
+    crls = (
+        crl(lab.pki.root, next_update=NOW + dt.timedelta(days=30)),
+        crl(lab.pki.intermediate, next_update=NOW + dt.timedelta(days=30)),
+    )
+    bundle = load(tmp_path / "a", lab, signer=signer, crls=crls)
+    accept(store, lock, bundle, lab, tmp_path)
+    late = context(store, bundle, lab, tmp_path, now=NOW + dt.timedelta(days=6))
+    assert late.status is ContextStatus.NOT_AUTHENTICATED
+    assert "VALIDITY_PERIOD" in late.reason
+
+
+def test_every_context_evaluation_authenticates_again(
+    tmp_path: Path, lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from signport_engine.policies.icp_brasil import state as state_mod
+
+    _, store, lock = _store(tmp_path)
+    bundle = load(tmp_path / "a", lab)
+    accept(store, lock, bundle, lab, tmp_path)
+    calls: list[dt.datetime] = []
+    real = state_mod.authenticate_lpa
+
+    async def counting(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs["now"])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(state_mod, "authenticate_lpa", counting)
+    for _ in range(3):
+        assert context(store, bundle, lab, tmp_path).available
+    assert len(calls) == 3
+
+
+# --------------------------------------------------- E7B1-R06: policies unknown to the registry
+FUTURE_OID = "2.999.7.1.11.1.9"
+
+
+def test_unknown_future_policy_in_the_lpa_does_not_interfere(tmp_path: Path, lab: Lab) -> None:
+    """A legitimate entry for a policy this build does not know (synthetic future version) is
+    parsed strictly, authorizes nothing and does not invalidate the LPA for the supported one."""
+    file_sha = hashlib.sha256(lab.pa).hexdigest()
+    future = synthetic_pa(FUTURE_OID, PERIOD)
+    lpa = synthetic_lpa(
+        [
+            LpaItem(POLICY_OID, PERIOD, file_sha),
+            LpaItem(FUTURE_OID, (NOW, NOW + dt.timedelta(days=4000)), hashlib.sha256(future).hexdigest()),
+        ],
+        NOW + dt.timedelta(days=60),
+    )
+    _, store, lock = _store(tmp_path)
+    bundle = load(tmp_path / "a", lab, lpa=lpa)
+    assert bundle.lpa.entry(FUTURE_OID) is not None
+    accept(store, lock, bundle, lab, tmp_path)
+    ctx = context(store, bundle, lab, tmp_path)
+    assert ctx.available
+    enabled = dataclasses.replace(lab.entry, generation_enabled=True)
+    assert generation_refusal(enabled, ctx, NOW) is None  # the supported policy stays usable
+    assert by_oid(FUTURE_OID, lab.registry) is None  # the future one is never authorized
+    assert generation_refusal(None, ctx, NOW) == "POLICY_NOT_SUPPORTED_FOR_GENERATION"
+
+
+@pytest.mark.parametrize(
+    ("items", "code"),
+    [
+        ("known-wrong-digest", "LPA_POLICY_DIGEST_MISMATCH"),
+        ("known-other-period", "LPA_POLICY_PERIOD_MISMATCH"),
+        ("duplicate", "LPA_DUPLICATE_POLICY"),
+        ("unknown-duplicate", "LPA_DUPLICATE_POLICY"),
+        ("malformed", "PolicyInfo"),
+    ],
+)
+def test_lpa_entry_defects_are_distinguished(tmp_path: Path, lab: Lab, items: str, code: str) -> None:
+    file_sha = hashlib.sha256(lab.pa).hexdigest()
+    good = LpaItem(POLICY_OID, PERIOD, file_sha)
+    future = LpaItem(FUTURE_OID, PERIOD, "b" * 64)
+    lists = {
+        "known-wrong-digest": [LpaItem(POLICY_OID, PERIOD, "c" * 64)],
+        "known-other-period": [LpaItem(POLICY_OID, (PERIOD[0], PERIOD[1] + dt.timedelta(1)), file_sha)],
+        "duplicate": [good, good],
+        "unknown-duplicate": [good, future, future],
+    }
+    if items == "malformed":
+        lpa = seq(seq(seq(oid(POLICY_OID))), gentime(NOW + dt.timedelta(days=60)))
+    else:
+        lpa = synthetic_lpa(lists[items], NOW + dt.timedelta(days=60))
+    with pytest.raises(ConfigurationError, match=code):
+        load(tmp_path, lab, lpa=lpa)
+
+
+# ------------------------------------------------------ E7B1-R08: every bound member is checked
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"policy_version": "1.2"},
+        {"policy_hash_algorithm": "2.16.840.1.101.3.4.2.3"},
+        {"policy_oid": "2.16.76.1.7.1.11.1.3.1"},
+        {"policy_internal_id": "icpbr-pades-rb-1.2"},
+        {"policy_id": "icpbr-pades-rt"},
+    ],
+)
+def test_v2_binding_members_must_all_agree(prepare: Any, change: dict[str, str]) -> None:
+    decoded = _decoded(prepare, expected_policy_attribute(ADRB), dataclasses.replace(v2_binding(), **change))
+    with pytest.raises(StateIntegrityError):
+        check_state_policy("icpbr-pades-rb", decoded, ENABLED)
+
+
+def test_v2_lpa_context_must_be_a_real_instant(prepare: Any) -> None:
+    prepared = _prepared(prepare)
+    data = _mutate(encode_state(prepared, v2_binding()), "lpa_next_update", "2027-13-40T25:61:61Z")
+    with pytest.raises(StateIntegrityError, match="lpa_next_update"):
+        decode_state_document(data, prepared.prepared_pdf)
+    with pytest.raises(StateIntegrityError, match="lpa_next_update"):
+        encode_state(prepared, dataclasses.replace(v2_binding(), lpa_next_update="2027-02-30T00:00:00Z"))
+
+
+def test_expected_attribute_never_comes_from_the_frozen_bytes(prepare: Any) -> None:
+    """Binding and frozen attribute consistently forged with another hash: the registry decides."""
+    forged = dataclasses.replace(ADRB, internal_hash="1" * 64)
+    decoded = _decoded(
+        prepare,
+        expected_policy_attribute(forged),
+        dataclasses.replace(v2_binding(), policy_hash_hex="1" * 64),
+    )
+    with pytest.raises(StateIntegrityError):
+        check_state_policy("icpbr-pades-rb", decoded, ENABLED)

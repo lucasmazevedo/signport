@@ -221,7 +221,7 @@ def test_migration_preserves_every_e3_e4_guarantee(
     assert set(before["counters"]) <= set(after["counters"])  # existing counters never reset or rewound
     added = set(after["counters"]) - set(before["counters"])
     assert [(r[0], r[1], r[2]) for r in added] == [("k2", "validation-report", 0)]  # only configured keys
-    assert after["catalog"]["v"] == 2
+    assert after["catalog"]["v"] == 3  # current catalog format (2 at E5b, 3 since E7b: LPA state)
     assert after["catalog"]["g"] == before["catalog"]["g"] + 1  # running processes must restart
     assert after["catalog"]["i"] == before["catalog"]["i"] == INSTANCE_ID
     state = engine.repository.registry_state()
@@ -272,7 +272,7 @@ def _trust_for(tmp_path: Path, root_der: bytes) -> TrustStore:
 def test_previous_engine_refuses_a_migrated_database(copy: dict[str, str], legacy: dict[str, Any]) -> None:
     service(copy)
     result = _run_legacy(legacy["src"], "open", copy)
-    assert result == {"opened": False, "error": "StateIntegrityError"}  # catalog format 2 label
+    assert result == {"opened": False, "error": "StateIntegrityError"}  # catalog format 3 label (2 at E5b)
 
 
 def test_newer_schema_is_refused(copy: dict[str, str]) -> None:
@@ -306,7 +306,7 @@ def test_failure_while_updating_the_catalog_rolls_back_everything(
     assert _run_legacy(legacy["src"], "open", copy) == {"opened": True}  # still a valid v1 database
     service(copy)
     after = snapshot(copy)
-    assert (after["version"], after["catalog"]["v"]) == (2, 2)
+    assert (after["version"], after["catalog"]["v"]) == (2, 3)
 
 
 def test_crash_after_the_commit_leaves_a_complete_v2(
@@ -322,7 +322,7 @@ def test_crash_after_the_commit_leaves_a_complete_v2(
         with pytest.raises(SimulatedCrash):
             service(copy)
     mid = snapshot(copy)
-    assert (mid["version"], mid["catalog"]["v"]) == (2, 2)
+    assert (mid["version"], mid["catalog"]["v"]) == (2, 3)
     assert mid["catalog"]["g"] == before["catalog"]["g"] + 1
     assert mid["preparations"] == before["preparations"]
     assert set(before["counters"]) < set(mid["counters"])

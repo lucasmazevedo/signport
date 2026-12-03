@@ -11,15 +11,16 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from asn1crypto import core
+from asn1crypto import cms, core
 from asn1crypto import keys as asn1_keys
 from asn1crypto import x509 as asn1_x509
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from pyhanko.sign import signers
 from pyhanko_certvalidator.registry import SimpleCertificateStore
@@ -169,6 +170,8 @@ def lpa_signer(
     ),
     not_after: dt.datetime | None = None,
     subject_ou_cnpj: str = SYNTHETIC_CNPJ,
+    ca: bool = False,
+    cert_sign: bool = False,
 ) -> Issued:
     """A synthetic legal-person signature certificate shaped like the ITI LPA signer."""
     key = new_key()
@@ -191,9 +194,9 @@ def lpa_signer(
         .serial_number(x509.random_serial_number())
         .not_valid_before(NOW - dt.timedelta(days=10))
         .not_valid_after(not_after or NOW + dt.timedelta(days=365))
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
         .add_extension(
-            x509.KeyUsage(digital_signature, True, True, False, False, False, False, False, False),
+            x509.KeyUsage(digital_signature, True, True, False, False, cert_sign, cert_sign, False, False),
             critical=True,
         )
         .add_extension(x509.SubjectAlternativeName(others), critical=False)
@@ -211,8 +214,64 @@ def lpa_signer(
     return Issued(builder.sign(issuer.key, hashes.SHA256()), key)
 
 
-def sign_lpa(data: bytes, signer: Issued, chain: Sequence[Issued] = ()) -> bytes:
-    """Detached CMS over the LPA bytes (pyHanko general-data signer, synthetic key)."""
+def reissue_with_extensions(
+    issued: Issued, issuer: Issued, edit: Callable[[list[asn1_x509.Extension]], list[asn1_x509.Extension]]
+) -> Issued:
+    """Re-sign ``issued`` with an edited extension list (shapes ``cryptography`` refuses to build:
+    duplicated or empty extensions). Synthetic keys only."""
+    cert = asn1_x509.Certificate.load(issued.der)
+    tbs = cert["tbs_certificate"]
+    tbs["extensions"] = asn1_x509.Extensions(edit(list(tbs["extensions"])))
+    tbs_der = tbs.dump(force=True)
+    signature = issuer.key.sign(tbs_der, padding.PKCS1v15(), hashes.SHA256())
+    forged = asn1_x509.Certificate(
+        {
+            "tbs_certificate": asn1_x509.TbsCertificate.load(tbs_der),
+            "signature_algorithm": cert["signature_algorithm"],
+            "signature_value": signature,
+        }
+    )
+    return Issued(x509.load_der_x509_certificate(forged.dump()), issued.key)
+
+
+def sign_lpa(
+    data: bytes, signer: Issued, chain: Sequence[Issued] = (), *, signing_time: dt.datetime | None = None
+) -> bytes:
+    """Detached CMS over the LPA bytes (pyHanko general-data signer, synthetic key). With
+    ``signing_time`` the CMS is assembled explicitly with contentType, messageDigest and
+    signingTime (RFC 5652 §11.3), the shape an LPA signature may have."""
+    if signing_time is not None:
+        attrs = cms.CMSAttributes(
+            [
+                cms.CMSAttribute({"type": "content_type", "values": ["data"]}),
+                cms.CMSAttribute({"type": "message_digest", "values": [hashlib.sha256(data).digest()]}),
+                cms.CMSAttribute({"type": "signing_time", "values": [cms.Time({"utc_time": signing_time})]}),
+            ]
+        )
+        signature = signer.key.sign(attrs.dump(), padding.PKCS1v15(), hashes.SHA256())
+        cert = asn1_x509.Certificate.load(signer.der)
+        info = cms.SignerInfo(
+            {
+                "version": "v1",
+                "sid": cms.SignerIdentifier(
+                    {"issuer_and_serial_number": {"issuer": cert.issuer, "serial_number": cert.serial_number}}
+                ),
+                "digest_algorithm": {"algorithm": "sha256"},
+                "signed_attrs": attrs,
+                "signature_algorithm": {"algorithm": "sha256_rsa"},
+                "signature": signature,
+            }
+        )
+        signed = cms.SignedData(
+            {
+                "version": "v1",
+                "digest_algorithms": [{"algorithm": "sha256"}],
+                "encap_content_info": {"content_type": "data"},
+                "certificates": [cert, *(asn1_x509.Certificate.load(c.der) for c in chain)],
+                "signer_infos": [info],
+            }
+        )
+        return cms.ContentInfo({"content_type": "signed_data", "content": signed}).dump()
     key = asn1_keys.PrivateKeyInfo.load(
         signer.key.private_bytes(
             serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
