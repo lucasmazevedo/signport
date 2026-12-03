@@ -16,7 +16,7 @@ M = [
  ("B07b rewrap skips every validation report", [(SQL, '"SELECT validation_id FROM validations WHERE mac_key_id != ?1 "', '"SELECT validation_id FROM validations WHERE 0 AND (mac_key_id != ?1 "'), (SQL, '"OR (report_key_id IS NOT NULL AND report_key_id != ?1) ORDER BY validation_id LIMIT ?2"', '"OR (report_key_id IS NOT NULL AND report_key_id != ?1)) ORDER BY validation_id LIMIT ?2"')]),
  ("B08 key usage ignores validation reports", [(SQL, '"SELECT DISTINCT report_key_id FROM validations WHERE report_key_id IS NOT NULL"', '"SELECT DISTINCT report_key_id FROM validations WHERE 0"'), (SQL, 'conn.execute("SELECT DISTINCT mac_key_id FROM validations")', 'conn.execute("SELECT DISTINCT mac_key_id FROM validations WHERE 0")')]),
  ("B09 migration skips validation-report counters", [(SQL, "if (kid, purpose.value) not in have:", "if (kid, purpose.value) not in have and purpose.value != 'validation-report':")]),
- ("B10 catalog v2 under the v1 label", [(SQL, '_CATALOG_LABELS = {1: b"key-catalog\\x00", 2: b"key-catalog\\x00v2\\x00"}', '_CATALOG_LABELS = {1: b"key-catalog\\x00", 2: b"key-catalog\\x00"}')]),
+ ("B10 catalog v2 under the v1 label", [(SQL, '_CATALOG_LABELS = {1: b"key-catalog\\x00", 2: b"key-catalog\\x00v2\\x00", 3:', '_CATALOG_LABELS = {1: b"key-catalog\\x00", 2: b"key-catalog\\x00", 3:')]),
  ("B11 newer schema accepted", [(SQL, "if applied and max(applied) > len(MIGRATIONS):", "if False:")]),
  ("B12 migration under the shared lock", [(SVC, "        with lock.exclusive():\n            repo = open_repository()", "        with lock.shared():\n            repo = open_repository()")]),
  ("B13 document without signatures not invalid", [(VSVC, "        return Decision.INVALID  # D5", "        return Decision.INDETERMINATE  # D5")]),
@@ -38,7 +38,8 @@ M = [
 ]
 TESTS = ["tests/unit/test_validation_report.py", "tests/integration/test_validation_reports.py",
          "tests/integration/test_migration_v2.py", "tests/unit/test_keys.py", "tests/unit/test_envelope.py",
-         "tests/integration/test_service.py", "tests/integration/test_review_findings.py"]
+         "tests/integration/test_service.py", "tests/integration/test_review_findings.py",
+         "tests/integration/test_e7b1_legacy_states.py"]  # E7b: upgrade of E6 (format 2) catalogs
 ONLY = set(sys.argv[1:]) or {m[0].split()[0] for m in M}
 env = dict(os.environ, SIGNPORT_REQUIRE_OPENSSL="1", SIGNPORT_REQUIRE_LEGACY_ENGINE="1")
 backup = os.environ.get("MUT_BACKUP") or tempfile.mkdtemp(prefix="signport-mut-")

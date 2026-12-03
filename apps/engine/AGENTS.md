@@ -13,7 +13,7 @@ API canônica (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`; não criar
 Estado:
 - P1 E0–E6 concluídas (PR #2 `6539868`, PR #3 `9dfa036`, PR #4 `2575413`, PR #5 `3b72bcb`).
 - E7a concluída e aprovada (decisões D-01..D-14, erratas E-1..E-8, ADR-0015) na `feat/engine-icp-brasil`.
-- E7b.1 (fundação de políticas: registro, provisionamento, LPA, estado v2, estados legados) implementada como checkpoint e **em revisão** (E7B1-R01..R08 abertas; `docs/plans/P1-E7-development-handoff.md`); a geração AD-RB permanece desabilitada até a E7b.2.
+- E7b.1 (fundação de políticas: registro, provisionamento, LPA, estado v2, estados legados) implementada; revisão E7B1-R01..R08 resolvida em commits locais (`docs/architecture/notes/P1-E7b1-review.md`), aguardando revisão do mantenedor; a geração AD-RB permanece desabilitada até a E7b.2.
 - E7b.2, E7c e E8 aguardam autorização específica. E8 é o único lugar onde um certificado real pode ser usado, e só pelo procedimento do plano.
 
 Planos:
@@ -30,7 +30,7 @@ Implementação normativa (E7 em diante):
 - Não usar certificados, PDFs ou dados pessoais reais sem autorização; CPF/CNPJ de teste são sintéticos e nunca inferidos de texto livre do Subject.
 - Não declarar homologação institucional, nem aprovação do ITI; aceitação no VALIDAR é evidência de amostra, não certificação.
 - Preservar as garantias de E0–E6 (digests, assinatura externa sem double hashing, estado imutável, verificação independente, idempotência, recuperação, assinaturas incrementais, revogação estrita, trust store explícito).
-- Registro de políticas (ADR-0015): entradas imutáveis em código; artefatos oficiais (PA, LPA, `.p7s`, intermediárias, evidências) somente do diretório provisionado pelo operador com manifesto de hash fixado; nunca baixar políticas; nunca versionar arquivos oficiais no Git (L08). Hash interno da PA ≠ hash do arquivo. LPA só autenticada com assinatura, CNPJ do ITI no otherName 2.16.76.1.3.3, cadeia até âncora da política, revogação estrita e `nextUpdate` vigente; aceitação monotônica sob o lock exclusivo.
+- Registro de políticas (ADR-0015): entradas imutáveis em código; artefatos oficiais (PA, LPA, `.p7s`, intermediárias, evidências) somente do diretório provisionado pelo operador com manifesto de hash fixado; nunca baixar políticas; nunca versionar arquivos oficiais no Git (L08). Hash interno da PA ≠ hash do arquivo. LPA só autenticada com assinatura, CNPJ do ITI no otherName 2.16.76.1.3.3, cadeia até âncora da política, revogação estrita, `nextUpdate` vigente e datas coerentes com o ciclo de 90 dias. CNPJ e âncoras são constantes do build (`policies/icp_brasil/basis.py`): nunca parâmetro, variável de ambiente ou manifesto; testes os substituem só com `monkeypatch`. Aceitação explícita, monotônica e coerente (revogações nunca desfeitas, `signingTime` não anterior) sob o lock exclusivo, registrada no catálogo de chaves autenticado (formato 3); a LPA aceita é histórico, a disponibilidade é reavaliada a cada uso.
 - AlgorithmIdentifier: SHA-2 de digest (`digestAlgorithms`, `SignerInfo.digestAlgorithm`, hash da política) gerado sem parâmetros (RFC 5754 §2); `sha256WithRSAEncryption` com NULL (RFC 4055 §5); DigestInfo do PKCS#1 v1.5 com NULL (RFC 8017); ESSCertIDv2 omite o default SHA-256 (RFC 5035). Validação aceita ausente e NULL onde a RFC exige.
 
 Notas:
@@ -39,7 +39,7 @@ Notas:
 - `docs/architecture/notes/P1-E3-E4-code-review.md`;
 - `docs/architecture/notes/P1-E5a-validation-foundation.md`, `P1-E5b-validation-reports.md`, `P1-E5c-online-revocation-fetching.md` e `P1-E5-review.md`;
 - `docs/architecture/notes/P1-E6a-incremental-preparation.md`, `P1-E6b-multi-signature-validation.md` e `P1-E6-review.md`;
-- `docs/architecture/notes/P1-E7a-icp-brasil-normative-foundation.md`.
+- `docs/architecture/notes/P1-E7a-icp-brasil-normative-foundation.md`, `P1-E7b1-policy-foundation.md` e `P1-E7b1-review.md`.
 
 Assinaturas incrementais (E6a):
 - O campo de assinatura é sempre novo, com nome único por preparação (`SignPort-<id da preparação sem hífens>`); campos vazios existentes nunca são reutilizados; nome já existente → `DOCUMENT_INVALID`.
@@ -90,7 +90,7 @@ Configuração (falha segura: sem configuração válida o Engine não inicia):
 - `ENGINE_DATA_DIR` (absoluto, local, 0700; nunca NFS/SMB) e `ENGINE_INSTANCE_ID` (UUID gravado no banco na primeira inicialização).
 - Chave: `ENGINE_STATE_KEY` + `ENGINE_STATE_KEY_ID`, ou `ENGINE_STATE_KEY_FILE` (keyring JSON 0600, fora de `ENGINE_DATA_DIR`). Nunca gerar chave na inicialização.
 - Opcionais: `ENGINE_SQLITE_BUSY_TIMEOUT_MS` (5000), `ENGINE_COMPLETION_LEASE_SECONDS` (60), `ENGINE_COMPLETION_WAIT_MS` (30000), `ENGINE_COMPLETION_GRACE_SECONDS` (300), `ENGINE_LOCK_TIMEOUT_MS` (30000), `SIGNING_PREPARATION_TTL` (600), `ENGINE_TERMINAL_RETENTION_SECONDS` e `ENGINE_ARTIFACT_RETENTION_SECONDS` (7 dias, contados de `terminal_at`), `ENGINE_ORPHAN_GRACE_SECONDS` (3600, apenas defesa adicional), `ENGINE_MAX_PDF_BYTES` (20 MiB).
-- Rotação (janela de manutenção exclusiva): nova chave ativa no keyring, antigas mantidas para leitura; `rewrap()` e depois `retire_key(antiga)` (recusa enquanto houver uso no banco ou em arquivos; histórico preservado; chave aposentada nunca volta a ser ativa). O registro de chaves recusa id religado a outro material e material reutilizado sob outro id. Após restaurar backup: rotacionar para chave nunca usada e chamar `recover_after_restore()` antes de qualquer cifragem. Toda mudança do registro (chave nova, troca da ativa, aposentadoria) ocorre sob o lock exclusivo e incrementa a geração autenticada do catálogo de chaves. Processos iniciados em geração anterior são recusados (`SERVICE_UNAVAILABLE`), inclusive em manutenção: reinicie todos os demais processos após cada mudança. O catálogo autentica todo o histórico (também chaves aposentadas cujo material já saiu do keyring) e os contadores de nonce; adulteração ou remoção isolada falha fechada, rollback coordenado não é detectado.
+- Rotação (janela de manutenção exclusiva): nova chave ativa no keyring, antigas mantidas para leitura; `rewrap()` e depois `retire_key(antiga)` (recusa enquanto houver uso no banco ou em arquivos; histórico preservado; chave aposentada nunca volta a ser ativa). O registro de chaves recusa id religado a outro material e material reutilizado sob outro id. Após restaurar backup: rotacionar para chave nunca usada e chamar `recover_after_restore()` antes de qualquer cifragem. Toda mudança do registro (chave nova, troca da ativa, aposentadoria) ocorre sob o lock exclusivo e incrementa a geração autenticada do catálogo de chaves. Processos iniciados em geração anterior são recusados (`SERVICE_UNAVAILABLE`), inclusive em manutenção: reinicie todos os demais processos após cada mudança. O catálogo autentica todo o histórico (também chaves aposentadas cujo material já saiu do keyring), os contadores de nonce e, desde o formato 3 (E7b), a LPA aceita; adulteração ou remoção isolada falha fechada, rollback coordenado não é detectado. O formato 3 exclui os Engines anteriores (E3–E6) do diretório.
 
 Comandos (uv 0.13.10 fixado em `[tool.uv] required-version`):
 

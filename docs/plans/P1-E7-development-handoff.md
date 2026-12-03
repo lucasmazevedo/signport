@@ -2,6 +2,12 @@
 
 Data: 02/12/2026. Branch `feat/engine-icp-brasil`. Este documento permite retomar a E7 em outra máquina sem acesso à memória, aos arquivos temporários ou ao histórico de conversas da máquina original.
 
+## Atualização — revisão E7b.1 concluída (02/12/2026, segunda sessão)
+
+- **E7B1-R01..R08 resolvidas** em commits locais sobre o checkpoint (sem push): veredictos, correções e evidências em `docs/architecture/notes/P1-E7b1-review.md`. P48 ficou obsoleta (estado da LPA movido para o catálogo autenticado, formato 3); N21 classificada como lacuna de cobertura (evidência no baseline `3b72bcb`).
+- Mudanças de desenho a aprovar: estado da LPA dentro do catálogo de chaves (formato 3, que também exclui os Engines E3–E6); identidade/âncoras como constantes do build (`basis.py`); monotonicidade com coerência (revogações, `signingTime`) e limite de 90 dias [I].
+- A E7b.2 segue local e **sem commit**, aguardando revisão. As seções abaixo descrevem o estado do checkpoint e ficam como histórico.
+
 ## 0. Situação em uma frase
 
 **A E7b.1 está implementada e commitada como checkpoint de desenvolvimento, mas continua em revisão.**
