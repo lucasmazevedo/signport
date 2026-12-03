@@ -707,7 +707,6 @@ class PreparationService:
         """Re-seal everything sealed with a non-active key; resumable, idempotent, exclusive."""
         with _guard(), self._exclusive():
             active, done = self._keyring.active_key_id, 0
-            self._repo.retag_lpa_acceptance()  # E7b.1: authenticated LPA state follows the active key
             for _ in range(_MAX_REWRAP_ROUNDS):
                 ids = self._repo.rewrap_candidates(active_key_id=active, limit=batch)
                 if not ids:

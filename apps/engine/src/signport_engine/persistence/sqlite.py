@@ -160,12 +160,18 @@ _ENVELOPE_PURPOSES = (Purpose.STATE, Purpose.ARTIFACT, Purpose.VALIDATION_REPORT
 # Catalog format 2 (E5b) is authenticated under a different label, so an Engine built before
 # migration v2 (which only knows format 1) fails closed on a migrated database instead of
 # operating without knowing about validation reports.
-_CATALOG_FORMAT = 2
-_CATALOG_LABELS = {1: b"key-catalog\x00", 2: b"key-catalog\x00v2\x00"}
-# E7b.1 (D-05b): accepted ICP-Brasil LPA, in engine_meta (no schema change, ignored by older Engines).
-_LPA_META_KEY = "icp_lpa_acceptance"
-_LPA_LABEL = b"icp-lpa-acceptance\x00v1\x00"
-_LPA_DOC_KEYS = frozenset({"v", "i", "k", "n", "l", "u", "m", "s", "r", "a"})
+# Format 3 (E7b, E7B1-R02/R03) also carries the accepted ICP-Brasil LPA ("l"), so the normative
+# state is part of the one authenticated catalog: its removal, its replacement by an earlier
+# authenticated record or a copy from another installation fail closed. The new label makes every
+# earlier Engine (E3-E6, which never refuses a generic preparation labelled with the AD-RB policy)
+# refuse the upgraded database, at start-up and, through the generation bump of the upgrade, in
+# processes that were already running. No SQLite schema change is involved.
+_CATALOG_FORMAT = 3
+_CATALOG_LABELS = {1: b"key-catalog\x00", 2: b"key-catalog\x00v2\x00", 3: b"key-catalog\x00v3\x00"}
+_CATALOG_KEYS_V3 = frozenset({"v", "i", "g", "a", "k", "e", "c", "l"})
+_LPA_KEYS = frozenset({"n", "l", "u", "m", "s", "r", "a", "x", "t"})
+# Pre-release (E7b.1 development checkpoint) location of the LPA state: never read, always refused.
+_PRERELEASE_LPA_META_KEY = "icp_lpa_acceptance"
 
 
 def ensure_local_filesystem(path: Path, mountinfo: Path = Path("/proc/self/mountinfo")) -> None:
@@ -395,12 +401,15 @@ class SqlitePreparationRepository(NonceReservation):
         ]
         return entries, counters
 
-    def _write_catalog(self, conn: sqlite3.Connection, generation: int, active_key_id: str) -> None:
+    def _write_catalog(
+        self, conn: sqlite3.Connection, generation: int, active_key_id: str, lpa: dict[str, Any] | None
+    ) -> None:
         """REV-15: one catalog of the WHOLE key history (retired keys included), authenticated by the
         active key's metadata subkey and re-authenticated on every registry change. It lists every
         registry entry and every nonce counter row, so removing or altering one in isolation is
         detected even after the retired key's material left the keyring. A coordinated rollback of
-        the catalog together with the rows it lists is NOT detected (accepted risk, REV-04)."""
+        the catalog together with the rows it lists is NOT detected (accepted risk, REV-04).
+        ``lpa`` is the accepted ICP-Brasil LPA record (E7b), carried over by every rewrite."""
         entries, counters = self._registry_contents(conn)
         doc = {
             "v": _CATALOG_FORMAT,
@@ -410,6 +419,7 @@ class SqlitePreparationRepository(NonceReservation):
             "k": active_key_id,
             "e": entries,
             "c": counters,
+            "l": lpa,
         }
         mac = self._macs.tag(active_key_id, _CATALOG_LABELS[_CATALOG_FORMAT], _canonical(doc))
         conn.execute(
@@ -420,6 +430,8 @@ class SqlitePreparationRepository(NonceReservation):
 
     def _verify_catalog(self, conn: sqlite3.Connection) -> dict[str, Any] | None:
         """The verified catalog, or None for a brand-new data directory (never for lost history)."""
+        if conn.execute("SELECT 1 FROM engine_meta WHERE key = ?", (_PRERELEASE_LPA_META_KEY,)).fetchone():
+            raise StateIntegrityError("pre-release LPA acceptance state is not supported")
         row = conn.execute("SELECT value FROM engine_meta WHERE key = 'key_catalog'").fetchone()
         if row is None:
             used = any(
@@ -444,7 +456,12 @@ class SqlitePreparationRepository(NonceReservation):
         entries, counters = self._registry_contents(conn)
         if doc.get("i") != self._instance_id or doc.get("e") != entries or doc.get("c") != counters:
             raise StateIntegrityError("key registry does not match its authenticated catalog")
-        return dict(doc)
+        if doc["v"] == _CATALOG_FORMAT:
+            if frozenset(doc) != _CATALOG_KEYS_V3:
+                raise StateIntegrityError("key catalog has unexpected members")
+            if doc["l"] is not None and (not isinstance(doc["l"], dict) or frozenset(doc["l"]) != _LPA_KEYS):
+                raise StateIntegrityError("LPA acceptance state has an unknown format")
+        return dict(doc, l=doc.get("l"))  # formats 1-2 predate the LPA state
 
     def _check_keyring(self, conn: sqlite3.Connection, keyring: Keyring) -> bool:
         """Validate the keyring against the verified registry. True when no change is needed."""
@@ -519,7 +536,9 @@ class SqlitePreparationRepository(NonceReservation):
                         "INSERT INTO nonce_counters VALUES (?, ?, 0, ?)",
                         (kid, purpose.value, self._counter_mac(kid, fp, purpose.value, 0)),
                     )
-        self._write_catalog(conn, (doc["g"] if doc else 0) + 1, keyring.active_key_id)
+        self._write_catalog(
+            conn, (doc["g"] if doc else 0) + 1, keyring.active_key_id, doc["l"] if doc else None
+        )
 
     def registry_state(self) -> RegistryState:
         """The verified registry (REV-15): generation, active key and the full key history."""
@@ -555,50 +574,19 @@ class SqlitePreparationRepository(NonceReservation):
                     key_id,
                 ),
             )
-            self._write_catalog(conn, int(doc["g"]) + 1, str(doc["a"]))
+            self._write_catalog(conn, int(doc["g"]) + 1, str(doc["a"]), doc["l"])
 
     def registered_keys(self) -> dict[str, dt.datetime | None]:
         return dict(self.registry_state().keys)
 
-    # ------------------------------------------------------------- ICP-Brasil LPA acceptance (D-05b)
-    def _lpa_doc(self, conn: sqlite3.Connection) -> dict[str, Any] | None:
-        """The verified acceptance document, or None when no LPA was ever accepted. Stored in the
-        existing authenticated ``engine_meta`` (no schema change), MAC'd with the metadata subkey
-        like the key catalog; a coordinated rollback of the whole store is NOT detected."""
-        row = conn.execute("SELECT value FROM engine_meta WHERE key = ?", (_LPA_META_KEY,)).fetchone()
-        if row is None:
-            return None
+    # ------------------------------------------------- ICP-Brasil LPA acceptance (D-05b, E7B1-R02)
+    @staticmethod
+    def _lpa_from(doc: dict[str, Any]) -> LpaAcceptance:
         try:
-            stored = json.loads(row[0])
-            doc, mac = stored["doc"], bytes.fromhex(stored["mac"])
-            key_id = doc["k"]
-        except (ValueError, KeyError, TypeError):
-            raise StateIntegrityError("LPA acceptance state is malformed") from None
-        if not isinstance(doc, dict) or frozenset(doc) != _LPA_DOC_KEYS or doc.get("v") != 1:  # pyright: ignore[reportUnknownArgumentType]
-            raise StateIntegrityError("LPA acceptance state has an unknown format")
-        if not isinstance(key_id, str) or not self._keyring.has(key_id):
-            raise ConfigurationError(
-                "the LPA acceptance state is authenticated by a key missing from the keyring"
-            )
-        self._macs.verify(key_id, _LPA_LABEL, _canonical(doc), mac)  # pyright: ignore[reportUnknownArgumentType]
-        if doc["i"] != self._instance_id:
-            raise StateIntegrityError("LPA acceptance state belongs to another installation")
-        return dict(doc)  # pyright: ignore[reportUnknownArgumentType]
-
-    def _write_lpa_doc(self, conn: sqlite3.Connection, doc: dict[str, Any]) -> None:
-        doc = dict(doc, k=self._keyring.active_key_id)
-        mac = self._macs.tag(doc["k"], _LPA_LABEL, _canonical(doc))
-        conn.execute(
-            "INSERT INTO engine_meta VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            (_LPA_META_KEY, json.dumps({"doc": doc, "mac": mac.hex()}, sort_keys=True)),
-        )
-
-    def lpa_acceptance(self) -> LpaAcceptance | None:
-        with self._read() as conn, _db_errors():
-            doc = self._lpa_doc(conn)
-        if doc is None:
-            return None
-        try:
+            items: Any = doc["x"]
+            if not isinstance(items, list) or any(not isinstance(i, list) or len(i) != 2 for i in items):  # pyright: ignore[reportUnknownVariableType]
+                raise ValueError("revocations")
+            revocations = tuple((str(oid), from_rfc3339(str(at))) for oid, at in items)  # pyright: ignore[reportUnknownVariableType]
             acceptance = LpaAcceptance(
                 sequence=int(doc["n"]),
                 lpa_sha256=str(doc["l"]),
@@ -607,6 +595,8 @@ class SqlitePreparationRepository(NonceReservation):
                 signer_certificate_sha256=str(doc["s"]),
                 registry_sha256=str(doc["r"]),
                 accepted_at=from_rfc3339(str(doc["a"])),
+                revocations=revocations,
+                signed_at=None if doc["t"] is None else from_rfc3339(str(doc["t"])),
             )
         except (ValueError, TypeError):
             raise StateIntegrityError("LPA acceptance state has invalid values") from None
@@ -614,43 +604,49 @@ class SqlitePreparationRepository(NonceReservation):
             raise StateIntegrityError("LPA acceptance state has an invalid sequence")
         return acceptance
 
+    def lpa_acceptance(self) -> LpaAcceptance | None:
+        """The accepted LPA recorded in the verified key catalog (None: never accepted)."""
+        with self._read() as conn, _db_errors():
+            doc = self._verify_catalog(conn)
+        if doc is None or doc["l"] is None:
+            return None
+        return self._lpa_from(doc["l"])
+
     def store_lpa_acceptance(self, acceptance: LpaAcceptance, *, expected_sequence: int) -> None:
-        """Atomic compare-and-set: the stored sequence must still be ``expected_sequence`` (0 when
-        none was accepted) and the new one must be exactly the next. Callers hold the EXCLUSIVE
+        """Atomic compare-and-set inside the key catalog: the stored sequence must still be
+        ``expected_sequence`` (0 when none was accepted), the new one must be exactly the next and
+        ``nextUpdate`` must strictly increase. The catalog is re-authenticated with the same
+        generation (processes do not cache the normative state). Callers hold the EXCLUSIVE
         maintenance lock; the CAS also refuses a concurrent writer that bypassed it."""
         if acceptance.sequence != expected_sequence + 1:
             raise StateIntegrityError("LPA acceptance sequence must advance by one")
         with self._tx() as conn, _db_errors():
-            current = self._lpa_doc(conn)
-            stored = int(current["n"]) if current is not None else 0
+            doc = self._verify_catalog(conn)
+            if doc is None or doc["v"] != _CATALOG_FORMAT:
+                raise StateIntegrityError("key catalog is not initialized in the current format")
+            if doc["a"] != self._keyring.active_key_id:
+                raise EngineError(
+                    ErrorCode.SERVICE_UNAVAILABLE,
+                    "Engine keyring is outdated (key registry changed); restart with the current keyring.",
+                )
+            current = None if doc["l"] is None else self._lpa_from(doc["l"])
+            stored = current.sequence if current is not None else 0
             if stored != expected_sequence:
                 raise EngineError(ErrorCode.CONFLICT, "LPA acceptance changed concurrently; retry.")
-            if current is not None and from_rfc3339(str(current["u"])) >= acceptance.next_update:
+            if current is not None and current.next_update >= acceptance.next_update:
                 raise StateIntegrityError("LPA acceptance must be monotonic")
-            self._write_lpa_doc(
-                conn,
-                {
-                    "v": 1,
-                    "i": self._instance_id,
-                    "n": acceptance.sequence,
-                    "l": acceptance.lpa_sha256,
-                    "u": to_rfc3339(acceptance.next_update),
-                    "m": acceptance.bundle_manifest_sha256,
-                    "s": acceptance.signer_certificate_sha256,
-                    "r": acceptance.registry_sha256,
-                    "a": to_rfc3339(acceptance.accepted_at),
-                },
-            )
-
-    def retag_lpa_acceptance(self) -> bool:
-        """Re-authenticate the acceptance state with the active key (rewrap; exclusive lock).
-        Content and sequence are unchanged. Returns whether a re-tag was needed."""
-        with self._tx() as conn, _db_errors():
-            doc = self._lpa_doc(conn)
-            if doc is None or doc["k"] == self._keyring.active_key_id:
-                return False
-            self._write_lpa_doc(conn, doc)
-            return True
+            lpa = {
+                "n": acceptance.sequence,
+                "l": acceptance.lpa_sha256,
+                "u": to_rfc3339(acceptance.next_update),
+                "m": acceptance.bundle_manifest_sha256,
+                "s": acceptance.signer_certificate_sha256,
+                "r": acceptance.registry_sha256,
+                "a": to_rfc3339(acceptance.accepted_at),
+                "x": [[oid, to_rfc3339(at)] for oid, at in acceptance.revocations],
+                "t": None if acceptance.signed_at is None else to_rfc3339(acceptance.signed_at),
+            }
+            self._write_catalog(conn, int(doc["g"]), str(doc["a"]), lpa)
 
     # ------------------------------------------------------------------ nonce reservation (REV-02)
     def _counter_mac(self, key_id: str, fingerprint: str, purpose: str, value: int) -> bytes:
@@ -732,9 +728,6 @@ class SqlitePreparationRepository(NonceReservation):
                 )
             }
             ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM validations")}
-            lpa = self._lpa_doc(conn)  # E7b.1: the LPA acceptance state is authenticated by a key too
-            if lpa is not None:
-                ids.add(str(lpa["k"]))
         return ids
 
     # ------------------------------------------------------------------ rows, MACs and the event chain

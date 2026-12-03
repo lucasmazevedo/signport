@@ -15,6 +15,23 @@ The LPA is AUTHENTICATED only when every condition holds:
 6. the current time is not after ``nextUpdate``;
 7. the parsed content is the signed content (same bytes object, hashed and parsed).
 
+Plus one coherence rule (E7B1-R01, interpretation [I] of DOC-ICP-15.03 Annex 3, 4.3 "updated at
+most every 90 days"): ``nextUpdate`` is at most 90 days after the current time and, when the
+detached signature declares a ``signingTime``, that time is not in the future, precedes
+``nextUpdate`` and is at most 90 days before it. Incoherent dates are refused, never repaired.
+
+The expected signer identity (CNPJ) and the allowed anchors come from ``current_basis()``: they
+are constants of the build, never parameters or configuration (E7B1-R04).
+
+Role of the signer certificate (E7B1-R04, conservative policy while no specific normative text
+exists for the LPA signer; DOC-ICP-04 v8.3 7.1.2.4 f gives the profile of signature certificates):
+- a CA certificate (``cA`` TRUE, keyCertSign or cRLSign) is never an LPA signer;
+- an absent EKU does not refuse;
+- a present EKU must include clientAuth, emailProtection or anyExtendedKeyUsage (incompatible
+  otherwise);
+- an EKU that cannot be read unambiguously (duplicated, malformed, empty) is never presumed
+  compatible.
+
 A mathematically valid signature alone authenticates nothing.
 """
 
@@ -34,8 +51,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
+from signport_engine.policies.icp_brasil.basis import ITI_CNPJ, LPA_SIGNER_ANCHORS, current_basis
 from signport_engine.policies.icp_brasil.bundle import PolicyBundle
-from signport_engine.policies.icp_brasil.registry import ROOT_V5, ROOT_V12
 from signport_engine.validation.certificate import (
     LibraryOutcome,
     ValidationExecutionError,
@@ -45,20 +62,20 @@ from signport_engine.validation.checks import Decision
 from signport_engine.validation.policy import RevocationEvidence, ValidationProfile
 from signport_engine.validation.trust import TrustStore
 
-# ITI CNPJ: otherName 2.16.76.1.3.3 of the official LPA signer, corroborated by the ITI's own
-# page "Licitações e Contratos" (PNCP link). See sources.json, plan §21.3.
-ITI_CNPJ = "04039532000193"
-LPA_SIGNER_ANCHORS: tuple[str, ...] = (ROOT_V5, ROOT_V12)
+__all__ = ["ITI_CNPJ", "LPA_SIGNER_ANCHORS", "LpaAuthentication", "LpaStatus", "authenticate_lpa"]
+
+MAX_LPA_CYCLE = dt.timedelta(days=90)  # DOC-ICP-15.03 Annex 3, 4.3 (see the module docstring)
 CNPJ_OID = "2.16.76.1.3.3"
 PJ_RESPONSIBLE_OID = "2.16.76.1.3.4"
 _SIGNATURE_POLICY_ARCS = tuple(f"2.16.76.1.2.{n}." for n in (1, 2, 3, 4))  # A1..A4 (DOC-ICP-04 Tab. 3)
 _ALLOWED_EKU = frozenset(
     {
-        ExtendedKeyUsageOID.CLIENT_AUTH,
-        ExtendedKeyUsageOID.EMAIL_PROTECTION,
-        ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,
+        ExtendedKeyUsageOID.CLIENT_AUTH.dotted_string,
+        ExtendedKeyUsageOID.EMAIL_PROTECTION.dotted_string,
+        ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE.dotted_string,
     }
 )
+_EKU_OID = "2.5.29.37"
 _DIGESTS: dict[str, type[hashes.HashAlgorithm]] = {"sha256": hashes.SHA256, "sha512": hashes.SHA512}
 _DIMENSIONS = ("revocation", "validity_period", "key_usage", "chain")
 _CAUSE = {
@@ -97,6 +114,7 @@ class LpaAuthentication:
     next_update: dt.datetime
     signer_certificate_sha256: str | None
     checked_at: dt.datetime
+    signed_at: dt.datetime | None = None  # signingTime declared in the detached signature, if any
 
     @property
     def authenticated(self) -> bool:
@@ -113,8 +131,10 @@ def _fail(reason: str) -> _Refused:
     return _Refused(LpaStatus.FAILED, reason)
 
 
-def _attribute(attrs: cms.CMSAttributes, name: str) -> object:
+def _attribute(attrs: cms.CMSAttributes, name: str, *, optional: bool = False) -> object:
     found = [a for a in attrs if a["type"].native == name]
+    if optional and not found:
+        return None
     if len(found) != 1 or len(found[0]["values"]) != 1:
         raise _fail("LPA_SIGNATURE_ATTRIBUTES_INVALID")
     return found[0]["values"][0].native
@@ -141,8 +161,9 @@ def _signer(signed_data: cms.SignedData, info: cms.SignerInfo) -> asn1_x509.Cert
     return next(iter(distinct.values()))
 
 
-def _verify_cms(lpa_der: bytes, signature_der: bytes) -> tuple[bytes, list[bytes]]:
-    """Condition 1 and 7. Returns the signer certificate DER and the other embedded certificates."""
+def _verify_cms(lpa_der: bytes, signature_der: bytes) -> tuple[bytes, list[bytes], dt.datetime | None]:
+    """Conditions 1 and 7. Returns the signer certificate DER, the other embedded certificates and
+    the declared signingTime (None when absent)."""
     try:
         content_info = cms.ContentInfo.load(signature_der, strict=True)
         if content_info["content_type"].native != "signed_data":
@@ -171,6 +192,9 @@ def _verify_cms(lpa_der: bytes, signature_der: bytes) -> tuple[bytes, list[bytes
         digest = hashlib.new(digest_name, lpa_der).digest()
         if not hmac.compare_digest(cast(bytes, _attribute(attrs, "message_digest")), digest):
             raise _fail("LPA_CONTENT_MISMATCH")
+        signed_at = _attribute(attrs, "signing_time", optional=True)
+        if signed_at is not None and (not isinstance(signed_at, dt.datetime) or signed_at.tzinfo is None):
+            raise _fail("LPA_SIGNATURE_ATTRIBUTES_INVALID")
         signer = _signer(signed_data, info)
         signed_attrs_der = attrs.untag().dump()
         signature = cast(bytes, info["signature"].native)
@@ -192,7 +216,7 @@ def _verify_cms(lpa_der: bytes, signature_der: bytes) -> tuple[bytes, list[bytes
         raise _fail("LPA_SIGNATURE_INVALID") from None
     except ValueError:
         raise _fail("LPA_SIGNATURE_MALFORMED") from None
-    return signer_der, others
+    return signer_der, others, signed_at
 
 
 def _other_name_text(raw: bytes) -> str | None:
@@ -212,11 +236,39 @@ def _other_name_text(raw: bytes) -> str | None:
         return None
 
 
+def _eku_purposes(signer_der: bytes) -> frozenset[str] | None:
+    """The EKU purposes read independently of ``cryptography`` (None when the extension is absent).
+    Duplicated, malformed or empty EKU extensions are ambiguous: never presumed compatible."""
+    try:
+        cert = asn1_x509.Certificate.load(signer_der, strict=True)
+        extensions = cert["tbs_certificate"]["extensions"]
+        found = [e for e in extensions if e["extn_id"].dotted == _EKU_OID] if extensions else []
+        if not found:
+            return None
+        if len(found) != 1:
+            raise _fail("LPA_SIGNER_EKU_AMBIGUOUS")
+        raw = cast(bytes, found[0]["extn_value"].contents)
+        syntax = asn1_x509.ExtKeyUsageSyntax.load(raw, strict=True)
+        purposes = [p.dotted for p in syntax]
+    except _Refused:
+        raise
+    except (ValueError, TypeError, KeyError):
+        raise _fail("LPA_SIGNER_EKU_AMBIGUOUS") from None
+    if not purposes:
+        raise _fail("LPA_SIGNER_EKU_AMBIGUOUS")
+    return frozenset(purposes)
+
+
 def _check_identity_and_role(signer_der: bytes, expected_cnpj: str) -> None:
     """Conditions 2 and 3."""
-    cert = x509.load_der_x509_certificate(signer_der)
+    eku = _eku_purposes(signer_der)
     try:
-        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        cert = x509.load_der_x509_certificate(signer_der)
+        extensions = cert.extensions  # parses every extension: malformed or duplicated ones raise
+    except (ValueError, x509.DuplicateExtension, x509.UnsupportedGeneralNameType):
+        raise _fail("LPA_SIGNER_CERTIFICATE_MALFORMED") from None
+    try:
+        san = extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     except x509.ExtensionNotFound:
         raise _fail("LPA_SIGNER_IDENTITY_MISMATCH") from None
     others = san.get_values_for_type(x509.OtherName)
@@ -226,21 +278,31 @@ def _check_identity_and_role(signer_der: bytes, expected_cnpj: str) -> None:
     if sum(1 for o in others if o.type_id.dotted_string == PJ_RESPONSIBLE_OID) != 1:
         raise _fail("LPA_SIGNER_NOT_LEGAL_PERSON")
     try:
-        policies = cert.extensions.get_extension_for_class(x509.CertificatePolicies).value
-        key_usage = cert.extensions.get_extension_for_class(x509.KeyUsage).value
+        constraints = extensions.get_extension_for_class(x509.BasicConstraints).value
+    except x509.ExtensionNotFound:
+        constraints = None
+    try:
+        policies = extensions.get_extension_for_class(x509.CertificatePolicies).value
+        key_usage = extensions.get_extension_for_class(x509.KeyUsage).value
     except x509.ExtensionNotFound:
         raise _fail("LPA_SIGNER_ROLE_INVALID") from None
+    if (constraints is not None and constraints.ca) or key_usage.key_cert_sign or key_usage.crl_sign:
+        raise _fail("LPA_SIGNER_IS_CA")
     oids = [p.policy_identifier.dotted_string for p in policies]
     if not any(o.startswith(_SIGNATURE_POLICY_ARCS) for o in oids):
         raise _fail("LPA_SIGNER_ROLE_INVALID")
     if not key_usage.digital_signature:
         raise _fail("LPA_SIGNER_ROLE_INVALID")
-    try:
-        eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-    except x509.ExtensionNotFound:
-        return
-    if not set(eku) & _ALLOWED_EKU:
-        raise _fail("LPA_SIGNER_ROLE_INVALID")
+    if eku is not None and not eku & _ALLOWED_EKU:
+        raise _fail("LPA_SIGNER_EKU_INCOMPATIBLE")
+
+
+def _dates_incoherent(next_update: dt.datetime, signed_at: dt.datetime | None, now: dt.datetime) -> bool:
+    if next_update - now > MAX_LPA_CYCLE:
+        return True
+    if signed_at is None:
+        return False
+    return signed_at > now or signed_at >= next_update or next_update - signed_at > MAX_LPA_CYCLE
 
 
 def _restricted(trust: TrustStore, anchors: tuple[str, ...]) -> TrustStore | None:
@@ -255,29 +317,32 @@ async def authenticate_lpa(
     *,
     trust: TrustStore,
     now: dt.datetime,
-    expected_cnpj: str = ITI_CNPJ,
-    anchors: tuple[str, ...] = LPA_SIGNER_ANCHORS,
 ) -> LpaAuthentication:
-    """Never raises for a verdict; ``ValidationExecutionError`` only when nothing could run."""
+    """Never raises for a verdict; ``ValidationExecutionError`` only when nothing could run.
+    The expected identity and anchors are the build's (``current_basis()``), never arguments."""
     if now.tzinfo is None:
         raise ValueError("the instant must be timezone-aware")
+    basis = current_basis()
     lpa = bundle.lpa
     signer_sha: str | None = None
+    signed_at: dt.datetime | None = None
 
     def result(status: LpaStatus, reason: str) -> LpaAuthentication:
-        return LpaAuthentication(status, reason, lpa.sha256, lpa.next_update, signer_sha, now)
+        return LpaAuthentication(status, reason, lpa.sha256, lpa.next_update, signer_sha, now, signed_at)
 
     if not hmac.compare_digest(hashlib.sha256(bundle.lpa_der).hexdigest(), lpa.sha256):
         return result(LpaStatus.FAILED, "LPA_CONTENT_MISMATCH")  # condition 7 (defensive)
     try:
-        signer_der, others = _verify_cms(bundle.lpa_der, bundle.lpa_signature)
+        signer_der, others, signed_at = _verify_cms(bundle.lpa_der, bundle.lpa_signature)
         signer_sha = hashlib.sha256(signer_der).hexdigest()
-        _check_identity_and_role(signer_der, expected_cnpj)
+        _check_identity_and_role(signer_der, basis.lpa_signer_cnpj)
     except _Refused as refused:
         return result(refused.status, refused.reason)
     if now > lpa.next_update:
         return result(LpaStatus.FAILED, "LPA_EXPIRED")  # condition 6: no tolerance, whatever the signer
-    restricted = _restricted(trust, anchors)
+    if _dates_incoherent(lpa.next_update, signed_at, now):
+        return result(LpaStatus.FAILED, "LPA_DATES_INCOHERENT")
+    restricted = _restricted(trust, basis.lpa_signer_anchors)
     if restricted is None:
         return result(LpaStatus.INDETERMINATE, "LPA_TRUST_UNAVAILABLE")
     try:

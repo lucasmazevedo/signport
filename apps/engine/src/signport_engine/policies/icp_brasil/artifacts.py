@@ -301,11 +301,15 @@ def parse_lpa(der: bytes) -> Lpa:
         digest = w.value(_expect(digest_parts[1], _OCTET, "policy digest"))
         if digest_alg != SHA256_OID or len(digest) != 32:
             raise ArtifactError("unsupported LPA policy digest")
+        not_before = _gentime(w, period[0])
+        not_after = _gentime(w, period[1]) if len(period) == 2 else None
+        if not_after is not None and not_after <= not_before:
+            raise ArtifactError("LPA_ENTRY_INCOHERENT: signing period ends before it starts")
         entries.append(
             LpaEntry(
                 oid=oid,
-                not_before=_gentime(w, period[0]),
-                not_after=_gentime(w, period[1]) if len(period) == 2 else None,
+                not_before=not_before,
+                not_after=not_after,
                 revoked_at=revoked,
                 uri=uri,
                 digest_algorithm=digest_alg,
@@ -314,19 +318,27 @@ def parse_lpa(der: bytes) -> Lpa:
         )
     oids = [e.oid for e in entries]
     if len(set(oids)) != len(oids):
-        raise ArtifactError("LPA lists the same policy OID twice")
+        raise ArtifactError("LPA_DUPLICATE_POLICY: the LPA lists the same policy OID twice")
     return Lpa(sha256=hashlib.sha256(der).hexdigest(), next_update=next_update, entries=tuple(entries))
 
 
 def check_lpa_against_registry(lpa: Lpa, registry: tuple[SignaturePolicy, ...]) -> None:
     """Every registry entry the LPA lists must agree on period and file digest (no ambiguity).
-    LPA entries unknown to the registry (other formats) are ignored; registry entries absent from
-    the LPA are simply not usable (``state.policy_status``)."""
+
+    E7B1-R06, kept apart:
+    - an entry UNKNOWN to the registry (another format, a future version) is parsed with the same
+      strictness but ignored here: it authorizes nothing (the registry has no entry for it) and
+      does not invalidate the LPA;
+    - a policy the client requests that is unknown to the registry is refused by the service;
+    - a KNOWN entry that contradicts the registry (file digest or period) refuses the whole LPA:
+      the immutable registry and the authenticated list disagree, so neither is trusted;
+    - duplicated entries and malformed structure are refused by ``parse_lpa``.
+    Registry entries absent from the LPA are simply not usable (``state.policy_status``)."""
     for policy in registry:
         entry = lpa.entry(policy.oid)
         if entry is None:
             continue
         if not hmac.compare_digest(entry.digest, policy.file_sha256):
-            raise ArtifactError(f"LPA digest differs from the registry file hash: {policy.internal_id}")
+            raise ArtifactError(f"LPA_POLICY_DIGEST_MISMATCH: file digest differs: {policy.internal_id}")
         if (entry.not_before, entry.not_after) != policy.signing_period:
-            raise ArtifactError(f"LPA signing period differs from the registry: {policy.internal_id}")
+            raise ArtifactError(f"LPA_POLICY_PERIOD_MISMATCH: signing period differs: {policy.internal_id}")

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from typing import Any
 
+from signport_engine.clock import from_rfc3339
 from signport_engine.errors import StateIntegrityError
 from signport_engine.pdf.external_signing import PreparedSignature
 
@@ -79,6 +80,17 @@ _PATTERNS = {
     "lpa_sha256": re.compile(r"^[0-9a-f]{64}$"),
     "lpa_next_update": re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"),
 }
+
+
+def _valid_member(name: str, value: object) -> bool:
+    if not isinstance(value, str) or not _PATTERNS[name].fullmatch(value):
+        return False
+    if name == "lpa_next_update":  # a real instant, not only the shape of one (E7B1-R08)
+        try:
+            from_rfc3339(value)
+        except ValueError:
+            return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,7 +161,7 @@ def encode_state(prepared: PreparedSignature, policy: PolicyBinding | None = Non
     if policy is not None:
         for name in _POLICY:
             value = getattr(policy, name)
-            if not isinstance(value, str) or not _PATTERNS[name].fullmatch(value):
+            if not _valid_member(name, value):
                 raise StateIntegrityError(f"invalid policy binding member: {name}")
             doc[name] = value
     return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -197,8 +209,7 @@ def decode_state_document(data: bytes, prepared_pdf: bytes) -> DecodedState:
     policy: PolicyBinding | None = None
     if schema == SCHEMA_V2:
         for name in _POLICY:
-            value = doc[name]
-            if not isinstance(value, str) or not _PATTERNS[name].fullmatch(value):
+            if not _valid_member(name, doc[name]):
                 raise StateIntegrityError(f"invalid policy binding member: {name}")
         policy = PolicyBinding(**{name: doc[name] for name in _POLICY})
     return DecodedState(prepared, doc["pyhanko_version"], str(schema), policy)
