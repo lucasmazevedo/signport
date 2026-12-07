@@ -109,12 +109,70 @@ Também testados: crash dentro da transação de autorização e durante a recup
 
 **Não é carimbo do tempo.** `decided_at` é o relógio do Engine. A autorização não prova o instante da assinatura nem conformidade normativa.
 
+## E7B-REV-07 — coerência temporal da autorização durável (revisão externa, 07/12/2026)
+
+**Veredito: lacuna confirmada e corrigida.** O lock compartilhado fixa o *estado* normativo, mas não o *tempo*.
+
+**Reprodução** (relógio injetado, sem `sleep`):
+- `decided_at` = `nextUpdate` − 1 s: a reautenticação passa.
+- Antes da transação de autorização, o relógio avança 2 s, simulando espera pelo lock SQLite, avaliação lenta ou processo suspenso.
+- No código do head `d63c720`, a autorização foi commitada no instante lido sob o lock, 1 s **depois** do `nextUpdate`, e a preparação terminou `completed`.
+- A lease e o deadline continuavam válidos: a recusa necessária vem do tempo normativo, não da lease.
+
+**Proteções existentes avaliadas:**
+- O lock compartilhado bloqueia a aceitação de LPA, mas não a passagem do tempo.
+- O fencing, a lease e o deadline usam o instante lido sob o lock, mas nada comparava esse instante com o contexto normativo.
+- A reautenticação (R03) avaliava `decided_at`, não o instante da autorização.
+- O pyHanko não é chamado na transação.
+
+**Correção:** horizonte de estabilidade mais verificação sob o lock de escrita (ADR-0016, ponto 3a).
+
+1. `stability_horizon` (em `policies/icp_brasil/lpa.py`) é o menor instante ≥ `decided_at` em que algum predicado temporal da avaliação pode mudar de valor. As constantes consideradas:
+   - LPA: `nextUpdate`, `signingTime`, ciclo de 90 dias;
+   - entradas de política: início, fim e revogação;
+   - todos os certificados que podem compor o caminho do signatário da LPA (bundle, assinatura da LPA, respostas OCSP, âncoras);
+   - todas as datas de CRL e OCSP. Estas também recebem os deslocamentos de ±1 s da tolerância padrão do pyhanko-certvalidator, que o Engine não altera.
+
+   Evidência ilegível falha fechada (janela vazia). Incluir constantes a mais só antecipa o horizonte. Uma recusa espúria exige que uma fronteira caia dentro do intervalo de milissegundos entre a avaliação e a transação, e um retry resolve.
+2. `authorize_publication(..., decision_window=(decided_at, horizon))` exige, na mesma transação e com o mesmo instante lido sob o lock usado pelo fencing, que `decided_at ≤ instante < horizon`. Caso contrário, lança `DecisionWindowElapsed` e não grava nada: nenhum evento, nenhuma linha, mesma versão. Lease perdida tem precedência (`CONFLICT` → resultado existente).
+3. O serviço então reavalia o contexto no instante atual e informa a recusa normativa precisa (`SERVICE_UNAVAILABLE` para contexto indisponível, `UNSUPPORTED_POLICY` para política revogada ou expirada). Se o contexto continuar disponível, devolve `SERVICE_UNAVAILABLE` para retry. A preparação não é destruída: com um contexto novo aceito, a mesma finalização é decidida de novo.
+4. Nenhuma validação PKIX roda dentro da transação de escrita. Nenhuma migração, nenhuma mudança de contrato, nenhuma mudança na recuperação.
+
+**Semântica temporal:**
+
+| Tipo | Conteúdo |
+|---|---|
+| Comprovado | o contexto disponível em `decided_at` permanece disponível em todo `[decided_at, horizonte)`, porque o estado está fixo pelo lock e nenhuma constante comparada é cruzada; portanto vale no instante da autorização |
+| Decisão operacional | o instante lido sob o lock de escrita é o instante de linearização da autorização; o commit seguinte apenas a torna durável (mesma convenção do fencing REV-19) |
+| Limitações | sem garantia sobre o relógio de parede no instante do commit nem sobre a exatidão do relógio do Engine; relógio que retrocede é recusado; nada disso é carimbo do tempo confiável |
+
+**Testes** (`test_e7b2_rollback_publication.py`, seção E7B-REV-07):
+- expiração entre a reautenticação e a autorização: LPA, CRL do caminho do signatário, certificado do signatário, revogação programada da política. Todos recusados sem rastro, com lease e deadline válidos;
+- atraso dentro do horizonte ainda autoriza;
+- recusa seguida de nova LPA aceita completa normalmente;
+- janela no repositório: −1 s, 0, 59 s, 60 s e 61 s;
+- precedência da lease perdida;
+- testes unitários do horizonte: primeira fronteira, a própria fronteira, tolerância igual ao padrão da biblioteca, evidência ilegível.
+
+Na primeira versão da correção, a tolerância também era aplicada às datas da LPA, que só o Engine compara. Isso esvaziou a janela de `test_durable_artifact_survives_lpa_expiry_before_recovery` (`decided_at` = `nextUpdate` − 1 s). Corrigido: só as constantes que a biblioteca compara recebem a tolerância.
+
+**Mutações afetadas** (worktrees isolados, restauração idêntica de `src`):
+- **E7B2R:** 42 aplicadas, 40 detectadas.
+  - A nova série T01–T12 foi detectada inteira: janela não verificada; janela não passada pelo serviço; sem limite inferior; limite superior inclusivo; horizonte sem evidência, sem certificados da assinatura da LPA, sem `nextUpdate` de CRL, sem datas das entradas, sem tolerância; evidência ilegível sem falha fechada; recusa sem reavaliação; horizonte reduzido ao `nextUpdate` da LPA.
+  - A série A (R04) foi detectada, com A01 e A05 reancoradas.
+  - A16 e A18 continuam equivalentes.
+- **E7B2 (R03/R04):** 24/24.
+- **Não reexecutadas:** E7B1, E3–E4, E5a/E5b e E6a/E6r.
+  - As âncoras foram verificadas e continuam aplicáveis.
+  - O código alterado (o caminho de `authorize_publication`, a nova função em `lpa.py` e `runtime.horizon`) não altera os controles cobertos por essas baterias.
+
 ## Evidência de execução
 
 Ambiente: Python 3.13.18 gerenciado por uv, uv 0.13.10, pyHanko 0.38.2 e OpenSSL 4.0.3.
 
 - Baseline reproduzida antes das correções: Engine 963 aprovados, 0 skips; Protocol 279; Ruff, formatação e Pyright strict limpos; `git diff --check` limpo.
-- Final: Engine 1025 aprovados e 0 skips em 133 s, com `SIGNPORT_REQUIRE_OPENSSL=1` e `SIGNPORT_REQUIRE_LEGACY_ENGINE=1`. Protocol 279 aprovados, com o lint OpenAPI válido. Ruff, formatação e Pyright strict limpos. `git diff --check` e `git diff --cached --check` limpos.
+- Após E7B-REV-07: Engine 1040 aprovados e 0 skips com as duas variáveis obrigatórias (detalhes na seção E7B-REV-07).
+- Head `d63c720`: Engine 1025 aprovados e 0 skips em 133 s, com `SIGNPORT_REQUIRE_OPENSSL=1` e `SIGNPORT_REQUIRE_LEGACY_ENGINE=1`. Protocol 279 aprovados, com o lint OpenAPI válido. Ruff, formatação e Pyright strict limpos. `git diff --check` e `git diff --cached --check` limpos.
 - Os diffs de Protocol, OpenAPI, schemas, `uv.lock` e `pyproject.toml` estão vazios.
 - **Histórico de commits.** O commit `feat` (geração AD-RB) já contém as regressões R02/R04, que só passam a partir do commit `fix`. Nele, 958 testes passam e 5 falham, de propósito (vermelho antes do verde):
   - `test_acceptance_state_is_part_of_the_authenticated_catalog`;

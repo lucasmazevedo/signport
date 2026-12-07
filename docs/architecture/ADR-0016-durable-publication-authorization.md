@@ -1,6 +1,6 @@
 # ADR-0016 — Durable publication authorization and crash reconciliation
 
-Status: Accepted (06/12/2026, maintainer decision on review finding E7B2-R04). Implementation awaiting external review in the E7b Draft PR.
+Status: Accepted (06/12/2026, maintainer decision on review finding E7B2-R04). Clarified 07/12/2026 by review verification E7B-REV-07 (normative time at the linearization point, point 3a). Implementation awaiting external review in the E7b Draft PR.
 
 ## Context
 
@@ -33,6 +33,35 @@ The opposite shortcut is not acceptable either: adopting any verified artifact w
    4. `completed` is committed by the same holder, fenced, and only for the artifact named by the latest authorization of the same completion.
 
    The commit of step 2 is the linearization point. LPA acceptance needs the exclusive lock, so the normative state cannot change between steps 1 and 4 of a live process. A process that dies releases the lock; it can no longer write. An artifact named by an authorization can therefore only have been written under that decision.
+
+3a. **Normative time at the linearization point (E7B-REV-07).** The lock fixes the normative *state*, not *time*. Before this clarification, an LPA, a certificate, revocation evidence or a policy period could end between the re-authentication (step 1) and the authorization transaction (step 2): during the wait for the SQLite write lock, a slow evaluation or a suspended process. The authorization was then recorded at an instant when the context was no longer available. The failure was reproduced with an injected clock.
+
+   **Instants:**
+
+   | Instant | What happens |
+   |---|---|
+   | `decided_at` | the normative context is evaluated |
+   | lock acquisition | `BEGIN IMMEDIATE` returns |
+   | authorization instant | Engine clock read **under the write lock**; the same instant used for fencing, lease and deadline (REV-19) |
+   | linearization point | commit of that transaction |
+   | durable write | the artifact is written durably afterwards |
+   | `completed` | committed last |
+
+   **Stability horizon.** After evaluating the context, the Engine computes its stability horizon: the earliest instant ≥ `decided_at` at which any temporal predicate of the evaluation may change value. Each predicate compares the evaluation instant with a constant of the inputs:
+   - LPA: `nextUpdate`, `signingTime` and the 90-day cycle;
+   - every policy entry: period start, period end and revocation;
+   - every certificate that may enter the LPA signer's path (bundle, LPA signature, OCSP responses, anchors): validity;
+   - every CRL and OCSP item: `thisUpdate`, `nextUpdate`, revocation and invalidity dates, `producedAt`.
+
+   Evidence instants are also compared by pyhanko-certvalidator, shifted by its default 1 s tolerance, so each counts as three boundaries. Unreadable evidence fails closed (empty window). Over-inclusion only makes the horizon earlier.
+
+   **Check under the write lock.** The authorization transaction requires the authorization instant to lie in `[decided_at, horizon)`. Otherwise it writes nothing (`DecisionWindowElapsed`), and the service reports the current normative refusal (or `SERVICE_UNAVAILABLE`, retry). No PKIX evaluation runs inside the write transaction; the check is a comparison.
+
+   **Semantics adopted:**
+   - **Proven:** a context available at `decided_at` stays available at every instant of `[decided_at, horizon)`, because no compared constant is crossed and the state is fixed by the lock. The authorization therefore holds at the authorization instant read under the write lock.
+   - **Operational decision:** that instant is the authorization's linearization instant. The commit that follows (microseconds to the fsync, or longer if the process is suspended) only makes it durable. The same convention as the fencing of REV-19.
+   - **Limitations:** no guarantee is given about the wall-clock instant of the commit itself, nor about the Engine clock being correct. A clock that goes backwards is refused (`instant < decided_at`). `decided_at` and the window are Engine-clock values, never a trusted timestamp.
+   - **Recovery is unchanged:** a durably authorized artifact is reconciled without a new normative decision.
 4. **Cross-check with the event chain.** The authorization row must be the one recorded by the **last** `publication_authorized` event of the authenticated chain:
    - a row without the event, or the event without the row, fails closed;
    - an earlier row replayed over a later one fails closed;
@@ -91,5 +120,6 @@ The opposite shortcut is not acceptable either: adopting any verified artifact w
 ## Validation evidence
 
 - Tests: `apps/engine/tests/integration/test_e7b2_rollback_publication.py` (matrix A–J, crash points, rewrap and retirement, concurrent recovery and cleanup, retention); regressions in `test_e7b2_adrb.py` (`test_durable_artifact_survives_lpa_expiry_before_recovery`, `test_revocation_after_durable_publication_allows_only_reconciliation`).
-- Targeted mutations: battery `mutate_e7b2r.py` (series A).
+- E7B-REV-07: regressions `test_lpa_expiring_between_reauthentication_and_authorization_is_refused`, revocation evidence, LPA signer certificate and policy revocation variants, `test_repository_checks_the_decision_window_under_the_write_lock`, horizon unit tests.
+- Targeted mutations: battery `mutate_e7b2r.py` (series A, T).
 - Review record: `docs/architecture/notes/P1-E7b-review.md`.
