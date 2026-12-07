@@ -89,7 +89,8 @@ M = [
  ("P75 identity taken from the official basis only", [(LPA, "        _check_identity_and_role(signer_der, basis.lpa_signer_cnpj)", "        _check_identity_and_role(signer_der, ITI_CNPJ)")]),
  ("P76 LPA entry with an incoherent period accepted", [(ART, "        if not_after is not None and not_after <= not_before:", "        if False:")]),
  ("P77 v2 lpa_next_update not a real instant", [(MODEL, '    if name == "lpa_next_update":', "    if False:")]),
- ("P79 catalog v3 under the v2 label (previous Engine accepts it)", [(SQL, '2: b"key-catalog\\x00v2\\x00", 3: b"key-catalog\\x00v3\\x00"}', '2: b"key-catalog\\x00v2\\x00", 3: b"key-catalog\\x00v2\\x00"}')]),
+ # P79 re-anchored at E7B2-R02: the current format (4) under the previous label (v3).
+ ("P79 catalog v4 under the v3 label (previous Engine accepts it)", [(SQL, '    4: b"key-catalog\\x00v4\\x00",', '    4: b"key-catalog\\x00v3\\x00",')]),
  ("P78 LPA member of the catalog not validated", [(SQL, '            if doc["l"] is not None and (not isinstance(doc["l"], dict) or frozenset(doc["l"]) != _LPA_KEYS):', "            if False:")]),
 ]
 TESTS = ["tests/integration/test_e7b1_policy_foundation.py", "tests/integration/test_e7b1_legacy_states.py", "tests/unit/test_bindings.py"]

@@ -15,7 +15,9 @@ M = [
  ("M-B07 completion accepts a revoked policy", [(SVC, "        refusal = completion_refusal(loaded.policy, context, now)", "        refusal = None")]),
  ("M-B08 signing period not checked", [(ST, "    if entry.not_after is not None and now > entry.not_after:", "    if False:")]),
  ("M-B09 bindings accept three attributes", [(PROF, "ADRB_ATTRIBUTES = frozenset(\n    {CONTENT_TYPE_OID, MESSAGE_DIGEST_OID, SIGNING_CERTIFICATE_V2_OID, SIG_POLICY_ID_OID}\n)", "ADRB_ATTRIBUTES = frozenset(\n    {CONTENT_TYPE_OID, MESSAGE_DIGEST_OID, SIGNING_CERTIFICATE_V2_OID}\n)")]),
- ("M-B10 recovery without the normative context", [(SVC, "expectation=loaded.expectation\n        )\n        await self._require_normative(loaded, self._clock.now())", "expectation=loaded.expectation\n        )")]),
+ # M-B10 (recovery without the normative context) is OBSOLETE by design since E7B2-R04 (ADR-0016):
+ # recovery reconciles under the durable publication authorization; A10 in mutate_e7b2r.py
+ # re-introduces the normative re-decision instead.
  ("M-B11a preparation dictionary post-condition off", [(ADRB, "        check_signature_dictionary(_signature_dictionary(prepared_pdf, field_name), expectation)", "        pass")]),
  ("M-B11b binding dictionary check off", [(FIELD, "                check_signature_dictionary(sig, expectation)", "                pass")]),
  ("M-B12 signingTime included (non-PAdES attributes)", [(ADRB, "        prep_digest.document_digest, _MD, attr_settings=attr_settings, use_pades=True", "        prep_digest.document_digest, _MD, attr_settings=attr_settings, use_pades=False")]),
