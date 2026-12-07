@@ -43,13 +43,16 @@ from support.icp_policy import LpaItem, lpa_signer, sign_lpa, synthetic_lpa
 from support.icp_policy import write_bundle as write_policy_bundle
 from support.pki import NOW, LabPki
 from support.publication import FAR, authorization_for, authorize
-from support.revocation import crl, no_network
+from support.revocation import crl, no_network, trust_store
 
 from signport_engine.crypto.envelope import EnvelopeKind
 from signport_engine.errors import ConfigurationError, EngineError, ErrorCode, StateIntegrityError
 from signport_engine.pdf.external_signing import sha256_hex
-from signport_engine.persistence.repository import ClaimKind, PreparationStatus
+from signport_engine.persistence.repository import ClaimKind, DecisionWindowElapsed, PreparationStatus
 from signport_engine.persistence.sqlite import SqlitePreparationRepository
+from signport_engine.policies.icp_brasil.basis import current_basis
+from signport_engine.policies.icp_brasil.bundle import load_policy_bundle
+from signport_engine.policies.icp_brasil.lpa import LIBRARY_TIME_TOLERANCE, stability_horizon
 from signport_engine.service import PreparationService, PreparationView
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -115,25 +118,29 @@ def newer_bundle(
     days: int,
     revoked: bool = False,
     crl_days: int = 365,
+    revoked_at: dt.datetime | None = None,
+    signer_not_after: dt.datetime | None = None,
 ) -> dict[str, str]:
-    """A synthetic LPA with ``nextUpdate`` = NOW + ``days`` (optionally revoking the policy)."""
+    """A synthetic LPA with ``nextUpdate`` = NOW + ``days`` (optionally revoking the policy, now or
+    at ``revoked_at``; optionally with an LPA signer certificate ending at ``signer_not_after``)."""
     lpa = synthetic_lpa(
         [
             LpaItem(
                 normative.POLICY_OID,
                 normative.PERIOD,
                 hashlib.sha256(env.pa).hexdigest(),
-                revoked_at=NOW - dt.timedelta(hours=1) if revoked else None,
+                revoked_at=NOW - dt.timedelta(hours=1) if revoked else revoked_at,
             )
         ],
         NOW + dt.timedelta(days=days),
     )
     this, nxt = NOW - dt.timedelta(days=30), NOW + dt.timedelta(days=crl_days)
-    directory = tmp / f"lpa-{days}-{revoked}-{crl_days}"
+    suffix = "".join(f"-{v.timestamp():.0f}" for v in (revoked_at, signer_not_after) if v is not None)
+    directory = tmp / f"lpa-{days}-{revoked}-{crl_days}{suffix}"
     digest = write_policy_bundle(
         directory,
         lpa=lpa,
-        signature=sign_lpa(lpa, lpa_signer(pki.intermediate)),
+        signature=sign_lpa(lpa, lpa_signer(pki.intermediate, not_after=signer_not_after)),
         policies=[env.pa],
         certificates=[pki.intermediate.der],
         crls=[
@@ -1086,3 +1093,228 @@ def test_publication_authorization_is_bound_to_the_installation(tmp_path: Path) 
     tag_a = repository(a)._authorization_mac("k1", document)  # pyright: ignore[reportPrivateUsage]
     tag_b = repository(b)._authorization_mac("k1", document)  # pyright: ignore[reportPrivateUsage]
     assert tag_a != tag_b  # same key material, other installation: never interchangeable
+
+
+# ================================================== E7B-REV-07 — normative time at authorization
+class AdvanceAt:
+    """Deterministic delay: advances the injected clock when ``point`` is reached (after the
+    normative re-authentication, before the authorization transaction): a wait for the SQLite
+    write lock, a slow evaluation or a suspended process, with no real sleep."""
+
+    def __init__(self, clock: FakeClock, point: str, seconds: float) -> None:
+        self.clock, self.point, self.seconds = clock, point, seconds
+
+    def hit(self, name: str) -> None:
+        if name == self.point:
+            self.clock.advance(self.seconds)
+
+
+def _delayed_completion(
+    env: dict[str, str], clock: FakeClock, pki: LabPki, pdf: bytes, *, seconds: float
+) -> tuple[str, Any]:
+    view = prepare(service(env, clock=clock), pki, pdf)
+    delayed = service(env, clock=clock, faults=AdvanceAt(clock, "before_publication_authorization", seconds))
+    try:
+        return view.record.preparation_id, complete(delayed, view, sign_view(pki.signer, view))
+    except EngineError as exc:
+        return view.record.preparation_id, exc
+
+
+def _refused_without_trace(env: dict[str, str], clock: FakeClock, pid: str, outcome: Any) -> ErrorCode:
+    """The authorization was refused: nothing authorized, nothing written, lease and deadline
+    still valid (the refusal comes from normative time, not from the lease)."""
+    assert isinstance(outcome, EngineError)
+    repo = repository(env)
+    record = repo.get(pid)
+    assert repo.publication_authorization(pid) is None
+    assert record.status is PreparationStatus.COMPLETING
+    assert record.expires_at > clock.now()
+    assert record.lease_expires_at is not None
+    assert record.lease_expires_at > clock.now()
+    assert not any(b.startswith(f"artifacts/{pid}/") for b in blob_store(env).all_blobs())
+    with db(env) as conn:
+        assert not conn.execute(
+            "SELECT 1 FROM preparation_events WHERE preparation_id = ? AND reason = 'publication_authorized'",
+            (pid,),
+        ).fetchone()
+    return outcome.code
+
+
+def test_lpa_expiring_between_reauthentication_and_authorization_is_refused(
+    tmp_path: Path, pki: LabPki, pdf: bytes
+) -> None:
+    env = engine_env(tmp_path / "engine")  # session LPA: nextUpdate = NOW + 60 days
+    clock = FakeClock(NOW + dt.timedelta(days=60, seconds=-1))
+    pid, outcome = _delayed_completion(env, clock, pki, pdf, seconds=5)
+    assert _refused_without_trace(env, clock, pid, outcome) is ErrorCode.SERVICE_UNAVAILABLE
+    assert "LPA_EXPIRED" in outcome.message
+
+
+def test_revocation_evidence_expiring_before_authorization_is_refused(
+    tmp_path: Path, pki: LabPki, pdf: bytes, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    env = engine_env(tmp_path / "engine") | newer_bundle(
+        tmp_path, pki, synthetic_policy_environment, days=60, crl_days=30
+    )
+    clock = FakeClock(NOW + dt.timedelta(days=30, seconds=-1))
+    pid, outcome = _delayed_completion(env, clock, pki, pdf, seconds=5)
+    assert _refused_without_trace(env, clock, pid, outcome) is ErrorCode.SERVICE_UNAVAILABLE
+
+
+def test_lpa_signer_certificate_expiring_before_authorization_is_refused(
+    tmp_path: Path, pki: LabPki, pdf: bytes, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    until = NOW + dt.timedelta(days=40)
+    env = engine_env(tmp_path / "engine") | newer_bundle(
+        tmp_path, pki, synthetic_policy_environment, days=60, signer_not_after=until
+    )
+    clock = FakeClock(until - dt.timedelta(seconds=1))
+    pid, outcome = _delayed_completion(env, clock, pki, pdf, seconds=5)
+    assert _refused_without_trace(env, clock, pid, outcome) is ErrorCode.SERVICE_UNAVAILABLE
+
+
+def test_policy_revocation_taking_effect_before_authorization_is_refused(
+    tmp_path: Path, pki: LabPki, pdf: bytes, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    at = NOW + dt.timedelta(days=20)
+    env = engine_env(tmp_path / "engine") | newer_bundle(
+        tmp_path, pki, synthetic_policy_environment, days=60, revoked_at=at
+    )
+    clock = FakeClock(at - dt.timedelta(seconds=1))
+    pid, outcome = _delayed_completion(env, clock, pki, pdf, seconds=5)
+    assert _refused_without_trace(env, clock, pid, outcome) is ErrorCode.UNSUPPORTED_POLICY
+
+
+def test_delay_inside_the_stability_horizon_still_authorizes(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:
+    """No false refusal: a delay that crosses no temporal boundary keeps the decision."""
+    env, clock = engine_env(tmp_path / "engine"), FakeClock()
+    start = clock.now()
+    pid, outcome = _delayed_completion(env, clock, pki, pdf, seconds=30)
+    assert not isinstance(outcome, EngineError)
+    auth = repository(env).publication_authorization(pid)
+    assert auth is not None
+    assert auth.decided_at == start  # the normative evaluation instant
+    assert outcome.record.status is PreparationStatus.COMPLETED
+
+
+def test_refused_authorization_can_complete_after_a_newer_lpa_is_accepted(
+    tmp_path: Path, pki: LabPki, pdf: bytes, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    """The refusal destroys nothing: once the operator accepts a newer LPA, the same completion
+    (same attempt, same signature) is decided again under the current context."""
+    env = engine_env(tmp_path / "engine")
+    clock = FakeClock(NOW + dt.timedelta(days=60, seconds=-1))
+    view = prepare(service(env, clock=clock), pki, pdf)
+    sig = sign_view(pki.signer, view)
+    delayed = service(env, clock=clock, faults=AdvanceAt(clock, "before_publication_authorization", 5))
+    with pytest.raises(EngineError):
+        complete(delayed, view, sig)
+    newer = env | newer_bundle(tmp_path, pki, synthetic_policy_environment, days=80)
+    operator = service(newer, clock=clock)
+    run(operator.accept_policy_lpa())
+    clock.advance(120)  # the earlier lease is gone; the preparation has not expired
+    assert complete(operator, view, sig).record.status is PreparationStatus.COMPLETED
+
+
+def _claimed(tmp_path: Path, pki: LabPki, pdf: bytes) -> tuple[Any, Any, Any, dt.datetime]:
+    env = engine_env(tmp_path / "engine")
+    view = prepare(service(env), pki, pdf)
+    repo, pid, now = repository(env), view.record.preparation_id, view.record.created_at
+    claim = repo.claim_completion(
+        pid,
+        binding="b",
+        attempt_id=ATTEMPT_ID,
+        owner="A",
+        now=now,
+        lease_until=now + dt.timedelta(seconds=300),
+        deadline=FAR,
+    )
+    assert claim.kind is ClaimKind.CLAIMED
+    return repo, repo.get(pid), claim.token, now
+
+
+@pytest.mark.parametrize(
+    ("offset", "accepted"),
+    [(-1, False), (0, True), (59, True), (60, False), (61, False)],
+)
+def test_repository_checks_the_decision_window_under_the_write_lock(
+    tmp_path: Path, pki: LabPki, pdf: bytes, offset: int, accepted: bool
+) -> None:
+    """[evaluated, horizon): the instant read under the write lock must be inside it, otherwise
+    DecisionWindowElapsed and nothing is written (no event, no row, same version)."""
+    repo, record, token, evaluated = _claimed(tmp_path, pki, pdf)
+    window = (evaluated, evaluated + dt.timedelta(seconds=60))
+    now = evaluated + dt.timedelta(seconds=offset)
+    auth = authorization_for(record, token)
+    pid = record.preparation_id
+    if accepted:
+        done = repo.authorize_publication(
+            pid, token=token, authorization=auth, deadline=FAR, decision_window=window, now=now
+        )
+        assert done.state_version == token.state_version + 1
+        return
+    with pytest.raises(DecisionWindowElapsed) as exc:
+        repo.authorize_publication(
+            pid, token=token, authorization=auth, deadline=FAR, decision_window=window, now=now
+        )
+    assert exc.value.code is ErrorCode.SERVICE_UNAVAILABLE
+    assert repo.publication_authorization(pid) is None
+    assert repo.get(pid).state_version == token.state_version
+
+
+def test_lost_lease_prevails_over_an_elapsed_decision_window(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:
+    repo, record, token, evaluated = _claimed(tmp_path, pki, pdf)
+    window = (evaluated, evaluated + dt.timedelta(seconds=1))
+    with pytest.raises(EngineError) as exc:  # lease expired and window elapsed: the fence decides
+        repo.authorize_publication(
+            record.preparation_id,
+            token=token,
+            authorization=authorization_for(record, token),
+            deadline=FAR,
+            decision_window=window,
+            now=evaluated + dt.timedelta(seconds=10_000),
+        )
+    assert exc.value.code is ErrorCode.CONFLICT
+    assert not isinstance(exc.value, DecisionWindowElapsed)
+
+
+# ---------------------------------------------------------------------- stability horizon (unit)
+def test_library_tolerance_matches_the_validation_context_default() -> None:
+    import inspect
+
+    from pyhanko_certvalidator.context import ValidationContext
+
+    default = inspect.signature(ValidationContext.__init__).parameters["time_tolerance"].default
+    assert default == LIBRARY_TIME_TOLERANCE  # the Engine never passes another tolerance
+
+
+def test_horizon_is_the_first_boundary_of_the_evaluated_inputs(
+    tmp_path: Path, pki: LabPki, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    bundle_env = newer_bundle(tmp_path, pki, synthetic_policy_environment, days=60, crl_days=30)
+    bundle = load_policy_bundle(
+        Path(bundle_env["ENGINE_POLICY_BUNDLE_DIR"]),
+        expected_manifest_sha256=bundle_env["ENGINE_POLICY_BUNDLE_SHA256"],
+        registry=current_basis().registry,
+    )
+    trust = trust_store(tmp_path, [pki.root])
+    crl_next = NOW + dt.timedelta(days=30)
+    at = NOW
+    assert stability_horizon(bundle, trust, signed_at=None, at=at) == crl_next - LIBRARY_TIME_TOLERANCE
+    assert stability_horizon(bundle, trust, signed_at=None, at=crl_next) == crl_next  # boundary itself
+    later = stability_horizon(bundle, trust, signed_at=None, at=crl_next + dt.timedelta(seconds=2))
+    assert later > crl_next
+
+
+def test_horizon_fails_closed_on_unreadable_evidence(
+    tmp_path: Path, pki: LabPki, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    bundle_env = newer_bundle(tmp_path, pki, synthetic_policy_environment, days=60)
+    bundle = load_policy_bundle(
+        Path(bundle_env["ENGINE_POLICY_BUNDLE_DIR"]),
+        expected_manifest_sha256=bundle_env["ENGINE_POLICY_BUNDLE_SHA256"],
+        registry=current_basis().registry,
+    )
+    damaged = dataclasses.replace(bundle, crls=(*bundle.crls, b"\x30\x03\x02\x01\x00"))
+    trust = trust_store(tmp_path, [pki.root])
+    assert stability_horizon(damaged, trust, signed_at=None, at=NOW) == NOW

@@ -5,6 +5,7 @@ import os, shutil, subprocess, sys, tempfile, time
 E = os.environ["MUT_ENGINE"]  # isolated worktree copy, never the working tree
 S = "src/signport_engine/"
 SQL, SVC = S + "persistence/sqlite.py", S + "service.py"
+LPA, RT = S + "policies/icp_brasil/lpa.py", S + "policies/icp_brasil/runtime.py"
 M = [
  # R02 — normative acceptance checkpoint
  ("C01 checkpoint never written", [(SQL, "            (_CHECKPOINT_META_KEY, json.dumps({\"doc\": checkpoint, \"mac\": tag.hex()}, sort_keys=True)),", "            (\"unused\", json.dumps({\"doc\": checkpoint, \"mac\": tag.hex()}, sort_keys=True)),")]),
@@ -20,11 +21,12 @@ M = [
  ("C11 lost catalog with checkpoint taken as new install", [(SQL, "            used = has_checkpoint or any(", "            used = any(")]),
  ("C12 checkpoint installation not bound", [(SQL, "            \"i\": self._instance_id,\n            \"k\": catalog[\"k\"],", "            \"i\": \"\",\n            \"k\": catalog[\"k\"],")]),
  # R04 — durable publication authorization
- ("A01 completion records no authorization", [(SVC, "            authorized = self._repo.authorize_publication(\n                pid, token=token, authorization=authorization, deadline=record.expires_at + self._grace()\n            )", "            authorized = claimed")]),
+ # A01/A05 re-anchored at E7B-REV-07 (the call gained the decision window; a check follows the fence).
+ ("A01 completion records no authorization", [(SVC, "            authorized = self._repo.authorize_publication(\n                pid,\n                token=token,\n                authorization=authorization,\n                deadline=record.expires_at + self._grace(),\n                decision_window=(decided_at, horizon),\n            )", "            authorized = claimed")]),
  ("A02 commit without authorization", [(SQL, "                raise EngineError(ErrorCode.CONFLICT, \"No publication authorization for this artifact.\")", "                pass")]),
  ("A03 committed artifact not compared with the authorization", [(SQL, "                or (auth.artifact_ref, auth.artifact_sha256, auth.artifact_size)\n                != (artifact.ref, artifact.sha256, artifact.size)", "                or False")]),
  ("A04 authorization attempt not compared with the claim", [(SQL, "                or auth.attempt_id != rec.completion_attempt_id\n                or auth.completion_binding != rec.completion_binding\n                or auth.lease_owner", "                or auth.lease_owner")]),
- ("A05 authorization not fenced", [(SQL, "            self._require_fence(rec, token, now, deadline)\n            auth = authorization", "            auth = authorization")]),
+ ("A05 authorization not fenced", [(SQL, "            self._require_fence(rec, token, now, deadline)\n            if decision_window is not None", "            if decision_window is not None")]),
  ("A06 authorization version not checked", [(SQL, "                or auth.state_version != rec.state_version + 1", "                or False")]),
  ("A07 authorization MAC not verified", [(SQL, "        self._macs.verify(\n            row[\"mac_key_id\"],\n            _AUTHORIZATION_LABEL,\n            _canonical({\"i\": self._instance_id, \"d\": row[\"document\"]}),\n            row[\"mac\"],\n        )", "        pass")]),
  ("A08 authorization not cross-checked with the event chain", [(SQL, "            or auth.state_version != events[\"seq\"]", "            or False")]),
@@ -43,6 +45,19 @@ M = [
  # A18 EQUIVALENT: without the existence check, reading the missing artifact in _verified_artifact
  # raises an error recovery already catches: same outcome (nothing adopted); kept to avoid the read.
  ("A18 recovery adopts without an existing artifact check", [(SVC, "                if auth is None or not self._blobs.exists(auth.artifact_ref):", "                if auth is None:")]),
+ # E7B-REV-07 — normative time between the re-authentication and the authorization
+ ("T01 decision window not checked under the write lock", [(SQL, "            if decision_window is not None and not (decision_window[0] <= now < decision_window[1]):", "            if False:")]),
+ ("T02 completion passes no decision window", [(SVC, "                decision_window=(decided_at, horizon),", "                decision_window=None,")]),
+ ("T03 lower bound of the window not checked", [(SQL, "not (decision_window[0] <= now < decision_window[1])", "not (now < decision_window[1])")]),
+ ("T04 upper bound inclusive", [(SQL, "not (decision_window[0] <= now < decision_window[1])", "not (decision_window[0] <= now <= decision_window[1])")]),
+ ("T05 horizon ignores certificates and revocation evidence", [(LPA, "        evidence = _evidence_instants(bundle, trust)", "        evidence = []")]),
+ ("T06 horizon ignores the LPA signature certificates", [(LPA, "            certs.append(cast(asn1_x509.Certificate, choice.chosen))", "            pass")]),
+ ("T07 horizon ignores CRL nextUpdate", [(LPA, "        if tbs[\"next_update\"].native is not None:\n            instants.append(_utc(tbs[\"next_update\"].native))", "        pass")]),
+ ("T08 horizon ignores LPA entry dates", [(LPA, "        constants.extend(c for c in (entry.not_before, entry.not_after, entry.revoked_at) if c is not None)", "        pass")]),
+ ("T09 horizon ignores the library tolerance", [(LPA, "        constants += (c - LIBRARY_TIME_TOLERANCE, c, c + LIBRARY_TIME_TOLERANCE)", "        constants += (c,)")]),
+ ("T10 unreadable evidence does not fail closed", [(LPA, "    except (ValueError, TypeError, KeyError, AttributeError):\n        return at", "    except (ValueError, TypeError, KeyError, AttributeError):\n        evidence = []")]),
+ ("T11 elapsed window reported without the current refusal", [(SVC, "            await self._require_normative(loaded, self._clock.now())\n            raise", "            raise")]),
+ ("T12 horizon is the LPA nextUpdate only", [(RT, "        return stability_horizon(self.bundle, self.trust, signed_at=context.authentication.signed_at, at=at)", "        return context.lpa.next_update if context.lpa is not None else at")]),
 ]
 TESTS = ["tests/integration/test_e7b2_rollback_publication.py", "tests/integration/test_e7b2_adrb.py",
          "tests/integration/test_e7b1_policy_foundation.py", "tests/integration/test_e7b1_legacy_states.py",
