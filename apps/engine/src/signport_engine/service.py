@@ -63,6 +63,7 @@ from signport_engine.persistence.repository import (
     TERMINAL,
     ArtifactInfo,
     ClaimKind,
+    DecisionWindowElapsed,
     EngineRepository,
     FencingToken,
     PreparationRecord,
@@ -593,6 +594,10 @@ class PreparationService:
         context = await self._require_normative(loaded, decided_at)
         if context.acceptance is None or context.lpa is None:  # unreachable when available
             raise StateIntegrityError("normative context without an accepted LPA")
+        # E7B-REV-07: the lock keeps the normative STATE fixed, not time. The context evaluated at
+        # decided_at stays available until its stability horizon; the authorization re-checks the
+        # instant it reads under the write lock against [decided_at, horizon).
+        horizon = self._normative.horizon(context, decided_at)
         # E7B2-R04: linearization point. The authorization is durable and fenced BEFORE the
         # artifact exists; the shared lock held since the claim keeps the normative state fixed
         # until the commit, so the artifact can only be published under this decision.
@@ -615,10 +620,19 @@ class PreparationService:
             lpa_next_update=context.acceptance.next_update,
             decided_at=decided_at,
         )
+        self._faults.hit("before_publication_authorization")
         try:
             authorized = self._repo.authorize_publication(
-                pid, token=token, authorization=authorization, deadline=record.expires_at + self._grace()
+                pid,
+                token=token,
+                authorization=authorization,
+                deadline=record.expires_at + self._grace(),
+                decision_window=(decided_at, horizon),
             )
+        except DecisionWindowElapsed:
+            # Nothing was written. Report the current normative refusal when there is one.
+            await self._require_normative(loaded, self._clock.now())
+            raise
         except EngineError as exc:
             if exc.code is not ErrorCode.CONFLICT:
                 raise

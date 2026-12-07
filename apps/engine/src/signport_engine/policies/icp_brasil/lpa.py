@@ -44,6 +44,8 @@ from typing import cast
 
 from asn1crypto import algos, cms
 from asn1crypto import core as asn1_core
+from asn1crypto import crl as asn1_crl
+from asn1crypto import ocsp as asn1_ocsp
 from asn1crypto import x509 as asn1_x509
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
@@ -365,3 +367,90 @@ async def authenticate_lpa(
     if dimension is None:
         dimension = next(k for k in _DIMENSIONS if assessment.checks[k].status.value != "passed")
     return result(status, f"LPA_SIGNER_{dimension.upper()}_{status.value.upper()}")
+
+
+# E7B-REV-07: pyhanko-certvalidator's default ValidationContext tolerance (the Engine never sets
+# another one); every library comparison of the validation instant may be shifted by it.
+LIBRARY_TIME_TOLERANCE = dt.timedelta(seconds=1)
+
+
+def _utc(value: object) -> dt.datetime:
+    if not isinstance(value, dt.datetime) or value.tzinfo is None:
+        raise ValueError("not an aware instant")
+    return value.astimezone(dt.UTC)
+
+
+def _certificate_instants(cert: asn1_x509.Certificate) -> list[dt.datetime]:
+    return [_utc(cert.not_valid_before), _utc(cert.not_valid_after)]
+
+
+def _evidence_instants(bundle: PolicyBundle, trust: TrustStore) -> list[dt.datetime]:
+    """Every instant of the normative inputs against which the evaluation instant is compared:
+    validity of every certificate that may enter the LPA signer's path (bundle, LPA signature,
+    OCSP responses, anchors) and every date of the revocation evidence (thisUpdate, nextUpdate,
+    revocation and invalidity dates, producedAt). Over-inclusion only makes the horizon earlier."""
+    instants: list[dt.datetime] = []
+    certs = [asn1_x509.Certificate.load(d) for d in (*bundle.certificates, *(a.der for a in trust.anchors))]
+    signed_data = cast(cms.SignedData, cms.ContentInfo.load(bundle.lpa_signature)["content"])
+    for choice in signed_data["certificates"] or []:
+        if choice.name == "certificate":
+            certs.append(cast(asn1_x509.Certificate, choice.chosen))
+    for der in bundle.crls:
+        tbs = asn1_crl.CertificateList.load(der)["tbs_cert_list"]
+        instants.append(_utc(tbs["this_update"].native))
+        if tbs["next_update"].native is not None:
+            instants.append(_utc(tbs["next_update"].native))
+        for entry in tbs["revoked_certificates"] or []:
+            instants.append(_utc(entry["revocation_date"].native))
+            for ext in entry["crl_entry_extensions"] or []:
+                if ext["extn_id"].native == "invalidity_date":
+                    instants.append(_utc(ext["extn_value"].native))
+    for der in bundle.ocsps:
+        response = asn1_ocsp.OCSPResponse.load(der)
+        if response["response_status"].native != "successful":
+            continue  # never used by the library nor by the classification
+        basic = response.basic_ocsp_response
+        data = basic["tbs_response_data"]
+        instants.append(_utc(data["produced_at"].native))
+        for single in data["responses"]:
+            instants.append(_utc(single["this_update"].native))
+            if single["next_update"].native is not None:
+                instants.append(_utc(single["next_update"].native))
+            status = single["cert_status"]
+            if status.name == "revoked":
+                instants.append(_utc(status.chosen["revocation_time"].native))
+        certs.extend(basic["certs"] or [])
+    for cert in certs:
+        instants.extend(_certificate_instants(cert))
+    return instants
+
+
+def stability_horizon(
+    bundle: PolicyBundle, trust: TrustStore, *, signed_at: dt.datetime | None, at: dt.datetime
+) -> dt.datetime:
+    """E7B-REV-07: the earliest instant >= ``at`` at which any temporal predicate of the normative
+    evaluation (``authenticate_lpa`` and ``policy_status``) may change its value.
+
+    Every such predicate compares the evaluation instant with a constant taken from the inputs:
+    the LPA (``nextUpdate``, ``signingTime``, the 90-day cycle, each entry's period and
+    revocation; compared by the Engine only, exactly), the certificates and the revocation
+    evidence (``_evidence_instants``; compared by the Engine exactly and by the library shifted by
+    ``LIBRARY_TIME_TOLERANCE``, so the three instants are boundaries). Between ``at`` and the returned
+    instant (exclusive) none of them is crossed, so a context that was available at ``at`` is
+    still available at every instant of ``[at, horizon)``. Inputs that cannot be read fail
+    closed (``at``: nothing is inside the window). This bounds TIME only; it is not a PKIX
+    evaluation, and the normative state itself is fixed by the maintenance lock."""
+    lpa = bundle.lpa
+    try:  # compared by the library (shifted by its tolerance) AND by the Engine's classification
+        evidence = _evidence_instants(bundle, trust)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return at
+    # compared only by the Engine, exactly (no tolerance): LPA and policy entry instants
+    constants = [lpa.next_update, lpa.next_update - MAX_LPA_CYCLE]
+    if signed_at is not None:
+        constants.append(signed_at)
+    for entry in lpa.entries:
+        constants.extend(c for c in (entry.not_before, entry.not_after, entry.revoked_at) if c is not None)
+    for c in evidence:
+        constants += (c - LIBRARY_TIME_TOLERANCE, c, c + LIBRARY_TIME_TOLERANCE)
+    return min((c for c in constants if c >= at), default=lpa.next_update)

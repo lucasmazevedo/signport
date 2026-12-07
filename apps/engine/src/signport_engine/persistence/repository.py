@@ -16,6 +16,7 @@ from typing import Protocol
 
 from signport_engine.crypto.envelope import NonceReservation
 from signport_engine.crypto.keys import Keyring
+from signport_engine.errors import EngineError, ErrorCode
 from signport_engine.policies.icp_brasil.acceptance import LpaAcceptance
 
 
@@ -160,6 +161,14 @@ class ArtifactInfo:
     key_id: str
 
 
+class DecisionWindowElapsed(EngineError):
+    """E7B-REV-07: the instant read under the write lock is outside ``[evaluated, horizon)`` of
+    the normative decision; nothing was written (the caller re-evaluates the context)."""
+
+    def __init__(self) -> None:
+        super().__init__(ErrorCode.SERVICE_UNAVAILABLE, "The normative decision is no longer current; retry.")
+
+
 @dataclass(frozen=True, slots=True)
 class PublicationAuthorization:
     """Durable, authenticated evidence of the operational decision to publish ONE exact artifact
@@ -225,6 +234,7 @@ class PreparationRepository(NonceReservation, Protocol):
         token: FencingToken,
         authorization: PublicationAuthorization,
         deadline: dt.datetime,
+        decision_window: tuple[dt.datetime, dt.datetime] | None = None,
         now: dt.datetime | None = None,
     ) -> PreparationRecord: ...
     def publication_authorization(self, preparation_id: str) -> PublicationAuthorization | None: ...

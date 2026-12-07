@@ -46,6 +46,7 @@ from signport_engine.persistence.repository import (
     ArtifactInfo,
     ClaimKind,
     ClaimOutcome,
+    DecisionWindowElapsed,
     FencingToken,
     PreparationRecord,
     PreparationStatus,
@@ -1236,16 +1237,24 @@ class SqlitePreparationRepository(NonceReservation):
         token: FencingToken,
         authorization: PublicationAuthorization,
         deadline: dt.datetime,
+        decision_window: tuple[dt.datetime, dt.datetime] | None = None,
         now: dt.datetime | None = None,
     ) -> PreparationRecord:
         """Record, fenced by the live claim, the decision to publish exactly this artifact
         (E7B2-R04). Same temporal rules as ``mark_completed``: live lease, exact version, before the
         deadline, time read after the write lock. Never extends the lease. One transaction: the
-        transition (event "publication_authorized", version + 1) and the authenticated row."""
+        transition (event "publication_authorized", version + 1) and the authenticated row.
+
+        ``decision_window`` (E7B-REV-07): ``(evaluated, horizon)`` of the normative decision; the
+        same instant read under the write lock must lie in ``[evaluated, horizon)``, otherwise
+        ``DecisionWindowElapsed`` and nothing is written. That instant is the authorization's
+        linearization instant (the commit that follows only makes it durable)."""
         with self._tx() as conn, _db_errors():
-            now = now or self._clock.now()
+            now = now or self._clock.now()  # read after the write lock is held (REV-19)
             rec, prev = self._load(conn, preparation_id)
             self._require_fence(rec, token, now, deadline)
+            if decision_window is not None and not (decision_window[0] <= now < decision_window[1]):
+                raise DecisionWindowElapsed
             auth = authorization
             expected_ref = f"artifacts/{preparation_id}/{auth.artifact_sha256}.bin"
             if (

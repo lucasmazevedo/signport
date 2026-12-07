@@ -22,6 +22,7 @@ from signport_engine.locking import MaintenanceLock
 from signport_engine.policies.icp_brasil.acceptance import LpaAcceptance
 from signport_engine.policies.icp_brasil.basis import current_basis
 from signport_engine.policies.icp_brasil.bundle import PolicyBundle, load_policy_bundle
+from signport_engine.policies.icp_brasil.lpa import stability_horizon
 from signport_engine.policies.icp_brasil.state import (
     LpaAcceptanceStore,
     PolicyContext,
@@ -54,6 +55,18 @@ class NormativeRuntime:
 
     async def context(self, store: LpaAcceptanceStore, now: dt.datetime) -> PolicyContext:
         return await evaluate_policy_context(store, self.bundle, trust=self.trust, now=now)
+
+    def horizon(self, context: PolicyContext, at: dt.datetime) -> dt.datetime:
+        """E7B-REV-07: until when (exclusive) ``context``, available at ``at``, stays available
+        while the normative state is fixed (``stability_horizon``). Fails closed to ``at``."""
+        if (
+            self.bundle is None
+            or self.trust is None
+            or not context.available
+            or context.authentication is None
+        ):
+            return at
+        return stability_horizon(self.bundle, self.trust, signed_at=context.authentication.signed_at, at=at)
 
     async def accept(
         self, store: LpaAcceptanceStore, lock: MaintenanceLock, now: dt.datetime
