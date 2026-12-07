@@ -20,6 +20,7 @@ from support.engine import (
     FakeClock,
     engine_env,
     new_key,
+    normative_env,
     repository,
     service,
     sign_view,
@@ -236,7 +237,7 @@ def test_reservation_exceeded_fails_terminally(
     async def overflow(*_a: object, **_k: object) -> bytes:
         raise EngineError(ErrorCode.CMS_RESERVATION_EXCEEDED, "simulated")
 
-    monkeypatch.setattr(service_module, "complete_external_signature", overflow)
+    monkeypatch.setattr(service_module, "complete_adrb_signature", overflow)
     assert (
         code_of(lambda: complete(svc, view, sign_view(pki.signer, view)))
         is ErrorCode.CMS_RESERVATION_EXCEEDED
@@ -259,7 +260,7 @@ def test_policy_and_ids_are_validated(svc: PreparationService, pki: LabPki, pdf:
             )
         )
 
-    assert code_of(unsupported_policy) is ErrorCode.VALIDATION_FAILED
+    assert code_of(unsupported_policy) is ErrorCode.UNSUPPORTED_POLICY  # P0 taxonomy (E7b.2)
     view = prepare(svc, pki, pdf)
     with pytest.raises(ValueError, match="attempt_id"):
         complete(svc, view, sign_view(pki.signer, view), attempt="not-a-uuid")
@@ -281,6 +282,7 @@ def test_rotation_reads_old_data_and_rewrap_allows_retiring_the_old_key(
     base = {
         "ENGINE_DATA_DIR": str(tmp_path / "engine"),
         "ENGINE_INSTANCE_ID": engine_env(tmp_path)["ENGINE_INSTANCE_ID"],
+        **normative_env(),
     }
     old = service(base | {"ENGINE_STATE_KEY_FILE": _keyfile(tmp_path / "k1.json", "k1", {"k1": k1})})
     done = prepare(old, pki, pdf)
@@ -320,6 +322,7 @@ def test_restore_recovery_requires_a_fresh_key_and_invalidates_pending(
     base = {
         "ENGINE_DATA_DIR": str(tmp_path / "engine"),
         "ENGINE_INSTANCE_ID": engine_env(tmp_path)["ENGINE_INSTANCE_ID"],
+        **normative_env(),
     }
     svc1 = service(base | {"ENGINE_STATE_KEY_FILE": _keyfile(tmp_path / "a.json", "k1", {"k1": k1})})
     pending = prepare(svc1, pki, pdf)

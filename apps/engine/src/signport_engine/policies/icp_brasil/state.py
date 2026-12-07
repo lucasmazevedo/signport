@@ -130,6 +130,9 @@ async def accept_policy_bundle(
         if kind is UpdateKind.SAME and current is not None:
             return current
         sequence = current.sequence if current is not None else 0
+        # An omitted policy can reappear in a later LPA. Keep its known revocation.
+        history = dict(current.revocations) if current is not None else {}
+        history.update(revocations(bundle.lpa))
         accepted = LpaAcceptance(
             sequence=sequence + 1,
             lpa_sha256=bundle.lpa.sha256,
@@ -138,7 +141,7 @@ async def accept_policy_bundle(
             signer_certificate_sha256=auth.signer_certificate_sha256,
             registry_sha256=registry_sha256(current_basis().registry),
             accepted_at=now,
-            revocations=revocations(bundle.lpa),
+            revocations=tuple(sorted(history.items())),
             signed_at=auth.signed_at,
         )
         store.store_lpa_acceptance(accepted, expected_sequence=sequence)

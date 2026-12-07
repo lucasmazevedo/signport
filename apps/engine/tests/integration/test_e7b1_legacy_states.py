@@ -7,6 +7,7 @@ attribute), one completed and one cancelled. The current Engine then opens the s
 """
 
 import base64
+import datetime as dt
 import json
 import os
 import subprocess
@@ -17,14 +18,13 @@ from typing import Any
 
 import pytest
 from conftest import ENGINE_ROOT, REPO_ROOT, run
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding, utils
-from support.engine import engine_env, service
+from support import normative
+from support.engine import FakeClock, engine_env, service
+from support.forge import blob_store
 from support.revocation import no_network
 
 from signport_engine.errors import EngineError, ErrorCode
 from signport_engine.persistence.repository import PreparationStatus
-from signport_engine.policies.icp_brasil import binding as binding_mod
 
 PREVIOUS_COMMIT = "3b72bcb6eba42176d71ef35f0cbbbf798057c336"  # P1 E6 (main before E7b.1)
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -33,7 +33,7 @@ _ = no_network
 _SCRIPT = r"""
 import asyncio, base64, json, sys
 import signport_engine
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, utils
 from signport_engine.pdf.external_signing import sha256_hex
 from signport_engine.service import open_engine
@@ -51,7 +51,7 @@ def prepare():
         expected_document_sha256=sha256_hex(pdf), certificate_der=pki.signer.der,
         chain_der=pki.chain_der, policy="icpbr-pades-rb"))
 
-first, second, done, cancelled = prepare(), prepare(), prepare(), prepare()
+first, second, done, cancelled, crashed = prepare(), prepare(), prepare(), prepare(), prepare()
 digest = base64.b64decode(done.signed_attributes_digest_b64)
 sig = pki.signer.key.sign(digest, padding.PKCS1v15(), utils.Prehashed(hashes.SHA256()))
 completed = asyncio.run(svc.complete(done.record.preparation_id,
@@ -59,15 +59,43 @@ completed = asyncio.run(svc.complete(done.record.preparation_id,
                                      signature=sig, signature_algorithm="RSA_PKCS1_V1_5",
                                      certificate_sha256=done.record.certificate_sha256)).record
 svc.cancel(cancelled.record.preparation_id)
-key = pki.signer.key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
-                                   serialization.NoEncryption())
+
+class Crash(BaseException):
+    pass
+
+class CrashAfterArtifact:
+    def hit(self, name):
+        if name == "after_artifact_write":
+            raise Crash(name)
+
+dying = open_engine(env, faults=CrashAfterArtifact())
+digest = base64.b64decode(crashed.signed_attributes_digest_b64)
+crash_sig = pki.signer.key.sign(digest, padding.PKCS1v15(), utils.Prehashed(hashes.SHA256()))
+try:
+    asyncio.run(dying.complete(crashed.record.preparation_id,
+                               attempt_id="01936f3c-0000-7000-8000-0000000000e4",
+                               signature=crash_sig, signature_algorithm="RSA_PKCS1_V1_5",
+                               certificate_sha256=crashed.record.certificate_sha256))
+except Crash:
+    pass
+from signport_engine.validation.service import open_validation
+validation, _ = open_validation(env, svc)
+signed_pdf = svc.read_artifact(completed.preparation_id)
+report = asyncio.run(validation.validate_pdf(signed_pdf, expected_sha256=sha256_hex(signed_pdf)))
+signatures = [
+    pki.signer.key.sign(base64.b64decode(view.signed_attributes_digest_b64),
+                        padding.PKCS1v15(), utils.Prehashed(hashes.SHA256()))
+    for view in (first, second)
+]
 print(json.dumps({
     "pending": [first.record.preparation_id, second.record.preparation_id],
-    "digests": [first.signed_attributes_digest_b64, second.signed_attributes_digest_b64],
+    "report": report.to_p0(),
+    "report_id": report.validation_id,
     "cert_sha": first.record.certificate_sha256,
     "completed": completed.preparation_id, "artifact_sha256": completed.artifact_sha256,
     "cancelled": cancelled.record.preparation_id,
-    "signer_key": base64.b64encode(key).decode(),
+    "crashed": crashed.record.preparation_id,
+    "signatures": [base64.b64encode(sig).decode() for sig in signatures],
 }))
 """
 
@@ -104,10 +132,14 @@ def _previous_env(src: Path) -> dict[str, str]:
 
 @pytest.fixture(scope="module")
 def legacy(
-    tmp_path_factory: pytest.TempPathFactory, previous_src: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    previous_src: Path,
+    synthetic_normative: normative.SyntheticNormative,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     tmp = tmp_path_factory.mktemp("e7b1-legacy")
-    env = engine_env(tmp / "engine")
+    env = engine_env(tmp / "engine") | {
+        k: v for k, v in synthetic_normative.env.items() if k.startswith("ENGINE_TRUST_BUNDLE_")
+    }
     proc = subprocess.run(
         [sys.executable, "-c", _SCRIPT, json.dumps(env)],
         env=_previous_env(previous_src),
@@ -119,24 +151,12 @@ def legacy(
     return env, json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def _enabled(*_args: object, **_kwargs: object) -> bool:
-    return True  # simulates E7b.2 enabling AD-RB generation
-
-
-def _signature(data: dict[str, Any], index: int) -> bytes:
-    from cryptography.hazmat.primitives.serialization import load_der_private_key
-
-    key: Any = load_der_private_key(base64.b64decode(data["signer_key"]), password=None)
-    digest = base64.b64decode(data["digests"][index])
-    return key.sign(digest, padding.PKCS1v15(), utils.Prehashed(hashes.SHA256()))
-
-
 def _complete(svc: Any, data: dict[str, Any], index: int) -> Any:
     return run(
         svc.complete(
             data["pending"][index],
             attempt_id="01936f3c-0000-7000-8000-0000000000e2",
-            signature=_signature(data, index),
+            signature=base64.b64decode(data["signatures"][index]),
             signature_algorithm="RSA_PKCS1_V1_5",
             certificate_sha256=data["cert_sha"],
         )
@@ -158,26 +178,45 @@ def test_previous_engine_states_remain_readable_and_immutable(
     assert len(svc.read_artifact(data["completed"])) > 0  # artifacts produced before stay untouched
 
 
-def test_previous_engine_v1_state_is_refused_once_generation_is_enabled(
-    legacy: tuple[dict[str, str], dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env, data = legacy
-    svc = service(env)
-    before = svc.get(data["pending"][0]).record
-    monkeypatch.setattr(binding_mod, "generation_enabled", _enabled)  # simulates E7b.2
-    with pytest.raises(EngineError) as exc:
-        _complete(svc, data, 0)
-    assert exc.value.code is ErrorCode.CONFLICT
-    after = svc.get(data["pending"][0]).record
-    assert (after.status, after.state_version) == (before.status, before.state_version)  # no transition
-
-
-def test_previous_engine_v1_state_completes_while_generation_is_disabled(
+def test_previous_engine_report_survives_catalog_upgrade(
     legacy: tuple[dict[str, str], dict[str, Any]],
 ) -> None:
+    from signport_engine.validation.service import open_validation
+
     env, data = legacy
-    record = _complete(service(env), data, 1).record
-    assert record.status is PreparationStatus.COMPLETED  # E6 behaviour, label without content (F-01)
+    validation, _ = open_validation(env, service(env))
+    assert validation.get(data["report_id"]).to_p0() == data["report"]
+
+
+def test_previous_engine_v1_state_is_refused_with_conflict(
+    legacy: tuple[dict[str, str], dict[str, Any]],
+) -> None:
+    """E7b.2 (D-06, R07): a v1 state labelled icpbr-pades-rb is never finished, neither as AD-RB
+    nor as a generic PAdES; no transition, nothing regenerated; it stays readable and cancellable."""
+    env, data = legacy
+    svc = service(env)
+    for index in (0, 1):
+        before = svc.get(data["pending"][index]).record
+        with pytest.raises(EngineError) as exc:
+            _complete(svc, data, index)
+        assert exc.value.code is ErrorCode.CONFLICT
+        after = svc.get(data["pending"][index]).record
+        assert (after.status, after.state_version) == (before.status, before.state_version)
+
+
+def test_recovery_never_adopts_an_artifact_of_the_previous_engine(
+    legacy: tuple[dict[str, str], dict[str, Any]],
+) -> None:
+    """The previous Engine died after writing a (generic) artifact while completing: recovery
+    never publishes it as AD-RB; nothing is destroyed and the preparation stays completing."""
+    env, data = legacy
+    clock = FakeClock(dt.datetime.now(dt.UTC) + dt.timedelta(seconds=120))  # lease expired
+    svc = service(env, clock=clock)
+    pid = data["crashed"]
+    assert svc.get(pid).record.status is PreparationStatus.COMPLETING
+    assert run(svc.recover_stale()) == []
+    assert svc.get(pid).record.status is PreparationStatus.COMPLETING
+    assert any(b.startswith(f"artifacts/{pid}/") for b in blob_store(env).all_blobs())
 
 
 def test_previous_engine_states_survive_key_rotation_and_cleanup(

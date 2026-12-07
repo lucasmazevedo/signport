@@ -86,7 +86,7 @@ class SignaturePolicy:
     signature_algorithms: tuple[tuple[str, int], ...]  # (OID, minimum key bits) allowed by the PA
     trust_anchors: tuple[str, ...]  # root certificate SHA-256 allowed by the PA
     support: frozenset[Support]
-    generation_enabled: bool = False  # False until E7b.2: no AD-RB signature is produced
+    generation_enabled: bool = False  # E7b.2: True only for the AD-RB 1.3 generation entry
 
 
 def _utc(text: str) -> dt.datetime:
@@ -121,6 +121,7 @@ def _adrb(
     anchors: tuple[str, ...],
     support: frozenset[Support],
     profile: str | None = None,
+    enabled: bool = False,
 ) -> SignaturePolicy:
     tag = version.replace(".", "_")
     return SignaturePolicy(
@@ -143,6 +144,7 @@ def _adrb(
         signature_algorithms=algorithms,
         trust_anchors=anchors,
         support=support,
+        generation_enabled=enabled,
     )
 
 
@@ -190,6 +192,7 @@ POLICIES: tuple[SignaturePolicy, ...] = (
         anchors=(ROOT_V5, ROOT_V12),
         support=frozenset({Support.GENERATION}),
         profile=ADRB_PADES_PROFILE,
+        enabled=True,  # E7b.2: AD-RB generation (still requires an accepted, authenticated LPA)
     ),
 )
 
@@ -301,12 +304,10 @@ def generation_enabled(contract_id: str, entries: Iterable[SignaturePolicy] = RE
     return entry is not None and entry.generation_enabled
 
 
-def expected_policy_attribute(policy: SignaturePolicy) -> bytes:
-    """DER of the ``id-aa-ets-sigPolicyId`` attribute this registry expects for ``policy``.
-
-    Computed only from the registry (never from frozen or received attributes): OID, the INTERNAL
-    hash with a SHA-256 AlgorithmIdentifier WITHOUT parameters (RFC 5754 §2; DOC-ICP-15.03 A.1
-    note 3) and a single ``spuri`` qualifier with the PA URL (A.1 note 1)."""
+def policy_identifier(policy: SignaturePolicy) -> SignaturePolicyIdentifier:
+    """The ``SignaturePolicyIdentifier`` value for ``policy``, built only from the registry: OID,
+    the INTERNAL hash with a SHA-256 AlgorithmIdentifier WITHOUT parameters (RFC 5754 §2;
+    DOC-ICP-15.03 A.1 note 3) and a single ``spuri`` qualifier with the PA URL (A.1 note 1)."""
     spid = SignaturePolicyId(
         {
             "sig_policy_id": policy.oid,
@@ -325,6 +326,12 @@ def expected_policy_attribute(policy: SignaturePolicy) -> bytes:
             ),
         }
     )
-    value = SignaturePolicyIdentifier({"signature_policy_id": spid})
+    return SignaturePolicyIdentifier({"signature_policy_id": spid})
+
+
+def expected_policy_attribute(policy: SignaturePolicy) -> bytes:
+    """DER of the ``id-aa-ets-sigPolicyId`` attribute this registry expects for ``policy``
+    (never derived from frozen or received attributes)."""
+    value = policy_identifier(policy)
     attribute = cms.CMSAttribute({"type": SIG_POLICY_ID_OID, "values": [core.Any.load(value.dump())]})
     return attribute.dump(force=True)

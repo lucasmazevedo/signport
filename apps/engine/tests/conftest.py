@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import asyncio
 import sys
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +10,7 @@ from cryptography import x509
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from support import normative
 from support.pdfs import synthetic_pdf
 from support.pki import LabPki, build_lab_pki, make_crl
 
@@ -31,6 +32,28 @@ def run[T](coro: Coroutine[Any, Any, T]) -> T:
 @pytest.fixture(scope="session")
 def pki() -> LabPki:
     return build_lab_pki()
+
+
+@pytest.fixture(scope="session")
+def synthetic_normative(
+    pki: LabPki, tmp_path_factory: pytest.TempPathFactory
+) -> normative.SyntheticNormative:
+    return normative.build(pki, tmp_path_factory.mktemp("normative"))
+
+
+@pytest.fixture(autouse=True)
+def synthetic_policy_environment(
+    synthetic_normative: normative.SyntheticNormative,
+) -> Iterator[normative.SyntheticNormative]:
+    """E7b.2: ``icpbr-pades-rb`` is AD-RB only, so every Engine a test opens gets a synthetic
+    basis (registry, LPA signer identity, anchor), a provisioned synthetic bundle and the lab
+    root as trust store. Modules that manage their own basis override this fixture."""
+    from signport_engine.policies.icp_brasil import basis
+
+    with pytest.MonkeyPatch.context() as patch:  # independent of the tests' own monkeypatch.undo()
+        patch.setattr(basis, "_ACTIVE", synthetic_normative.basis)
+        patch.setattr(normative, "ACTIVE", synthetic_normative)
+        yield synthetic_normative
 
 
 @pytest.fixture(scope="session")

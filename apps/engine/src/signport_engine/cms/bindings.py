@@ -20,14 +20,40 @@ from signport_engine.cms.raw_signature import require_supported_algorithms, veri
 from signport_engine.errors import EngineError, ErrorCode, StateIntegrityError
 from signport_engine.pdf.byte_range import ByteRange, check_reserved_region
 from signport_engine.pdf.external_signing import PreparedSignature, sha256_hex
+from signport_engine.pdf.policy_profile import (
+    SignatureExpectation,
+    check_cms_encoding,
+    check_signed_attributes,
+)
 from signport_engine.pdf.prior_signatures import PriorSignatureError, verify_prior_signatures
 from signport_engine.pdf.signature_field import bind_signature_field, extract_cms
 
 _EXPECTED_ATTRS = ("content_type", "message_digest", "signing_certificate_v2")
+_BOUND_ATTRS = {
+    "1.2.840.113549.1.9.3": "content_type",
+    "1.2.840.113549.1.9.4": "message_digest",
+    "1.2.840.113549.1.9.16.2.47": "signing_certificate_v2",
+}
 SHA256_WITH_RSA_OID = "1.2.840.113549.1.1.11"
 
 
-def _single_values(signed_attrs_der: bytes) -> dict[str, object]:
+def _single_values(
+    signed_attrs_der: bytes, expectation: SignatureExpectation | None = None
+) -> dict[str, object]:
+    """The single value of each bound attribute. Generic PAdES (``expectation`` None): exactly
+    the three E2 attributes. Policy-bound: exactly the attributes of the profile, the registry's
+    sigPolicyId byte for byte and canonical DER (``check_signed_attributes``)."""
+    if expectation is not None:
+        try:
+            check_signed_attributes(signed_attrs_der, expectation)
+            attrs = cms.CMSAttributes.load(signed_attrs_der, strict=True)
+            return {
+                _BOUND_ATTRS[a["type"].dotted]: a["values"][0]
+                for a in attrs
+                if a["type"].dotted in _BOUND_ATTRS
+            }
+        except ValueError as exc:
+            raise StateIntegrityError(f"signed attributes do not match the policy: {exc}") from None
     try:
         attrs = cms.CMSAttributes.load(signed_attrs_der)
         types = [a["type"].native for a in attrs]
@@ -83,8 +109,10 @@ def verify_preparation_bindings(
     requested_certificate_sha256: str,
     requested_signature_algorithm: str,
     requested_digest_algorithm: str,
+    expectation: SignatureExpectation | None = None,
 ) -> ByteRange:
-    """Checks 1-7 of plan P1 §12.1 on the decrypted state, before any state transition."""
+    """Checks 1-7 of plan P1 §12.1 on the decrypted state, before any state transition.
+    ``expectation``: the policy profile (E7b.2) derived from the registry; None = generic PAdES."""
     # 1. certificate fingerprint recomputed from the persisted DER
     actual_cert_sha = sha256_hex(prepared.certificate_der)
     if actual_cert_sha != prepared.certificate_sha256 or actual_cert_sha != persisted_certificate_sha256:
@@ -110,7 +138,11 @@ def verify_preparation_bindings(
     )
     # 5. the expected field's signature dictionary declares exactly these offsets (structural)
     bound = bind_signature_field(
-        prepared.prepared_pdf, prepared.field_name, start=region.start, end=region.end
+        prepared.prepared_pdf,
+        prepared.field_name,
+        start=region.start,
+        end=region.end,
+        expectation=expectation,
     )
     if any(bound.contents):
         raise StateIntegrityError("prepared /Contents placeholder is not empty")
@@ -119,7 +151,7 @@ def verify_preparation_bindings(
     if recomputed != prepared.byte_range_digest:
         raise StateIntegrityError("ByteRange digest mismatch")
     # 7. messageDigest == recomputed digest; 2. signingCertificateV2 == certificate
-    values = _single_values(prepared.signed_attrs_der)
+    values = _single_values(prepared.signed_attrs_der, expectation)
     if cast(cms.ContentType, values["content_type"]).native != "data":
         raise StateIntegrityError("content-type attribute must be id-data")
     if cast(cms.OctetString, values["message_digest"]).native != recomputed:
@@ -145,6 +177,7 @@ def verify_signed_artifact(
     signed_pdf: bytes,
     *,
     expected_signature_sha256: str | None,
+    expectation: SignatureExpectation | None = None,
 ) -> bytes:
     """Checks 8-9 and full semantic CMS verification. Returns the raw RSA signature.
 
@@ -159,8 +192,15 @@ def verify_signed_artifact(
     check_reserved_region(signed_pdf, region.start, region.end, placeholder=False)
     if region.digest(signed_pdf) != prepared.byte_range_digest:
         raise StateIntegrityError("ByteRange digest changed during finalization")
-    bound = bind_signature_field(signed_pdf, prepared.field_name, start=region.start, end=region.end)
+    bound = bind_signature_field(
+        signed_pdf, prepared.field_name, start=region.start, end=region.end, expectation=expectation
+    )
     cms_der = extract_cms(bound.contents)
+    if expectation is not None:  # D-08 encodings, on the raw DER (E7b.2)
+        try:
+            check_cms_encoding(cms_der, prepared.signed_attrs_der, None)
+        except ValueError as exc:
+            raise StateIntegrityError(f"CMS does not match the policy: {exc}") from None
     try:
         content_info = cms.ContentInfo.load(cms_der, strict=True)
         if content_info["content_type"].native != "signed_data":

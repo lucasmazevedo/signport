@@ -21,15 +21,13 @@ from conftest import run
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
+from support import normative
 from support.engine import (
-    CrashAt,
-    FakeClock,
     SimulatedCrash,
     engine_env,
     new_key,
     repository,
     service,
-    sign_view,
 )
 from support.icp_policy import (
     SYNTHETIC_CNPJ,
@@ -55,9 +53,7 @@ from support.revocation import crl, no_network, trust_store
 from signport_engine.errors import ConfigurationError, EngineError, ErrorCode, StateIntegrityError
 from signport_engine.locking import MaintenanceLock
 from signport_engine.pdf.external_signing import PreparedSignature, sha256_hex
-from signport_engine.persistence.repository import PreparationStatus
 from signport_engine.policies.icp_brasil import basis as basis_mod
-from signport_engine.policies.icp_brasil import binding as binding_mod
 from signport_engine.policies.icp_brasil.acceptance import LpaAcceptance
 from signport_engine.policies.icp_brasil.artifacts import (
     ArtifactError,
@@ -181,7 +177,17 @@ def synthetic_basis(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> NormativeBasis
     (a production process has no way to do this, E7B1-R04)."""
     synthetic = NormativeBasis(lab.registry, SYNTHETIC_CNPJ, (lab.root_sha,))
     monkeypatch.setattr(basis_mod, "_ACTIVE", synthetic)
+    monkeypatch.setattr(normative, "ACTIVE", None)  # this module provisions its own bundles
     return synthetic
+
+
+@pytest.fixture
+def session_normative(
+    monkeypatch: pytest.MonkeyPatch, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    """The session's synthetic environment (service-level preparations need an accepted LPA)."""
+    monkeypatch.setattr(basis_mod, "_ACTIVE", synthetic_policy_environment.basis)
+    monkeypatch.setattr(normative, "ACTIVE", synthetic_policy_environment)
 
 
 def use_basis(monkeypatch: pytest.MonkeyPatch, basis: NormativeBasis) -> None:
@@ -204,9 +210,10 @@ def test_registry_is_valid_immutable_and_hash_stable() -> None:
     assert generating.internal_hash == "23e4be4b9b362172e4ebb0e72b86a133ece5aad843d8651c6e38a0ba3f08fc60"
     assert generating.file_sha256 == "23da544aef71f7a75dc85fa6e17a83875741e4baef41ec178258a5c86ace54dd"
     assert (generating.pdf_filter, generating.pdf_subfilter) == ("PBAD_PAdES", "PBAD.PAdES")
-    # E7b.1: generation is designed but NOT enabled; nothing is supported for validation yet (E7c)
-    assert not generation_enabled("icpbr-pades-rb")
-    assert all(not p.generation_enabled and Support.VALIDATION not in p.support for p in REGISTRY)
+    # E7b.2: only the AD-RB 1.3 entry generates; nothing is supported for validation yet (E7c)
+    assert generation_enabled("icpbr-pades-rb")
+    assert [p.version for p in REGISTRY if p.generation_enabled] == ["1.3"]
+    assert all(Support.VALIDATION not in p.support for p in REGISTRY)
     for p in REGISTRY:
         if p is not generating:
             assert p.support == frozenset({Support.RECOGNIZED})
@@ -275,7 +282,11 @@ def test_lookups_and_unknown_policies() -> None:
     ctx = PolicyContext(ContextStatus.AVAILABLE, "x", None, None, None)
     assert generation_refusal(None, ctx, NOW) == "POLICY_NOT_SUPPORTED_FOR_GENERATION"
     assert generation_refusal(recognized, ctx, NOW) == "POLICY_NOT_SUPPORTED_FOR_GENERATION"
-    assert generation_refusal(generation_entry("icpbr-pades-rb"), ctx, NOW) == "POLICY_GENERATION_DISABLED"
+    official = generation_entry("icpbr-pades-rb")
+    assert official is not None
+    assert generation_refusal(official, ctx, NOW) == "x"  # enabled: the context decides (no LPA here)
+    disabled = dataclasses.replace(official, generation_enabled=False)
+    assert generation_refusal(disabled, ctx, NOW) == "POLICY_GENERATION_DISABLED"
 
 
 def test_expected_policy_attribute_matches_pyhanko_generation_and_uses_the_internal_hash() -> None:
@@ -517,8 +528,8 @@ def test_identity_and_anchors_are_not_parameters_or_configuration(monkeypatch: p
     variable is read for them (the basis is a constant of the build)."""
     for function in (authenticate_lpa, accept_policy_bundle, evaluate_policy_context):
         assert set(inspect.signature(function).parameters) <= {"store", "lock", "bundle", "trust", "now"}
-    monkeypatch.undo()  # the module's own value, without the synthetic fixture
-    assert basis_mod.current_basis() is OFFICIAL_BASIS
+    use_basis(monkeypatch, OFFICIAL_BASIS)
+    assert basis_mod.current_basis() is OFFICIAL_BASIS  # read at call time, never cached
     sources = Path(basis_mod.__file__).parent
     for module in sources.glob("*.py"):
         text = module.read_text()
@@ -734,12 +745,12 @@ def _put_catalog(env: dict[str, str], stored: dict[str, Any] | str) -> None:
 
 
 def test_acceptance_state_is_part_of_the_authenticated_catalog(tmp_path: Path, lab: Lab) -> None:
-    """E7B1-R02: the accepted LPA lives inside the authenticated key catalog (format 3); editing,
+    """E7B1-R02: the accepted LPA lives inside the authenticated key catalog (format 4); editing,
     removing or nulling it without the key fails closed instead of resetting the history."""
     env, store, lock = _store(tmp_path)
     accepted = accept(store, lock, load(tmp_path, lab), lab, tmp_path)
     original = _catalog(env)
-    assert original["doc"]["v"] == 3
+    assert original["doc"]["v"] == 4
     assert original["doc"]["l"]["n"] == accepted.sequence
     edits: list[tuple[str | None, Any]] = [
         ("u", "2099-01-01T00:00:00Z"),  # push nextUpdate forward
@@ -780,23 +791,25 @@ def test_prerelease_lpa_state_row_is_refused(tmp_path: Path) -> None:
 
 
 def test_earlier_authenticated_catalog_never_yields_an_older_usable_lpa(tmp_path: Path, lab: Lab) -> None:
-    """E7B1-R02: replaying an EARLIER authenticated catalog (a coordinated rollback of the
-    authenticated metadata, accepted risk REV-04) still cannot make an older LPA usable: the
-    provisioned, hash-pinned bundle is newer than the replayed record, so the context is not
-    available until the operator accepts the provisioned LPA again. Only a rollback of the
-    configuration together with the data directory escapes this (ADR-0015, P1.5)."""
+    """E7B2-R02 (regression; E7B1-R02 documented it as a limitation): restoring in isolation an
+    EARLIER authenticated catalog, whose key history and counter rows are still compatible, used
+    to bring the accepted LPA sequence back. The normative checkpoint now refuses it (fail closed,
+    never a silent reset); putting the current catalog back restores operation."""
     env, store, lock = _store(tmp_path)
     accept(store, lock, load(tmp_path / "a", lab), lab, tmp_path)
     earlier = _catalog(env)
     newer = load(tmp_path / "b", lab, lpa=make_lpa(lab, next_update=NOW + dt.timedelta(days=90)))
     accepted = accept(store, lock, newer, lab, tmp_path)
+    current = _catalog(env)
     _put_catalog(env, earlier)
-    replayed = store.lpa_acceptance()
-    assert replayed is not None
-    assert replayed.sequence == 1  # the documented limitation, explicitly
-    assert context(store, newer, lab, tmp_path).status is ContextStatus.NOT_ACCEPTED
-    again = accept(store, lock, newer, lab, tmp_path)
-    assert (again.lpa_sha256, again.sequence) == (accepted.lpa_sha256, 2)
+    with pytest.raises(StateIntegrityError, match="checkpoint does not match"):
+        store.lpa_acceptance()
+    with pytest.raises(StateIntegrityError):  # the Engine does not start either
+        service(env)
+    with pytest.raises(StateIntegrityError):  # nor can the operator re-accept over it
+        accept(store, lock, newer, lab, tmp_path)
+    _put_catalog(env, current)
+    assert store.lpa_acceptance() == accepted
     assert context(store, newer, lab, tmp_path).available
 
 
@@ -816,7 +829,7 @@ def test_acceptance_state_of_another_installation_is_refused(tmp_path: Path, lab
 
 
 def test_keys_still_sealing_data_must_stay_configured_after_rotation(
-    tmp_path: Path, pki: LabPki, pdf: bytes
+    tmp_path: Path, pki: LabPki, pdf: bytes, session_normative: None
 ) -> None:
     """Closes a gap found while re-running the E3-E4 battery (N21, pre-existing): after a rotation
     without rewrap, removing the old key is refused even though the key catalog itself verifies."""
@@ -1065,10 +1078,6 @@ def test_acceptance_by_a_process_with_an_outdated_keyring_is_refused(tmp_path: P
 
 
 # ------------------------------------------------------------------------------ state v2
-def _enabled(*_args: object, **_kwargs: object) -> bool:
-    return True  # simulates E7b.2 enabling AD-RB generation
-
-
 def _prepared(prepare: Any, attrs: bytes | None = None) -> PreparedSignature:
     prepared: PreparedSignature = prepare()
     return dataclasses.replace(prepared, signed_attrs_der=attrs) if attrs is not None else prepared
@@ -1161,9 +1170,10 @@ def _decoded(prepare: Any, policy_attr: bytes, binding: PolicyBinding | None) ->
 
 def test_v1_state_follows_the_generation_switch(prepare: Any) -> None:
     decoded = decode_state_document(encode_state(_prepared(prepare)), _prepared(prepare).prepared_pdf)
-    check_state_policy("icpbr-pades-rb", decoded)  # generation disabled: E6 behaviour kept (F-01)
+    disabled = (dataclasses.replace(ADRB, generation_enabled=False),)
+    check_state_policy("icpbr-pades-rb", decoded, disabled)  # only a build without generation (E7b.1)
     with pytest.raises(EngineError) as exc:
-        check_state_policy("icpbr-pades-rb", decoded, ENABLED)
+        check_state_policy("icpbr-pades-rb", decoded)  # this build (E7b.2): always CONFLICT
     assert exc.value.code is ErrorCode.CONFLICT
     assert "before ICP-Brasil policy support" in exc.value.message
 
@@ -1180,11 +1190,13 @@ def test_v2_state_with_a_consistent_binding(prepare: Any) -> None:
             contract_id=None,
             support=frozenset({Support.RECOGNIZED}),
             generation_profile=None,
+            generation_enabled=False,
         ),
     )
     check_state_policy("icpbr-pades-rb", decoded, check_registry(unrelated))  # unrelated change: still fine
+    check_state_policy("icpbr-pades-rb", decoded)  # this build (E7b.2): generation enabled
     with pytest.raises(EngineError) as exc:
-        check_state_policy("icpbr-pades-rb", decoded)  # this build: generation disabled
+        check_state_policy("icpbr-pades-rb", decoded, (dataclasses.replace(ADRB, generation_enabled=False),))
     assert exc.value.code is ErrorCode.CONFLICT
 
 
@@ -1229,19 +1241,7 @@ def test_v2_binding_violations(
         check_state_policy(record_policy, decoded, (entry,))
 
 
-# --------------------------------------------------------------- service: v1 legacy handling
-def _complete(svc: Any, view: Any, pki: LabPki) -> Any:
-    return run(
-        svc.complete(
-            view.record.preparation_id,
-            attempt_id="01936f3c-0000-7000-8000-00000000e7b1",
-            signature=sign_view(pki.signer, view),
-            signature_algorithm="RSA_PKCS1_V1_5",
-            certificate_sha256=view.record.certificate_sha256,
-        )
-    )
-
-
+# --------------------------------------------------------------- service (E7b.2: see test_e7b2_adrb.py)
 def _prepare_view(svc: Any, pki: LabPki, pdf: bytes) -> Any:
     return run(
         svc.prepare(
@@ -1253,47 +1253,6 @@ def _prepare_view(svc: Any, pki: LabPki, pdf: bytes) -> Any:
             policy="icpbr-pades-rb",
         )
     )
-
-
-def test_v1_preparations_complete_while_generation_is_disabled(
-    tmp_path: Path, pki: LabPki, pdf: bytes
-) -> None:
-    svc = service(engine_env(tmp_path / "engine"))
-    view = _prepare_view(svc, pki, pdf)
-    assert _complete(svc, view, pki).record.status is PreparationStatus.COMPLETED
-
-
-def test_v1_preparation_is_refused_without_transition_once_generation_is_enabled(
-    tmp_path: Path, pki: LabPki, pdf: bytes, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    svc = service(engine_env(tmp_path / "engine"))
-    view = _prepare_view(svc, pki, pdf)
-    monkeypatch.setattr(binding_mod, "generation_enabled", _enabled)  # simulates E7b.2
-    with pytest.raises(EngineError) as exc:
-        _complete(svc, view, pki)
-    assert exc.value.code is ErrorCode.CONFLICT
-    record = svc.get(view.record.preparation_id).record
-    assert record.status is PreparationStatus.PREPARED
-    assert record.state_version == view.record.state_version
-    assert svc.cancel(view.record.preparation_id).status is PreparationStatus.CANCELLED
-
-
-def test_recovery_never_adopts_a_v1_artifact_once_generation_is_enabled(
-    tmp_path: Path, pki: LabPki, pdf: bytes, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env, clock = engine_env(tmp_path / "engine"), FakeClock()
-    view = _prepare_view(service(env, clock=clock), pki, pdf)
-    with pytest.raises(SimulatedCrash):
-        _complete(service(env, clock=clock, faults=CrashAt("after_artifact_write")), view, pki)
-    clock.advance(61)
-    monkeypatch.setattr(binding_mod, "generation_enabled", _enabled)
-    assert run(service(env, clock=clock).recover_stale()) == []
-    assert (
-        service(env, clock=clock).get(view.record.preparation_id).record.status
-        is PreparationStatus.COMPLETING
-    )
-    monkeypatch.undo()
-    assert run(service(env, clock=clock).recover_stale()) == [view.record.preparation_id]
 
 
 def test_no_downloads_anywhere(no_network: list[str], tmp_path: Path, lab: Lab) -> None:
@@ -1363,6 +1322,23 @@ def test_newer_lpa_contradicting_the_accepted_one_is_refused(tmp_path: Path, lab
     )
     assert accept(store, lock, kept, lab, tmp_path).sequence == 2
     assert store.lpa_acceptance().revocations == ((POLICY_OID, revoked_at),)
+
+
+def test_revocation_survives_an_intermediate_snapshot_omitting_the_oid(tmp_path: Path, lab: Lab) -> None:
+    _, store, lock = _store(tmp_path)
+    digest = hashlib.sha256(lab.pa).hexdigest()
+    known = LpaItem(POLICY_OID, PERIOD, digest)
+    revoked_at = NOW - dt.timedelta(days=1)
+    revoked = LpaItem(FUTURE_OID, PERIOD, digest, revoked_at=revoked_at)
+    first = synthetic_lpa([known, revoked], NOW + dt.timedelta(days=60))
+    accept(store, lock, load(tmp_path / "first", lab, lpa=first), lab, tmp_path)
+    omitted = synthetic_lpa([known], NOW + dt.timedelta(days=61))
+    middle = accept(store, lock, load(tmp_path / "middle", lab, lpa=omitted), lab, tmp_path)
+    assert middle.revocations == ((FUTURE_OID, revoked_at),)
+    restored = synthetic_lpa([known, LpaItem(FUTURE_OID, PERIOD, digest)], NOW + dt.timedelta(days=62))
+    with pytest.raises(PolicyStateError, match="LPA_UPDATE_CONTRADICTS_ACCEPTED"):
+        accept(store, lock, load(tmp_path / "last", lab, lpa=restored), lab, tmp_path)
+    assert store.lpa_acceptance() == middle
 
 
 def test_newer_lpa_signed_before_the_accepted_one_is_refused(tmp_path: Path, lab: Lab) -> None:

@@ -67,7 +67,7 @@ M = [
  ("P54 frozen policy attribute not recomputed", [(BIND, "    verify_frozen_policy_attribute(decoded.prepared.signed_attrs_der, entry)\n", "")]),
  ("P55 incompatible generation profile accepted", [(BIND, "    if binding.generation_profile not in COMPATIBLE_GENERATION_PROFILES:", "    if False:")]),
  ("P56 v2 finalized while generation is disabled", [(BIND, "    if not entry.generation_enabled:\n        raise EngineError(ErrorCode.CONFLICT, GENERATION_DISABLED_CONFLICT)", "    if False:\n        raise EngineError(ErrorCode.CONFLICT, GENERATION_DISABLED_CONFLICT)")]),
- ("P57 completion and recovery skip the policy binding", [(SVC, "        check_state_policy(r.policy, decoded)  # E7b.1: v1 legacy / v2 policy binding (D-06, E-1)\n", "")]),
+ ("P57 completion and recovery skip the policy binding", [(SVC, "        check_state_policy(r.policy, decoded, registry)  # v1 -> CONFLICT; v2 bound to the registry\n", "")]),
  ("P58 frozen attribute compared by presence only", [(BIND, "    if len(found) != 1 or found[0] != expected_policy_attribute(policy):", "    if len(found) != 1:")]),
  # E7b.1 review (R01-R08)
  ("P59 key rotation drops the LPA state", [(SQL, 'doc["l"] if doc else None', "None")]),
@@ -76,7 +76,7 @@ M = [
  ("P62 LPA stored by a process with another active key", [(SQL, '            if doc["a"] != self._keyring.active_key_id:', "            if False:")]),
  ("P63 revocation undone accepted as newer", [(ST, "        if entry is not None and entry.revoked_at != revoked_at:", "        if False:")]),
  ("P64 earlier-signed LPA accepted as newer", [(ST, "    if signed_at is not None and current.signed_at is not None and signed_at < current.signed_at:", "    if False:")]),
- ("P65 revocations of the accepted LPA not recorded", [(ST, "            revocations=revocations(bundle.lpa),", "            revocations=(),")]),
+ ("P65 revocations of the accepted LPA not recorded", [(ST, "            revocations=tuple(sorted(history.items())),", "            revocations=(),")]),
  ("P66 contradictory provisioning used at runtime", [(ST, "    if kind in (UpdateKind.NEWER, UpdateKind.CONTRADICTORY):", "    if kind is UpdateKind.NEWER:")]),
  ("P67 nextUpdate beyond the 90-day cycle accepted", [(LPA, "    if next_update - now > MAX_LPA_CYCLE:", "    if False:")]),
  ("P68 signingTime in the future accepted", [(LPA, "    return signed_at > now or signed_at >= next_update", "    return signed_at >= next_update")]),

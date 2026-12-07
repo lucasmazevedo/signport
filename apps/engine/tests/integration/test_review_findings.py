@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, utils
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
-from support import workers
+from support import normative, workers
 from support.engine import (
     ALG,
     ATTEMPT_ID,
@@ -35,18 +35,22 @@ from support.engine import (
     SimulatedCrash,
     engine_env,
     new_key,
+    normative_env,
     repository,
     service,
     sign_view,
 )
 from support.forge import artifact_aad, blob_store, forge_signed_pdf, load_prepared
+from support.normative import SyntheticNormative
 from support.pki import LabPki, reissue_same_key
 
 from signport_engine.cms.bindings import verify_preparation_bindings
 from signport_engine.crypto.envelope import EnvelopeKind
 from signport_engine.crypto.keys import Keyring, Purpose, load_keyring
 from signport_engine.errors import ConfigurationError, EngineError, ErrorCode, StateIntegrityError
-from signport_engine.pdf.external_signing import complete_external_signature, sha256_hex
+from signport_engine.pdf.adrb import complete_adrb_signature
+from signport_engine.pdf.external_signing import sha256_hex
+from signport_engine.pdf.policy_profile import expectation_for
 from signport_engine.pdf.signature_field import bind_signature_field
 from signport_engine.persistence.repository import ClaimKind, FencingToken, PreparationStatus
 from signport_engine.service import PreparationService, PreparationView, completion_binding
@@ -80,7 +84,12 @@ def keyfile(path: Path, active: str, keys: dict[str, str]) -> str:
 
 
 def base_env(tmp_path: Path, **extra: str) -> dict[str, str]:
-    return {"ENGINE_DATA_DIR": str(tmp_path / "engine"), "ENGINE_INSTANCE_ID": INSTANCE, **extra}
+    return {
+        "ENGINE_DATA_DIR": str(tmp_path / "engine"),
+        "ENGINE_INSTANCE_ID": INSTANCE,
+        **normative_env(),
+        **extra,
+    }
 
 
 @contextlib.contextmanager
@@ -367,8 +376,12 @@ def test_rev05_valid_artifact_not_matching_the_claimed_binding_is_not_adopted(
     )
     prepared = load_prepared(env, repository(env).get(pid))
     genuine = run(
-        complete_external_signature(
-            prepared, signature=sig, signature_algorithm=ALG, certificate_sha256=prepared.certificate_sha256
+        complete_adrb_signature(
+            prepared,
+            expectation=expectation_for(normative.ACTIVE.entry),  # type: ignore[union-attr]
+            signature=sig,
+            signature_algorithm=ALG,
+            certificate_sha256=prepared.certificate_sha256,
         )
     )
     _plant(env, pid, genuine)
@@ -802,7 +815,7 @@ def test_rev12_contracts_hold_in_every_state_and_after_cleanup(
     async def overflow(*_a: object, **_k: object) -> bytes:
         raise EngineError(ErrorCode.CMS_RESERVATION_EXCEEDED, "simulated")
 
-    monkeypatch.setattr(service_module, "complete_external_signature", overflow)
+    monkeypatch.setattr(service_module, "complete_adrb_signature", overflow)
     with pytest.raises(EngineError):
         complete(svc, failed, sign_view(pki.signer, failed))
     monkeypatch.undo()
@@ -992,7 +1005,9 @@ def test_rev14_corrupted_database_fails_closed(tmp_path: Path) -> None:
         service(env)
 
 
-def test_rev14_distinct_certificates_sharing_one_public_key(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:
+def test_rev14_distinct_certificates_sharing_one_public_key(
+    tmp_path: Path, pki: LabPki, pdf: bytes, synthetic_policy_environment: SyntheticNormative
+) -> None:
     twin = reissue_same_key(pki.signer, pki.intermediate)
     env = engine_env(tmp_path / "engine")
     svc = service(env)
@@ -1015,6 +1030,7 @@ def test_rev14_distinct_certificates_sharing_one_public_key(tmp_path: Path, pki:
             requested_certificate_sha256=swapped.certificate_sha256,
             requested_signature_algorithm=ALG,
             requested_digest_algorithm="SHA-256",
+            expectation=expectation_for(synthetic_policy_environment.entry),  # E7b.2: AD-RB profile
         )
     assert err.value.code is ErrorCode.CERTIFICATE_MISMATCH  # signingCertificateV2 pins the original
     assert complete(svc, view, sig).record.status is PreparationStatus.COMPLETED
@@ -1346,7 +1362,7 @@ def test_rev19_cms_reservation_exceeded_is_reported_even_past_the_deadline(
         clock.current = view.record.expires_at  # CMS assembly finished exactly at the deadline
         raise EngineError(ErrorCode.CMS_RESERVATION_EXCEEDED, "simulated")
 
-    monkeypatch.setattr(service_module, "complete_external_signature", overflow_at_deadline)
+    monkeypatch.setattr(service_module, "complete_adrb_signature", overflow_at_deadline)
     with pytest.raises(EngineError) as err:
         complete(svc, view, sign_view(pki.signer, view))
     assert err.value.code is ErrorCode.CMS_RESERVATION_EXCEEDED  # semantics preserved
