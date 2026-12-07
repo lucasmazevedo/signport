@@ -91,7 +91,8 @@ def test_concurrent_identical_completions_produce_one_artifact(
     assert len(_artifacts(env)) == 1
     record = service(env).get(pid).record
     assert record.status is PreparationStatus.COMPLETED
-    assert record.state_version == 3  # created, claimed, completed: no extra transitions
+    # created, claimed, publication authorized (E7B2-R04), completed: no extra transitions
+    assert record.state_version == 4
 
 
 def test_concurrent_divergent_completions_are_excluded(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:

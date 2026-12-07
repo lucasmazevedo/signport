@@ -214,14 +214,14 @@ def test_migration_preserves_every_e3_e4_guarantee(
     before = snapshot(copy)
     engine = service(copy)  # migration v2 runs here, under the exclusive maintenance lock
     after = snapshot(copy)
-    assert after["version"] == 2
+    assert after["version"] == 3  # v2 (E5b) and v3 (E7b.2 publication authorizations) together
     assert after["preparations"] == before["preparations"]  # rows and their MACs untouched
     assert after["events"] == before["events"]  # authenticated chains untouched
     assert after["registry"] == before["registry"]  # history (retired k1) untouched
     assert set(before["counters"]) <= set(after["counters"])  # existing counters never reset or rewound
     added = set(after["counters"]) - set(before["counters"])
     assert [(r[0], r[1], r[2]) for r in added] == [("k2", "validation-report", 0)]  # only configured keys
-    assert after["catalog"]["v"] == 3  # current catalog format (2 at E5b, 3 since E7b: LPA state)
+    assert after["catalog"]["v"] == 4  # current format (2 at E5b, 3 at E7b.1, 4 with the R02 checkpoint)
     assert after["catalog"]["g"] == before["catalog"]["g"] + 1  # running processes must restart
     assert after["catalog"]["i"] == before["catalog"]["i"] == INSTANCE_ID
     state = engine.repository.registry_state()
@@ -272,13 +272,14 @@ def _trust_for(tmp_path: Path, root_der: bytes) -> TrustStore:
 def test_previous_engine_refuses_a_migrated_database(copy: dict[str, str], legacy: dict[str, Any]) -> None:
     service(copy)
     result = _run_legacy(legacy["src"], "open", copy)
-    assert result == {"opened": False, "error": "StateIntegrityError"}  # catalog format 3 label (2 at E5b)
+    # the E3-E4 Engine has no schema-version check: it refuses the unknown catalog label (format 4)
+    assert result == {"opened": False, "error": "StateIntegrityError"}
 
 
 def test_newer_schema_is_refused(copy: dict[str, str]) -> None:
     service(copy)
     with db(copy) as conn:
-        conn.execute("INSERT INTO schema_migrations VALUES (3, '2030-01-01T00:00:00Z')")
+        conn.execute("INSERT INTO schema_migrations VALUES (4, '2030-01-01T00:00:00Z')")
         conn.commit()
     with pytest.raises(ConfigurationError, match="newer than this Engine"):
         service(copy)
@@ -306,7 +307,7 @@ def test_failure_while_updating_the_catalog_rolls_back_everything(
     assert _run_legacy(legacy["src"], "open", copy) == {"opened": True}  # still a valid v1 database
     service(copy)
     after = snapshot(copy)
-    assert (after["version"], after["catalog"]["v"]) == (2, 3)
+    assert (after["version"], after["catalog"]["v"]) == (3, 4)
 
 
 def test_crash_after_the_commit_leaves_a_complete_v2(
@@ -322,7 +323,7 @@ def test_crash_after_the_commit_leaves_a_complete_v2(
         with pytest.raises(SimulatedCrash):
             service(copy)
     mid = snapshot(copy)
-    assert (mid["version"], mid["catalog"]["v"]) == (2, 3)
+    assert (mid["version"], mid["catalog"]["v"]) == (3, 4)
     assert mid["catalog"]["g"] == before["catalog"]["g"] + 1
     assert mid["preparations"] == before["preparations"]
     assert set(before["counters"]) < set(mid["counters"])
@@ -378,7 +379,7 @@ def test_failed_migration_transaction_leaves_schema_v1(
     with db(copy) as conn:
         assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'validations'").fetchone() is None
     service(copy)
-    assert snapshot(copy)["version"] == 2
+    assert snapshot(copy)["version"] == 3
 
 
 def test_migration_never_runs_while_the_maintenance_lock_is_shared(copy: dict[str, str]) -> None:
@@ -393,4 +394,4 @@ def test_migration_never_runs_while_the_maintenance_lock_is_shared(copy: dict[st
         assert err.value.code is ErrorCode.SERVICE_UNAVAILABLE
         assert snapshot(copy)["version"] == 1
     service(copy)
-    assert snapshot(copy)["version"] == 2
+    assert snapshot(copy)["version"] == 3

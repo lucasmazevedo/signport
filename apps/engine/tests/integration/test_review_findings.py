@@ -407,13 +407,14 @@ def test_rev06_stale_token_and_expired_lease_cannot_commit(tmp_path: Path, pki: 
         lease_until=now + dt.timedelta(seconds=10),
         deadline=far,
     )
-    from signport_engine.persistence.repository import ArtifactInfo
+    from support.publication import authorize
 
-    art = ArtifactInfo("artifacts/x/y.bin", "0" * 64, 1, "k1")
+    # E7B2-R04: the publication is authorized by the live holder before the commit
+    first_token, art = authorize(repo, first.record, first.token, deadline=far, now=now)
     with pytest.raises(EngineError):  # lease expired, no takeover yet: the old owner may NOT commit
         repo.mark_completed(
             pid,
-            token=first.token,
+            token=first_token,
             binding="b",
             artifact=art,
             deadline=far,
@@ -430,12 +431,15 @@ def test_rev06_stale_token_and_expired_lease_cannot_commit(tmp_path: Path, pki: 
         deadline=far,
     )
     assert second.kind is ClaimKind.TAKEN_OVER
-    for token in (first.token, FencingToken("B", first.token.state_version)):  # old owner / stale version
+    for token in (first_token, FencingToken("B", first_token.state_version)):  # old owner / stale version
         with pytest.raises(EngineError):
             repo.mark_completed(pid, token=token, binding="b", artifact=art, deadline=far, now=later)
+    with pytest.raises(EngineError):  # nor authorize another publication with a stale token
+        authorize(repo, second.record, first_token, deadline=far, now=later)
+    second_token, art = authorize(repo, second.record, second.token, deadline=far, now=later)
     assert (
         repo.mark_completed(
-            pid, token=second.token, binding="b", artifact=art, deadline=far, now=later
+            pid, token=second_token, binding="b", artifact=art, deadline=far, now=later
         ).status
         is PreparationStatus.COMPLETED
     )
@@ -1232,11 +1236,10 @@ def test_rev19_lease_never_outlives_the_deadline(tmp_path: Path, pki: LabPki, pd
 def test_rev19_commit_is_refused_at_the_deadline_even_with_a_live_lease(
     tmp_path: Path, pki: LabPki, pdf: bytes
 ) -> None:
-    from signport_engine.persistence.repository import ArtifactInfo
+    from support.publication import authorize
 
     env = engine_env(tmp_path / "engine")
     svc = service(env)
-    art = ArtifactInfo("artifacts/x/y.bin", "0" * 64, 1, "k1")
     repo = repository(env)
     for offset, ok in ((-1, True), (0, False)):
         view = prepare(svc, pki, pdf)
@@ -1252,17 +1255,17 @@ def test_rev19_commit_is_refused_at_the_deadline_even_with_a_live_lease(
         )
         deadline = now + dt.timedelta(seconds=10)  # tighter than the lease
         at = deadline + dt.timedelta(seconds=offset)
+        token, art = authorize(repo, claim.record, claim.token, deadline=deadline, now=now)
         if ok:
-            done = repo.mark_completed(
-                pid, token=claim.token, binding="b", artifact=art, deadline=deadline, now=at
-            )
+            done = repo.mark_completed(pid, token=token, binding="b", artifact=art, deadline=deadline, now=at)
             assert done.status is PreparationStatus.COMPLETED
         else:
             with pytest.raises(EngineError) as err:
-                repo.mark_completed(
-                    pid, token=claim.token, binding="b", artifact=art, deadline=deadline, now=at
-                )
+                repo.mark_completed(pid, token=token, binding="b", artifact=art, deadline=deadline, now=at)
             assert err.value.code is ErrorCode.CONFLICT
+            with pytest.raises(EngineError) as late:  # nor a publication authorized at the deadline
+                authorize(repo, claim.record, token, deadline=deadline, now=at)
+            assert late.value.code is ErrorCode.CONFLICT
 
 
 def test_rev19_time_is_read_after_waiting_for_the_write_lock(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:

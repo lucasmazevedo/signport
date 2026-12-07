@@ -333,8 +333,10 @@ def test_previous_engine_running_before_activation_is_refused_after_it(
         assert proc.stdin is not None
         assert proc.stdout.readline().strip() == "READY"
         assert _catalog_format(env) == 2
-        current = service(env)  # upgrade: catalog format 3, generation + 1 (exclusive lock)
-        assert _catalog_format(env) == 3
+        # upgrade: schema v3 and catalog format 4 with its normative checkpoint, generation + 1,
+        # in one transaction under the exclusive lock (format 3 at E7b.1)
+        current = service(env)
+        assert _catalog_format(env) == 4
         proc.stdin.write("go\n")
         proc.stdin.flush()
         out, err = proc.communicate(timeout=300)
@@ -348,7 +350,7 @@ def test_previous_engine_running_before_activation_is_refused_after_it(
     assert outcomes["complete"] in {"INTERNAL_ERROR", "SERVICE_UNAVAILABLE"}
     assert outcomes["cancel"] in {"INTERNAL_ERROR", "SERVICE_UNAVAILABLE"}
     assert outcomes["rewrap"] in {"INTERNAL_ERROR", "SERVICE_UNAVAILABLE"}
-    assert outcomes["restart"] == "StateIntegrityError"
+    assert outcomes["restart"] == "ConfigurationError"  # schema v3 is newer than the E6 Engine's
     record = current.get(result["pending"]).record
     assert record.status is PreparationStatus.PREPARED  # nothing finished behind our back
 
@@ -366,7 +368,8 @@ def test_previous_engine_cannot_start_on_an_upgraded_directory(
         timeout=300,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
-    assert proc.stdout.startswith("REFUSED StateIntegrityError"), proc.stdout
+    # schema v3 (E7b.2) is newer than the E6 Engine's: refused before the catalog is even read
+    assert proc.stdout.startswith("REFUSED ConfigurationError database schema is newer"), proc.stdout
 
 
 def test_previous_engine_never_reads_a_v2_state(tmp_path: Path, previous_src: Path, prepare: Any) -> None:

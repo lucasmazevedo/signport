@@ -454,7 +454,8 @@ def test_revocation_after_durable_publication_allows_only_reconciliation(
     operator = service(revoking, clock=clock)
     run(operator.accept_policy_lpa())
     auth = operator.repository.publication_authorization(pid)
-    assert auth is not None and auth.lpa_sequence == 1  # decided under the earlier LPA
+    assert auth is not None
+    assert auth.lpa_sequence == 1
     assert run(operator.recover_stale()) == [pid]
     record = operator.get(pid).record
     assert record.status is PreparationStatus.COMPLETED
