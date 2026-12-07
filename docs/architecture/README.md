@@ -5,4 +5,5 @@ Canonical initial ADRs 0001–0011 are in SPEC.md §§22 and 26; ADR-0012 in §2
 |---|---|---|
 | [0013](ADR-0013-authorization-foundation-and-sequencing.md) | Authorization Foundation and implementation sequencing | Accepted |
 | [0014](ADR-0014-canonical-engine-api-contracts.md) | Canonical Engine API contracts | Accepted |
-| [0015](ADR-0015-icp-brasil-policy-registry.md) | ICP-Brasil policy registry and pinned normative artifacts | Accepted |
+| [0015](ADR-0015-icp-brasil-policy-registry.md) | ICP-Brasil policy registry and pinned normative artifacts | Accepted (amended 06/12/2026, E7B2-R02) |
+| [0016](ADR-0016-durable-publication-authorization.md) | Durable publication authorization and crash reconciliation | Accepted |

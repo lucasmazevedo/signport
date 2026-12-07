@@ -2,6 +2,16 @@
 
 Data: 02/12/2026. Branch `feat/engine-icp-brasil`. Este documento permite retomar a E7 em outra máquina sem acesso à memória, aos arquivos temporários ou ao histórico de conversas da máquina original.
 
+## Atualização — revisão E7b concluída (06/12/2026, quarta sessão)
+
+- A E7b.2 foi implementada, e a revisão complementar (`docs/architecture/notes/P1-E7b-review.md`) resolveu R01–R06.
+- **R02:** checkpoint de aceitação normativa, emenda à ADR-0015 (catálogo formato 4).
+- **R04:** autorização durável de publicação, [ADR-0016](../architecture/ADR-0016-durable-publication-authorization.md); schema v3.
+- Os commits da E7b.2 e da revisão final estão na branch, publicados em Draft PR contra `main` para revisão externa. O PR **não** está marcado como Ready e não há merge.
+- Próximo passo: revisão externa do código publicado. E7c, E8, E9, E10 e P1.5 continuam não autorizadas.
+- Comandos: `uv` 0.13.10 é obrigatório (`[tool.uv] required-version`). Se o `uv` do PATH for outro, use um binário 0.13.10 (por exemplo, `uv self update 0.13.10` ou um `uv` 0.13.10 no PATH) antes de `uv sync --locked`. As baterias de mutação usam o `uv` do PATH.
+- As seções abaixo ficam como histórico.
+
 ## Atualização — revisão E7b.1 concluída (02/12/2026, segunda sessão)
 
 - **E7B1-R01..R08 resolvidas** em commits locais sobre o checkpoint (sem push): veredictos, correções e evidências em `docs/architecture/notes/P1-E7b1-review.md`. P48 ficou obsoleta (estado da LPA movido para o catálogo autenticado, formato 3); N21 classificada como lacuna de cobertura (evidência no baseline `3b72bcb`).
@@ -454,3 +464,5 @@ Regras de Git:
 - não abrir PR e não fazer novo push sem autorização.
 
 Restrições: não iniciar E7c, E8, E9, E10 ou P1.5. Não usar certificados reais, não executar o VALIDAR, não alterar contratos P0 e não atualizar dependências.
+
+Revisão E7b, gate e riscos residuais: [P1 E7b review](../architecture/notes/P1-E7b-review.md).

@@ -28,12 +28,14 @@ Scope (plan §21.4):
 
 ## Persistence and rollback (D-05b, E7B1-R02/R03)
 
+> **Updated by E7B2-R02 (06/12/2026, ADR-0015 amendment).** The catalog is now **format 4**, always accompanied by the authenticated normative checkpoint `engine_meta['normative_checkpoint']`, written in the same transaction. The isolated restore of an earlier authenticated catalog, accepted below as a limitation of format 3, is now refused. The format-3 text below records the E7b.1 state. Current rules: ADR-0015 item 5 and `P1-E7b-review.md`.
+
 - **Storage.** The accepted LPA is the member `l` of the authenticated key catalog, **format 3** (`engine_meta['key_catalog']`, label `key-catalog\0v3\0`, MAC with the metadata subkey of the active key, installation-bound). Removing, editing or replacing it in isolation fails closed; it is never reset silently. There is **no SQLite schema change and no migration**.
 - **Upgrade.** The first open by this Engine rewrites the catalog in format 3 with generation + 1 under the exclusive lock (one transaction). Every earlier Engine (E3–E6) then refuses the directory, at start-up and in processes already running.
 - **Writes.** `store_lpa_acceptance` runs in one `BEGIN IMMEDIATE` transaction under the exclusive maintenance lock: verified catalog, same active key as the process, compare-and-set on the sequence, strictly increasing `nextUpdate`, same generation.
 - **Key rotation.** Every catalog rewrite (registration, active-key change, retirement) carries the LPA record; nothing to re-tag at rewrap.
 - **Pre-release state.** The checkpoint's separate row `icp_lpa_acceptance` is refused if present.
-- **Residual risk.** Replaying an earlier authenticated catalog is a coordinated rollback (REV-02/REV-04); it cannot make an older LPA usable while the provisioned bundle is newer. A rollback of the data directory together with the provisioned bundle is not detected (external anchoring in P1.5).
+- **Residual risk (E7b.1).** Replaying an earlier authenticated catalog was treated as a coordinated rollback (REV-02/REV-04); it could not make an older LPA usable while the provisioned bundle was newer. Since E7B2-R02 it is refused; only a restore of the catalog **and** the checkpoint (or of the whole data directory, with or without the provisioned bundle) remains undetected (external anchoring in P1.5).
 
 ## Preparation state v2
 
@@ -85,3 +87,5 @@ Notes:
 - **P32, P42 (checkpoint).** Detected after adding a test and re-anchoring.
 - **Re-anchored in the review:** P14, P28, P29, P37, P49 (changed code), B10 (E5b: the catalog-label line now has format 3; the E5b battery now also runs `test_e7b1_legacy_states.py`, which upgrades real E6 directories), N18 and N31 (E3–E4: the re-anchoring reported at the checkpoint had not been saved in the battery file).
 - **N21 (E3–E4)** is a pre-existing coverage gap, not a production defect (evidence in `P1-E7b1-review.md`); detected by `test_keys_still_sealing_data_must_stay_configured_after_rotation`.
+
+E7b security review (R01–R06, checkpoint and publication authorization): [P1 E7b review](P1-E7b-review.md).

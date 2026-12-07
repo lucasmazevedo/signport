@@ -625,3 +625,14 @@ NULL nunca é removido globalmente.
 **E7b.1 — Policy Foundation (autorizada):** registro de políticas; provisionamento de artefatos pelo operador; parsing estrito de PA e LPA; autenticação da LPA; aceitação monotônica autenticada; estado v2 (codificação, leitura estrita, verificação do vínculo contra o registro); tratamento de estados v1 e v2 na completação; interfaces do perfil de certificado ICP para a LPA. A geração AD-RB permanece **desabilitada**; o mecanismo de preparação (`PdfSigner`) não muda.
 
 **E7b.2 — AD-RB Signature Generation (aguarda autorização):** `PdfCMSEmbedder`, dicionário PBAD, atributo de política, recodificação de `digestAlgorithms`, estado v2 gravado na preparação, binding por perfil na finalização e recuperação, ativação do CONFLICT para v1.
+
+### 21.5 Revisão de segurança da E7b — decisões do mantenedor (06/12/2026)
+
+**E7B2-R02 — checkpoint de aceitação normativa (emenda à ADR-0015).** Um registro autenticado complementar (`engine_meta['normative_checkpoint']`), gravado na mesma transação de toda escrita do catálogo (formato 4), vincula instalação, chave, geração, SHA-256 do catálogo, sequência e hash da LPA. Detecta adulteração, remoção ou restauração isolada do catálogo ou do checkpoint, inconsistência entre ambos e cópia entre instalações. Não detecta a restauração coordenada dos dois registros nem do banco inteiro, com ou sem a configuração: não é âncora externa (P1.5). Os formatos 1–3 só são lidos na transação de migração (schema v3).
+
+**E7B2-R04 — autorização durável de publicação ([ADR-0016](../architecture/ADR-0016-durable-publication-authorization.md)).**
+- **Registro.** Antes de gravar o artefato, o detentor da lease registra, cercado e autenticado, a decisão de publicar exatamente aquele artefato. O registro inclui o evento `publication_authorized` e uma linha em `publication_authorizations` (schema v3). A decisão é tomada sob o contexto normativo reautenticado (R03).
+- **Recuperação.** Reconcilia apenas o artefato nomeado pela autorização, sem redecidir o contexto normativo e sem nova assinatura. Uma LPA expirada ou revogada depois da publicação durável não impede a reconciliação. Nova finalização continua exigindo o contexto atual.
+- **Limites.** Sem janela adicional além do deadline E4. A autorização não é carimbo do tempo nem prova normativa histórica.
+
+Registro da revisão, testes, mutações e riscos residuais: [P1 E7b review](../architecture/notes/P1-E7b-review.md).

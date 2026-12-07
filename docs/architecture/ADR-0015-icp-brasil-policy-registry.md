@@ -1,6 +1,6 @@
 # ADR-0015 — ICP-Brasil policy registry and pinned normative artifacts
 
-Status: Accepted (02/12/2026, founder decision D-04, D-05, D-05b, D-09 and D-14). Technical gates open: E7b.2 (generation), E7c (normative validation) and E8 (VALIDAR evidence).
+Status: Accepted (02/12/2026, founder decision D-04, D-05, D-05b, D-09 and D-14). Amended 06/12/2026 (maintainer decision on review finding E7B2-R02: normative acceptance checkpoint, item 5). Technical gates open: E7c (normative validation) and E8 (VALIDAR evidence); E7b awaits external review.
 
 ## Context
 
@@ -50,6 +50,14 @@ E7a showed facts that make an implicit, download-based or library-driven approac
    - The accepted LPA (hash, `nextUpdate`, sequence) is recorded in the existing authenticated metadata (`engine_meta`, HMAC with the metadata subkey), written under the exclusive maintenance lock in one transaction.
    - A snapshot older than the accepted one is a detected rollback and is refused. A process whose provisioned snapshot differs from the accepted one does not use it.
    - There is no tolerance after `nextUpdate`.
+   - **Normative acceptance checkpoint (E7B2-R02, amendment of 06/12/2026).** The accepted LPA is a member of the authenticated key catalog (`engine_meta['key_catalog']`, format 4). A second, logically distinct record, `engine_meta['normative_checkpoint']`, is written in the same SQLite transaction as every catalog write:
+     - it binds the installation, the catalog's MAC key, the generation, the SHA-256 of the exact catalog document, the LPA sequence and the LPA hash;
+     - it is authenticated under the same active key, with its own label (`normative-checkpoint\0v1\0`);
+     - every read of the catalog verifies both records together.
+
+     Tampering with, removing or restoring either record in isolation fails closed (including an earlier authenticated catalog whose key history and counters are still compatible, the case found in review), and so does a copy between installations. Nothing is ever re-initialized after a loss.
+   - **Format upgrade.** Formats 1–3 are read only inside the migrating transaction (schema v3), which rewrites the catalog as format 4 with generation + 1 and writes the checkpoint. Afterwards, an earlier format fails closed, and so does an earlier format found next to a checkpoint. Key history, retired keys, nonce counters, generations, preparations, artifacts, reports and the accepted normative state are preserved. Every earlier Engine is excluded: E6 by the schema version, E3–E4 by the catalog label, the E7b.1 local build by the unknown format.
+   - **Not an external anchor.** Both records live in the same database. A coordinated restore of both (or of the whole database, with or without the configuration) is **not** detected.
 6. **Preparations are bound by authenticated state.**
    - Preparation state v2 records the normative identity (contract and internal id, OID, version, algorithm, internal and file hash), the generation profile, the registry hash and the LPA context.
    - At completion, the expected policy attribute is recomputed from the registry, never from the frozen attributes (no circular validation), and profile compatibility is required.
@@ -70,7 +78,7 @@ E7a showed facts that make an implicit, download-based or library-driven approac
 - No new dependency.
 - Artifacts stay out of Git and out of distributions pending L08.
 - The LPA signer's CNPJ and the root fingerprints are public institutional data.
-- **Residual risk:** a coordinated rollback of the whole data directory together with the configuration (an older snapshot and its older authenticated state) is **not** detected. This matches REV-02/REV-04. External anchoring is evaluated in P1.5.
+- **Residual risk:** a coordinated rollback of the whole data directory, or of both the catalog and the checkpoint, with or without the configuration, is **not** detected. This matches REV-02/REV-04. An isolated rollback of either record is detected (E7B2-R02). External anchoring is evaluated in P1.5. A completion already authorized for publication is reconciled only if the accepted state did not go back behind its authorization (ADR-0016).
 
 ## Consequences
 
@@ -82,4 +90,7 @@ E7a showed facts that make an implicit, download-based or library-driven approac
 
 - E7a spikes S3–S6.
 - E7b.1 tests (registry, artifacts, LPA authentication, monotonic state, state v2, legacy states) and targeted mutations.
-- Remaining gates: E7b.2, E7c and E8.
+- E7b.2 tests and mutations, including the R02 checkpoint (`tests/integration/test_e7b2_rollback_publication.py`, battery `mutate_e7b2r.py` series C).
+- Remaining gates: E7c and E8; E7b awaits external review.
+
+E7b security review: [P1 E7b review](notes/P1-E7b-review.md). Publication and recovery: [ADR-0016](ADR-0016-durable-publication-authorization.md).
