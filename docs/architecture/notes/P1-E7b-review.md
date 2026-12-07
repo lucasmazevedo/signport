@@ -124,6 +124,7 @@ Ambiente: Python 3.13.18 gerenciado por uv, uv 0.13.10, pyHanko 0.38.2 e OpenSSL
   - `test_preparation_bound_to_an_lpa_newer_than_the_accepted_one_fails_closed`.
 
   O gate vale para o head do PR.
+- **CI do Draft PR.** O primeiro head (`1790744`) passou no evento push. No evento pull_request, o job engine falhou uma vez em `test_concurrent_acceptances_are_serialized_and_monotonic` ("trust bundle manifest does not match the configured hash"). A causa era uma corrida **do teste**, sem efeito em produção: as três threads regravavam o mesmo diretório de trust bundle enquanto outras o liam. Agora o teste monta o trust bundle uma vez antes das threads.
 
 ## Mutações (worktrees isolados, restauração idêntica de `src` verificada)
 

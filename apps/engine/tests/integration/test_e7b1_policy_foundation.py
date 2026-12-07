@@ -1398,12 +1398,15 @@ def test_concurrent_acceptances_are_serialized_and_monotonic(tmp_path: Path, lab
     )
     barrier = threading.Barrier(len(bundles))
     outcomes: list[str] = []
+    # Written once: the workers must not rewrite the shared trust directory while others read it.
+    trust = trust_store(tmp_path, [lab.pki.root])
 
     def worker(bundle: PolicyBundle) -> None:
         lock = MaintenanceLock(Path(store_path(tmp_path)), timeout_seconds=30)
         barrier.wait()
         try:
-            accept(repository(engine_env_for(tmp_path)), lock, bundle, lab, tmp_path)
+            store_ = repository(engine_env_for(tmp_path))
+            run(accept_policy_bundle(store_, lock, bundle, trust=trust, now=NOW))
             outcomes.append("accepted")
         except PolicyStateError as exc:
             outcomes.append(exc.reason)
