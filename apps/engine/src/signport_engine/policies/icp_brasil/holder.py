@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Holder identification from ICP-Brasil otherNames (E7c.1, D-12; DOC-ICP-04 v8.3 7.1.2.2-7.1.2.3).
 
-[N] Layout (E7a note §6):
-- every ICP-Brasil otherName value is an OCTET STRING or a PrintableString with only A-Z and 0-9;
-  missing numbers are zero-filled, variable-length numbers left-padded with zeros;
+[N] Layout (E7C-REV-02; DOC-ICP-04 v8.3 7.1.2.2 a)-h) and Annex I §1 item 8.5):
+- every ICP-Brasil otherName value is an OCTET STRING or a PrintableString with only A-Z and 0-9
+  (a, g); unavailable numbers are entirely zero-filled (b), variable-length numbers left-padded
+  with zeros to their maximum (e);
 - 2.16.76.1.3.1 (natural person, PF): birth date ``ddmmaaaa`` (8), CPF (11), NIS (11), RG (15),
-  RG issuer + UF (up to 10, only the positions used);
+  RG issuer + UF (at most 10, only the positions used, f); without an RG the issuer is not filled
+  (c). The value is therefore 45 to 55 characters: a value that ends after the CPF (or anywhere
+  before 45) is not the normative layout and yields no CPF;
 - 2.16.76.1.3.4 (legal person, PJ): the RESPONSIBLE PERSON's data, same layout as 3.1;
 - 2.16.76.1.3.3: CNPJ of a PJ (14); 2.16.76.1.3.2: responsible's name; 2.16.76.1.3.7: CEI of a PJ.
 
@@ -43,7 +46,9 @@ _SAN_OID = "2.5.29.17"
 _ALLOWED = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 _DIGITS = frozenset("0123456789")  # ASCII only: str.isdigit() also accepts other scripts
 _BIRTH, _CPF = 8, 11
-_MAX_PF_LENGTH = 8 + 11 + 11 + 15 + 10
+_NIS, _RG, _ISSUER = 11, 15, 10
+_MIN_PF_LENGTH = _BIRTH + _CPF + _NIS + _RG  # 45: RG absent (zeros), no issuer
+_MAX_PF_LENGTH = _MIN_PF_LENGTH + _ISSUER  # 55
 
 
 class HolderStatus(enum.StrEnum):
@@ -142,10 +147,14 @@ def holder_identity(certificate_der: bytes) -> HolderIdentity:
     if len(pf) != 1:
         return HolderIdentity(HolderStatus.AMBIGUOUS)
     text = _value_text(pf[0])
-    if text is None or not _BIRTH + _CPF <= len(text) <= _MAX_PF_LENGTH:
+    if text is None or not _MIN_PF_LENGTH <= len(text) <= _MAX_PF_LENGTH:
         return HolderIdentity(HolderStatus.MALFORMED)
     birth, cpf = text[:_BIRTH], text[_BIRTH : _BIRTH + _CPF]
-    if not set(birth) <= _DIGITS or not set(cpf) <= _DIGITS:
+    nis = text[_BIRTH + _CPF : _BIRTH + _CPF + _NIS]
+    rg, issuer = text[_BIRTH + _CPF + _NIS : _MIN_PF_LENGTH], text[_MIN_PF_LENGTH:]
+    if not set(birth) <= _DIGITS or not set(cpf) <= _DIGITS or not set(nis) <= _DIGITS:
+        return HolderIdentity(HolderStatus.MALFORMED)
+    if rg == "0" * _RG and issuer:  # c) no issuer without an RG
         return HolderIdentity(HolderStatus.MALFORMED)
     if cpf == "0" * _CPF:
         return HolderIdentity(HolderStatus.CPF_NOT_INFORMED)

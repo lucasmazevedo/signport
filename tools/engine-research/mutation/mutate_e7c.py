@@ -44,6 +44,16 @@ M = [
  ("N15 string /Filter taken as a name", [(EV, "    if name in (\"/Filter\", \"/SubFilter\") and not isinstance(value, generic.NameObject):", "    if False:")]),
  ("N16 BER sigPolicyId accepted", [(EV, "    if parsed.dump(force=True) != value:  # BER or non-minimal encodings are not DER", "    if False:")]),
  ("N12 forbidden dictionary entries ignored", [(EV, "    if data.forbidden_entries:", "    if False:")]),
+ # E7c external review (REV-01..REV-05)
+ ("R01 present incompatible EKU only diagnosed", [(EV, "        # [N] RFC 5280 §4.2.1.12: a present EKU limits the certificate to the purposes it lists;\n        # none of them covers signing documents, so the policy is never approved.\n        return RuleResult(name, Check.failed(POLICY_CERTIFICATE_PROFILE))", "        # [N] RFC 5280 §4.2.1.12: a present EKU limits the certificate to the purposes it lists;\n        # none of them covers signing documents, so the policy is never approved.\n        pass")]),
+ ("R02 holder minimum length back to 19", [(HOLD, "    if text is None or not _MIN_PF_LENGTH <= len(text) <= _MAX_PF_LENGTH:", "    if text is None or not _BIRTH + _CPF <= len(text) <= _MAX_PF_LENGTH:")]),
+ ("R03 RG zeros with issuer accepted", [(HOLD, "    if rg == \"0\" * _RG and issuer:", "    if False:")]),
+ ("R04 NIS not checked", [(HOLD, " or not set(cpf) <= _DIGITS or not set(nis) <= _DIGITS:", " or not set(cpf) <= _DIGITS:")]),
+ ("R05 unknown foreign OID not applicable", [(EV, "        check = Check.indeterminate(POLICY_UNKNOWN)\n        return evidence(check, (RuleResult(RuleName.IDENTIFIER, check),))", "        check = Check.indeterminate(POLICY_UNKNOWN) if pid.oid.startswith(\"2.16.76.1.7.\") else Check(CheckStatus.NOT_APPLICABLE, POLICY_UNKNOWN)\n        return evidence(check, (RuleResult(RuleName.IDENTIFIER, check),))")]),
+ ("R06 Ed448 SHA-512 accepted", [(EV, "    \"1.3.101.113\": (\"ed448\", frozenset({_SHAKE256_LEN})),", "    \"1.3.101.113\": (\"ed448\", frozenset({_SHAKE256_LEN, _SHA512})),")]),
+ ("R07 EdDSA digest parameters not checked", [(EV, "        if data.signature_parameters != b\"\" or data.digest_parameters != _EDDSA_DIGEST_PARAMETERS[digest]:", "        if False:")]),
+ ("R08 prehash treated as allowed", [(EV, "    if algorithm in _EDDSA_PREHASH and algorithm in allowed:\n        return RuleResult(name, Check.indeterminate(POLICY_ALGORITHM_UNSUPPORTED))", "    pass")]),
+ ("R09 uncaptured EdDSA parameters treated as absent", [(EV, "        if data.signature_parameters is None or data.digest_parameters is None:", "        if False:")]),
 ]
 TESTS = ["tests/unit/test_e7c_evaluator.py", "tests/unit/test_e7c_holder.py", "tests/unit/test_e7c_trust_bundle.py",
          "tests/integration/test_e7c_normative_validation.py", "tests/integration/test_validation_reports.py",

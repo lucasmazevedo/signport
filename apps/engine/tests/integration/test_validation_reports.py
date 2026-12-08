@@ -726,9 +726,16 @@ def test_external_signature_with_unknown_policy_keeps_independent_crypto_result(
         "External",
         signed_attributes=CAdESSignedAttrSpec(signature_policy_identifier=policy),
     )
-    assert validate(ctx, signed, evidence=good(pki)).decision is Decision.VALID
-    pol = validate(ctx, signed, evidence=good(pki)).signatures[0].checks["policy"]
-    assert (pol.status, pol.code) == (CheckStatus.NOT_APPLICABLE, "POLICY_UNKNOWN")  # outside ICP
+    # E7C-REV-03: declared but unknown policy → indeterminate; integrity and chain unaffected.
+    report = validate(ctx, signed, evidence=good(pki))
+    sig = report.signatures[0]
+    assert (sig.checks["policy"].status, sig.checks["policy"].code) == (
+        CheckStatus.INDETERMINATE,
+        "POLICY_UNKNOWN",
+    )
+    assert sig.checks["integrity"].status is CheckStatus.PASSED
+    assert sig.checks["chain"].status is CheckStatus.PASSED
+    assert report.decision is Decision.INDETERMINATE
     report = validate(ctx, signed, evidence=good(pki), expected_policy="icpbr-pades-rb")
     pol = report.signatures[0].checks["policy"]
     assert (pol.status, pol.code) == (CheckStatus.FAILED, "POLICY_UNEXPECTED")

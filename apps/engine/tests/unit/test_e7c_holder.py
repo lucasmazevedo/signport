@@ -43,7 +43,13 @@ def _with_check_digits(base9: str) -> str:
 
 CPF = _with_check_digits("000000001")
 CPF_B = _with_check_digits("000000002")
-SUFFIX = "0" * 11 + "0" * 15 + "SSPSP"  # NIS, RG, issuer + UF (synthetic fillers)
+NIS = "0" * 11  # unavailable
+RG = "000001234567890"  # synthetic RG, 15 positions, left-padded
+TAIL = NIS + RG  # NIS + RG: positions 20..45
+BASE = BIRTH + CPF + TAIL  # 45 positions: the shortest normative layout (RG present, no issuer)
+ZEROS = "0" * 26  # NIS + RG unavailable
+BASE_B = BIRTH + CPF_B + TAIL
+SUFFIX = TAIL + "SSPSP"  # NIS, RG, issuer + UF (synthetic fillers)
 
 
 def _other(oid: str, der_value: bytes) -> x509.OtherName:
@@ -91,7 +97,9 @@ def _status(text: str, *, printable: bool = False) -> HolderStatus:
 # ------------------------------------------------------------------ T-H01..T-H02: valid CPF
 @pytest.mark.parametrize("printable", [False, True], ids=["octet-string", "printable-string"])
 @pytest.mark.parametrize(
-    "suffix", ["", "0" * 11, SUFFIX, "0" * 11 + "0" * 15], ids=["bare", "nis", "full", "no-issuer"]
+    "suffix",
+    ["0" * 26, TAIL, SUFFIX, TAIL + "A" * 10, NIS + "ABC123XYZ000999"],
+    ids=["all-zero-nis-rg", "rg-no-issuer", "full", "issuer-10", "letters-in-rg"],
 )
 def test_th01_valid_cpf_in_both_encodings(printable: bool, suffix: str) -> None:
     text = BIRTH + CPF + suffix
@@ -102,13 +110,15 @@ def test_th01_valid_cpf_in_both_encodings(printable: bool, suffix: str) -> None:
 
 
 def test_th02_maximum_length_value_is_accepted() -> None:
-    assert _status(BIRTH + CPF + "A" * 36) is HolderStatus.PF_CPF  # 55 positions
+    assert _status(BIRTH + CPF + NIS + RG + "A" * 10) is HolderStatus.PF_CPF  # 55 positions
 
 
 # ------------------------------------------------------------------ T-H03: not informed
 @pytest.mark.parametrize("printable", [False, True])
 def test_th03_all_zero_cpf_is_not_informed(printable: bool) -> None:
-    result = _identity(_pf(_printable(BIRTH + "0" * 11) if printable else _octet(BIRTH + "0" * 11)))
+    result = _identity(
+        _pf(_printable(BIRTH + "0" * 11 + ZEROS) if printable else _octet(BIRTH + "0" * 11 + ZEROS))
+    )
     assert result == HolderIdentity(HolderStatus.CPF_NOT_INFORMED)
     assert result.cpf is None
 
@@ -121,8 +131,8 @@ def _bad_check_digit() -> str:
 @pytest.mark.parametrize(
     "text",
     [
-        BIRTH + _bad_check_digit(),
-        BIRTH + CPF[:9] + CPF[10] + CPF[9],  # swapped check digits
+        BIRTH + _bad_check_digit() + ZEROS,
+        BIRTH + CPF[:9] + CPF[10] + CPF[9] + ZEROS,  # swapped check digits
     ],
     ids=["last-digit", "swapped"],
 )
@@ -133,28 +143,88 @@ def test_th04_bad_check_digits_are_malformed(text: str) -> None:
 
 @pytest.mark.parametrize("digit", "123456789")
 def test_th05_repeated_digit_cpf_is_malformed(digit: str) -> None:
-    assert _status(BIRTH + digit * 11) is HolderStatus.MALFORMED
+    assert _status(BIRTH + digit * 11 + ZEROS) is HolderStatus.MALFORMED
 
 
-@pytest.mark.parametrize("length", [0, 1, 8, 18])
+@pytest.mark.parametrize("length", [0, 1, 8, 18, 19, 30, 44])
 def test_th06_too_short_value_is_malformed(length: int) -> None:
-    assert _status((BIRTH + CPF)[:length]) is HolderStatus.MALFORMED
+    assert _status((BIRTH + CPF + ZEROS)[:length]) is HolderStatus.MALFORMED
+
+
+# ------------------------------------------------------------------ E7C-REV-02: normative layout
+def test_rev02_length_45_with_rg_zeros_and_no_issuer_is_accepted() -> None:
+    text = BIRTH + CPF + ZEROS
+    assert len(text) == 45
+    assert _identity(_pf(_octet(text))) == HolderIdentity(HolderStatus.PF_CPF, CPF)
+
+
+@pytest.mark.parametrize("issuer_length", range(1, 11))
+@pytest.mark.parametrize("printable", [False, True])
+def test_rev02_lengths_46_to_55_with_issuer_and_non_zero_rg_are_accepted(
+    issuer_length: int, printable: bool
+) -> None:
+    text = BASE + "ABCDEFGHIJ"[:issuer_length]
+    assert 46 <= len(text) <= 55
+    assert _status(text, printable=printable) is HolderStatus.PF_CPF
+
+
+def test_rev02_length_55_is_the_maximum() -> None:
+    text = BASE + "SSPSPSPSPS"
+    assert len(text) == 55
+    assert _status(text) is HolderStatus.PF_CPF
+    assert _status(text + "S") is HolderStatus.MALFORMED  # 56
+
+
+@pytest.mark.parametrize("length", [19, 30, 44])
+@pytest.mark.parametrize("printable", [False, True])
+def test_rev02_values_shorter_than_45_never_yield_a_cpf(length: int, printable: bool) -> None:
+    text = (BIRTH + CPF + ZEROS)[:length]
+    result = _identity(_pf(_printable(text) if printable else _octet(text)))
+    assert result == HolderIdentity(HolderStatus.MALFORMED)
+    assert result.cpf is None
+
+
+@pytest.mark.parametrize("position", [0, 5, 10])
+def test_rev02_a_letter_in_the_nis_is_malformed(position: int) -> None:
+    nis = NIS[:position] + "A" + NIS[position + 1 :]
+    result = _identity(_pf(_octet(BIRTH + CPF + nis + RG)))
+    assert result == HolderIdentity(HolderStatus.MALFORMED)
+    assert result.cpf is None
+
+
+@pytest.mark.parametrize("issuer", ["S", "SSPSP", "SSPSPSPSPS"])
+def test_rev02_rg_zeros_with_an_issuer_is_malformed(issuer: str) -> None:
+    assert _status(BIRTH + CPF + ZEROS + issuer) is HolderStatus.MALFORMED
+
+
+@pytest.mark.parametrize("rg", ["ABCDEFGHIJKLMNO", "00MG1234567ABCD", "Z" * 15])
+def test_rev02_letters_in_the_rg_are_accepted(rg: str) -> None:
+    assert _status(BIRTH + CPF + NIS + rg) is HolderStatus.PF_CPF
+    assert _status(BIRTH + CPF + NIS + rg + "SSPMG") is HolderStatus.PF_CPF
+
+
+def test_rev02_all_zero_cpf_in_a_45_character_value_is_not_informed() -> None:
+    result = _identity(_pf(_octet(BIRTH + "0" * 11 + ZEROS)))
+    assert result == HolderIdentity(HolderStatus.CPF_NOT_INFORMED)
+    assert result.cpf is None
+    with_rg = _identity(_pf(_octet(BIRTH + "0" * 11 + TAIL + "SSPSP")))
+    assert with_rg == HolderIdentity(HolderStatus.CPF_NOT_INFORMED)
 
 
 def test_th06_too_long_value_is_malformed() -> None:
-    assert _status(BIRTH + CPF + "A" * 37) is HolderStatus.MALFORMED  # 56 positions
+    assert _status(BIRTH + CPF + NIS + RG + "A" * 11) is HolderStatus.MALFORMED  # 56 positions
 
 
 @pytest.mark.parametrize("printable", [False, True])
 @pytest.mark.parametrize(
     "text",
     [
-        BIRTH + CPF + "sspsp",  # lowercase
-        BIRTH + CPF + "SS PSP",  # space
-        BIRTH + CPF + "SS-SP",  # punctuation
-        BIRTH + CPF + "SÃO",  # non-ASCII
-        BIRTH[:2] + "/" + BIRTH[2:] + CPF,  # separator in the birth date
-        BIRTH + CPF[:3] + "." + CPF[3:],  # formatted CPF
+        BASE + "sspsp",  # lowercase
+        BASE + "SS PSP",  # space
+        BASE + "SS-SP",  # punctuation
+        BASE + "SÃO",  # non-ASCII
+        BIRTH[:2] + "/" + BIRTH[2:] + CPF + TAIL,  # separator in the birth date
+        BIRTH + CPF[:3] + "." + CPF[3:] + TAIL,  # formatted CPF
     ],
     ids=["lowercase", "space", "punctuation", "non-ascii", "birth-separator", "formatted-cpf"],
 )
@@ -166,10 +236,10 @@ def test_th07_characters_outside_a_to_z_0_to_9_are_malformed(text: str, printabl
 @pytest.mark.parametrize(
     "text",
     [
-        "0101199A" + CPF,  # letter in the birth date
-        BIRTH + CPF[:5] + "X" + CPF[6:],  # letter in the CPF
-        "A" * 8 + CPF,
-        BIRTH + "A" * 11,
+        "0101199A" + CPF + TAIL,  # letter in the birth date
+        BIRTH + CPF[:5] + "X" + CPF[6:] + TAIL,  # letter in the CPF
+        "A" * 8 + CPF + TAIL,
+        BIRTH + "A" * 11 + ZEROS,
     ],
     ids=["birth-letter", "cpf-letter", "birth-all-letters", "cpf-all-letters"],
 )
@@ -185,11 +255,11 @@ def test_th08_empty_octet_string_is_malformed() -> None:
 @pytest.mark.parametrize(
     "value",
     [
-        tlv(UTF8, (BIRTH + CPF).encode()),
+        tlv(UTF8, BASE.encode()),
         tlv(INTEGER, b"\x01\x02"),
-        tlv(0x16, (BIRTH + CPF).encode()),  # IA5String
-        tlv(0x93, (BIRTH + CPF).encode()),  # context-specific tag 19, not PrintableString
-        tlv(0x30, _octet(BIRTH + CPF)),  # SEQUENCE wrapping a good OCTET STRING
+        tlv(0x16, BASE.encode()),  # IA5String
+        tlv(0x93, BASE.encode()),  # context-specific tag 19, not PrintableString
+        tlv(0x30, _octet(BASE)),  # SEQUENCE wrapping a good OCTET STRING
     ],
     ids=["utf8", "integer", "ia5", "context-tag-19", "sequence"],
 )
@@ -199,8 +269,8 @@ def test_th09_wrong_asn1_type_is_malformed(value: bytes) -> None:
 
 # ------------------------------------------------------------------ T-H10: duplicated / contradictory
 def test_th10_two_pf_identifiers_are_ambiguous_even_if_identical() -> None:
-    same = _pf(_octet(BIRTH + CPF))
-    different = _pf(_octet(BIRTH + CPF_B))
+    same = _pf(_octet(BASE))
+    different = _pf(_octet(BASE_B))
     for pair in ((same, same), (same, different)):
         result = _identity(*pair)
         assert result == HolderIdentity(HolderStatus.AMBIGUOUS)
@@ -208,7 +278,7 @@ def test_th10_two_pf_identifiers_are_ambiguous_even_if_identical() -> None:
 
 
 def test_th10_pf_with_one_good_and_one_malformed_is_ambiguous() -> None:
-    result = _identity(_pf(_octet(BIRTH + CPF)), _pf(tlv(UTF8, b"x")))
+    result = _identity(_pf(_octet(BASE)), _pf(tlv(UTF8, b"x")))
     assert result.status is HolderStatus.AMBIGUOUS
 
 
@@ -216,14 +286,14 @@ def test_th10_pf_with_one_good_and_one_malformed_is_ambiguous() -> None:
 def test_th11_legal_person_responsible_cpf_is_never_the_holder() -> None:
     result = _identity(
         _other(PJ_CNPJ_OID, _octet(SYNTHETIC_CNPJ)),
-        _other(PJ_RESPONSIBLE_OID, _octet(BIRTH + CPF + SUFFIX)),
+        _other(PJ_RESPONSIBLE_OID, _octet(BASE + "SSPSP")),
     )
     assert result == HolderIdentity(HolderStatus.NOT_PF)
     assert result.cpf is None
 
 
 def test_th11_responsible_data_alone_is_not_a_natural_person() -> None:
-    result = _identity(_other(PJ_RESPONSIBLE_OID, _octet(BIRTH + CPF)))
+    result = _identity(_other(PJ_RESPONSIBLE_OID, _octet(BASE)))
     assert result == HolderIdentity(HolderStatus.NOT_PF)
 
 
@@ -231,7 +301,7 @@ def test_th11_responsible_data_alone_is_not_a_natural_person() -> None:
     "pj_oid", [PJ_CNPJ_OID, PJ_RESPONSIBLE_NAME_OID, PJ_RESPONSIBLE_OID, "2.16.76.1.3.7"]
 )
 def test_th11_pf_next_to_any_pj_identifier_is_ambiguous(pj_oid: str) -> None:
-    result = _identity(_pf(_octet(BIRTH + CPF)), _other(pj_oid, _octet("X" * 14)))
+    result = _identity(_pf(_octet(BASE)), _other(pj_oid, _octet("X" * 14)))
     assert result == HolderIdentity(HolderStatus.AMBIGUOUS)
     assert result.cpf is None
 
@@ -244,14 +314,14 @@ def test_th12_cn_with_eleven_digit_cpf_and_no_other_name_is_not_pf() -> None:
 
 
 def test_th12_cn_cpf_is_ignored_when_other_name_is_not_informed() -> None:
-    result = _identity(_pf(_octet(BIRTH + "0" * 11)), cn=f"FULANO SINTETICO:{CPF}")
+    result = _identity(_pf(_octet(BIRTH + "0" * 11 + ZEROS)), cn=f"FULANO SINTETICO:{CPF}")
     assert result == HolderIdentity(HolderStatus.CPF_NOT_INFORMED)
     assert result.cpf is None
 
 
 def test_certificate_without_san_and_with_unrelated_other_name_is_not_pf() -> None:
     assert _identity().status is HolderStatus.NOT_PF
-    assert _identity(_other("1.2.3.4.5", _octet(BIRTH + CPF))).status is HolderStatus.NOT_PF
+    assert _identity(_other("1.2.3.4.5", _octet(BASE))).status is HolderStatus.NOT_PF
 
 
 def test_non_other_name_general_names_are_ignored() -> None:
@@ -267,9 +337,7 @@ def test_non_other_name_general_names_are_ignored() -> None:
         .not_valid_before(NOW - dt.timedelta(days=1))
         .not_valid_after(NOW + dt.timedelta(days=1))
         .add_extension(
-            x509.SubjectAlternativeName(
-                [x509.RFC822Name("sintetico@example.invalid"), _pf(_octet(BIRTH + CPF))]
-            ),
+            x509.SubjectAlternativeName([x509.RFC822Name("sintetico@example.invalid"), _pf(_octet(BASE))]),
             critical=False,
         )
         .sign(key, hashes.SHA256())
@@ -281,7 +349,7 @@ def test_non_other_name_general_names_are_ignored() -> None:
 # ------------------------------------------------------------------ ambiguity of structure
 def test_duplicated_san_extension_is_ambiguous() -> None:
     issuer = _cert([])
-    leaf = _cert([_pf(_octet(BIRTH + CPF))])
+    leaf = _cert([_pf(_octet(BASE))])
 
     def duplicate(extensions: list[asn1_x509.Extension]) -> list[asn1_x509.Extension]:
         san = [e for e in extensions if str(e["extn_id"].native) == "subject_alt_name"]
@@ -322,7 +390,7 @@ def test_unparseable_certificate_yields_no_cpf(der: bytes) -> None:
 
 # ------------------------------------------------------------------ never expose the CPF
 def test_repr_and_str_never_contain_the_cpf() -> None:
-    result = _identity(_pf(_octet(BIRTH + CPF)))
+    result = _identity(_pf(_octet(BASE)))
     assert result.cpf == CPF
     for text in (repr(result), str(result), f"{result}", repr([result]), repr({"h": result})):
         assert CPF not in text

@@ -80,8 +80,10 @@ POLICY_DECLARED_TIME_ABSENT = "POLICY_DECLARED_TIME_ABSENT"
 POLICY_DECLARED_TIME_INVALID = "POLICY_DECLARED_TIME_INVALID"
 POLICY_DECLARED_TIME_INCONSISTENT = "POLICY_DECLARED_TIME_INCONSISTENT"
 POLICY_STRUCTURE_NOT_EVALUATED = "POLICY_STRUCTURE_NOT_EVALUATED"
+POLICY_ALGORITHM_UNSUPPORTED = "POLICY_ALGORITHM_UNSUPPORTED"
 
 CODES: tuple[str, ...] = (
+    POLICY_ALGORITHM_UNSUPPORTED,
     POLICY_ABSENT,
     POLICY_EXPECTED_ABSENT,
     POLICY_UNKNOWN,
@@ -118,34 +120,42 @@ CODES: tuple[str, ...] = (
 # stricter and also omits /Reference, which A.18 does not forbid).
 FORBIDDEN_DICTIONARY_ENTRIES = ("/Cert", "/R", "/Prop_AuthType")
 _SPURI_OID = "1.2.840.113549.1.9.16.5.1"
-ICP_BRASIL_POLICY_ARC = "2.16.76.1.7."  # ICP-Brasil signature policies (every registry OID)
 _RSA_ENCRYPTION = "1.2.840.113549.1.1.1"
 _RSA_BY_DIGEST = {
     "2.16.840.1.101.3.4.2.1": "1.2.840.113549.1.1.11",
     "2.16.840.1.101.3.4.2.3": "1.2.840.113549.1.1.13",
 }
-_SHA256, _SHA512, _SHAKE256 = "2.16.840.1.101.3.4.2.1", "2.16.840.1.101.3.4.2.3", "2.16.840.1.101.3.4.2.12"
-# Every algorithm the registry may list: (key family, CMS digestAlgorithm values allowed with it).
-# An algorithm missing here is refused (fail closed). [N] RFC 5754 for RSA/ECDSA (digest of the
-# algorithm); [I] RFC 8419 §3: Ed25519 with SHA-512, Ed448 with SHAKE256 (SHA-512 also tolerated);
-# the "ph" OIDs as listed by DOC-ICP-15.03 follow the same pairing.
+_SHA256, _SHA512 = "2.16.840.1.101.3.4.2.1", "2.16.840.1.101.3.4.2.3"
+_SHAKE256_LEN = "2.16.840.1.101.3.4.2.18"  # id-shake256-len (RFC 8702)
+_SHAKE256_512 = b"\x02\x02\x02\x00"  # its parameters: INTEGER 512 (DER)
+# E7C-REV-05. Every algorithm the registry may list: (key family, CMS digestAlgorithm values allowed
+# with it). An algorithm missing here is refused (fail closed).
+# - [N] RFC 5754 §3: RSA and ECDSA with the digest of the algorithm.
+# - [N] RFC 8419 §2.3/§3.1 (signed attributes present, always in PAdES): Ed25519 with id-sha512,
+#   parameters absent; Ed448 with id-shake256-len, parameters INTEGER 512; the signature algorithm
+#   parameters absent. SHA-512 with Ed448 and id-shake256 (no length) are NOT allowed.
 _ALGORITHMS: dict[str, tuple[str, frozenset[str]]] = {
     "1.2.840.113549.1.1.11": ("rsa", frozenset({_SHA256})),
     "1.2.840.113549.1.1.13": ("rsa", frozenset({_SHA512})),
     "1.2.840.10045.4.3.2": ("ec", frozenset({_SHA256})),
     "1.2.840.10045.4.3.4": ("ec", frozenset({_SHA512})),
     "1.3.101.112": ("ed25519", frozenset({_SHA512})),
-    "1.3.101.114": ("ed25519", frozenset({_SHA512})),
-    "1.3.101.113": ("ed448", frozenset({_SHAKE256, _SHA512})),
-    "1.3.101.115": ("ed448", frozenset({_SHAKE256, _SHA512})),
+    "1.3.101.113": ("ed448", frozenset({_SHAKE256_LEN})),
 }
+_EDDSA_DIGEST_PARAMETERS = {_SHA512: b"", _SHAKE256_LEN: _SHAKE256_512}
+# [N] DOC-ICP-01.01 v6.0 item 2 lists the "ph" variants; [I] RFC 8419 uses PureEdDSA only and no
+# CMS definition exists for them: allowed by the policy but not evaluable (indeterminate, never
+# "not allowed" for lack of support).
+_EDDSA_PREHASH = frozenset({"1.3.101.114", "1.3.101.115"})
 _HASH_BY_OID = {
     "2.16.840.1.101.3.4.2.1": "sha256",
     "2.16.840.1.101.3.4.2.2": "sha384",
     "2.16.840.1.101.3.4.2.3": "sha512",
 }
+# E7C-REV-01: [N] DOC-ICP-04 v8.3 Annex I §1 item 8.7 (clientAuth mandatory, emailProtection
+# optional, non-critical); [I] RFC 9336 documentSigning and anyExtendedKeyUsage are compatible.
 _SIGNATURE_PURPOSES = frozenset(
-    {"1.3.6.1.5.5.7.3.2", "1.3.6.1.5.5.7.3.4", "2.5.29.37.0"}  # clientAuth, emailProtection, any
+    {"1.3.6.1.5.5.7.3.2", "1.3.6.1.5.5.7.3.4", "1.3.6.1.5.5.7.3.36", "2.5.29.37.0"}
 )
 
 
@@ -171,6 +181,8 @@ class PolicyInput:
     certificates: tuple[bytes, ...]
     dictionary: Mapping[str, str] | None
     forbidden_entries: tuple[str, ...] = ()
+    digest_parameters: bytes | None = None  # DER of the digestAlgorithm parameters; b"" absent
+    signature_parameters: bytes | None = None  # same for the signatureAlgorithm
 
     def policy_oid(self) -> str | None:
         """OID of the single sigPolicyId value, when it is readable (for profile selection)."""
@@ -197,6 +209,7 @@ def capture(embedded: Any, *, dictionary_trusted: bool) -> PolicyInput:
     """Read the policy-relevant facts of a pyHanko ``EmbeddedPdfSignature`` (never raises)."""
     attributes: tuple[Attribute, ...] | None
     signature_algorithm = digest_algorithm = None
+    digest_parameters = signature_parameters = None
     signer: bytes | None = None
     certificates: tuple[bytes, ...] = ()
     try:
@@ -208,6 +221,8 @@ def capture(embedded: Any, *, dictionary_trusted: bool) -> PolicyInput:
         )
         signature_algorithm = cast(str, info["signature_algorithm"]["algorithm"].dotted)
         digest_algorithm = cast(str, info["digest_algorithm"]["algorithm"].dotted)
+        digest_parameters = cast(bytes, info["digest_algorithm"]["parameters"].dump())
+        signature_parameters = cast(bytes, info["signature_algorithm"]["parameters"].dump())
     except Exception:  # noqa: BLE001 - unreadable signed attributes are reported, never guessed
         attributes = None
     try:
@@ -231,7 +246,15 @@ def capture(embedded: Any, *, dictionary_trusted: bool) -> PolicyInput:
         }
         forbidden = tuple(name for name in FORBIDDEN_DICTIONARY_ENTRIES if name in sig)
     return PolicyInput(
-        attributes, signature_algorithm, digest_algorithm, signer, certificates, dictionary, forbidden
+        attributes,
+        signature_algorithm,
+        digest_algorithm,
+        signer,
+        certificates,
+        dictionary,
+        forbidden,
+        digest_parameters,
+        signature_parameters,
     )
 
 
@@ -352,11 +375,18 @@ def _algorithm(policy: SignaturePolicy, data: PolicyInput, signer: x509.Certific
         return RuleResult(name, Check.failed(POLICY_ALGORITHM_NOT_ALLOWED))
     if algorithm == _RSA_ENCRYPTION:  # rsaEncryption + digestAlgorithm (RFC 5652 §5.3)
         algorithm = _RSA_BY_DIGEST.get(digest, algorithm)
+    allowed = dict(policy.signature_algorithms)
+    if algorithm in _EDDSA_PREHASH and algorithm in allowed:
+        return RuleResult(name, Check.indeterminate(POLICY_ALGORITHM_UNSUPPORTED))
     family, digests = _ALGORITHMS.get(algorithm, ("", frozenset[str]()))
     if digest not in digests:  # unknown algorithm or a digest it is not paired with
         return RuleResult(name, Check.failed(POLICY_ALGORITHM_NOT_ALLOWED))
+    if family in ("ed25519", "ed448"):
+        if data.signature_parameters is None or data.digest_parameters is None:
+            return RuleResult(name, Check.indeterminate(POLICY_ALGORITHM_UNSUPPORTED))  # not captured
+        if data.signature_parameters != b"" or data.digest_parameters != _EDDSA_DIGEST_PARAMETERS[digest]:
+            return RuleResult(name, Check.failed(POLICY_ALGORITHM_NOT_ALLOWED))
     key_family, bits = _key_bits(signer)
-    allowed = dict(policy.signature_algorithms)
     if key_family != family or algorithm not in allowed or bits < allowed[algorithm]:
         return RuleResult(name, Check.failed(POLICY_ALGORITHM_NOT_ALLOWED))
     return RuleResult(name, Check.passed())
@@ -455,8 +485,9 @@ def _certificate_profile(
     signer: x509.Certificate, facts: CertificateFacts, diagnostics: list[str]
 ) -> RuleResult:
     """D-11: a CA certificate is not an end-entity signer [I, RFC 5280 §4.2.1.9]; a key-usage
-    failure is counted once, in ``key_usage`` (policy only indeterminate, plan §10.2); EKU is
-    reported, never used to refuse (D-11: the PA does not require it)."""
+    failure is counted once, in ``key_usage`` (policy only indeterminate, plan §10.2). EKU
+    (E7C-REV-01): absent is no restriction; present, it must include a signing-compatible purpose,
+    otherwise the policy fails. The stricter LPA-signer EKU rule is not applied to holders."""
     name = RuleName.CERTIFICATE_PROFILE
     try:
         extensions = signer.extensions
@@ -465,17 +496,23 @@ def _certificate_profile(
         except x509.ExtensionNotFound:
             constraints = None
         try:
-            eku: list[str] | None = [
-                o.dotted_string for o in extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-            ]
+            eku_extension = extensions.get_extension_for_class(x509.ExtendedKeyUsage)
+            eku: list[str] | None = [o.dotted_string for o in eku_extension.value]
+            eku_critical = eku_extension.critical
         except x509.ExtensionNotFound:
-            eku = None
+            eku, eku_critical = None, False
     except (ValueError, x509.DuplicateExtension, x509.UnsupportedGeneralNameType):
         return RuleResult(name, Check.indeterminate(POLICY_CERTIFICATE_PROFILE))
     if constraints is not None and constraints.ca:
         return RuleResult(name, Check.failed(POLICY_CERTIFICATE_PROFILE))
-    if eku is not None and not set(eku) & _SIGNATURE_PURPOSES:
-        diagnostics.append("eku-without-signature-purpose")
+    if eku is None:
+        diagnostics.append("eku-absent")  # [I] RFC 5280: no restriction; Annex I expects clientAuth
+    elif not set(eku) & _SIGNATURE_PURPOSES:
+        # [N] RFC 5280 §4.2.1.12: a present EKU limits the certificate to the purposes it lists;
+        # none of them covers signing documents, so the policy is never approved.
+        return RuleResult(name, Check.failed(POLICY_CERTIFICATE_PROFILE))
+    elif eku_critical:
+        diagnostics.append("eku-critical")  # [I] Annex I: non-critical; RFC 5280 allows critical
     if facts.key_usage.status is not CheckStatus.PASSED:
         return RuleResult(name, Check.indeterminate(POLICY_CERTIFICATE_PROFILE))
     return RuleResult(name, Check.passed())
@@ -616,16 +653,11 @@ def evaluate(
         check = Check.failed(POLICY_UNEXPECTED)
         return evidence(check, (RuleResult(RuleName.EXPECTED, check),))
     if policy is None:
-        # [D] An OID under the ICP-Brasil signature-policy arc that this registry does not know
-        # cannot be judged (indeterminate). Any other OID is outside the ICP-Brasil scope: the
-        # policy dimension does not apply and nothing is claimed (the cryptographic and PKIX
-        # result stands, as for a signature without a policy). The arc only classifies; policy
-        # lookup is always an exact OID match.
-        check = (
-            Check.indeterminate(POLICY_UNKNOWN)
-            if pid.oid.startswith(ICP_BRASIL_POLICY_ARC)
-            else Check(CheckStatus.NOT_APPLICABLE, POLICY_UNKNOWN)
-        )
+        # [D] E7C-REV-03: a declared but unknown policy OID (in or outside the ICP-Brasil arc) is
+        # never judged and never "not applicable": indeterminate, so a global decision can never
+        # read as an approval of a policy that was declared but not evaluated. The cryptographic
+        # and PKIX dimensions stay independent. Lookup is always an exact OID match.
+        check = Check.indeterminate(POLICY_UNKNOWN)
         return evidence(check, (RuleResult(RuleName.IDENTIFIER, check),))
     if policy.format != "PAdES":
         check = Check.failed(POLICY_FORMAT_MISMATCH)

@@ -240,6 +240,50 @@ def test_engine_generated_adrb_passes_every_rule_and_round_trips(
     assert p0["policy"] == POLICY
 
 
+# ------------------------------------------------------------------ 1b. EKU (E7C-REV-01)
+EKU_CLIENT_AUTH = x509.ObjectIdentifier("1.3.6.1.5.5.7.3.2")
+EKU_SERVER_AUTH = x509.ObjectIdentifier("1.3.6.1.5.5.7.3.1")
+
+
+def test_eku_server_auth_only_signer_never_passes_the_policy(ctx: Ctx, pki: LabPki, pdf: bytes) -> None:
+    signer = make_end_entity(pki.intermediate, "EKU SERVER AUTH", eku=(EKU_SERVER_AUTH,))
+    r = validate(ctx, engine_signed(ctx, pdf, signer, pki), evidence=good(pki), expected_policy=POLICY)
+    (s,) = r.signatures
+    assert s.policy_evidence is not None
+    assert codes(s.policy_evidence)["certificate_profile"] == (FAILED, "POLICY_CERTIFICATE_PROFILE")
+    assert (s.checks["policy"].status, s.checks["policy"].code) == (FAILED, "POLICY_CERTIFICATE_PROFILE")
+    assert s.checks["key_usage"].status is PASSED  # the EKU is judged only by the policy dimension
+    assert all(
+        c.status is PASSED
+        for rule, c in rules(s.policy_evidence).items()
+        if rule is not RuleName.CERTIFICATE_PROFILE
+    )
+    for name in NON_POLICY:
+        assert s.checks[name].status is PASSED
+    assert s.decision is Decision.INVALID
+    assert r.decision is Decision.INVALID
+
+
+def test_eku_client_auth_signer_passes_the_policy_and_is_valid(ctx: Ctx, pki: LabPki, pdf: bytes) -> None:
+    signer = make_end_entity(pki.intermediate, "EKU CLIENT AUTH", eku=(EKU_CLIENT_AUTH,))
+    r = validate(ctx, engine_signed(ctx, pdf, signer, pki), evidence=good(pki), expected_policy=POLICY)
+    (s,) = r.signatures
+    assert (s.checks["policy"].status, s.checks["policy"].code) == (PASSED, None)
+    assert s.policy_evidence is not None
+    assert s.policy_evidence.diagnostics == ()
+    assert s.decision is Decision.VALID
+    assert r.decision is Decision.VALID
+
+
+def test_eku_absent_signer_passes_the_policy_with_a_diagnostic(ctx: Ctx, pki: LabPki, pdf: bytes) -> None:
+    r = validate(ctx, engine_signed(ctx, pdf, pki.signer, pki), evidence=good(pki), expected_policy=POLICY)
+    (s,) = r.signatures
+    assert s.policy_evidence is not None
+    assert s.checks["policy"].status is PASSED
+    assert s.policy_evidence.diagnostics == ("eku-absent",)
+    assert r.decision is Decision.VALID
+
+
 # ------------------------------------------------------------------ 2. several signatures
 @pytest.mark.parametrize(
     ("variant", "rule", "code"),
@@ -502,7 +546,7 @@ RESPONSIBLE_CPF = _cpf("529982247")
 
 
 def _holder(birth: str, cpf: str) -> str:
-    return birth + cpf + "0" * 11 + "0" * 15 + "SSPSP"
+    return birth + cpf + "0" * 11 + "000001234567890" + "SSPSP"  # 50 positions: NIS, RG, issuer
 
 
 def holder_certificate(issuer: Issued, other_names: dict[str, str]) -> Issued:
@@ -555,6 +599,22 @@ def test_certificate_inspection_emits_the_holder_cpf_only_for_natural_persons(
         {"2.16.76.1.3.1": _holder("01011980", SYNTHETIC_CPF[:-1] + str((int(SYNTHETIC_CPF[-1]) + 1) % 10))},
     )
     assert "icp_brasil_holder_cpf" not in ctx.certificates.inspect(bad_digits.der)
+    # E7C-REV-02: layouts outside 45..55 positions or against the rules never emit a CPF
+    full = _holder("01011980", SYNTHETIC_CPF)
+    refused = {
+        "19": "01011980" + SYNTHETIC_CPF,
+        "30": full[:30],
+        "44": full[:44],
+        "56": full[:50] + "S" * 6,
+        "nis-letter": full[:19] + "A" + full[20:],
+        "rg-zeros-with-issuer": full[:30] + "0" * 15 + "SSPSP",
+    }
+    for label, value in refused.items():
+        cert = holder_certificate(pki.intermediate, {"2.16.76.1.3.1": value})
+        assert "icp_brasil_holder_cpf" not in ctx.certificates.inspect(cert.der), label
+    for value in (full[:45], full[:30] + "0" * 15, full[:50] + "S" * 5):  # 45, RG zeros, 55
+        cert = holder_certificate(pki.intermediate, {"2.16.76.1.3.1": value})
+        assert ctx.certificates.inspect(cert.der)["icp_brasil_holder_cpf"] == SYNTHETIC_CPF
     assert "icp_brasil_holder_cpf" not in ctx.certificates.inspect(pki.signer.der)  # lab certificate
 
 

@@ -302,7 +302,7 @@ def test_fully_correct_input_passes_with_every_rule_passed(good: Case) -> None:
         RuleName.DECLARED_TIME,
     ]
     assert all(r.check == Check.passed() for r in evidence.rules)
-    assert evidence.diagnostics == ()
+    assert evidence.diagnostics == ("eku-absent",)  # the lab signer carries no EKU
     assert (evidence.policy_oid, evidence.policy_internal_id, evidence.policy_version) == (
         P13.oid,
         P13.internal_id,
@@ -398,10 +398,11 @@ def test_unknown_oid_under_the_icp_brasil_arc_is_indeterminate(good: Case, polic
 @pytest.mark.parametrize(
     "policy_oid", ["2.999.7.1.11.1.3", "1.2.840.113549.1.9.16.1.1", "2.16.76.1.3.1", "2.16.76.2.7.1"]
 )
-def test_foreign_oid_is_not_applicable_and_claims_nothing(good: Case, policy_oid: str) -> None:
+def test_declared_foreign_oid_is_indeterminate_never_not_applicable(good: Case, policy_oid: str) -> None:
+    # E7C-REV-03: a declared policy that is not evaluated never reads as "not applicable".
     evidence = good.policy(policy_value(policy_oid)).run()
-    assert shape(evidence.check) == (NA, ev.POLICY_UNKNOWN)
-    assert evidence.check.status is not PASSED
+    assert shape(evidence.check) == (INDET, ev.POLICY_UNKNOWN)
+    assert [r.rule for r in evidence.rules] == [RuleName.IDENTIFIER]
 
 
 def test_unknown_oid_with_an_expectation_is_unexpected(good: Case) -> None:
@@ -524,7 +525,7 @@ def test_policy_file_hash_is_a_mismatch_with_a_diagnostic(good: Case) -> None:
     value = policy_value(hash_value=bytes.fromhex(P13.file_sha256))
     evidence = good.policy(value).run()  # M-C02
     assert_only(evidence, RuleName.POLICY_HASH, FAILED, ev.POLICY_HASH_MISMATCH)
-    assert evidence.diagnostics == ("policy-file-hash-used",)
+    assert evidence.diagnostics == ("policy-file-hash-used", "eku-absent")
 
 
 @pytest.mark.parametrize("hash_value", [bytes(32), b"\x01" * 32, bytes.fromhex(P13.internal_hash)[:-1], b""])
@@ -533,7 +534,7 @@ def test_wrong_policy_hash_is_a_mismatch_without_the_file_hash_diagnostic(
 ) -> None:
     evidence = good.policy(policy_value(hash_value=hash_value)).run()  # M-C01
     assert_only(evidence, RuleName.POLICY_HASH, FAILED, ev.POLICY_HASH_MISMATCH)
-    assert evidence.diagnostics == ()
+    assert evidence.diagnostics == ("eku-absent",)
 
 
 def test_the_internal_hash_of_another_entry_is_a_mismatch(good: Case) -> None:
@@ -551,13 +552,13 @@ def test_hash_algorithm_other_than_sha256_is_invalid(good: Case, hash_oid: str, 
 def test_null_hash_parameters_are_only_a_diagnostic(good: Case) -> None:
     evidence = good.policy(policy_value(hash_alg=alg(SHA256_OID, null=True))).run()
     assert evidence.check == Check.passed()
-    assert evidence.diagnostics == ("policy-hash-parameters-null",)
+    assert evidence.diagnostics == ("policy-hash-parameters-null", "eku-absent")
 
 
 def test_null_parameters_do_not_hide_a_wrong_hash(good: Case) -> None:
     evidence = good.policy(policy_value(hash_alg=alg(SHA256_OID, null=True), hash_value=bytes(32))).run()
     assert shape(evidence.check) == (FAILED, ev.POLICY_HASH_MISMATCH)
-    assert evidence.diagnostics == ("policy-hash-parameters-null",)
+    assert evidence.diagnostics == ("policy-hash-parameters-null", "eku-absent")
 
 
 @pytest.mark.parametrize(
@@ -895,36 +896,122 @@ SHAKE256_OID = "2.16.840.1.101.3.4.2.12"
 MD5_OID = "1.2.840.113549.2.5"
 
 
-@pytest.mark.parametrize(
-    ("family", "oid_", "digest", "allowed"),
-    [
-        ("ed25519", ED25519, SHA512_OID, True),
-        ("ed25519", ED25519, SHA1_OID, False),
-        ("ed25519", ED25519, MD5_OID, False),
-        ("ed25519", ED25519, SHA256_OID, False),
-        ("ed448", ED448, SHAKE256_OID, True),
-        ("ed448", ED448, SHA512_OID, True),
-        ("ed448", ED448, SHA1_OID, False),
-        ("ed448", ED448, SHA256_OID, False),
-    ],
-)
-def test_edwards_algorithms_are_paired_with_their_cms_digest(
-    good: Case, pki: LabPki, family: str, oid_: str, digest: str, allowed: bool
-) -> None:
+SHAKE256_LEN_OID = "2.16.840.1.101.3.4.2.18"
+SHAKE256_512 = b"\x02\x02\x02\x00"  # INTEGER 512
+SHAKE256_256 = b"\x02\x02\x01\x00"  # INTEGER 256
+NULL = b"\x05\x00"
+ED25519_PH, ED448_PH = "1.3.101.114", "1.3.101.115"
+
+
+def _edwards_case(good: Case, pki: LabPki, family: str, oid_: str) -> Case:
     from cryptography.hazmat.primitives.asymmetric import ed448, ed25519
 
     key = ed25519.Ed25519PrivateKey.generate() if family == "ed25519" else ed448.Ed448PrivateKey.generate()
-    case = good.signer(_cert_with_key(pki, key.public_key()), algorithm=oid_).data_with(
-        digest_algorithm=digest
+    return good.signer(_cert_with_key(pki, key.public_key()), algorithm=oid_)
+
+
+@pytest.mark.parametrize(
+    ("family", "oid_", "digest", "digest_params", "signature_params", "allowed"),
+    [
+        ("ed25519", ED25519, SHA512_OID, b"", b"", True),
+        ("ed25519", ED25519, SHA512_OID, NULL, b"", False),  # E7C-REV-05: NULL params refused
+        ("ed25519", ED25519, SHA512_OID, b"", NULL, False),  # signatureAlgorithm params present
+        ("ed25519", ED25519, SHA1_OID, b"", b"", False),
+        ("ed25519", ED25519, MD5_OID, b"", b"", False),
+        ("ed25519", ED25519, SHA256_OID, b"", b"", False),
+        ("ed25519", ED25519, SHAKE256_LEN_OID, SHAKE256_512, b"", False),
+        ("ed448", ED448, SHAKE256_LEN_OID, SHAKE256_512, b"", True),
+        ("ed448", ED448, SHAKE256_LEN_OID, SHAKE256_256, b"", False),  # length 256, not 512
+        ("ed448", ED448, SHAKE256_LEN_OID, b"", b"", False),  # length parameter missing
+        ("ed448", ED448, SHAKE256_LEN_OID, NULL, b"", False),
+        ("ed448", ED448, SHAKE256_LEN_OID, SHAKE256_512, NULL, False),  # signatureAlgorithm params
+        ("ed448", ED448, SHA512_OID, b"", b"", False),  # SHA-512 no longer paired with Ed448
+        ("ed448", ED448, SHAKE256_OID, b"", b"", False),  # id-shake256 without length
+        ("ed448", ED448, SHAKE256_OID, SHAKE256_512, b"", False),
+        ("ed448", ED448, SHA1_OID, b"", b"", False),
+        ("ed448", ED448, SHA256_OID, b"", b"", False),
+    ],
+)
+def test_edwards_algorithms_are_paired_with_their_cms_digest_and_parameters(
+    good: Case,
+    pki: LabPki,
+    family: str,
+    oid_: str,
+    digest: str,
+    digest_params: bytes | None,
+    signature_params: bytes | None,
+    allowed: bool,
+) -> None:
+    case = _edwards_case(good, pki, family, oid_).data_with(
+        digest_algorithm=digest, digest_parameters=digest_params, signature_parameters=signature_params
     )
     result = rule(case.run(), RuleName.ALGORITHM)
     assert shape(result) == ((PASSED, None) if allowed else (FAILED, ev.POLICY_ALGORITHM_NOT_ALLOWED))
 
 
+@pytest.mark.parametrize(
+    ("family", "oid_", "digest", "digest_params", "signature_params"),
+    [
+        ("ed25519", ED25519, SHA512_OID, None, None),
+        ("ed25519", ED25519, SHA512_OID, b"", None),
+        ("ed25519", ED25519, SHA512_OID, None, b""),
+        ("ed448", ED448, SHAKE256_LEN_OID, SHAKE256_512, None),
+        ("ed448", ED448, SHAKE256_LEN_OID, None, b""),
+    ],
+)
+def test_edwards_parameters_not_captured_are_not_evaluable_never_absent(
+    good: Case,
+    pki: LabPki,
+    family: str,
+    oid_: str,
+    digest: str,
+    digest_params: bytes | None,
+    signature_params: bytes | None,
+) -> None:
+    case = _edwards_case(good, pki, family, oid_).data_with(
+        digest_algorithm=digest, digest_parameters=digest_params, signature_parameters=signature_params
+    )
+    evidence = case.run()
+    assert shape(rule(evidence, RuleName.ALGORITHM)) == (INDET, ev.POLICY_ALGORITHM_UNSUPPORTED)
+    assert evidence.check.status is not PASSED
+
+
+@pytest.mark.parametrize(
+    ("family", "oid_", "digest", "digest_params"),
+    [
+        ("ed25519", ED25519_PH, SHA512_OID, b""),
+        ("ed448", ED448_PH, SHAKE256_LEN_OID, SHAKE256_512),
+        ("ed25519", ED25519_PH, SHA256_OID, b""),  # whatever the digest: no CMS definition to judge
+    ],
+)
+def test_edwards_prehash_algorithms_allowed_by_the_policy_are_not_evaluable(
+    good: Case, pki: LabPki, family: str, oid_: str, digest: str, digest_params: bytes
+) -> None:
+    case = _edwards_case(good, pki, family, oid_).data_with(
+        digest_algorithm=digest, digest_parameters=digest_params
+    )
+    evidence = case.run()
+    assert shape(rule(evidence, RuleName.ALGORITHM)) == (INDET, ev.POLICY_ALGORITHM_UNSUPPORTED)
+    assert shape(evidence.check) == (INDET, ev.POLICY_ALGORITHM_UNSUPPORTED)
+    assert evidence.check.status is not PASSED
+
+
+@pytest.mark.parametrize("oid_", [ED25519_PH, ED448_PH])
+def test_edwards_prehash_algorithm_not_listed_by_the_policy_is_not_allowed(good: Case, oid_: str) -> None:
+    narrowed = dataclasses.replace(
+        P13, signature_algorithms=tuple(a for a in P13.signature_algorithms if a[0] != oid_)
+    )
+    case = good.with_(registry=(narrowed,)).data_with(signature_algorithm=oid_, digest_algorithm=SHA512_OID)
+    assert shape(rule(case.run(), RuleName.ALGORITHM)) == (FAILED, ev.POLICY_ALGORITHM_NOT_ALLOWED)
+
+
 @pytest.mark.parametrize("oid_", [ED25519, ED448])
 def test_edwards_algorithm_does_not_fit_an_rsa_or_ec_key(good: Case, oid_: str) -> None:
-    digest = SHA512_OID if oid_ == ED25519 else SHAKE256_OID
-    case = good.data_with(signature_algorithm=oid_, digest_algorithm=digest)  # the signer holds an RSA key
+    digest = SHA512_OID if oid_ == ED25519 else SHAKE256_LEN_OID
+    params = b"" if oid_ == ED25519 else SHAKE256_512
+    case = good.data_with(  # the signer holds an RSA key
+        signature_algorithm=oid_, digest_algorithm=digest, digest_parameters=params, signature_parameters=b""
+    )
     assert shape(rule(case.run(), RuleName.ALGORITHM)) == (FAILED, ev.POLICY_ALGORITHM_NOT_ALLOWED)
 
 
@@ -961,7 +1048,7 @@ def test_ca_outranks_a_key_usage_failure(good: Case, pki: LabPki) -> None:
     assert shape(rule(case.run(), RuleName.CERTIFICATE_PROFILE)) == (FAILED, ev.POLICY_CERTIFICATE_PROFILE)
 
 
-def _signer_with_eku(pki: LabPki, *purposes: x509.ObjectIdentifier) -> Issued:
+def _signer_with_eku(pki: LabPki, *purposes: x509.ObjectIdentifier, critical: bool = False) -> Issued:
     base = make_end_entity(pki.intermediate, "TITULAR SINTETICO EKU")
     builder = (
         x509.CertificateBuilder()
@@ -972,32 +1059,100 @@ def _signer_with_eku(pki: LabPki, *purposes: x509.ObjectIdentifier) -> Issued:
         .not_valid_before(NOW - dt.timedelta(days=10))
         .not_valid_after(NOW + dt.timedelta(days=100))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .add_extension(x509.ExtendedKeyUsage(list(purposes)), critical=False)
+        .add_extension(x509.ExtendedKeyUsage(list(purposes)), critical=critical)
     )
     return Issued(builder.sign(pki.intermediate.key, hashes.SHA256()), base.key)
 
 
-def test_eku_without_a_signature_purpose_is_only_a_diagnostic(good: Case, pki: LabPki) -> None:
-    signer = _signer_with_eku(pki, ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CODE_SIGNING)
-    evidence = good.signer(signer).run()
+OTHER_EKU = {
+    "serverAuth": ExtendedKeyUsageOID.SERVER_AUTH,
+    "codeSigning": ExtendedKeyUsageOID.CODE_SIGNING,
+    "timeStamping": ExtendedKeyUsageOID.TIME_STAMPING,
+    "OCSPSigning": ExtendedKeyUsageOID.OCSP_SIGNING,
+}
+COMPATIBLE_EKU = {
+    "clientAuth": ExtendedKeyUsageOID.CLIENT_AUTH,
+    "emailProtection": ExtendedKeyUsageOID.EMAIL_PROTECTION,
+    "documentSigning": x509.ObjectIdentifier("1.3.6.1.5.5.7.3.36"),
+    "anyExtendedKeyUsage": ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,
+}
+
+
+def test_eku_absent_passes_with_a_diagnostic(good: Case) -> None:
+    evidence = good.run()
+    assert rule(evidence, RuleName.CERTIFICATE_PROFILE) == Check.passed()
     assert evidence.check == Check.passed()
-    assert evidence.diagnostics == ("eku-without-signature-purpose",)
+    assert evidence.diagnostics == ("eku-absent",)
 
 
-@pytest.mark.parametrize(
-    "purpose",
-    [
-        ExtendedKeyUsageOID.CLIENT_AUTH,
-        ExtendedKeyUsageOID.EMAIL_PROTECTION,
-        ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,
-    ],
-)
-def test_eku_with_a_signature_purpose_has_no_diagnostic(
-    good: Case, pki: LabPki, purpose: x509.ObjectIdentifier
+@pytest.mark.parametrize("purpose", sorted(OTHER_EKU))
+def test_eku_without_a_signing_purpose_fails_the_certificate_profile(
+    good: Case, pki: LabPki, purpose: str
 ) -> None:
-    evidence = good.signer(_signer_with_eku(pki, ExtendedKeyUsageOID.SERVER_AUTH, purpose)).run()
+    evidence = good.signer(_signer_with_eku(pki, OTHER_EKU[purpose])).run()
+    assert_only(evidence, RuleName.CERTIFICATE_PROFILE, FAILED, ev.POLICY_CERTIFICATE_PROFILE)
+    assert evidence.diagnostics == ()
+
+
+def test_eku_with_several_incompatible_purposes_fails(good: Case, pki: LabPki) -> None:
+    signer = _signer_with_eku(pki, *OTHER_EKU.values())
+    evidence = good.signer(signer).run()
+    assert_only(evidence, RuleName.CERTIFICATE_PROFILE, FAILED, ev.POLICY_CERTIFICATE_PROFILE)
+
+
+@pytest.mark.parametrize("purpose", sorted(COMPATIBLE_EKU))
+def test_eku_with_a_signing_compatible_purpose_passes_without_diagnostic(
+    good: Case, pki: LabPki, purpose: str
+) -> None:
+    evidence = good.signer(_signer_with_eku(pki, COMPATIBLE_EKU[purpose])).run()
     assert evidence.check == Check.passed()
     assert evidence.diagnostics == ()
+
+
+@pytest.mark.parametrize("purpose", sorted(COMPATIBLE_EKU))
+def test_mixed_incompatible_and_compatible_eku_passes(good: Case, pki: LabPki, purpose: str) -> None:
+    signer = _signer_with_eku(pki, ExtendedKeyUsageOID.SERVER_AUTH, COMPATIBLE_EKU[purpose])
+    evidence = good.signer(signer).run()
+    assert evidence.check == Check.passed()
+    assert evidence.diagnostics == ()
+
+
+def test_critical_compatible_eku_passes_with_a_diagnostic(good: Case, pki: LabPki) -> None:
+    signer = _signer_with_eku(pki, ExtendedKeyUsageOID.CLIENT_AUTH, critical=True)
+    evidence = good.signer(signer).run()
+    assert evidence.check == Check.passed()
+    assert evidence.diagnostics == ("eku-critical",)
+
+
+def test_critical_incompatible_eku_still_fails(good: Case, pki: LabPki) -> None:
+    signer = _signer_with_eku(pki, ExtendedKeyUsageOID.SERVER_AUTH, critical=True)
+    assert_only(
+        good.signer(signer).run(), RuleName.CERTIFICATE_PROFILE, FAILED, ev.POLICY_CERTIFICATE_PROFILE
+    )
+
+
+def test_ca_certificate_fails_first_even_with_a_compatible_eku(good: Case, pki: LabPki) -> None:
+    ca = make_ca_with_eku(pki, ExtendedKeyUsageOID.CLIENT_AUTH)
+    evidence = good.signer(ca).run()
+    assert shape(rule(evidence, RuleName.CERTIFICATE_PROFILE)) == (FAILED, ev.POLICY_CERTIFICATE_PROFILE)
+    assert evidence.diagnostics == ()  # the CA verdict is reached before the EKU is read
+
+
+def make_ca_with_eku(pki: LabPki, purpose: x509.ObjectIdentifier) -> Issued:
+    base = make_end_entity(pki.intermediate, "AC SINTETICA EKU")
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(base.cert.subject)
+        .issuer_name(pki.intermediate.cert.subject)
+        .public_key(base.key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(NOW - dt.timedelta(days=10))
+        .not_valid_after(NOW + dt.timedelta(days=100))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([purpose]), critical=False)
+        .sign(pki.intermediate.key, hashes.SHA256())
+    )
+    return Issued(cert, base.key)
 
 
 def test_unreadable_extensions_make_the_profile_indeterminate(good: Case, pki: LabPki) -> None:
@@ -1200,6 +1355,41 @@ def test_declared_time_helper_distinguishes_absent_invalid_and_valid() -> None:
     )
 
 
+@pytest.mark.parametrize("which", ["not_before", "not_after"])
+def test_declared_time_equal_to_a_certificate_validity_bound_passes(
+    good: Case, pki: LabPki, which: str
+) -> None:
+    bound = getattr(pki.signer.cert, f"not_valid_{which[4:]}_utc")
+    case = good.with_(tref=max(NOW, bound)).dictionary_with(M=pdf_date(bound))
+    assert rule(case.run(), RuleName.DECLARED_TIME) == Check.passed()
+
+
+def test_declared_time_one_second_after_the_certificate_validity_is_inconsistent(
+    good: Case, pki: LabPki
+) -> None:
+    after = pki.signer.cert.not_valid_after_utc + dt.timedelta(seconds=1)
+    case = good.with_(tref=after + dt.timedelta(days=1)).dictionary_with(M=pdf_date(after))
+    assert shape(rule(case.run(), RuleName.DECLARED_TIME)) == (FAILED, ev.POLICY_DECLARED_TIME_INCONSISTENT)
+
+
+def test_declared_time_equal_to_the_policy_period_start_passes_and_one_second_before_fails(
+    good: Case, pki: LabPki
+) -> None:
+    early = make_end_entity(
+        pki.intermediate, "TITULAR SINTETICO ANTIGO", not_before=START - dt.timedelta(days=60)
+    )
+    case = good.signer(early)
+    assert rule(case.dictionary_with(M=pdf_date(START)).run(), RuleName.DECLARED_TIME) == Check.passed()
+    before = case.dictionary_with(M=pdf_date(START - dt.timedelta(seconds=1))).run()
+    assert shape(rule(before, RuleName.DECLARED_TIME)) == (FAILED, ev.POLICY_PERIOD)
+
+
+@pytest.mark.parametrize("value", ["D:20261208120000Z", "D:20261208120000+00'00'"])
+def test_declared_time_utc_spellings_are_the_same_instant(value: str) -> None:
+    expected = dt.datetime(2026, 12, 8, 12, tzinfo=dt.UTC)
+    assert declared_time(_input(dictionary={"/M": value})) == expected
+
+
 # ------------------------------------------------------------------ never passed on missing evidence (M-C11)
 INDETERMINATE_CASES: dict[str, Callable[[Case], Case]] = {
     "attributes-unreadable": lambda c: c.data_with(attributes=None),
@@ -1270,6 +1460,9 @@ def _scenario_codes() -> dict[str, Callable[[Case], Case]]:
         ev.POLICY_SIGNER_CERTIFICATE_ABSENT: no_signer,
         ev.POLICY_DICTIONARY_MISMATCH: lambda c: c.dictionary_with(Filter="/Adobe.PPKLite"),
         ev.POLICY_DICTIONARY_FORBIDDEN: lambda c: c.data_with(forbidden_entries=("/Cert",)),
+        ev.POLICY_ALGORITHM_UNSUPPORTED: lambda c: c.data_with(
+            signature_algorithm=ED25519_PH, digest_algorithm=SHA512_OID
+        ),
         ev.POLICY_ALGORITHM_NOT_ALLOWED: lambda c: c.data_with(
             signature_algorithm=SHA1_RSA, digest_algorithm=SHA1_OID
         ),
@@ -1366,6 +1559,35 @@ def test_capture_reads_attributes_algorithms_certificates_and_dictionary(pki: La
     assert data.dictionary["/SubFilter"] == "/" + P13.pdf_subfilter
     assert data.forbidden_entries == ()
     assert data.policy_oid() == P13.oid
+
+
+def test_capture_fills_the_algorithm_parameters_as_der_bytes(pki: LabPki) -> None:
+    embedded = _Embedded(pki.signer.der, (pki.signer.der,), _dictionary())
+    data = capture(embedded, dictionary_trusted=True)
+    assert isinstance(data.digest_parameters, bytes)
+    assert isinstance(data.signature_parameters, bytes)
+    assert data.digest_parameters == b""  # written without NULL
+    assert data.signature_parameters == b""
+
+
+def test_capture_reads_explicit_null_parameters_and_eddsa_length(pki: LabPki) -> None:
+    embedded = _Embedded(pki.signer.der, (pki.signer.der,), _dictionary())
+    members = b"".join(
+        seq(oid(a.oid), tlv(0x31, b"".join(a.values))) for a in signed_attributes(pki.signer.der)
+    )
+    embedded.signer_info = cms.SignerInfo.load(
+        seq(
+            core.Integer(1).dump(),
+            tlv(0x80, b"\x01" * 20),
+            alg(SHA256_OID, null=True),
+            tlv(0xA0, members),
+            seq(oid(ED448), tlv(0x30, b"")),
+            octet(b"\x00"),
+        )
+    )
+    data = capture(embedded, dictionary_trusted=False)
+    assert data.digest_parameters == b"\x05\x00"
+    assert data.signature_parameters == b"\x30\x00"
 
 
 def test_capture_lists_forbidden_entries_but_not_reference(pki: LabPki) -> None:
