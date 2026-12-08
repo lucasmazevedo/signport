@@ -458,6 +458,8 @@ Commits locais, sem push nem PR.
 
 ## 17. Plano E8 — certificado real e VALIDAR (somente com autorização específica)
 
+> Especializado em `docs/plans/P1-E8-real-certificate-interoperability.md` (E8 autorizada em 08/12/2026 para preparação e testes sintéticos). Em caso de divergência, vale o plano especializado.
+
 ### Pré-requisitos
 
 E7b e E7c mergeadas, com autorização escrita para:
