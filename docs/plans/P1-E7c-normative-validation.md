@@ -38,19 +38,27 @@ Sem pipeline paralelo: o PDF é analisado uma vez (E6), o CMS é validado pelo p
 
 | Requisito | Classe | Efeito |
 |---|---|---|
-| digitalSignature obrigatório | [N] DOC-ICP-04 v8.3 7.1.2.4 f | `key_usage` failed; `policy` indeterminate (`POLICY_CERTIFICATE_PROFILE`), sem dupla contagem |
+| digitalSignature obrigatório | [N] DOC-ICP-04 v8.3 Anexo I §1 (perfil; a citação "7.1.2.4 f" da nota E7a foi corrigida na E7C-REV-01) | `key_usage` failed; `policy` indeterminate (`POLICY_CERTIFICATE_PROFILE`), sem dupla contagem |
 | nonRepudiation e keyEncipherment opcionais | [N] idem; D-11 | nunca exigidos (M-C12) |
 | keyCertSign e cRLSign proibidos | [D] D-11; RFC 5280 §4.2.1.3 | `key_usage` failed (`KEY_USAGE_FORBIDDEN`) |
 | cA=TRUE no signatário | [I] RFC 5280 §4.2.1.9 | `policy` failed (`POLICY_CERTIFICATE_PROFILE`) |
-| EKU | [N] 04 7.1.2.4 f; D-11 | nunca recusa; EKU sem clientAuth, emailProtection ou any vira diagnóstico `eku-without-signature-purpose`. A regra conservadora do signatário da LPA não é estendida |
+| EKU ausente | [N] RFC 5280 §4.2.1.12 (sem restrição); [I] o Anexo I item 8.7 prevê clientAuth (O) | regra passa; diagnóstico `eku-absent` (E7C-REV-01) |
+| EKU presente com clientAuth, emailProtection, documentSigning (RFC 9336) ou anyExtendedKeyUsage | [N] Anexo I item 8.7 (clientAuth O, emailProtection P); [I] RFC 9336 | regra passa; EKU crítico vira diagnóstico `eku-critical` ([I] o Anexo I o define não crítico) |
+| EKU presente só com finalidades incompatíveis (serverAuth, codeSigning, timeStamping, OCSPSigning…) | [N] RFC 5280 §4.2.1.12: o certificado só pode ser usado para as finalidades listadas | `policy` failed (`POLICY_CERTIFICATE_PROFILE`); nunca `valid`. A regra do signatário institucional da LPA não é estendida ao titular |
 | Extensão crítica desconhecida | [N] RFC 5280 §4.2 | rejeitada pela validação PKIX (`chain`) |
 | certificatePolicies | [N] só na PA 1.0 | 1.3 tem conjunto vazio: não filtra |
 | Algoritmo e tamanho de chave | [N] PA 1.3 5.2.3.1.1.1–2 | pares (OID, mínimo) da entrada; algoritmo permitido nunca falha por falta de suporte |
-| Algoritmo × família da chave × digestAlgorithm do CMS | [N] RFC 5754 (RSA, ECDSA); [I] RFC 8419 §3 (Ed25519 com SHA-512; Ed448 com SHAKE256, SHA-512 tolerado) | par incoerente ou algoritmo fora da tabela: `POLICY_ALGORITHM_NOT_ALLOWED` (revisão de segurança M1, L3) |
+| Algoritmo × família da chave × digestAlgorithm do CMS | [N] RFC 5754 (RSA, ECDSA); [N] RFC 8419 §2.3/§3.1: Ed25519 com id-sha512 sem parâmetros; Ed448 com id-shake256-len (parâmetro INTEGER 512); parâmetros da assinatura EdDSA ausentes | par incoerente, parâmetro divergente ou algoritmo fora da tabela: `POLICY_ALGORITHM_NOT_ALLOWED` (revisão de segurança M1 e L3; E7C-REV-05 removeu Ed448 com SHA-512 ou id-shake256) |
+| Ed25519ph e Ed448ph (1.3.101.114/115) | [N] DOC-ICP-01.01 v6.0 item 2 os lista; [I] RFC 8419 usa só PureEdDSA e não define as variantes ph em CMS | permitidas pela política mas não avaliáveis: `indeterminate` (`POLICY_ALGORITHM_UNSUPPORTED`), nunca "não permitidas" por falta de suporte |
 | RSA ≥ 2048 | [N] DOC-ICP-01.01 v6.0 item 2 | `chain` (`WEAK_KEY`) |
 
-**Titular (D-12, `holder.py`).** [N] DOC-ICP-04 v8.3 7.1.2.2–7.1.2.3 (nota E7a §6):
-- **Origem do CPF:** só do otherName 2.16.76.1.3.1 único, valor OCTET STRING ou PrintableString, A–Z0–9, data `ddmmaaaa` + CPF (11).
+**Titular (D-12, `holder.py`).** [N] DOC-ICP-04 v8.3 7.1.2.2 a)–h) e Anexo I §1 item 8.5 (E7C-REV-02):
+- **Origem do CPF:** só do otherName 2.16.76.1.3.1 único, valor OCTET STRING ou PrintableString (a), A–Z0–9 (g).
+- **Layout:**
+  - [N] data `ddmmaaaa` (8), CPF (11), NIS (11), RG (15), órgão expedidor + UF (até 10, só as posições usadas, f);
+  - [N] número indisponível é preenchido inteiro com zeros (b); números variáveis recebem zeros à esquerda até o máximo (e); sem RG, órgão e UF não são preenchidos (c);
+  - [I] logo, o valor tem de 45 a 55 caracteres. Valor que termina depois do CPF (19), ou em qualquer ponto antes de 45, não é o layout normativo e não produz CPF. NIS só com dígitos; RG zerado com órgão preenchido é malformado.
+- **Vigência:** [N] o Anexo I marca o otherName 3.1 como "O*", obrigatório provisoriamente até 31/12/2028; depois o CPF passa ao `serialNumber` do Subject. O Engine **não** lê o Subject (D-12): essa transição fica para decisão futura.
 - **PJ:** qualquer identificador PJ (3.2, 3.3, 3.4, 3.7) faz do certificado um certificado PJ: não há CPF. PF junto com PJ é ambíguo.
 - **Sem CPF:**
   - CPF zerado: "não informado" [N];
@@ -75,8 +83,7 @@ O dicionário só é lido quando a estrutura E6 passou, o que já recusa um obje
 |---|---|---|---|
 | Sem sigPolicyId, sem `expected_policy` | not_applicable | `POLICY_ABSENT` | [D] §10.2 |
 | `expected_policy` no alvo, sem sigPolicyId | failed | `POLICY_EXPECTED_ABSENT` | [D] §10.2 |
-| OID desconhecido no arco ICP 2.16.76.1.7. | indeterminate | `POLICY_UNKNOWN` | [D] |
-| OID desconhecido fora do arco ICP | not_applicable | `POLICY_UNKNOWN` | [D] fora do escopo; nada é afirmado |
+| OID declarado e desconhecido (dentro ou fora do arco ICP 2.16.76.1.7.) | indeterminate | `POLICY_UNKNOWN` | [D] E7C-REV-03: uma política declarada e não avaliada nunca aparece como "não aplicável"; integridade e cadeia seguem independentes |
 | 1.0, 1.1 (reconhecidas) | indeterminate | `POLICY_NOT_IMPLEMENTED` | [D] D-01 |
 | 1.2 (revogada na LPA) | indeterminate | `POLICY_REVOKED` | [N] LPA; [D] |
 | `expected_policy` não satisfeita pelo OID | failed | `POLICY_UNEXPECTED` | [D] D-07 (`icpbr-pades-rb` = 1.3) |
@@ -106,11 +113,12 @@ A dimensão `policy` recebe a pior regra: a primeira com failed; senão, a prime
 
 ### Matriz temporal (§21.3 resolvida pela interpretação conservadora autorizada)
 
-Definições [N] (DOC-ICP-15 v4.0 §6.12; DOC-ICP-15.01 v4.0 2.2.3.11):
-- **Tdec:** `/M`, fonte não confiável;
-- **Tref:** instante da validação, igual a `checked_at`, na RB sem carimbo (D-10);
-- **Ivu:** de Tivc a min(Trc, Ttvc);
-- devem valer Tdec ∈ Ivu, Tref ∈ Ivu e Tdec < Tref.
+Definições (E7C-REV-04, reverificadas no DOC-ICP-15 v4.0 §6.12.1–6.12.5, Tabelas 2 e 3):
+- [N] **Tdec:** instante de geração declarado pelo signatário; no PAdES, a entrada `/M` (§6.12.3); confiabilidade "Não" (Tabela 3);
+- [N] **Tref:** instante de verificação do certificado (§6.12.4); fonte principal é o carimbo do tempo;
+- [D] D-10: sem carimbo (AD-RB), Tref = `checked_at`. É decisão do SignPort, não requisito;
+- [N] **Ivu:** de Tivc a min(Trc, Ttvc) (Tabela 2);
+- relações Tdec ∈ Ivu, Tref ∈ Ivu e Tdec < Tref: DOC-ICP-15.01 v4.0 2.2.3.11 conforme a nota E7a. **O texto não foi reextraído nesta revisão**; ficam marcadas [N] com essa ressalva.
 
 | Condição | Resultado | Código | Classe |
 |---|---|---|---|
@@ -118,9 +126,12 @@ Definições [N] (DOC-ICP-15 v4.0 §6.12; DOC-ICP-15.01 v4.0 2.2.3.11):
 | Tref depois do fim do período (PA ou LPA) | indeterminate | `POLICY_PERIOD` | [D] sem tempo confiável não se prova o instante |
 | `/M` ausente (opcional na A.18) | indeterminate | `POLICY_DECLARED_TIME_ABSENT` | [D] §10.3 |
 | `/M` malformado ou sem fuso | indeterminate | `POLICY_DECLARED_TIME_INVALID` | [I] |
-| Tdec > Tref | failed | `POLICY_DECLARED_TIME_INCONSISTENT` | [N] Tdec < Tref; [I] Tdec = Tref aceito (resolução de 1 s) |
+| Tdec > Tref | failed | `POLICY_DECLARED_TIME_INCONSISTENT` | [N] Tdec < Tref (15.01, com a ressalva acima) |
+| Tdec = Tref | passed | — | [D] resolução de 1 s da data PDF; o `<` estrito recusaria uma assinatura validada no mesmo segundo |
 | Tdec fora da validade do certificado do signatário | failed | `POLICY_DECLARED_TIME_INCONSISTENT` | [N] Tdec ∈ Ivu |
-| Tdec antes do início do período da PA | failed | `POLICY_PERIOD` | [I] a declaração contradiz a política declarada |
+| Tdec antes do início do período da PA | failed | `POLICY_PERIOD` | [I] a declaração contradiz a política declarada; nenhum texto específico encontrado |
+| Tdec depois do fim do período da PA | indeterminate | `POLICY_PERIOD` | [D] como Tdec ≤ Tref, Tref também está depois do fim (linha 2) |
+| Tdec em relação ao `revocationDate` | dimensão `revocation` | — | [N] Tdec ∈ Ivu; o Engine verifica revogação em Tref ≥ Tdec: certificado revogado já falha em `revocation`, sem nenhum caminho para `valid` |
 | Tref ∈ Ivu | dimensões `validity_period` e `revocation` | — | E5 |
 | `/M` consistente | passed | — | [D] não prova o instante real |
 | Política revogada | indeterminate | `POLICY_REVOKED` | [D] sem presumir invalidez retroativa nem conformidade histórica |
@@ -128,9 +139,9 @@ Definições [N] (DOC-ICP-15 v4.0 §6.12; DOC-ICP-15.01 v4.0 2.2.3.11):
 `policy = passed` significa conformidade das regras avaliadas **no instante da validação**. Conformidade histórica exige evidência temporal confiável (carimbo, fora da E7c). Um carimbo presente continua `TIMESTAMP_NOT_EVALUATED` e nunca promove nada.
 
 Ambiguidades registradas, nenhuma bloqueante:
-- texto oficial do DOC-ICP-04 §7.1.2 e do DOC-ICP-15 §6.12 não reverificado nesta rodada (vale a nota E7a);
-- tolerância de relógio para `/M`;
-- `/M` anterior ao `revocationDate`.
+- DOC-ICP-15.01 2.2.3.11 e o texto da PA 1.3 sobre Tdec e período não reextraídos;
+- tolerância de relógio para `/M`: nenhuma encontrada; não há tolerância além da resolução de 1 s [D];
+- o `/M` nunca é tratado como prova: sem carimbo não existe validação histórica, e uma política revogada nunca é presumida inválida retroativamente.
 
 ## 4. E7c.3 — integração e evidência
 
@@ -167,7 +178,8 @@ Ambiguidades registradas, nenhuma bloqueante:
   - Ajustados: semântica pré-E7c de `expected_policy` e OID desconhecido (`test_validation_reports.py`), e registro (`test_e7b1_policy_foundation.py`).
 - **Mutações:** bateria `mutate_e7c.py` com M-C01..M-C18 do plano e N01..N16 para propriedades novas:
   - perfil, dicionário confiável, formato legado, `/M`, âncora não validada, AC como signatário, CPF malformado, hash do signingCertificateV2, algoritmo e entradas proibidas;
-  - da revisão de segurança: par algoritmo/digest, família da chave, `/Filter` string e sigPolicyId não DER.
+  - da revisão de segurança: par algoritmo/digest, família da chave, `/Filter` string e sigPolicyId não DER;
+  - da revisão externa (E7C-REV-01..05): R01..R09 (EKU incompatível, layout 45–55, NIS, RG zerado com órgão, OID desconhecido, pares e parâmetros EdDSA, variantes ph, parâmetros não capturados).
   - Históricas só onde a âncora toca trechos alterados.
 - **Gate final:** completo uma única vez, com `SIGNPORT_REQUIRE_OPENSSL=1`, `SIGNPORT_REQUIRE_LEGACY_ENGINE=1`, `UV_PYTHON_PREFERENCE=only-managed` e `--durations=25`.
 

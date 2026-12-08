@@ -5,7 +5,7 @@ Plano executivo: `docs/plans/P1-E7c-normative-validation.md`, que contém a matr
 ## O que mudou
 
 **Módulos novos** (`src/signport_engine/policies/icp_brasil/`):
-- **`evaluator.py`:** avaliador normativo AD-RB 1.3. Usa um `PolicyInput` capturado da assinatura recebida, com 14 regras e 30 códigos, e devolve uma `PolicyEvidence` que guarda todas as regras e os diagnósticos.
+- **`evaluator.py`:** avaliador normativo AD-RB 1.3. Usa um `PolicyInput` capturado da assinatura recebida, com 14 regras e 31 códigos, e devolve uma `PolicyEvidence` que guarda todas as regras e os diagnósticos.
 - **`holder.py`:** CPF do titular PF (D-12).
   - Vem só do otherName 2.16.76.1.3.1 único, lido com parser ASN.1 estrito (um wrapper `[0]` explícito, um valor DER, sem dados extras).
   - Identificador PJ transforma o certificado em PJ. Só dígitos ASCII são aceitos, e o `repr` não mostra o CPF.
@@ -61,15 +61,59 @@ Observações aceitas, sem defeito:
 
 Também apontou que `Expectation(None)` casava as entradas 1.0–1.2. O `contract_id` agora é obrigatório, e entradas sem contrato nunca satisfazem a expectativa.
 
+## Revisão externa direcionada (PR #7, head revisado `6dd9a3e`)
+
+Fontes reverificadas pelo `normative-analyst` numa delegação única:
+- DOC-ICP-04 v8.3 (Res. CG 179 consolidada; Anexo I pela Res. 211/2024);
+- DOC-ICP-01.01 v6.0 (IN 35/2026);
+- DOC-ICP-15 v4.0 (Res. 182/2021, pp. 25–27);
+- RFC 8419.
+
+Citadas sem nova leitura: RFC 5280, RFC 9336 e RFC 8410. Não reextraídos: DOC-ICP-15.01 2.2.3.11, DOC-ICP-15.02/15.03 e o texto da PA 1.3.
+
+A nota E7a citava "DOC-ICP-04 v8.3 7.1.2.4 f" para o perfil. Em v8.3 o perfil está no Anexo I §1 (EKU no item 8.7, otherName no item 8.5), e as regras de otherName no 7.1.2.2 a)–h).
+
+| Id | Veredito | Fonte | Evidência e correção |
+|---|---|---|---|
+| E7C-REV-01 EKU | **defeito confirmado** | [N] RFC 5280 §4.2.1.12; [N] Anexo I §1 item 8.7 (clientAuth O, emailProtection P, não crítica) | Nem o perfil `icp-brasil` (`extended_key_usage` vazio) nem o pyHanko/certvalidator (`extd_key_usage=None`, `validate_usage` sem EKU exigido) checavam EKU. Um titular só com serverAuth podia chegar a `valid`. Correção em `_certificate_profile`: EKU presente sem finalidade compatível (clientAuth, emailProtection, documentSigning, any) dá `failed`; ausente passa com diagnóstico `eku-absent`; crítico compatível passa com `eku-critical`. A regra do signatário da LPA não é estendida |
+| E7C-REV-02 otherName | **defeito confirmado** | [N] DOC-ICP-04 v8.3 7.1.2.2 a)–h); Anexo I item 8.5 | O código aceitava 19–55 caracteres. Pelas regras b), c), e) e f), o layout tem 45–55. Correção: 45–55, NIS só com dígitos, órgão proibido com RG zerado. Mantidos: sem fallback para CN/Subject, sem CPF de responsável PJ, dígitos ASCII, DV e CPF fora de logs |
+| E7C-REV-03 OID desconhecido | **ajustado à decisão autorizada** | [D] | OID declarado e desconhecido dá `indeterminate` em qualquer arco; antes, fora do arco dava `not_applicable`. Integridade e cadeia seguem independentes |
+| E7C-REV-04 temporal | **controles suficientes; documentação corrigida** | [N] DOC-ICP-15 v4.0 §6.12.3–6.12.4, Tabelas 2–3 | Tdec = `/M`, não confiável; Tref sem carimbo = `checked_at` é [D] (D-10), não [N]. As relações de 15.01 2.2.3.11 seguem com ressalva de não reextração. `/M` × `revocationDate` coberto pela dimensão `revocation` em Tref ≥ Tdec. Só testes de fronteira foram acrescentados |
+| E7C-REV-05 EdDSA | **defeito confirmado** | [N] RFC 8419 §2.3/§3.1; [N] DOC-ICP-01.01 v6.0 item 2 | A tabela aceitava Ed448 com SHA-512 ou id-shake256. Correção: Ed25519 só com id-sha512 sem parâmetros; Ed448 só com id-shake256-len (INTEGER 512); parâmetros da assinatura ausentes; variantes ph permitidas pela política dão `indeterminate` (`POLICY_ALGORITHM_UNSUPPORTED`), sem definição CMS [I]; parâmetros não capturados também dão `indeterminate` |
+
+Revisão do `security-reviewer` sobre o diff das correções:
+- nenhum fail-open;
+- o baixo (parâmetros EdDSA `None` tratados como ausentes) foi corrigido;
+- o médio é residual de escopo: uma assinatura **genérica** (sem sigPolicyId) de titular só com EKU serverAuth continua `valid`. O perfil genérico (E5) não verifica EKU, e a E7c não alterou a semântica E5 aprovada. Os carimbos usam certificados com EKU timeStamping, o que exige decisão própria. Fica como pendência de decisão.
+
+Limitações:
+- o par EdDSA (Ed448 com id-shake256-len) não é produzido pelo pyHanko 0.38.2, que gera id-shake256; uma assinatura Ed448 gerada pelo pyHanko é recusada pela política, conforme a RFC 8419;
+- Ed448 está registrado como 456 bits no registro e como 448 bits no DOC-ICP-01.01 (discrepância a confirmar, sem efeito prático no tamanho mínimo);
+- o otherName 3.1 é obrigatório só até 31/12/2028, e o CPF no `serialNumber` do Subject não é lido (D-12).
+
+Testes e mutações da revisão:
+- 27 testes ajustados à nova semântica;
+- regressões novas:
+  - EKU: matriz unitária e três testes ponta a ponta (serverAuth dá `invalid`; clientAuth dá `valid`; ausente dá diagnóstico);
+  - layout 45–55;
+  - pares e parâmetros EdDSA, variantes ph e parâmetros não capturados;
+  - fronteiras temporais de ±1 s.
+- Mutações R01..R09 novas e as afetadas C03, C12, C13, C14, C15, N08, N09, N11, N13, N14: **19/19 detectadas**, 76 s, `src` restaurado idêntico.
+  - Testes detectores: R01 `test_eku_without_a_signing_purpose_fails_the_certificate_profile`; R02 `test_th06_too_short_value_is_malformed`; R03 `test_rev02_rg_zeros_with_an_issuer_is_malformed`; R04 `test_rev02_a_letter_in_the_nis_is_malformed`; R05 `test_declared_foreign_oid_is_indeterminate_never_not_applicable`; R06/R07 `test_edwards_algorithms_are_paired_with_their_cms_digest_and_parameters`; R08 `test_edwards_prehash_algorithms_allowed_by_the_policy_are_not_evaluable`; R09 `test_edwards_parameters_not_captured_are_not_evaluable_never_absent`.
+  - Nenhuma histórica reexecutada: as correções só tocam módulos E7c (`evaluator.py`, `holder.py`; `policy.py` apenas em comentário).
+- Gate final, executado uma vez:
+  - Engine: **1509 passed** em 179,5 s; ruff, format e pyright strict limpos;
+  - Protocol: 279 passed, OpenAPI válido; `git diff --check` limpo;
+  - a falha intermitente anterior não reapareceu (logs com `-rf` preservados em todas as execuções);
+  - nos 25 mais lentos, só dois testes E7c (0,94 s e 0,70 s).
+
 ## Semântica adotada (resumo)
 
 - **`policy = passed`:** conformidade das regras avaliadas no instante da validação. Sem carimbo não há conformidade histórica.
 - **`/M`:**
   - ausente: `indeterminate`;
   - posterior a Tref ou fora da validade do certificado: `failed`.
-- **Arco do OID:**
-  - OID desconhecido no arco ICP: `indeterminate`;
-  - fora do arco: `not_applicable`, e o resultado criptográfico permanece.
+- **OID declarado e desconhecido:** `indeterminate` em qualquer arco (E7C-REV-03); o resultado criptográfico permanece na sua dimensão.
 - **`expected_policy` em assinatura sem sigPolicyId:** `failed` (`POLICY_EXPECTED_ABSENT`). Substitui o `POLICY_NOT_EVALUATED` da E5.
 - **Política de outro contrato:** `POLICY_UNEXPECTED`.
 
@@ -77,10 +121,10 @@ Também apontou que `Expectation(None)` casava as entradas 1.0–1.2. O `contrac
 
 | Arquivo | Testes | Cobertura |
 |---|---|---|
-| `tests/unit/test_e7c_evaluator.py` | 240 | matriz completa; os 30 códigos têm cenário próprio (asserção `CODES`) |
-| `tests/unit/test_e7c_holder.py` | 89 | T-H01..T-H12, PJ, ambiguidade, DER malformado, `repr` |
+| `tests/unit/test_e7c_evaluator.py` | 281 | matriz completa; os 31 códigos têm cenário próprio (asserção `CODES`) |
+| `tests/unit/test_e7c_holder.py` | 132 | T-H01..T-H12, PJ, ambiguidade, DER malformado, `repr` |
 | `tests/unit/test_e7c_trust_bundle.py` | 29 | âncoras fixadas, determinismo, recusas, limpeza, CLI, ausência de rede |
-| `tests/integration/test_e7c_normative_validation.py` | 24 | ponta a ponta, múltiplas assinaturas, LPA ausente ou vencida, âncora fora da política, formatos 1 e 2, CPF fora de relatórios e logs |
+| `tests/integration/test_e7c_normative_validation.py` | 27 | ponta a ponta, múltiplas assinaturas, LPA ausente ou vencida, âncora fora da política, formatos 1 e 2, CPF fora de relatórios e logs |
 
 Ajustados à semântica nova:
 - `test_validation_reports.py`: `expected_policy` sem política; OID desconhecido;
