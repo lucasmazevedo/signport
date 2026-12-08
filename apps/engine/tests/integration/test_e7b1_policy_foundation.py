@@ -1278,7 +1278,10 @@ def test_lpa_entry_with_an_incoherent_period_is_refused(lab: Lab) -> None:
         (dt.timedelta(days=91), None, "LPA_DATES_INCOHERENT"),  # beyond the 90-day cycle
         (dt.timedelta(days=90), None, "LPA_AUTHENTICATED"),
         (dt.timedelta(days=30), dt.timedelta(minutes=5), "LPA_DATES_INCOHERENT"),  # signed in the future
-        (dt.timedelta(days=30), dt.timedelta(days=-61), "LPA_DATES_INCOHERENT"),  # cycle > 90 days
+        # E8 B-01 (decision A, 08/12/2026): signingTime is not the start of the publication cycle;
+        # an LPA signed more than 90 days before nextUpdate is coherent (was INCOHERENT in E7B1-R01).
+        (dt.timedelta(days=30), dt.timedelta(days=-61), "LPA_AUTHENTICATED"),
+        (dt.timedelta(days=90), dt.timedelta(days=-400), "LPA_AUTHENTICATED"),  # 90-day bound vs now kept
         (dt.timedelta(days=30), dt.timedelta(days=-60), "LPA_AUTHENTICATED"),
         (dt.timedelta(days=30), dt.timedelta(0), "LPA_AUTHENTICATED"),
     ],
@@ -1292,6 +1295,70 @@ def test_lpa_dates_must_be_coherent(
     assert result.reason == reason
     if reason == "LPA_AUTHENTICATED" and signed_at is not None:
         assert result.signed_at == NOW + signed_at
+
+
+# E8 B-01: the official LPA_PAdES cycle (sanitized, synthetic material; the official LPA is never a
+# fixture). Official instants: signingTime 2026-09-15, published cycle 2026-10-03 .. 2027-01-01,
+# evaluation 2026-12-08. Reproduced with the same distances around the injectable lab instant NOW
+# (the synthetic PKI and evidence are valid there): signed 84 days before the evaluation, nextUpdate
+# 24 days after it, i.e. 108 days between signingTime and nextUpdate.
+OFFICIAL_SIGNED = dt.timedelta(days=-84)
+OFFICIAL_CYCLE_START = dt.timedelta(days=-66)
+OFFICIAL_NEXT_UPDATE = dt.timedelta(days=24)
+
+
+def test_lpa_signed_before_its_publication_cycle_is_authenticated(tmp_path: Path, lab: Lab) -> None:
+    assert dt.timedelta(days=108) == OFFICIAL_NEXT_UPDATE - OFFICIAL_SIGNED
+    assert dt.timedelta(days=90) == OFFICIAL_NEXT_UPDATE - OFFICIAL_CYCLE_START
+    lpa = make_lpa(lab, next_update=NOW + OFFICIAL_NEXT_UPDATE)
+    # control: the same LPA signed at the start of its cycle (90 days) was always authenticated,
+    # so the 108 days between signingTime and nextUpdate is the only difference (B-01).
+    at_cycle_start = sign_lpa(lpa, lab.signer, signing_time=NOW + OFFICIAL_CYCLE_START)
+    control = authenticate(
+        load(tmp_path / "ctl", lab, lpa=lpa, signature=at_cycle_start), lab, tmp_path, now=NOW
+    )
+    assert control.reason == "LPA_AUTHENTICATED"
+    signature = sign_lpa(lpa, lab.signer, signing_time=NOW + OFFICIAL_SIGNED)
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=signature), lab, tmp_path, now=NOW)
+    assert (result.status, result.reason) == (LpaStatus.AUTHENTICATED, "LPA_AUTHENTICATED")
+    assert result.signed_at == NOW + OFFICIAL_SIGNED
+    # and it is accepted (persisted through the authenticated, monotonic mechanism)
+    _, store, lock = _store(tmp_path / "store")
+    accepted = accept(store, lock, load(tmp_path / "b", lab, lpa=lpa, signature=signature), lab, tmp_path)
+    assert (accepted.sequence, accepted.signed_at) == (1, NOW + OFFICIAL_SIGNED)
+    assert context(store, load(tmp_path / "c", lab, lpa=lpa, signature=signature), lab, tmp_path).status is (
+        ContextStatus.AVAILABLE
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "next_update", "signed_at", "now"),
+    [
+        ("nextUpdate beyond now + 90 days", dt.timedelta(days=91), OFFICIAL_SIGNED, dt.timedelta(0)),
+        ("signingTime in the future", OFFICIAL_NEXT_UPDATE, dt.timedelta(seconds=1), dt.timedelta(0)),
+        ("signingTime equal to nextUpdate", OFFICIAL_NEXT_UPDATE, OFFICIAL_NEXT_UPDATE, OFFICIAL_NEXT_UPDATE),
+    ],
+)
+def test_early_signed_lpa_keeps_the_other_date_controls(
+    tmp_path: Path,
+    lab: Lab,
+    label: str,
+    next_update: dt.timedelta,
+    signed_at: dt.timedelta,
+    now: dt.timedelta,
+) -> None:
+    lpa = make_lpa(lab, next_update=NOW + next_update)
+    signature = sign_lpa(lpa, lab.signer, signing_time=NOW + signed_at)
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=signature), lab, tmp_path, now=NOW + now)
+    assert result.reason == "LPA_DATES_INCOHERENT", label
+
+
+def test_early_signed_lpa_still_expires(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab, next_update=NOW + OFFICIAL_NEXT_UPDATE)
+    signature = sign_lpa(lpa, lab.signer, signing_time=NOW + OFFICIAL_SIGNED)
+    bundle = load(tmp_path, lab, lpa=lpa, signature=signature)
+    late = NOW + OFFICIAL_NEXT_UPDATE + dt.timedelta(seconds=1)
+    assert authenticate(bundle, lab, tmp_path, now=late).reason == "LPA_EXPIRED"
 
 
 def test_signing_time_attribute_must_be_single_valued(tmp_path: Path, lab: Lab) -> None:

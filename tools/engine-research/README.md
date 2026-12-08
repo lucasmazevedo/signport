@@ -50,3 +50,17 @@ Run them with the Engine environment: `apps/engine/.venv/bin/python tools/engine
 `fetch_official_artifacts.py <dir outside the repo>` downloads every entry of `docs/references/icp-brasil/sources.json` that has a stable SHA-256 and verifies it. Notes:
 - A mismatch is reported, not silently accepted.
 - Some consolidated normative pages on `repositorio.iti.gov.br` may be republished when amended. Treat a mismatch there as "new version to review", never as a reason to update the manifest blindly.
+
+## Interoperability harness (`interop/`, P1 E8)
+
+Development-only tooling to run the real Engine step by step with an ICP-Brasil certificate in a controlled, local procedure (`docs/plans/P1-E8-real-certificate-interoperability.md` §8). It is never a public API, never an Engine dependency and never part of CI with real material.
+
+| File | Role |
+|---|---|
+| `signport_interop.py` | `init`, `provision`, `pdf`, `diagnose`, `prepare` (process A), `complete` (process B), `verify`, `cleanup`, all inside a private 0700 workdir outside the repository |
+| `external_signer.py` | separate signer process, which never imports the Engine. `export-public` writes the public certificates only. `sign` re-derives the digest from the document before any key use and asks for a typed confirmation. Backends: `--pkcs12` or `--keychain-cn` |
+| `keychain_signer.swift` | macOS Security.framework helper: exact-CN identity, `rsaSignatureDigestPKCS1v15SHA256` over the precomputed digest, no key export. Compiled by the operator into the workdir |
+
+Limits: a controlled local environment only. It is not a security boundary against malicious processes running under the same UID, implements no authenticated remote authorization, does not replace P1.5 or the P2 Desktop and is not a production signer. The Keychain backend always requires an interactive terminal and the typed `SIGN`; `--password-stdin` is refused with it.
+
+Synthetic tests: `apps/engine/tests/integration/test_e8_interop_harness.py`. They use the lab PKI only, and a portable test double stands in for the Keychain helper.

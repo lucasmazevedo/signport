@@ -16,9 +16,14 @@ The LPA is AUTHENTICATED only when every condition holds:
 7. the parsed content is the signed content (same bytes object, hashed and parsed).
 
 Plus one coherence rule (E7B1-R01, interpretation [I] of DOC-ICP-15.03 Annex 3, 4.3 "updated at
-most every 90 days"): ``nextUpdate`` is at most 90 days after the current time and, when the
-detached signature declares a ``signingTime``, that time is not in the future, precedes
-``nextUpdate`` and is at most 90 days before it. Incoherent dates are refused, never repaired.
+most every 90 days"): ``nextUpdate`` is at most 90 days after the current time (a conservative
+internal bound [D], not a proof of the real publication interval) and, when the detached
+signature declares a ``signingTime``, that time is not in the future and precedes ``nextUpdate``.
+Incoherent dates are refused, never repaired. Revised in E8 (B-01, decision A, 08/12/2026): the
+former "``signingTime`` at most 90 days before ``nextUpdate``" was removed. The CMS signing
+instant is not the start of the publication cycle (the ITI signs ahead of the cycle: official
+LPA_PAdES signed 2026-09-15 for the cycle 2026-10-03 .. 2027-01-01), and Annex 3 does not
+measure the cycle from ``signingTime``.
 
 The expected signer identity (CNPJ) and the allowed anchors come from ``current_basis()``: they
 are constants of the build, never parameters or configuration (E7B1-R04).
@@ -304,7 +309,7 @@ def _dates_incoherent(next_update: dt.datetime, signed_at: dt.datetime | None, n
         return True
     if signed_at is None:
         return False
-    return signed_at > now or signed_at >= next_update or next_update - signed_at > MAX_LPA_CYCLE
+    return signed_at > now or signed_at >= next_update
 
 
 def _restricted(trust: TrustStore, anchors: tuple[str, ...]) -> TrustStore | None:

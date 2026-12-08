@@ -185,3 +185,20 @@ O CI do PR é registrado no relatório de entrega.
   - D-13;
   - P-01..P-05;
   - `decision_window` na E9/E10.
+
+## Fechamento (merge) e pendências transferidas
+
+E7c mergeada pelo PR #7 como `0bdc895` (squash, 08/12/2026). A árvore é idêntica ao head aprovado `153d7a3`. CI pós-merge: run 48083538337, verde. Baseline: Engine 1509, Protocol 279, total 1788, sem skips.
+
+Pendências registradas na descrição do PR #7, agora versionadas aqui. Nenhuma foi implementada na E8, porque nenhuma bloqueia a E8 diretamente.
+
+| Pendência | Destino | Observação |
+|---|---|---|
+| EKU na assinatura **genérica** (sem sigPolicyId) | E10, obrigatória antes da v0.1.0 | Distinguir os perfis de signatário de documento, de signatário ICP-Brasil, de signatário da LPA, de TSA e de AC. Hoje um titular só com EKU serverAuth continua `valid` no perfil genérico E5. |
+| `decision_window` | Obrigatória no caminho de produção E9/E10 | — |
+| Ed448: tamanho nominal 448 bits × representação de 456 bits | Confirmação com o ITI | Consistente se o tamanho for medido na chave codificada de 57 octetos (RFC 8032/8410) [I]. A integridade Ed448 depende do pyHanko (id-shake256). |
+| CPF após 31/12/2028 | Revisão antes da data | Formato alfanumérico do cadastro; `holder.py` aceita hoje só dígitos ASCII. |
+| D-13 | Backlog | Alerta para scripts no PDF (DOC-ICP-15.01 2.2.1.4). |
+| P-01..P-05 | Propostas P0 | Exigem aprovação de contrato. |
+| Rollback coordenado, ancoragem externa (P1.5), janela de recuperação E4, relógio do host | Mantidas | Sem mudança na E7c. |
+| Falha intermitente não identificada | Monitorar | Uma falha numa execução de commit intermediário da E7c, não reproduzida em 4+ execuções. Manter logs `-rf` nos gates. |

@@ -70,7 +70,7 @@ Scope (plan §21.4):
 ## Interpretations and open points
 
 - The EKU rule for the LPA signer and the ITI CNPJ pinning are interpretations pending the confirmations listed in plan §21.3 (see `P1-E7b1-review.md`).
-- The 90-day date coherence and the coherence-based monotonicity are new interpretation/decision submitted for approval.
+- The 90-day date coherence and the coherence-based monotonicity are new interpretation/decision submitted for approval. (Revised in E8, B-01: the signingTime-to-nextUpdate bound was removed; see `P1-E7b1-review.md`, last section.)
 - Only the anchors v5/v12 are allowed for the LPA signer.
 - There is no Engine configuration wiring yet (settings for the bundle directory/hash). E7b.2 wires provisioning into the services; E7b.1 provides the operations and checks.
 
