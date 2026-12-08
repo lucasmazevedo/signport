@@ -272,6 +272,20 @@ class PreparationService:
             self._require_current()
             yield
 
+    def keyring_current(self) -> bool:
+        """Readiness (E9): read-only, lock-free version of the REV-16/REV-17 freshness check; True
+        when the authenticated registry still has this process's generation and active key."""
+        try:
+            state = self._repo.registry_state()
+        except Exception:  # noqa: BLE001 - any failure means "not current"
+            return False
+        return state.generation == self._generation and state.active_key_id == self._keyring.active_key_id
+
+    @property
+    def normative_provisioned(self) -> bool:
+        """E9: a policy bundle is provisioned (its LPA may still need acceptance or be outdated)."""
+        return self._normative.bundle is not None
+
     def operation(self) -> contextlib.AbstractContextManager[None]:
         """Public entry for other Engine services (E5b validation): the same shared maintenance
         lock, keyring freshness check and error normalisation as every normal operation."""
@@ -886,6 +900,12 @@ class PreparationService:
             for vid in self._repo.validations_purge_due(removed_before=tomb_cutoff, limit=limit):
                 self._repo.purge_validation(vid)
                 stats["validations_purged"] += 1
+            # E9: Idempotency-Key bindings expire after their retention (a later reuse of the same
+            # key is then a new operation).
+            idem_cutoff = now - dt.timedelta(seconds=self._s.idempotency_retention_seconds)
+            stats["idempotency_purged"] = self._repo.idempotency_purge_due(
+                created_before=idem_cutoff, limit=limit
+            )
             return stats
 
     # ------------------------------------------------------------------ keys (REV-01, REV-02, REV-10)
@@ -914,10 +934,17 @@ class PreparationService:
             for _ in range(_MAX_REWRAP_ROUNDS):  # E5b: validation reports, same guarantees
                 ids = self._repo.validation_rewrap_candidates(active_key_id=active, limit=batch)
                 if not ids:
-                    return done
+                    break
                 for vid in ids:
                     self._rewrap_validation(vid, active)
                     done += 1
+            else:
+                raise EngineError(ErrorCode.INTERNAL_ERROR, "Rewrap did not converge.")
+            for _ in range(_MAX_REWRAP_ROUNDS):  # E9: idempotency bindings (MAC only)
+                count = self._repo.idempotency_rewrap(active_key_id=active, limit=batch)
+                if not count:
+                    return done
+                done += count
             raise EngineError(ErrorCode.INTERNAL_ERROR, "Rewrap did not converge.")
 
     def _rewrap_validation(self, vid: str, active: str) -> None:

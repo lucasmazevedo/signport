@@ -25,10 +25,12 @@ from support.revocation import no_network
 
 from signport_engine.errors import ConfigurationError, EngineError, ErrorCode
 from signport_engine.persistence.repository import PreparationStatus
-from signport_engine.persistence.sqlite import SqlitePreparationRepository
+from signport_engine.persistence.sqlite import MIGRATIONS, SqlitePreparationRepository
 from signport_engine.validation.checks import Decision
 from signport_engine.validation.service import ValidationService
 from signport_engine.validation.trust import TrustStore
+
+LATEST = len(MIGRATIONS)  # the latest schema version of this Engine (4 since E9)
 
 LEGACY_COMMIT = "9dfa036a36f4475d71b0dbb30d485d978286eafb"  # P1 E3-E4, last release of schema v1
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -214,7 +216,8 @@ def test_migration_preserves_every_e3_e4_guarantee(
     before = snapshot(copy)
     engine = service(copy)  # migration v2 runs here, under the exclusive maintenance lock
     after = snapshot(copy)
-    assert after["version"] == 3  # v2 (E5b) and v3 (E7b.2 publication authorizations) together
+    # v2 (E5b), v3 (E7b.2 publication authorizations) and v4 (E9 idempotency keys) together
+    assert after["version"] == LATEST
     assert after["preparations"] == before["preparations"]  # rows and their MACs untouched
     assert after["events"] == before["events"]  # authenticated chains untouched
     assert after["registry"] == before["registry"]  # history (retired k1) untouched
@@ -279,7 +282,7 @@ def test_previous_engine_refuses_a_migrated_database(copy: dict[str, str], legac
 def test_newer_schema_is_refused(copy: dict[str, str]) -> None:
     service(copy)
     with db(copy) as conn:
-        conn.execute("INSERT INTO schema_migrations VALUES (4, '2030-01-01T00:00:00Z')")
+        conn.execute("INSERT INTO schema_migrations VALUES (?, '2030-01-01T00:00:00Z')", (LATEST + 1,))
         conn.commit()
     with pytest.raises(ConfigurationError, match="newer than this Engine"):
         service(copy)
@@ -307,7 +310,7 @@ def test_failure_while_updating_the_catalog_rolls_back_everything(
     assert _run_legacy(legacy["src"], "open", copy) == {"opened": True}  # still a valid v1 database
     service(copy)
     after = snapshot(copy)
-    assert (after["version"], after["catalog"]["v"]) == (3, 4)
+    assert (after["version"], after["catalog"]["v"]) == (LATEST, 4)
 
 
 def test_crash_after_the_commit_leaves_a_complete_v2(
@@ -323,7 +326,7 @@ def test_crash_after_the_commit_leaves_a_complete_v2(
         with pytest.raises(SimulatedCrash):
             service(copy)
     mid = snapshot(copy)
-    assert (mid["version"], mid["catalog"]["v"]) == (3, 4)
+    assert (mid["version"], mid["catalog"]["v"]) == (LATEST, 4)
     assert mid["catalog"]["g"] == before["catalog"]["g"] + 1
     assert mid["preparations"] == before["preparations"]
     assert set(before["counters"]) < set(mid["counters"])
@@ -379,7 +382,7 @@ def test_failed_migration_transaction_leaves_schema_v1(
     with db(copy) as conn:
         assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'validations'").fetchone() is None
     service(copy)
-    assert snapshot(copy)["version"] == 3
+    assert snapshot(copy)["version"] == LATEST
 
 
 def test_migration_never_runs_while_the_maintenance_lock_is_shared(copy: dict[str, str]) -> None:
@@ -394,4 +397,4 @@ def test_migration_never_runs_while_the_maintenance_lock_is_shared(copy: dict[st
         assert err.value.code is ErrorCode.SERVICE_UNAVAILABLE
         assert snapshot(copy)["version"] == 1
     service(copy)
-    assert snapshot(copy)["version"] == 3
+    assert snapshot(copy)["version"] == LATEST

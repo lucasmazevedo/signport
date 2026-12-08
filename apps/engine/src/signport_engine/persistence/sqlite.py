@@ -48,6 +48,7 @@ from signport_engine.persistence.repository import (
     ClaimOutcome,
     DecisionWindowElapsed,
     FencingToken,
+    IdempotencyRecord,
     PreparationRecord,
     PreparationStatus,
     PublicationAuthorization,
@@ -162,6 +163,21 @@ MIGRATIONS: tuple[str, ...] = (
       mac_key_id TEXT NOT NULL,
       mac BLOB NOT NULL
     ) STRICT
+    """,
+    # v4 (E9): Idempotency-Key bindings of the HTTP API. Additive only; MAC-authenticated rows
+    # (key catalog format unchanged: 4). An older Engine refuses this schema ("newer").
+    """
+    CREATE TABLE idempotency_keys (
+      scope TEXT NOT NULL,
+      key_sha256 TEXT NOT NULL,
+      request_sha256 TEXT NOT NULL,
+      resource_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      mac_key_id TEXT NOT NULL,
+      row_mac BLOB NOT NULL,
+      PRIMARY KEY (scope, key_sha256)
+    ) STRICT;
+    CREATE INDEX idempotency_created ON idempotency_keys(created_at)
     """,
 )
 
@@ -841,6 +857,8 @@ class SqlitePreparationRepository(NonceReservation):
             ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM validations")}
             # E7B2-R04: publication authorizations (re-authenticated by rewrap)
             ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM publication_authorizations")}
+            # E9: idempotency bindings (re-authenticated by rewrap)
+            ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM idempotency_keys")}
         return ids
 
     # ------------------------------------------------------------------ rows, MACs and the event chain
@@ -1731,6 +1749,110 @@ class SqlitePreparationRepository(NonceReservation):
             if row.report_envelope is not None:
                 raise StateIntegrityError("refusing to purge a validation that still holds its report")
             conn.execute("DELETE FROM validations WHERE validation_id = ?", (validation_id,))
+
+    # ------------------------------------------------------------------ idempotency keys (E9)
+    def _idempotency_mac(self, key_id: str, record: IdempotencyRecord) -> bytes:
+        data = _canonical(
+            {
+                "i": self._instance_id,
+                "s": record.scope,
+                "k": record.key_sha256,
+                "q": record.request_sha256,
+                "r": record.resource_id,
+                "c": to_rfc3339(record.created_at),
+            }
+        )
+        return self._macs.tag(key_id, b"idempotency-row\x00", data)
+
+    def _idempotency_from(self, r: sqlite3.Row) -> IdempotencyRecord:
+        try:
+            record = IdempotencyRecord(
+                scope=r["scope"],
+                key_sha256=r["key_sha256"],
+                request_sha256=r["request_sha256"],
+                resource_id=r["resource_id"],
+                created_at=from_rfc3339(r["created_at"]),
+            )
+        except ValueError:
+            raise StateIntegrityError("idempotency row is malformed") from None
+        if not hmac.compare_digest(self._idempotency_mac(r["mac_key_id"], record), r["row_mac"]):
+            raise StateIntegrityError("idempotency row failed authentication")
+        return record
+
+    def _idempotency_load(
+        self, conn: sqlite3.Connection, scope: str, key_sha256: str
+    ) -> IdempotencyRecord | None:
+        r = conn.execute(
+            "SELECT * FROM idempotency_keys WHERE scope = ? AND key_sha256 = ?", (scope, key_sha256)
+        ).fetchone()
+        return None if r is None else self._idempotency_from(r)
+
+    def idempotency_get(
+        self, scope: str, key_sha256: str, *, valid_after: dt.datetime
+    ) -> IdempotencyRecord | None:
+        """The binding in force; one created before ``valid_after`` (retention) is expired and
+        ignored even before ``cleanup`` removes it."""
+        with self._read() as conn, _db_errors():
+            record = self._idempotency_load(conn, scope, key_sha256)
+        return record if record is not None and record.created_at >= valid_after else None
+
+    def idempotency_bind(self, record: IdempotencyRecord, *, valid_after: dt.datetime) -> IdempotencyRecord:
+        """Bind atomically; returns the binding in force (the existing one if another request
+        bound the same key first: the caller compares the request and the resource). An
+        expired binding (before ``valid_after``) is replaced."""
+        with self._tx() as conn, _db_errors():
+            existing = self._idempotency_load(conn, record.scope, record.key_sha256)
+            if existing is not None and existing.created_at >= valid_after:
+                return existing
+            if existing is not None:
+                conn.execute(
+                    "DELETE FROM idempotency_keys WHERE scope = ? AND key_sha256 = ?",
+                    (record.scope, record.key_sha256),
+                )
+            mac_key = self._macs.active_key_id
+            conn.execute(
+                "INSERT INTO idempotency_keys VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    record.scope,
+                    record.key_sha256,
+                    record.request_sha256,
+                    record.resource_id,
+                    to_rfc3339(record.created_at),
+                    mac_key,
+                    self._idempotency_mac(mac_key, record),
+                ),
+            )
+            return record
+
+    def idempotency_purge_due(self, *, created_before: dt.datetime, limit: int) -> int:
+        with self._tx() as conn, _db_errors():
+            cur = conn.execute(
+                "DELETE FROM idempotency_keys WHERE rowid IN (SELECT rowid FROM idempotency_keys "
+                "WHERE created_at < ? ORDER BY created_at LIMIT ?)",
+                (to_rfc3339(created_before), limit),
+            )
+            return cur.rowcount
+
+    def idempotency_rewrap(self, *, active_key_id: str, limit: int) -> int:
+        """Re-authenticate rows under the active MAC key (verified first); returns how many."""
+        with self._tx() as conn, _db_errors():
+            rows = conn.execute(
+                "SELECT * FROM idempotency_keys WHERE mac_key_id != ? ORDER BY created_at LIMIT ?",
+                (active_key_id, limit),
+            ).fetchall()
+            for r in rows:
+                record = self._idempotency_from(r)
+                conn.execute(
+                    "UPDATE idempotency_keys SET mac_key_id = ?, row_mac = ? "
+                    "WHERE scope = ? AND key_sha256 = ?",
+                    (
+                        active_key_id,
+                        self._idempotency_mac(active_key_id, record),
+                        record.scope,
+                        record.key_sha256,
+                    ),
+                )
+            return len(rows)
 
     def validation_rewrap_candidates(self, *, active_key_id: str, limit: int) -> list[str]:
         return self._ids(

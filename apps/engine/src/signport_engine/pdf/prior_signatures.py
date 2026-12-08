@@ -53,6 +53,9 @@ from pyhanko.sign.validation.status import SignatureCoverageLevel
 
 MAX_PRIOR_SIGNATURES = 20
 MAX_REVISIONS = 64
+# E9: announced as Capabilities.limits.max_pdf_pages; the declared /Pages /Count of the document
+# catalog (what viewers use), checked before any further processing, for preparation and validation.
+MAX_PDF_PAGES = 1000
 MAX_FIELDS = 10_000
 MAX_FIELD_DEPTH = 32
 _COVERED = (SignatureCoverageLevel.ENTIRE_FILE, SignatureCoverageLevel.ENTIRE_REVISION)
@@ -235,6 +238,11 @@ def _reader(pdf: bytes) -> PdfFileReader:
             raise PriorSignatureError("too many revisions")
         if reader.xrefs.hybrid_xrefs_present:
             raise PriorSignatureError("hybrid cross-reference documents are not supported")
+        pages = reader.root["/Pages"].get_object()["/Count"]
+        if not isinstance(pages, int) or isinstance(pages, bool) or pages < 0:
+            raise PriorSignatureError("PDF is malformed")
+        if pages > MAX_PDF_PAGES:
+            raise PriorSignatureError("too many pages")
     except PriorSignatureError:
         raise
     except Exception:  # noqa: BLE001 - any parse failure of untrusted input

@@ -114,6 +114,31 @@ class ValidationRepository(Protocol):
     ) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class IdempotencyRecord:
+    """E9: one ``Idempotency-Key`` bound to the request it first carried and the resource it
+    produced. MAC-authenticated; the key itself is stored only as its SHA-256."""
+
+    scope: str  # the operation (and its path parameters), e.g. "complete:<preparation_id>"
+    key_sha256: str
+    request_sha256: str  # canonical request (body and scope)
+    resource_id: str
+    created_at: dt.datetime
+
+
+class IdempotencyRepository(Protocol):
+    """Storage-independent persistence of idempotency bindings (E9)."""
+
+    def idempotency_get(
+        self, scope: str, key_sha256: str, *, valid_after: dt.datetime
+    ) -> IdempotencyRecord | None: ...
+    def idempotency_bind(
+        self, record: IdempotencyRecord, *, valid_after: dt.datetime
+    ) -> IdempotencyRecord: ...
+    def idempotency_purge_due(self, *, created_before: dt.datetime, limit: int) -> int: ...
+    def idempotency_rewrap(self, *, active_key_id: str, limit: int) -> int: ...
+
+
 @dataclass(frozen=True)
 class RegistryState:
     """Verified key registry (REV-15/REV-17): authenticated generation, active key, full history."""
@@ -287,6 +312,6 @@ class PreparationRepository(NonceReservation, Protocol):
     def invalidate_non_terminal(self, *, reason: str, now: dt.datetime) -> list[str]: ...
 
 
-class EngineRepository(PreparationRepository, ValidationRepository, Protocol):
+class EngineRepository(PreparationRepository, ValidationRepository, IdempotencyRepository, Protocol):
     """The Engine's store: preparations and validation reports in one authenticated database
     (shared key registry, nonce counters and maintenance lock)."""
