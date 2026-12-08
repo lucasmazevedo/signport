@@ -12,15 +12,16 @@ API canônica (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`; não criar
 
 Estado:
 - P1 E0–E6 concluídas (PR #2 `6539868`, PR #3 `9dfa036`, PR #4 `2575413`, PR #5 `3b72bcb`).
-- E7a concluída e aprovada (decisões D-01..D-14, erratas E-1..E-8, ADR-0015) na `feat/engine-icp-brasil`.
-- E7b.1 (fundação de políticas: registro, provisionamento, LPA, estado v2, estados legados) implementada; revisão E7B1-R01..R08 resolvida em commits locais (`docs/architecture/notes/P1-E7b1-review.md`), aguardando revisão do mantenedor; a geração AD-RB permanece desabilitada até a E7b.2.
-- E7b.2 implementada. Revisão de segurança R01–R06 resolvida (`docs/architecture/notes/P1-E7b-review.md`): R02 com checkpoint normativo (emenda à ADR-0015) e R04 com autorização durável de publicação (ADR-0016). Em Draft PR aguardando revisão externa. E7c e E8 aguardam autorização específica. E8 é o único lugar onde um certificado real pode ser usado, e só pelo procedimento do plano.
+- E7a, E7b.1 e E7b.2 concluídas e aprovadas; mergeadas pelo PR #6 como `a533a6c` (08/12/2026; head aprovado `e51a891`; CI pós-merge 48064383555). Revisões E7B1-R01..R08, E7B2-R01..R06 e E7B-REV-07 resolvidas (`docs/architecture/notes/P1-E7b1-review.md`, `P1-E7b-review.md`; ADR-0015 emendada, ADR-0016). Baseline: 1040 testes do Engine e 279 da P0, sem skips.
+- E7c (validação normativa) autorizada em 08/12/2026, implementada em Draft PR aguardando revisão (`docs/plans/P1-E7c-normative-validation.md`, nota `docs/architecture/notes/P1-E7c-normative-validation.md`). O avaliador (`policies/icp_brasil/evaluator.py`) é independente do gerador AD-RB; o CPF do titular só sai de `holder.py` e nunca vai para logs, exceções ou relatórios. E8 aguarda autorização específica e é o único lugar onde um certificado real pode ser usado, e só pelo procedimento do plano.
+- Pendência E9/E10: `authorize_publication` aceita `decision_window` opcional no repositório; o caminho de produção da E7b sempre o fornece. Nenhuma integração pode persistir uma autorização sem essa verificação temporal; de preferência, torná-la estruturalmente obrigatória na E9/E10.
 
 Planos:
 - `docs/plans/P1-engine-cryptographic-core.md`;
 - `docs/plans/P1-E3-E6-persistence-finalization-validation.md`;
 - `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (decisões D1–D14 na §17);
-- `docs/plans/P1-E7-E8-icp-brasil-policy-interoperability.md` (E7a–E8; decisões pendentes na §20).
+- `docs/plans/P1-E7-E8-icp-brasil-policy-interoperability.md` (E7a–E8; decisões na §§20–21);
+- `docs/plans/P1-E7c-normative-validation.md` (plano executivo da E7c).
 
 Implementação normativa (E7 em diante):
 - Não inventar requisitos ICP-Brasil. Todo requisito cita documento, versão e item (manifesto `docs/references/icp-brasil/sources.json`). Fonte secundária nunca fundamenta sozinha uma decisão.

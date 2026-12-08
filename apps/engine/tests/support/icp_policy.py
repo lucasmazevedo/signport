@@ -147,7 +147,9 @@ def synthetic_registry_entry(
         internal_hash=internal_hash(pa),
         file_sha256=hashlib.sha256(pa).hexdigest(),
         trust_anchors=anchors,
-        support=frozenset({Support.GENERATION}) if generation else frozenset({Support.RECOGNIZED}),
+        support=frozenset({Support.GENERATION, Support.VALIDATION})
+        if generation
+        else frozenset({Support.RECOGNIZED}),
         generation_profile=ADRB_PADES_PROFILE if generation else None,
         generation_enabled=False,
     )

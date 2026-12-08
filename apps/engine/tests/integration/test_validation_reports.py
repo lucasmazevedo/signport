@@ -36,7 +36,6 @@ from signport_engine.validation.policy import RevocationEvidence
 from signport_engine.validation.report import (
     COVERAGE_INCOMPLETE,
     EXPECTED_CERTIFICATE_MISMATCH,
-    POLICY_NOT_EVALUATED,
     SIGNER_CERTIFICATE_EXTERNAL,
     TIMESTAMP_NOT_EVALUATED,
     ValidationReport,
@@ -171,12 +170,14 @@ def test_execution_failure_is_status_failed(
     assert c.validation.get(r.validation_id) == r
 
 
-def test_expected_policy_is_never_approved_before_e7(ctx: Ctx, pki: LabPki, pdf: bytes) -> None:
+def test_expected_policy_without_a_policy_attribute_fails(ctx: Ctx, pki: LabPki, pdf: bytes) -> None:
+    # E7c (plan §10.2): replaces the E5 POLICY_NOT_EVALUATED; a generic signature never satisfies
+    # an expected ICP-Brasil policy.
     signed = signed_pdf(pdf, pki.signer, pki.chain_der)
     r = validate(ctx, signed, evidence=good(pki), expected_policy="icpbr-pades-rb")
     pol = r.signatures[0].checks["policy"]
-    assert (pol.status, pol.code) == (CheckStatus.INDETERMINATE, POLICY_NOT_EVALUATED)
-    assert r.decision is Decision.INDETERMINATE
+    assert (pol.status, pol.code) == (CheckStatus.FAILED, "POLICY_EXPECTED_ABSENT")
+    assert r.decision is Decision.INVALID
     assert r.to_p0()["policy"] == "icpbr-pades-rb"
     with pytest.raises(EngineError) as err:
         validate(ctx, signed, expected_policy="other-policy")
@@ -725,10 +726,20 @@ def test_external_signature_with_unknown_policy_keeps_independent_crypto_result(
         "External",
         signed_attributes=CAdESSignedAttrSpec(signature_policy_identifier=policy),
     )
-    assert validate(ctx, signed, evidence=good(pki)).decision is Decision.VALID
-    report = validate(ctx, signed, evidence=good(pki), expected_policy="icpbr-pades-rb")
-    assert report.signatures[0].checks["policy"].code == POLICY_NOT_EVALUATED
+    # E7C-REV-03: declared but unknown policy → indeterminate; integrity and chain unaffected.
+    report = validate(ctx, signed, evidence=good(pki))
+    sig = report.signatures[0]
+    assert (sig.checks["policy"].status, sig.checks["policy"].code) == (
+        CheckStatus.INDETERMINATE,
+        "POLICY_UNKNOWN",
+    )
+    assert sig.checks["integrity"].status is CheckStatus.PASSED
+    assert sig.checks["chain"].status is CheckStatus.PASSED
     assert report.decision is Decision.INDETERMINATE
+    report = validate(ctx, signed, evidence=good(pki), expected_policy="icpbr-pades-rb")
+    pol = report.signatures[0].checks["policy"]
+    assert (pol.status, pol.code) == (CheckStatus.FAILED, "POLICY_UNEXPECTED")
+    assert report.decision is Decision.INVALID
 
 
 def test_historical_reports_keep_their_original_context(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:

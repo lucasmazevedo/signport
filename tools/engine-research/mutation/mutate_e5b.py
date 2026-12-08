@@ -40,7 +40,8 @@ M = [
 TESTS = ["tests/unit/test_validation_report.py", "tests/integration/test_validation_reports.py",
          "tests/integration/test_migration_v2.py", "tests/unit/test_keys.py", "tests/unit/test_envelope.py",
          "tests/integration/test_service.py", "tests/integration/test_review_findings.py",
-         "tests/integration/test_e7b1_legacy_states.py"]  # E7b: upgrade of E6 (format 2) catalogs
+         "tests/integration/test_e7b1_legacy_states.py",  # E7b: upgrade of E6 (format 2) catalogs
+         "tests/integration/test_e7c_normative_validation.py"]  # E7c: B14 (unreachable fail-closed branch)
 ONLY = set(sys.argv[1:]) or {m[0].split()[0] for m in M}
 env = dict(os.environ, SIGNPORT_REQUIRE_OPENSSL="1", SIGNPORT_REQUIRE_LEGACY_ENGINE="1")
 backup = os.environ.get("MUT_BACKUP") or tempfile.mkdtemp(prefix="signport-mut-")

@@ -125,6 +125,8 @@ def make_end_entity(
     non_repudiation: bool = True,
     digital_signature: bool = True,
     crl_dp: bool = True,
+    eku: tuple[x509.ObjectIdentifier, ...] | None = None,
+    eku_critical: bool = False,
 ) -> Issued:
     key = new_key(bits)
     builder = (
@@ -153,6 +155,8 @@ def make_end_entity(
     )
     if crl_dp:
         builder = builder.add_extension(_crl_dp(_cn(issuer.cert)), critical=False)
+    if eku is not None:
+        builder = builder.add_extension(x509.ExtendedKeyUsage(list(eku)), critical=eku_critical)
     return Issued(builder.sign(issuer.key, hashes.SHA256()), key)
 
 

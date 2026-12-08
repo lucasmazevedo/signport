@@ -11,6 +11,12 @@ Separated concepts (never conflated):
 
 The persisted form is canonical JSON inside a ``validation-report`` envelope; it carries the
 internal codes, which are mapped one by one to P0 ``Check.code`` values by ``P0_CODES``.
+
+Formats (internal, versioned): 1 = E5b/E6 (no normative evaluation); 2 = E7c, which adds the
+per-signature normative evidence (``policy_evidence``) and the normative context of the report
+(``normative``). A format-1 report is decoded as such (``report_format`` 1, no evidence): it is
+never presented as carrying an E7c evaluation. Each format is decoded strictly with its own key
+set; a format-2 report missing a member is an integrity failure, never defaulted.
 """
 
 import datetime as dt
@@ -19,16 +25,19 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from signport_engine.clock import from_rfc3339, to_rfc3339
 from signport_engine.errors import StateIntegrityError
 from signport_engine.pdf import prior_signatures as pdfsig
 from signport_engine.persistence.repository import ValidationStatus
+from signport_engine.policies.icp_brasil import evaluator as normative
+from signport_engine.policies.icp_brasil.evaluator import PolicyEvidence, RuleName, RuleResult
 from signport_engine.validation import checks as C
 from signport_engine.validation.checks import Check, CheckStatus, Decision
 
-REPORT_FORMAT = 1
+REPORT_FORMAT = 2
+LEGACY_REPORT_FORMAT = 1  # E5b/E6, read-only
 P0_CHECKS = (
     "integrity",
     "coverage",
@@ -94,6 +103,8 @@ P0_CODES: Mapping[str, str] = {
         pdfsig.FIELDMDP_VIOLATION,
         pdfsig.MODIFICATION_UNCLASSIFIED,
         pdfsig.SIGNATURE_REMOVED,
+        # E7c: normative policy evaluation (policies/icp_brasil/evaluator.py)
+        *normative.CODES,
     )
 }
 _SHORT_TEXT = re.compile(r"^[^\x00-\x1f\x7f]{1,200}$")
@@ -113,8 +124,16 @@ class SignatureResult:
     checks: Mapping[str, Check]  # exactly P0_CHECKS
     decision: Decision
     diagnostics: tuple[str, ...] = ()
+    policy_evidence: PolicyEvidence | None = None  # E7c (format 2); None in format-1 reports
 
     def __post_init__(self) -> None:
+        # the expected-certificate identity failure (D4) is the only override of the evidence
+        if (
+            self.policy_evidence is not None
+            and self.policy_evidence.check != self.checks.get("policy")
+            and self.checks.get("policy") != Check.failed(EXPECTED_CERTIFICATE_MISMATCH)
+        ):
+            raise ValueError("the policy dimension must be the one the evidence supports")
         if tuple(self.checks) != P0_CHECKS:
             raise ValueError("a signature result carries exactly the P0 dimensions, in order")
         if not re.fullmatch(r"[0-9a-f]{64}", self.signer_certificate_sha256):
@@ -164,6 +183,114 @@ class ReportContext:
 
 
 @dataclass(frozen=True)
+class NormativeContext:
+    """The normative context one report was evaluated with (E7c), sealed with it: the registry,
+    the operator's policy bundle and the accepted, re-authenticated LPA at ``evaluated_at`` (the
+    report's ``checked_at``: one instant for every dimension). No personal data."""
+
+    registry_sha256: str
+    evaluated_at: dt.datetime
+    context_status: str  # policies.icp_brasil.state.ContextStatus value
+    context_reason: str
+    policy_bundle_manifest_sha256: str | None = None
+    lpa_sha256: str | None = None
+    lpa_next_update: dt.datetime | None = None
+    lpa_sequence: int | None = None
+
+    def encode(self) -> dict[str, object]:
+        return {
+            "registry_sha256": self.registry_sha256,
+            "evaluated_at": to_rfc3339(self.evaluated_at),
+            "context_status": self.context_status,
+            "context_reason": self.context_reason,
+            "policy_bundle_manifest_sha256": self.policy_bundle_manifest_sha256,
+            "lpa_sha256": self.lpa_sha256,
+            "lpa_next_update": to_rfc3339(self.lpa_next_update) if self.lpa_next_update else None,
+            "lpa_sequence": self.lpa_sequence,
+        }
+
+    @classmethod
+    def decode(cls, doc: dict[str, Any]) -> "NormativeContext":
+        if set(doc) != _NORMATIVE_KEYS:
+            raise ValueError("unexpected normative context fields")
+        sequence = doc["lpa_sequence"]
+        if sequence is not None and (not isinstance(sequence, int) or isinstance(sequence, bool)):
+            raise ValueError("bad LPA sequence")
+        return cls(
+            registry_sha256=_text(doc["registry_sha256"]),
+            evaluated_at=from_rfc3339(_text(doc["evaluated_at"])),
+            context_status=_text(doc["context_status"]),
+            context_reason=_text(doc["context_reason"]),
+            policy_bundle_manifest_sha256=_optional_text(doc["policy_bundle_manifest_sha256"]),
+            lpa_sha256=_optional_text(doc["lpa_sha256"]),
+            lpa_next_update=from_rfc3339(_text(doc["lpa_next_update"])) if doc["lpa_next_update"] else None,
+            lpa_sequence=sequence,
+        )
+
+
+_NORMATIVE_KEYS = {
+    "registry_sha256",
+    "evaluated_at",
+    "context_status",
+    "context_reason",
+    "policy_bundle_manifest_sha256",
+    "lpa_sha256",
+    "lpa_next_update",
+    "lpa_sequence",
+}
+
+
+def _encode_evidence(e: PolicyEvidence) -> dict[str, object]:
+    return {
+        "check": [e.check.status.value, e.check.code],
+        "policy_oid": e.policy_oid,
+        "policy_internal_id": e.policy_internal_id,
+        "policy_version": e.policy_version,
+        "registry_sha256": e.registry_sha256,
+        "rules": [[r.rule.value, r.check.status.value, r.check.code] for r in e.rules],
+        "diagnostics": list(e.diagnostics),
+    }
+
+
+_EVIDENCE_KEYS = {
+    "check",
+    "policy_oid",
+    "policy_internal_id",
+    "policy_version",
+    "registry_sha256",
+    "rules",
+    "diagnostics",
+}
+
+
+def _decode_check(raw: object) -> Check:
+    if not isinstance(raw, list) or len(raw) != 2:  # pyright: ignore[reportUnknownArgumentType]
+        raise ValueError("bad check")
+    status, code = cast(list[Any], raw)
+    return Check(CheckStatus(status), _optional_text(code))
+
+
+def _decode_evidence(doc: dict[str, Any]) -> PolicyEvidence:
+    if set(doc) != _EVIDENCE_KEYS:
+        raise ValueError("unexpected policy evidence fields")
+    rules: list[RuleResult] = []
+    for item in doc["rules"]:
+        if not isinstance(item, list) or len(item) != 3:  # pyright: ignore[reportUnknownArgumentType]
+            raise ValueError("bad rule")
+        name, status, code = cast(list[Any], item)
+        rules.append(RuleResult(RuleName(name), Check(CheckStatus(status), _optional_text(code))))
+    return PolicyEvidence(
+        check=_decode_check(doc["check"]),
+        policy_oid=_optional_text(doc["policy_oid"]),
+        policy_internal_id=_optional_text(doc["policy_internal_id"]),
+        policy_version=_optional_text(doc["policy_version"]),
+        registry_sha256=_optional_text(doc["registry_sha256"]),
+        rules=tuple(rules),
+        diagnostics=tuple(_text(d) for d in doc["diagnostics"]),
+    )
+
+
+@dataclass(frozen=True)
 class ValidationReport:
     validation_id: str
     status: ValidationStatus
@@ -176,8 +303,15 @@ class ValidationReport:
     expected_policy: str | None = None
     diagnostics: tuple[str, ...] = field(default=())
     context: ReportContext | None = None  # always set by the service; sealed, never in the P0 view
+    normative: NormativeContext | None = None  # E7c: set when a signature needed the LPA context
+    report_format: int = REPORT_FORMAT  # LEGACY_REPORT_FORMAT only for reports decoded from storage
 
     def __post_init__(self) -> None:
+        if self.report_format not in (REPORT_FORMAT, LEGACY_REPORT_FORMAT):
+            raise ValueError("unknown report format")
+        legacy = self.report_format == LEGACY_REPORT_FORMAT
+        if legacy and (self.normative is not None or any(s.policy_evidence for s in self.signatures)):
+            raise ValueError("a format-1 report carries no normative evaluation")
         completed = self.status is ValidationStatus.COMPLETED
         if completed != (self.decision is not None) or completed != (self.checked_at is not None):
             raise ValueError("completed reports carry a decision and checked_at; failed ones carry neither")
@@ -211,6 +345,8 @@ class ValidationReport:
 
     # ------------------------------------------------------------------ persisted (sealed) form
     def encode(self) -> bytes:
+        if self.report_format != REPORT_FORMAT:
+            raise ValueError("only current-format reports are written")
         doc = {
             "format": REPORT_FORMAT,
             "validation_id": self.validation_id,
@@ -223,6 +359,7 @@ class ValidationReport:
             "expected_policy": self.expected_policy,
             "diagnostics": list(self.diagnostics),
             "context": self.context.encode() if self.context is not None else None,
+            "normative": self.normative.encode() if self.normative is not None else None,
             "signatures": [
                 {
                     "field_name": s.field_name,
@@ -230,6 +367,9 @@ class ValidationReport:
                     "decision": s.decision.value,
                     "checks": {n: [c.status.value, c.code] for n, c in s.checks.items()},
                     "diagnostics": list(s.diagnostics),
+                    "policy_evidence": (
+                        _encode_evidence(s.policy_evidence) if s.policy_evidence is not None else None
+                    ),
                 }
                 for s in self.signatures
             ],
@@ -241,9 +381,14 @@ class ValidationReport:
         """Strict: any unknown field, value or missing key is an integrity failure."""
         try:
             doc: dict[str, Any] = json.loads(data.decode("ascii"), object_pairs_hook=_no_duplicates)
-            if doc.pop("format") != REPORT_FORMAT or set(doc) != _REPORT_KEYS:
+            fmt = doc.pop("format")
+            if isinstance(fmt, bool) or fmt not in (REPORT_FORMAT, LEGACY_REPORT_FORMAT):
+                raise ValueError("unknown report format")
+            current = fmt == REPORT_FORMAT
+            if set(doc) != (_REPORT_KEYS | {"normative"} if current else _REPORT_KEYS):
                 raise ValueError("unexpected report fields")
-            signatures = tuple(_decode_signature(s) for s in doc["signatures"])
+            signatures = tuple(_decode_signature(s, current=current) for s in doc["signatures"])
+            normative_doc = doc["normative"] if current else None
             return cls(
                 validation_id=_text(doc["validation_id"]),
                 status=ValidationStatus(doc["status"]),
@@ -256,6 +401,8 @@ class ValidationReport:
                 expected_policy=doc["expected_policy"],
                 diagnostics=tuple(_text(d) for d in doc["diagnostics"]),
                 context=ReportContext.decode(doc["context"]) if doc["context"] is not None else None,
+                normative=NormativeContext.decode(normative_doc) if normative_doc is not None else None,
+                report_format=REPORT_FORMAT if current else LEGACY_REPORT_FORMAT,
             )
         except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
             raise StateIntegrityError("validation report is malformed") from None
@@ -291,8 +438,15 @@ def _text(value: object) -> str:
     return value
 
 
-def _decode_signature(s: dict[str, Any]) -> SignatureResult:
-    if set(s) != {"field_name", "signer_certificate_sha256", "decision", "checks", "diagnostics"}:
+def _optional_text(value: object) -> str | None:
+    return None if value is None else _text(value)
+
+
+_SIGNATURE_KEYS = {"field_name", "signer_certificate_sha256", "decision", "checks", "diagnostics"}
+
+
+def _decode_signature(s: dict[str, Any], *, current: bool) -> SignatureResult:
+    if set(s) != (_SIGNATURE_KEYS | {"policy_evidence"} if current else _SIGNATURE_KEYS):
         raise ValueError("unexpected signature fields")
     raw = s["checks"]
     if set(raw) != set(P0_CHECKS):
@@ -304,6 +458,9 @@ def _decode_signature(s: dict[str, Any]) -> SignatureResult:
         checks=checks,
         decision=Decision(s["decision"]),
         diagnostics=tuple(_text(d) for d in s["diagnostics"]),
+        policy_evidence=(
+            _decode_evidence(s["policy_evidence"]) if current and s["policy_evidence"] is not None else None
+        ),
     )
 
 

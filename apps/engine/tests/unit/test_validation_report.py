@@ -79,7 +79,7 @@ def _mutate(doc: dict[str, Any], case: str) -> None:
     if case == "extra":
         doc["extra"] = 1
     elif case == "format":
-        doc["format"] = 2
+        doc["format"] = 3
     elif case == "pending":
         doc["status"] = "pending"
     elif case == "missing_check":

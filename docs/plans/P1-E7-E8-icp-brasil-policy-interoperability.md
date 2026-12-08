@@ -2,8 +2,8 @@
 
 Estado:
 - **Aprovado em 02/12/2026** (direção arquitetural, decisões D-01..D-14 com os refinamentos da §21, erratas E-1..E-8 aplicadas, ADR-0015). A §21 prevalece sobre o texto anterior onde houver divergência.
-- E7a concluída na `feat/engine-icp-brasil` (commits documentais locais, sem push).
-- E7b dividida: **E7b.1 — Policy Foundation** autorizada em 02/12/2026; **E7b.2 — AD-RB Signature Generation**, E7c e E8 aguardam autorização específica.
+- E7a, E7b.1 e E7b.2 concluídas e mergeadas pelo PR #6 (`a533a6c`, 08/12/2026; head aprovado `e51a891`).
+- E7c autorizada em 08/12/2026 e em desenvolvimento; plano executivo em `P1-E7c-normative-validation.md`, que especializa o §16 e resolve a pendência temporal da §21.3 pela interpretação conservadora autorizada. E8 aguarda autorização específica.
 
 Base:
 - `main` em `3b72bcb` (E6 mergeada pelo PR #5; 789 testes do Engine, 279 da P0, 186 mutações detectadas).

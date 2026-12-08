@@ -33,6 +33,11 @@ from signport_engine.network.fetchers import GuardedFetchers
 from signport_engine.network.policy import EgressPolicy
 from signport_engine.pdf.prior_signatures import DocumentAnalysis
 from signport_engine.persistence.repository import ValidationRow, ValidationStatus
+from signport_engine.policies.icp_brasil import evaluator as normative
+from signport_engine.policies.icp_brasil.basis import current_basis
+from signport_engine.policies.icp_brasil.holder import HolderStatus, holder_identity
+from signport_engine.policies.icp_brasil.registry import by_oid, registry_sha256
+from signport_engine.policies.icp_brasil.state import ContextStatus, PolicyContext
 from signport_engine.service import SUPPORTED_POLICIES, PreparationService, validation_aad
 from signport_engine.validation.certificate import ValidationExecutionError, assess_certificate
 from signport_engine.validation.checks import Check, CheckStatus, Decision, decide
@@ -46,6 +51,7 @@ from signport_engine.validation.report import (
     EXPECTED_CERTIFICATE_MISMATCH,
     P0_CHECKS,
     POLICY_NOT_EVALUATED,
+    NormativeContext,
     ReportContext,
     SignatureResult,
     ValidationReport,
@@ -53,6 +59,7 @@ from signport_engine.validation.report import (
 )
 from signport_engine.validation.signatures import (
     SIGNATURE_KIND,
+    TIMESTAMP_KIND,
     SignatureAssessment,
     analyse_pdf,
     assess_pdf_signatures,
@@ -71,21 +78,39 @@ def _signature_result(
     is_expected_target: bool,
     expected_policy: str | None,
     expected_certificate_sha256: str | None,
+    context: PolicyContext | None,
+    tref: dt.datetime,
 ) -> SignatureResult:
     if a.signer_certificate_sha256 is None:  # D14: never invent a fingerprint, never drop a signature
         raise EngineError(
             ErrorCode.DOCUMENT_INVALID, "A signature's signer certificate cannot be identified."
         )
+    evidence: normative.PolicyEvidence | None = None
+    expectation = (
+        normative.Expectation(expected_policy) if expected_policy is not None and is_expected_target else None
+    )
+    if a.kind == TIMESTAMP_KIND:
+        policy = _NOT_APPLICABLE  # a TSA token has no signature policy
+    elif a.policy_input is None:  # nothing readable (e.g. a removed signature whose object is gone)
+        policy = Check.indeterminate(POLICY_NOT_EVALUATED) if expectation is not None else _NOT_APPLICABLE
+    else:  # E7c: every signature is evaluated on its own (never only the first one)
+        evidence = normative.evaluate(
+            a.policy_input,
+            certificate=normative.CertificateFacts(
+                key_usage=a.checks.get("key_usage", Check.indeterminate(POLICY_NOT_EVALUATED)),
+                anchor_sha256=a.anchor_sha256,
+            ),
+            expectation=expectation,
+            context=context,
+            tref=tref,
+        )
+        policy = evidence.check
     if (
         expected_certificate_sha256 is not None
         and is_expected_target
         and (a.signer_certificate_sha256 != expected_certificate_sha256)
     ):
         policy = Check.failed(EXPECTED_CERTIFICATE_MISMATCH)  # D4: identity, not integrity
-    elif expected_policy is not None:
-        policy = Check.indeterminate(POLICY_NOT_EVALUATED)  # ICP-Brasil policy is E7: never "passed"
-    else:
-        policy = _NOT_APPLICABLE
     overrides = {"policy": policy, "timestamp": a.checks.get("timestamp", _NOT_APPLICABLE)}
     checks = {name: overrides.get(name) or a.checks[name] for name in P0_CHECKS}
     return SignatureResult(
@@ -94,7 +119,19 @@ def _signature_result(
         checks=checks,
         decision=decide(checks.values()),
         diagnostics=a.diagnostics,
+        policy_evidence=evidence,
     )
+
+
+def _needs_normative_context(assessed: Sequence[SignatureAssessment]) -> bool:
+    """Only a signature that declares a policy of the registry needs the LPA context (no LPA
+    authentication cost, and no dependency, for generic PAdES)."""
+    registry = current_basis().registry
+    for a in assessed:
+        oid = a.policy_input.policy_oid() if a.policy_input is not None else None
+        if oid is not None and by_oid(oid, registry) is not None:
+            return True
+    return False
 
 
 def expected_targets(assessed: Sequence[SignatureAssessment]) -> frozenset[int]:
@@ -305,6 +342,10 @@ class ValidationService:
         except (ValidationExecutionError, TimeoutError):
             assessed = None
         collected = gathered[0] if gathered else RevocationEvidence()
+        policy_context: PolicyContext | None = None
+        normative_context: NormativeContext | None = None
+        if assessed is not None and _needs_normative_context(assessed):
+            policy_context, normative_context = await self._normative_context(created)
         context = ReportContext(
             trust_bundle_id=self._trust.bundle_id,
             trust_bundle_version=self._trust.version,
@@ -348,6 +389,8 @@ class ValidationService:
                     is_expected_target=i in targets,
                     expected_policy=expected_policy,
                     expected_certificate_sha256=expected_certificate_sha256,
+                    context=policy_context,
+                    tref=created,
                 )
                 for i, a in enumerate(assessed)
             )
@@ -363,9 +406,37 @@ class ValidationService:
                 expected_policy=expected_policy,
                 diagnostics=_document_diagnostics(signatures, missing_expected=missing_expected),
                 context=context,
+                normative=normative_context,
             )
         self._persist(report)
         return report
+
+    async def _normative_context(self, at: dt.datetime) -> tuple[PolicyContext | None, NormativeContext]:
+        """E7c.3: the accepted LPA re-authenticated at ``at`` (the report's single instant), read
+        under the shared maintenance lock like every normative decision (E7b). Read-only: nothing
+        is written, fetched or accepted. A context that cannot be established is reported as such
+        and never approves a policy."""
+        engine = self._engine
+        runtime = engine.normative
+        registry_hash = registry_sha256(current_basis().registry)
+        try:
+            with engine.operation():
+                context = await runtime.context(engine.repository, at)
+        except ValidationExecutionError:
+            return None, NormativeContext(
+                registry_hash, at, ContextStatus.NOT_AUTHENTICATED.value, "LPA_AUTHENTICATION_NOT_EXECUTED"
+            )
+        acceptance = context.acceptance
+        return context, NormativeContext(
+            registry_sha256=registry_hash,
+            evaluated_at=at,
+            context_status=context.status.value,
+            context_reason=context.reason,
+            policy_bundle_manifest_sha256=runtime.bundle.manifest_sha256 if runtime.bundle else None,
+            lpa_sha256=acceptance.lpa_sha256 if acceptance else None,
+            lpa_next_update=acceptance.next_update if acceptance else None,
+            lpa_sequence=acceptance.sequence if acceptance else None,
+        )
 
     def _persist(self, report: ValidationReport) -> None:
         engine = self._engine
@@ -463,8 +534,7 @@ class CertificateService:
             algorithm, bits = "OTHER", key.key_size
         else:
             algorithm, bits = "OTHER", 1
-        # icp_brasil_holder_cpf is PENDING the ICP-Brasil profile (E7): never emitted before.
-        return {
+        info: dict[str, object] = {
             "certificate_sha256": hashlib.sha256(certificate_der).hexdigest(),
             "subject": _display(cert.subject.rfc4514_string()),
             "issuer": _display(cert.issuer.rfc4514_string()),
@@ -474,6 +544,13 @@ class CertificateService:
             "key": {"algorithm": algorithm, "size_bits": min(max(bits, 1), 16384)},
             "key_usage": _key_usage_names(cert),
         }
+        # E7c.1 (D-12): the holder CPF of a natural-person ICP-Brasil certificate, only from the
+        # otherName 2.16.76.1.3.1 and only when well formed. Structural: it proves nothing about
+        # trust, validity or revocation (that is CertificateValidation). Never logged.
+        holder = holder_identity(certificate_der)
+        if holder.status is HolderStatus.PF_CPF and holder.cpf is not None:
+            info["icp_brasil_holder_cpf"] = holder.cpf
+        return info
 
     async def validate(
         self,

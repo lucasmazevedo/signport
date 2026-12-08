@@ -56,6 +56,9 @@ class CertificateAssessment:
     decision: Decision
     library: LibraryOutcome
     evidence: PathEvidence = field(repr=False)
+    # SHA-256 of the trust anchor of the path the LIBRARY validated (E7c.1: policy anchors);
+    # None when no path was validated, so an anchor is never taken from an own explanation path.
+    anchor_sha256: str | None = None
 
 
 def _classify_exception(exc: Exception) -> LibraryOutcome:
@@ -278,4 +281,5 @@ async def assess_certificate(
         decision=decision,
         library=library,
         evidence=classified,
+        anchor_sha256=hashlib.sha256(_der(validated[-1])).hexdigest() if validated else None,
     )

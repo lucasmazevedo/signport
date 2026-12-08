@@ -190,7 +190,7 @@ POLICIES: tuple[SignaturePolicy, ...] = (
         "23da544aef71f7a75dc85fa6e17a83875741e4baef41ec178258a5c86ace54dd",
         algorithms=_RSA_ECDSA_EDDSA,
         anchors=(ROOT_V5, ROOT_V12),
-        support=frozenset({Support.GENERATION}),
+        support=frozenset({Support.GENERATION, Support.VALIDATION}),  # E7c: normative validation
         profile=ADRB_PADES_PROFILE,
         enabled=True,  # E7b.2: AD-RB generation (still requires an accepted, authenticated LPA)
     ),
