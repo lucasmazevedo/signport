@@ -226,3 +226,7 @@ Feita depois dos experimentos. Não houve nova assinatura real, novo upload ao V
 | `apps/engine/tests` | `3f0484428cc80bd3e508b9aba6ae7039cb9bf48d` |
 
   A revisão endurece controles do harness e acrescenta testes. Não invalida as evidências experimentais: o código do Engine que gerou e validou as assinaturas é o mesmo, e os controles reforçados atuam antes da chamada de assinatura.
+
+## 10. Encerramento
+
+E8 concluída e mergeada pelo PR #8 como `add3e83` (squash, 08/12/2026). A árvore é idêntica à do head aprovado `bf31f90`. CI pós-merge: run 48106529048, verde. Baseline: Engine 1534, Protocol 279, sem skips. Esta nota não altera retroativamente as árvores registradas nas §§2 e 9.
