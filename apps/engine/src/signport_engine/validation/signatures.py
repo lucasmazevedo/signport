@@ -22,11 +22,19 @@ from pyhanko.sign.validation.status import SignatureCoverageLevel
 from signport_engine.errors import EngineError, ErrorCode
 from signport_engine.network.fetchers import GuardedFetchers
 from signport_engine.pdf import prior_signatures as pdfsig
+from signport_engine.policies.icp_brasil import evaluator as normative
+from signport_engine.policies.icp_brasil.basis import current_basis
+from signport_engine.policies.icp_brasil.registry import by_oid
 from signport_engine.validation import checks as C
 from signport_engine.validation.certificate import ValidationExecutionError, assess_certificate
 from signport_engine.validation.checks import Check, Decision, decide
 from signport_engine.validation.context import build_validation_context
-from signport_engine.validation.policy import EvidenceLimits, RevocationEvidence, ValidationProfile
+from signport_engine.validation.policy import (
+    ICP_BRASIL_PROFILE,
+    EvidenceLimits,
+    RevocationEvidence,
+    ValidationProfile,
+)
 from signport_engine.validation.report import (
     COVERAGE_INCOMPLETE,
     NOT_EVALUATED,
@@ -48,6 +56,19 @@ class SignatureAssessment:
     diagnostics: tuple[str, ...] = ()
     signed_revision: int | None = None  # None: removed signature whose object is unreadable
     kind: str = SIGNATURE_KIND
+    # E7c: what the normative evaluator reads (None: nothing readable, e.g. a removed signature
+    # whose object is gone) and the anchor of the path the library validated (None: no path).
+    policy_input: normative.PolicyInput | None = None
+    anchor_sha256: str | None = None
+
+
+def profile_for(data: normative.PolicyInput | None, base: ValidationProfile) -> ValidationProfile:
+    """E7c.1 (D-11): a signature that declares a policy of the ICP-Brasil registry is assessed
+    with the normative ``icp-brasil`` certificate profile; any other keeps the service profile."""
+    oid = data.policy_oid() if data is not None else None
+    if oid is not None and by_oid(oid, current_basis().registry) is not None:
+        return ICP_BRASIL_PROFILE
+    return base
 
 
 def _coverage(level: SignatureCoverageLevel | None) -> Check:
@@ -258,6 +279,8 @@ async def _signature(
     """An approval or certification signature: pyHanko's CMS validation, the certificate
     dimensions (E5) and the E6 structure, integrity and modification outcomes."""
     sig = a.embedded
+    data = normative.capture(sig, dictionary_trusted=a.structure.passed)
+    profile = profile_for(data, profile)
     try:
         signer = sig.signer_cert
         cms_certs = [c.dump() for c in sig.other_embedded_certs]  # raises like signer_cert
@@ -293,6 +316,8 @@ async def _signature(
             checks,
             decide(checks.values()),
             ("signer-certificate-from-request",),
+            policy_input=data,
+            anchor_sha256=cert.anchor_sha256,
         )
     context = build_validation_context(
         trust=trust,
@@ -342,7 +367,15 @@ async def _signature(
         decision = decide(checks.values())
     diagnostics = tuple(sorted({r for c in cert.evidence.certificates for r in c.reasons}))
     diagnostics += (f"library:{cert.library.value}", *pdf_diagnostics)
-    return SignatureAssessment(sig.field_name, cert.certificate_sha256, checks, decision, diagnostics)
+    return SignatureAssessment(
+        sig.field_name,
+        cert.certificate_sha256,
+        checks,
+        decision,
+        diagnostics,
+        policy_input=data,
+        anchor_sha256=cert.anchor_sha256,
+    )
 
 
 def sig_coverage(sig: EmbeddedPdfSignature) -> SignatureCoverageLevel | None:
@@ -367,6 +400,8 @@ async def _unrecognized_signature(
         _as_check(a.structure) if not a.structure.passed else Check.failed(pdfsig.SIGNATURE_STRUCTURE_INVALID)
     )
     diagnostics = ("signature-not-recognized",)
+    data = normative.capture(a.embedded, dictionary_trusted=False)
+    profile = profile_for(data, profile)
     try:
         signer = a.embedded.signer_cert.dump()
         intermediates = [c.dump() for c in a.embedded.other_embedded_certs]
@@ -389,7 +424,15 @@ async def _unrecognized_signature(
         "modifications": Check.indeterminate(NOT_EVALUATED),
         **cert.checks,
     }
-    return SignatureAssessment(a.field_name, cert.certificate_sha256, checks, Decision.INVALID, diagnostics)
+    return SignatureAssessment(
+        a.field_name,
+        cert.certificate_sha256,
+        checks,
+        Decision.INVALID,
+        diagnostics,
+        policy_input=data,
+        anchor_sha256=cert.anchor_sha256,
+    )
 
 
 async def _removed_signature(
@@ -416,6 +459,8 @@ async def _removed_signature(
     except Exception:  # noqa: BLE001 - no usable signer certificate: never invent one (D14)
         checks = {"integrity": Check.indeterminate(pdfsig.INTEGRITY_NOT_VERIFIED), "modifications": gone}
         return SignatureAssessment(removed.field_name, None, checks, Decision.INVALID, diagnostics)
+    data = normative.capture(sig, dictionary_trusted=False)  # its object may come from any revision
+    profile = profile_for(data, profile)
     cert = await assess_certificate(
         signer,
         intermediates=intermediates,
@@ -433,5 +478,11 @@ async def _removed_signature(
         **cert.checks,
     }
     return SignatureAssessment(
-        removed.field_name, cert.certificate_sha256, checks, Decision.INVALID, diagnostics
+        removed.field_name,
+        cert.certificate_sha256,
+        checks,
+        Decision.INVALID,
+        diagnostics,
+        policy_input=data,
+        anchor_sha256=cert.anchor_sha256,
     )

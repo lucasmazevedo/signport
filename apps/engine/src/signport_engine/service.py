@@ -293,6 +293,11 @@ class PreparationService:
     def clock(self) -> Clock:
         return self._clock
 
+    @property
+    def normative(self) -> NormativeRuntime:
+        """The provisioned normative runtime (E7c validation reads it; never writes)."""
+        return self._normative
+
     def _owner(self) -> str:
         return f"{self._owner_prefix}:{uuid.uuid4().hex}"
 
