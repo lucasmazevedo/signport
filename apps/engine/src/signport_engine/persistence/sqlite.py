@@ -185,6 +185,12 @@ MIGRATIONS: tuple[str, ...] = (
     """,
 )
 
+
+def _idempotency_expired(record: IdempotencyRecord, valid_after: dt.datetime) -> bool:
+    """Retention applies to completed bindings only (E9-R2-02)."""
+    return record.state == "bound" and record.created_at < valid_after
+
+
 _COLUMNS = [f.name for f in dataclasses.fields(PreparationRecord)]
 _INSERT_COLUMNS = ", ".join([*_COLUMNS, "mac_key_id", "row_mac"])
 _TIME_FIELDS = {
@@ -1850,23 +1856,27 @@ class SqlitePreparationRepository(NonceReservation):
     def idempotency_get(
         self, scope: str, key_sha256: str, *, valid_after: dt.datetime
     ) -> IdempotencyRecord | None:
-        """The binding in force; one created before ``valid_after`` (retention) is expired and
-        ignored even before ``cleanup`` removes it."""
+        """The record in force. A BOUND record created before ``valid_after`` (retention) is
+        expired and ignored even before ``cleanup`` removes it; an unresolved reservation never
+        expires by age (E9-R2-02)."""
         with self._read() as conn, _db_errors():
             record = self._idempotency_load(conn, scope, key_sha256)
-        return record if record is not None and record.created_at >= valid_after else None
+        return None if record is None or _idempotency_expired(record, valid_after) else record
 
     def idempotency_reserve(
         self, record: IdempotencyRecord, *, valid_after: dt.datetime
     ) -> tuple[IdempotencyRecord, bool]:
         """Reserve the key BEFORE any effect: one short write transaction, nothing else inside.
-        Returns (the reservation in force, whether it is the caller's). An expired reservation
-        (created before ``valid_after``) is replaced; a live one is returned for comparison."""
+        Returns (the record in force, whether it is the caller's). Only a BOUND record past its
+        retention (created before ``valid_after``) is replaced. E9-R2-02: an unresolved
+        reservation is never replaced, whatever its age: its operation may still produce its
+        resource under the reserved id, so it is returned for comparison and reconciliation
+        (same request: same id, takeover once its lease expired; different request: conflict)."""
         if record.state != "reserved":
             raise ValueError("a new idempotency record starts reserved")
         with self._tx() as conn, _db_errors():
             existing = self._idempotency_load(conn, record.scope, record.key_sha256)
-            if existing is not None and existing.created_at >= valid_after:
+            if existing is not None and not _idempotency_expired(existing, valid_after):
                 return existing, False
             if existing is not None:
                 conn.execute(
@@ -1918,10 +1928,12 @@ class SqlitePreparationRepository(NonceReservation):
             )
 
     def idempotency_purge_due(self, *, created_before: dt.datetime, limit: int) -> int:
+        """Retire BOUND records past their retention. Unresolved reservations are kept until a
+        retry reconciles them (E9-R2-02); they exist only after a crash or a hung operation."""
         with self._tx() as conn, _db_errors():
             cur = conn.execute(
                 "DELETE FROM idempotency_keys WHERE rowid IN (SELECT rowid FROM idempotency_keys "
-                "WHERE created_at < ? ORDER BY created_at LIMIT ?)",
+                "WHERE state = 'bound' AND created_at < ? ORDER BY created_at LIMIT ?)",
                 (to_rfc3339(created_before), limit),
             )
             return cur.rowcount

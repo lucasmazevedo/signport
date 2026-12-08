@@ -133,7 +133,11 @@ class IdempotencyRecord:
 
 
 class IdempotencyRepository(Protocol):
-    """Storage-independent persistence of idempotency reservations (E9)."""
+    """Storage-independent persistence of idempotency reservations (E9).
+
+    E9-R2-02: retention (``valid_after`` / ``created_before``) applies to BOUND records only; a
+    reserved record is never replaced or purged by age, only reconciled (bound) or released by
+    its original reserver."""
 
     def idempotency_get(
         self, scope: str, key_sha256: str, *, valid_after: dt.datetime

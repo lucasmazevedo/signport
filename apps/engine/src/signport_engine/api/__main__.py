@@ -74,8 +74,11 @@ def main() -> int:
         limit_concurrency=max(128, settings.max_concurrency * 16),
         h11_max_incomplete_event_size=16 * 1024,
         timeout_keep_alive=5,
-        # a hung operation must not block SIGTERM forever: past this, the process exits and the
-        # E4 recovery reconciles any interrupted completion at the next start
+        # E9-R2-03: bounds only the graceful wait for open HTTP requests/connections. It does NOT
+        # interrupt Python threads: the lifespan end (Runtime.close) and interpreter exit still
+        # wait for running workers. A hard termination deadline is the supervisor's job (SIGKILL
+        # after its own grace period); persistent recovery (E4 leases, reservations, staging)
+        # covers a killed process. Whole-operation deadlines and isolation are E10.
         timeout_graceful_shutdown=60,
         ssl_certfile=str(settings.tls_cert_file) if settings.tls_cert_file else None,
         ssl_keyfile=str(settings.tls_key_file) if settings.tls_key_file else None,

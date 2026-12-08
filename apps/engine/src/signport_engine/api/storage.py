@@ -26,8 +26,11 @@ Engine-owned, never addressable as a ``storage_ref`` because refs cannot start w
 named ``<host>.<pid>.<random>.tmp`` (diagnostic only), held under ``flock(LOCK_EX)`` for the whole
 export, fsynced, then hard-linked to its final name. A crash can leave a temporary file; the
 kernel releases its lock, and ``recover_staging`` (run at startup) removes exactly the files
-whose lock it can take, never a live export's. Unlink is not secure erasure. Newly created
-directories are fsynced in their parents.
+whose lock it can take, never a live export's. E9-R2-01: creation and the file's first lock
+happen under a shared lock on the staging directory that recovery takes exclusively, so no
+file is ever observed unlocked between the two. Unlink is not secure erasure. Every directory
+on the path is fsynced in its parent, the published entry in its directory (also on an
+idempotent replay) and the temporary's removal in the staging directory.
 
 Every path component is opened relative to the previous directory with ``O_NOFOLLOW``: no
 symlink, ``..`` or absolute path can leave the root. Reads are bounded (``max_bytes``); writes
@@ -97,8 +100,16 @@ class SharedStorage:
                         raise
                     with contextlib.suppress(FileExistsError):
                         os.mkdir(part, 0o750, dir_fd=fd)
-                        os.fsync(fd)  # the new entry is durable in its parent
                     nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                if create:
+                    # E9-R2-01: the entry is durable in its parent before anything is published
+                    # below it, whichever process created it (a concurrent exporter may not have
+                    # fsynced its mkdir yet)
+                    try:
+                        os.fsync(fd)
+                    except BaseException:
+                        os.close(nxt)
+                        raise
                 os.close(fd)
                 fd = nxt
                 if owned:
@@ -150,6 +161,13 @@ class SharedStorage:
             return 0
         removed = 0
         try:
+            # E9-R2-01: exclusive against every exporter's create-then-lock step (shared, see
+            # _create_staged): no file is seen here between its creation and its own lock
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError:
+                log.warning("staging directory cannot be locked; orphan recovery skipped")
+                return 0
             for name in os.listdir(fd):
                 if _STAGED.fullmatch(name) is None:
                     continue
@@ -176,8 +194,29 @@ class SharedStorage:
             if removed:
                 os.fsync(fd)
         finally:
-            os.close(fd)
+            os.close(fd)  # releases the staging lock
         return removed
+
+    @staticmethod
+    def _create_staged(staging: int, temp: str) -> int:
+        """Create the temporary file and take its own lock while holding a SHARED lock on the
+        staging directory (E9-R2-01). Recovery holds that lock EXCLUSIVELY for its scan, so it
+        never observes a file between its creation and its lock; exporters do not block each
+        other, and the directory lock is held only for these two calls, not the PDF write.
+        Any locking failure fails closed (the file is removed, the export refused)."""
+        fcntl.flock(staging, fcntl.LOCK_SH)
+        try:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=staging)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a new file: never contended
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(temp, dir_fd=staging)
+                os.close(fd)
+                raise
+            return fd
+        finally:
+            fcntl.flock(staging, fcntl.LOCK_UN)
 
     def read(self, ref: str) -> bytes:
         """Bounded read of a regular file; unknown, symlinked or special entries are refused."""
@@ -224,15 +263,17 @@ class SharedStorage:
             # the very fd that is used next: Engine-owned, not writable by group or others
             with self._directory(parts[:-1], create=True, owned=True) as dir_fd:
                 if self._same(dir_fd, name, data):
-                    return  # already delivered (retry after a lost response or a crash)
+                    # already delivered (retry after a lost response or a crash). E9-R2-01: the
+                    # crash may have fallen between the link and the fsync of its directory, so
+                    # the entry is made durable before the delivery is acknowledged (the file's
+                    # data was fsynced before it was linked; ancestors by _directory)
+                    os.fsync(dir_fd)
+                    return
                 staging = self._staging()
                 try:
-                    fd = os.open(
-                        temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=staging
-                    )
+                    # its lock is held until the temporary is gone: recovery never removes it
+                    fd = self._create_staged(staging, temp)
                     try:
-                        # held until the temporary is gone: recovery never removes a live export
-                        fcntl.flock(fd, fcntl.LOCK_EX)
                         view = memoryview(data)
                         while view:
                             view = view[os.write(fd, view) :]
@@ -249,6 +290,9 @@ class SharedStorage:
                         with contextlib.suppress(FileNotFoundError):
                             os.unlink(temp, dir_fd=staging)
                         os.close(fd)
+                    # the removal of the plaintext temporary is durable too (otherwise a power
+                    # loss could bring it back until the next startup recovery)
+                    os.fsync(staging)
                 finally:
                     os.close(staging)
         except OSError:

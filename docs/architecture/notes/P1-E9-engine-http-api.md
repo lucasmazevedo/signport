@@ -113,6 +113,8 @@ Ver o plano, §2. Um teste de contrato compara as rotas efetivas com o OpenAPI P
 - A validação pela API é sempre no instante atual. Não há canal de evidências de revogação no P0: sem `ENGINE_REVOCATION_FETCH=on`, a revogação fica `indeterminate` (conservador).
 - `/v1/policies` lista a capacidade implementada, não a disponibilidade normativa daquele instante.
 - Uma linha de idempotência apagada do SQLite por quem tem acesso ao disco só faz um pedido repetido virar uma operação nova (as linhas existentes são autenticadas).
+- A retenção de idempotência vale só para vínculos concluídos; reservas não resolvidas ficam até serem reconciliadas (E9-R2-02, §11).
+- O desligamento não tem prazo rígido dentro do processo: um worker travado só é encerrado pela supervisão externa (E9-R2-03, §11).
 - A aceitação da LPA continua sendo manutenção do operador, fora da API.
 
 ## 9. Pendências obrigatórias da E10
@@ -133,7 +135,7 @@ Head revisado: `961a04f`. Todas as correções vêm com regressão em `tests/htt
 | REV-01 Exportação compartilhada | Confirmado | Temporário em texto claro no diretório final, removido só em `finally` (não sobrevive a SIGKILL); namespace sem verificação de posse | Staging privado `.engine-staging/` (0700) com `flock(LOCK_EX)` mantido durante toda a exportação; recuperação na inicialização remove só arquivos cujo lock consegue tomar (independe de host, PID e reinício). Posse e permissões verificadas em cada componente de `artifacts/` (dono = euid do Engine, sem escrita de grupo ou outros). Diretórios novos recebem fsync. Destino divergente nunca é sobrescrito |
 | REV-02 Exceção HTTPS dos probes | Confirmado | Exceção indevida: `security: []` é ausência de autenticação, não de TLS | Removida. Em produção todas as rotas exigem HTTPS, health inclusive |
 | REV-03 Idempotência persistente | Confirmado | Vínculo gravado depois do efeito; compensação após o efeito | Reserva antes do efeito, com id de recurso escolhido antes (UUIDv7) e lease. Conflito detectado antes de qualquer efeito; repetição reconcilia o mesmo id; tomada da reserva por CAS após a lease; ids únicos impedem duplicação; liberação só pelo dono exato; id em uso (inclusive órfão de queda) dá 503 e mantém a reserva |
-| REV-04 Cancelamento e concorrência | Parcialmente confirmado | Sem dono explícito do worker; espera sujeita a corrida no `wait_for`; fila de espera sem limite de quantidade | Pool próprio; vaga liberada só ao fim do worker, com cancelamento absorvido sem espera ativa e sempre reemitido; `ENGINE_HTTP_MAX_QUEUE`; fechamento espera as operações; `timeout_graceful_shutdown=60` |
+| REV-04 Cancelamento e concorrência | Parcialmente confirmado | Sem dono explícito do worker; espera sujeita a corrida no `wait_for`; fila de espera sem limite de quantidade | Pool próprio; vaga liberada só ao fim do worker, com cancelamento absorvido sem espera ativa e sempre reemitido; `ENGINE_HTTP_MAX_QUEUE`; fechamento espera as operações; `timeout_graceful_shutdown=60` (só requisições HTTP; ver E9-R2-03 em §11) |
 | REV-05 Limites de entrada | Confirmado | `/Pages /Count` confiável; overflow de expoente, surrogate solitário e `Content-Encoding` duplicado produziam 500 ou passavam | Percurso limitado da árvore (nós, profundidade, ciclo, contagem real igual à declarada); `parse_float` finito; surrogate recusado; cabeçalho duplicado recusado. Todos com 422 ou 413 contratuais |
 | REV-06 Readiness normativo | Parcialmente confirmado | O policy bundle não era reverificado | `trust_bundle` reverifica o trust bundle e o policy bundle fixados; `state_store` cobre o catálogo e o checkpoint autenticados. A LPA aceita ausente ou expirada fica fora do readiness por decisão: só a geração é recusada, por operação; validação, certificados e consultas seguem disponíveis |
 
@@ -172,3 +174,44 @@ Head revisado: `961a04f`. Todas as correções vêm com regressão em `tests/htt
   - **R03a**: o CAS de `idempotency_take_over` também recusa uma lease viva com o mesmo 503.
   - **R32**: todo campo de texto dos schemas de requisição tem `pattern` ou `enum` e `additionalProperties: false`, então um surrogate já é recusado pelo schema com 422.
 - **REV-07 afetadas.** T01–T04 e T13: 5/5.
+
+## 11. Revisão final focada (E9-R2-01..03)
+
+Head revisado: `37e9f74`. Escopo restrito aos três achados residuais; o resto da E9 não foi reaberto. Regressões novas em `tests/http/test_http_review.py` (seções `E9-R2-*`, 11 testes); nenhuma mudança de contrato P0, dependência ou regra normativa.
+
+| Item | Veredito | Evidência | Correção |
+|---|---|---|---|
+| R2-01 Corrida na criação do staging e durabilidade | Confirmado | Exportador suspenso entre `os.open` do temporário e o seu `flock`: a recuperação tomava o lock do arquivo ainda vazio e o removia (mutantes R50/R51 reproduzem). O replay com destino idêntico retornava sem fsync do diretório | Criação e primeiro lock sob `flock(LOCK_SH)` no diretório de staging; a recuperação toma `LOCK_EX` na varredura. Locks individuais mantidos durante a exportação; o lock do diretório não cobre a escrita do PDF. Falha de lock falha fechada (503 na exportação; recuperação pulada e registrada). Cada diretório do caminho recebe fsync no pai a cada exportação; o replay faz fsync do diretório final antes de confirmar; a remoção do temporário recebe fsync no staging. Sem decisão por PID ou host |
+| R2-02 Retenção de reservas não resolvidas | Confirmado (alta) | Com a retenção mínima (1 h), uma reserva de 2 h com lease viva era substituída por um novo id (`idempotency_reserve`) ou apagada (`idempotency_purge_due`) só pela idade; a operação original ainda podia produzir o recurso com o id antigo. Achado adicional na mesma linha: a falha de uma repetição que tomou a reserva a liberava, abrindo a chave para um id novo | Retenção só para vínculos `bound`. Reserva `reserved` nunca é substituída nem purgada por idade: mesmo pedido reconcilia o mesmo id (503 com lease viva; tomada por CAS depois); pedido divergente dá 409 antes de qualquer efeito. Só o reservante original libera a reserva; depois de uma tomada a falha mantém a reserva. Sem novo estado de domínio, sem mudança de schema |
+| R2-03 Garantia de desligamento | Confirmado (documentação) | `timeout_graceful_shutdown=60` limita só as requisições HTTP; `Runtime.close()` usa `shutdown(wait=True)` | Comentários e documentação corrigidos (semântica abaixo). Sem supervisor no processo; teste de ciclo de vida focado |
+
+**Semântica exata do desligamento (R2-03).**
+- O uvicorn espera no máximo 60 s pelas requisições e conexões HTTP abertas.
+- Threads Python não são interrompidas por esse timeout. O fim do lifespan e a saída do interpretador esperam os workers em curso, sem prazo; nenhuma vaga é liberada antes do fim do worker.
+- Prazo rígido de término exige supervisão externa com escalonamento (SIGKILL depois do período de graça do orquestrador).
+- O término forçado conta com as garantias persistentes: leases da E4, reservas de idempotência, recuperação do staging (todas com testes de SIGKILL real).
+- Prazos da operação inteira e isolamento em processo continuam obrigatórios na E10.
+
+**Reserva × vínculo concluído (R2-02).**
+- `bound`: retenção `ENGINE_IDEMPOTENCY_RETENTION_SECONDS` contada da criação; depois dela a chave é uma operação nova. Não há idempotência indefinida.
+- `reserved`: sem retenção por idade. Some quando reconciliada (vira `bound`) ou liberada pelo reservante original.
+- Crescimento de armazenamento: só quedas ou operações travadas deixam reservas sem resolução, uma linha pequena por chave, até uma repetição com a mesma chave. Disponibilidade: a chave fica presa só para pedidos diferentes.
+- Rotação e `rewrap` preservam estado, lease e id (teste dedicado).
+
+**Testes novos.**
+- R2-01: recuperação entre criação e primeiro lock (espera e não remove o arquivo vivo); exportador morto por SIGKILL entre criação e lock é limpo; falha de lock falha fechada; exportação e replay idênticos com fsync de cada diretório do caminho e do staging; destino divergente nunca sobrescrito.
+- R2-02: retenção vencida com o original suspenso (503 e 409, sem efeito, id preservado); repetição após a retenção toma a reserva com o id original; tomada que falha mantém reserva e id; `cleanup` mantém reservas não resolvidas e retira vínculos vencidos; vínculo vencido é operação nova; rotação de chave preserva a semântica. O dono antigo que não libera a reserva nova segue coberto por `test_rev03_a_stale_owner_never_releases_a_taken_over_reservation`.
+- R2-03: `close()` não abandona um worker bloqueado nem libera a sua vaga.
+
+**Mutações executadas nesta rodada (bateria `e9`, worktree isolado, baseline verde de 325 testes verificada antes, `src` restaurado idêntico).**
+- Novas: R50–R55 (R2-01) e R60–R63 (R2-02): **10/10 detectadas**.
+- Anteriores afetadas pelas mudanças (reancoradas R05 e R11): H07, H19, H19b, H23, R01, R02, R03a, R03b, R04, R05, R06, R07, R08, R16, R17, H20, R10, R11, R12, R12b, R12c, R14, R15, R22: **23/24 detectadas**; R03a segue equivalente (§10).
+- Total executado agora: 34 mutantes, 33 detectados, 1 equivalente, em cerca de 6 min (23:06–23:13 UTC). REV-07 não foi repetida (janela de decisão inalterada).
+- Acumulado sem dupla contagem: a bateria `e9` tem 90 mutantes; 56 mantêm o resultado da rodada anterior (código não alterado) e 34 foram reexecutados agora. Resultado consolidado: 86 detectados e 4 equivalentes (H15b, R41, R03a, R32).
+
+**Gate (08/12/2026, uma vez, árvore estabilizada).** Engine **1779 passed, 0 skipped** em 3 min 36 s (antes 1768), com `SIGNPORT_REQUIRE_OPENSSL=1`, `SIGNPORT_REQUIRE_LEGACY_ENGINE=1` e `UV_PYTHON_PREFERENCE=only-managed`. `ruff`, `format` e `pyright` strict sem erros. Protocol 279 passed, OpenAPI lint válido, contratos e dependências inalterados. `git diff --check` limpo.
+
+**Limites remanescentes.**
+- Reservas não resolvidas de clientes que nunca repetem ficam armazenadas (pequenas, só após queda ou travamento).
+- Desligamento sem prazo rígido no processo; depende de supervisão externa até a E10.
+- A recuperação do staging continua exigindo `flock` funcional (storage local).

@@ -1324,3 +1324,373 @@ def test_rev06_an_expired_accepted_lpa_refuses_generation_but_not_readiness_or_v
         )
         assert valid.status_code == 200, valid.text
         assert engine.get("/v1/policies").status_code == 200
+
+
+# =============================================================== E9-R2-01: staging race and durability
+def test_r2_01_recovery_between_creation_and_first_lock_never_removes_the_live_file(
+    tmp_path: Path, umask022: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exporter is suspended right after creating its temporary, before locking it. Recovery
+    must wait (staging lock) instead of seeing an unlocked file and unlinking it."""
+    import fcntl
+
+    root = tmp_path / "root"
+    root.mkdir()
+    reached, proceed = threading.Event(), threading.Event()
+    real_flock = fcntl.flock
+    exporter: list[threading.Thread] = []
+
+    def gated_flock(fd: int, op: int) -> None:
+        if (
+            threading.current_thread() in exporter
+            and op & fcntl.LOCK_EX
+            and stat.S_ISREG(os.fstat(fd).st_mode)
+            and not reached.is_set()
+        ):
+            reached.set()  # the temporary exists; its own lock is not taken yet
+            assert proceed.wait(60)
+        real_flock(fd, op)
+
+    monkeypatch.setattr(fcntl, "flock", gated_flock)
+    errors: list[BaseException] = []
+    recovered: list[int] = []
+
+    def export() -> None:
+        try:
+            SharedStorage(root, max_bytes=10**6).export(ARTIFACT, b"in flight")
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def recover() -> None:
+        recovered.append(SharedStorage(root, max_bytes=10**6).recover_staging())
+
+    thread = threading.Thread(target=export)
+    exporter.append(thread)
+    thread.start()
+    recovery = threading.Thread(target=recover)
+    try:
+        assert reached.wait(30)
+        assert len(staged(root)) == 1
+        recovery.start()
+        recovery.join(0.5)  # bounded negative check: recovery waits for the create-then-lock step
+        assert recovery.is_alive(), "recovery ran while a temporary was created but not yet locked"
+        assert len(staged(root)) == 1
+    finally:
+        proceed.set()
+        thread.join(60)
+        if recovery.ident is not None:
+            recovery.join(60)
+    assert errors == []
+    assert recovered == [0]
+    assert (root / ARTIFACT).read_bytes() == b"in flight"
+    assert staged(root) == []
+
+
+EXPORT_DIES_BEFORE_ITS_LOCK = """
+import fcntl, os, signal, stat, sys
+from pathlib import Path
+from signport_engine.api.storage import SharedStorage
+real = fcntl.flock
+def flock(fd, op):
+    if op & fcntl.LOCK_EX and stat.S_ISREG(os.fstat(fd).st_mode):
+        os.kill(os.getpid(), signal.SIGKILL)   # created, never locked
+    real(fd, op)
+fcntl.flock = flock
+SharedStorage(Path(sys.argv[1]), max_bytes=10**7).export(sys.argv[2], b"synthetic artifact bytes")
+"""
+
+
+def test_r2_01_exporter_killed_between_creation_and_lock_is_cleaned(tmp_path: Path, umask022: None) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    child(tmp_path, EXPORT_DIES_BEFORE_ITS_LOCK, str(root), ARTIFACT)
+    assert len(staged(root)) == 1  # the crashed exporter's (still empty) temporary
+    assert SharedStorage(root, max_bytes=10**6).recover_staging() == 1
+    assert staged(root) == []
+    assert not (root / ARTIFACT).exists()
+
+
+def test_r2_01_locking_failure_fails_closed(
+    tmp_path: Path, umask022: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    root = tmp_path / "root"
+    root.mkdir()
+    real_flock = fcntl.flock
+
+    def broken(fd: int, op: int) -> None:
+        if op & fcntl.LOCK_EX and stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno_nolck(), "no locks available")
+        real_flock(fd, op)
+
+    monkeypatch.setattr(fcntl, "flock", broken)
+    with pytest.raises(ApiError) as caught:
+        SharedStorage(root, max_bytes=10**6).export(ARTIFACT, b"never published")
+    assert caught.value.code == "SERVICE_UNAVAILABLE"
+    assert staged(root) == []
+    assert not (root / ARTIFACT).exists()
+    # recovery cannot lock the staging directory: it removes nothing and reports it
+    (root / storage_module.STAGING / f"host.1.{'0' * 32}.tmp").write_bytes(b"x")
+
+    def no_dir_lock(fd: int, op: int) -> None:
+        raise OSError(errno_nolck(), "no locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_dir_lock)
+    assert SharedStorage(root, max_bytes=10**6).recover_staging() == 0
+    assert len(staged(root)) == 1
+
+
+def errno_nolck() -> int:
+    import errno
+
+    return errno.ENOLCK
+
+
+def fsynced_inodes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    seen: list[tuple[int, int]] = []
+    real = os.fsync
+
+    def recording(fd: int) -> None:
+        info = os.fstat(fd)
+        seen.append((info.st_dev, info.st_ino))
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", recording)
+    return seen
+
+
+def inode(path: Path) -> tuple[int, int]:
+    info = path.stat()
+    return info.st_dev, info.st_ino
+
+
+def test_r2_01_export_and_identical_replay_are_durable_and_a_conflict_is_never_overwritten(
+    tmp_path: Path, umask022: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    storage = SharedStorage(root, max_bytes=10**6)
+    target = root / ARTIFACT
+    chain = [root, root / "artifacts", target.parent]
+    seen = fsynced_inodes(monkeypatch)
+    storage.export(ARTIFACT, b"delivered")
+    assert {inode(p) for p in chain} <= set(seen)  # every directory entry on the path
+    assert inode(root / storage_module.STAGING) in seen  # the temporary's removal
+    # a replay (the crash fell between the link and the directory fsync) re-establishes it
+    seen.clear()
+    storage.export(ARTIFACT, b"delivered")
+    assert {inode(p) for p in chain} <= set(seen)
+    assert staged(root) == []
+    # a different destination is never overwritten
+    before = (target.read_bytes(), target.stat().st_ino)
+    with pytest.raises(Exception, match="different file"):
+        storage.export(ARTIFACT, b"tampered!")
+    assert (target.read_bytes(), target.stat().st_ino) == before
+    assert staged(root) == []
+
+
+# =============================================================== E9-R2-02: unresolved reservations
+def old_record(
+    env: dict[str, str],
+    scope: str,
+    body: dict[str, Any],
+    *,
+    age_seconds: int,
+    lease_seconds: int,
+    state: str = "reserved",
+    key: str = KEY,
+) -> IdempotencyRecord:
+    """A reservation (or binding) created ``age_seconds`` ago: past the retention when the age
+    exceeds ENGINE_IDEMPOTENCY_RETENTION_SECONDS (default and minimum: 1 day / 1 hour)."""
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    record = IdempotencyRecord(
+        scope=scope,
+        key_sha256=hashlib.sha256(key.encode("ascii")).hexdigest(),
+        request_sha256=canonical_sha256({"scope": scope, "body": body}),
+        resource_id=uuid7(),
+        created_at=now - dt.timedelta(seconds=age_seconds),
+        state="reserved",
+        lease_until=now + dt.timedelta(seconds=lease_seconds),
+    )
+    repo = repository(env)
+    _, owned = repo.idempotency_reserve(record, valid_after=now - dt.timedelta(days=365))
+    assert owned
+    if state == "bound":
+        repo.idempotency_mark_bound(record)
+        record = dataclasses_replace(record, state="bound")
+    return record
+
+
+def dataclasses_replace(record: IdempotencyRecord, **changes: Any) -> IdempotencyRecord:
+    import dataclasses
+
+    return dataclasses.replace(record, **changes)
+
+
+# ENGINE_IDEMPOTENCY_RETENTION_SECONDS="3600" below: the smallest supported retention
+
+
+def test_r2_02_retention_elapsed_while_the_original_is_suspended_never_replaces_its_identity(
+    tmp_path: Path, pki: LabPki
+) -> None:
+    with api(tmp_path, ENGINE_IDEMPOTENCY_RETENTION_SECONDS="3600") as engine:
+        ref, sha = engine.store(synthetic_pdf())
+        body = preparation_body(pki, ref, sha)
+        # the original reserved 2 h ago and is still running (its lease is live)
+        original = old_record(engine.env, "create-preparation", body, age_seconds=7200, lease_seconds=600)
+        r = engine.post(PREPARATIONS, body, {"Idempotency-Key": KEY})
+        assert_http_error(r, "SERVICE_UNAVAILABLE")  # in progress, not a fresh operation
+        other = {**body, "document_version_id": str(uuid.uuid4())}
+        assert_http_error(engine.post(PREPARATIONS, other, {"Idempotency-Key": KEY}), "IDEMPOTENCY_CONFLICT")
+        assert count(engine.env, "preparations") == 0
+        assert rows(engine.env, "SELECT state, resource_id FROM idempotency_keys") == [
+            ("reserved", original.resource_id)
+        ]
+
+
+def test_r2_02_retry_after_retention_takes_over_with_the_original_resource_identity(
+    tmp_path: Path, pki: LabPki
+) -> None:
+    with api(tmp_path, ENGINE_IDEMPOTENCY_RETENTION_SECONDS="3600") as engine:
+        ref, sha = engine.store(synthetic_pdf())
+        body = preparation_body(pki, ref, sha)
+        original = old_record(engine.env, "create-preparation", body, age_seconds=7200, lease_seconds=-30)
+        other = {**body, "document_version_id": str(uuid.uuid4())}
+        assert_http_error(engine.post(PREPARATIONS, other, {"Idempotency-Key": KEY}), "IDEMPOTENCY_CONFLICT")
+        assert count(engine.env, "preparations") == 0
+        r = engine.post(PREPARATIONS, body, {"Idempotency-Key": KEY})
+        assert r.status_code == 201, r.text
+        assert r.json()["preparation_id"] == original.resource_id
+        assert count(engine.env, "preparations") == 1
+
+
+def test_r2_02_a_failed_takeover_keeps_the_reservation_and_its_identity(tmp_path: Path, pki: LabPki) -> None:
+    """After a takeover the earlier owner may still produce the resource under the reserved id:
+    the retry's failure must not free the key (a later request would reserve a new id)."""
+    with api(tmp_path, ENGINE_IDEMPOTENCY_RETENTION_SECONDS="3600") as engine:
+        ref, _ = engine.store(synthetic_pdf())
+        bad = preparation_body(pki, ref, "1" * 64)
+        original = old_record(engine.env, "create-preparation", bad, age_seconds=7200, lease_seconds=-30)
+        assert_http_error(engine.post(PREPARATIONS, bad, {"Idempotency-Key": KEY}), "DOCUMENT_HASH_MISMATCH")
+        assert rows(engine.env, "SELECT state, resource_id FROM idempotency_keys") == [
+            ("reserved", original.resource_id)
+        ]
+        other = {**bad, "document_version_id": str(uuid.uuid4())}
+        assert_http_error(engine.post(PREPARATIONS, other, {"Idempotency-Key": KEY}), "IDEMPOTENCY_CONFLICT")
+        assert count(engine.env, "preparations") == 0
+
+
+def test_r2_02_cleanup_keeps_unresolved_reservations_and_retires_expired_bindings(
+    tmp_path: Path, pki: LabPki
+) -> None:
+    env = http_env(tmp_path, ENGINE_IDEMPOTENCY_RETENTION_SECONDS="3600")
+    svc = service(env)
+    body = {"synthetic": "request"}
+    unresolved = old_record(
+        env, "create-preparation", body, age_seconds=7200, lease_seconds=-30, key="k-unresolved-0001"
+    )
+    old_record(
+        env,
+        "create-preparation",
+        body,
+        age_seconds=7200,
+        lease_seconds=-30,
+        state="bound",
+        key="k-bound-old-00001",
+    )
+    fresh = old_record(
+        env,
+        "create-preparation",
+        body,
+        age_seconds=60,
+        lease_seconds=-30,
+        state="bound",
+        key="k-bound-new-00001",
+    )
+    stats = svc.cleanup()
+    assert stats["idempotency_purged"] == 1
+    assert sorted(rows(env, "SELECT state, resource_id FROM idempotency_keys")) == sorted(
+        [("reserved", unresolved.resource_id), ("bound", fresh.resource_id)]
+    )
+    repo = repository(env)
+    cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=3600)
+    assert repo.idempotency_get(unresolved.scope, unresolved.key_sha256, valid_after=cutoff) == unresolved
+
+
+def test_r2_02_an_expired_binding_is_a_new_operation_after_its_retention(tmp_path: Path, pki: LabPki) -> None:
+    with api(tmp_path, ENGINE_IDEMPOTENCY_RETENTION_SECONDS="3600") as engine:
+        ref, sha = engine.store(synthetic_pdf())
+        body = preparation_body(pki, ref, sha)
+        old = old_record(
+            engine.env, "create-preparation", body, age_seconds=7200, lease_seconds=-30, state="bound"
+        )
+        repo = repository(engine.env)
+        cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=3600)
+        assert repo.idempotency_get(old.scope, old.key_sha256, valid_after=cutoff) is None
+        other = {**body, "document_version_id": str(uuid.uuid4())}
+        r = engine.post(PREPARATIONS, other, {"Idempotency-Key": KEY})  # retention is documented
+        assert r.status_code == 201, r.text
+        assert r.json()["preparation_id"] != old.resource_id
+
+
+def test_r2_02_key_rotation_preserves_unresolved_reservations(tmp_path: Path, pki: LabPki) -> None:
+    env = http_env(tmp_path, ENGINE_IDEMPOTENCY_RETENTION_SECONDS="3600")
+    service(env)
+    storage = Path(env["ENGINE_STORAGE_DIR"])
+    pdf = synthetic_pdf()
+    ref = f"documents/{uuid.uuid4()}/original.pdf"
+    (storage / ref).parent.mkdir(parents=True)
+    (storage / ref).write_bytes(pdf)
+    body = preparation_body(pki, ref, hashlib.sha256(pdf).hexdigest())
+    original = old_record(env, "create-preparation", body, age_seconds=7200, lease_seconds=-30)
+    keyfile = tmp_path / "keys.json"
+    keyfile.write_text(
+        json.dumps(
+            {
+                "active_key_id": "k2",
+                "keys": {env["ENGINE_STATE_KEY_ID"]: env["ENGINE_STATE_KEY"], "k2": new_key()},
+            }
+        )
+    )
+    keyfile.chmod(0o600)
+    rotated = {k: v for k, v in env.items() if k not in {"ENGINE_STATE_KEY", "ENGINE_STATE_KEY_ID"}}
+    rotated["ENGINE_STATE_KEY_FILE"] = str(keyfile)
+    svc = service(rotated)
+    svc.rewrap()
+    svc.cleanup()
+    assert rows(env, "SELECT state, resource_id, mac_key_id FROM idempotency_keys") == [
+        ("reserved", original.resource_id, "k2")
+    ]
+    with running(rotated) as engine:
+        r = engine.post(PREPARATIONS, body, {"Idempotency-Key": KEY})
+        assert r.status_code == 201, r.text
+        assert r.json()["preparation_id"] == original.resource_id
+
+
+# =============================================================== E9-R2-03: honest shutdown
+def test_r2_03_close_never_abandons_a_blocked_worker_nor_releases_its_slot(tmp_path: Path) -> None:
+    """The uvicorn graceful timeout does not interrupt threads: close() (lifespan end) waits for
+    a blocked worker as long as it runs, and its slot stays held meanwhile. Only an external
+    SIGKILL bounds shutdown (the persistent recovery covers it, see the SIGKILL tests above)."""
+    rt = runtime(tmp_path, ENGINE_HTTP_MAX_CONCURRENCY="1", ENGINE_HTTP_MAX_QUEUE="0")
+    gate = Gate()
+
+    async def scenario() -> None:
+        task = asyncio.create_task(rt.run(gate.operation))
+        await wait_started(gate)
+        closing = asyncio.create_task(asyncio.to_thread(rt.close))
+        done, _ = await asyncio.wait({closing}, timeout=1.0)
+        assert not done, "close() returned while a worker was still blocked"
+        await expect_unavailable(rt)  # the slot is still held: nothing else is admitted
+        assert not gate.finished
+        gate.release.set()
+        await closing
+        assert gate.finished
+        assert await task == "done"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        gate.release.set()
+        rt.close()

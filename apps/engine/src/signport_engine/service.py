@@ -909,8 +909,9 @@ class PreparationService:
             for vid in self._repo.validations_purge_due(removed_before=tomb_cutoff, limit=limit):
                 self._repo.purge_validation(vid)
                 stats["validations_purged"] += 1
-            # E9: Idempotency-Key bindings expire after their retention (a later reuse of the same
-            # key is then a new operation).
+            # E9: completed Idempotency-Key bindings expire after their retention (a later reuse
+            # of the same key is then a new operation). E9-R2-02: unresolved reservations are
+            # never retired by age; a retry reconciles them under their reserved id.
             idem_cutoff = now - dt.timedelta(seconds=self._s.idempotency_retention_seconds)
             stats["idempotency_purged"] = self._repo.idempotency_purge_due(
                 created_before=idem_cutoff, limit=limit

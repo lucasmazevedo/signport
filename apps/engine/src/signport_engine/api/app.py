@@ -356,7 +356,9 @@ def idempotent(
       SERVICE_UNAVAILABLE while the winner's lease is live);
     - a retry after a crash (or a lost response) reconciles the SAME resource id: replayed when
       it exists, re-run with the same id when the original owner's lease expired (the
-      repository refuses a second resource with that id, so nothing is ever duplicated).
+      repository refuses a second resource with that id, so nothing is ever duplicated);
+    - E9-R2-02: an unresolved reservation is never replaced or purged by age (retention applies
+      to bound records only), and only its original reserver frees it on failure.
     ``concurrent_safe``: the effect is itself idempotent for the same request (completion,
     E4), so a retry need not wait for the lease. Each repository call is a short transaction
     under ``engine.operation()``; no transaction spans the effect.
@@ -397,6 +399,11 @@ def idempotent(
             if taken is None:
                 raise ApiError("SERVICE_UNAVAILABLE")  # another retry took it over first
             current = taken
+    # E9-R2-02: only the ORIGINAL reserver may free the key on failure. After a takeover (or for
+    # a concurrent retry) an earlier owner may still produce the resource under this id, so the
+    # reservation is kept: its lease expires and a retry reconciles the same id. Freeing it would
+    # let a later request reserve a new id and create a second resource.
+    may_release = owned
     rid = current.resource_id
     try:
         produce(rid)
@@ -408,10 +415,12 @@ def idempotent(
                 raise ApiError("SERVICE_UNAVAILABLE") from None
             # produced meanwhile (an earlier owner finishing late): reconcile it below
         else:
-            _release_unless_produced(runtime, current, exists)
+            if may_release:
+                _release_unless_produced(runtime, current, exists)
             raise
     except BaseException:
-        _release_unless_produced(runtime, current, exists)
+        if may_release:
+            _release_unless_produced(runtime, current, exists)
         raise
     with engine.operation():
         repo.idempotency_mark_bound(current)

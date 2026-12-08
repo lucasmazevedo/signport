@@ -124,8 +124,13 @@ Comportamento fora das rotas:
 - **Repetição após queda ou resposta perdida**: reconcilia o MESMO id.
   - Se o recurso existe, faz replay e marca `bound`.
   - Se não existe e a lease expirou, toma a reserva por CAS e executa de novo com o mesmo id. O repositório recusa um segundo recurso com esse id (`CONFLICT`, reconciliado), então nada se duplica.
-- **Efeito que falha sem produzir recurso**: libera a reserva, para que a repetição execute de novo.
-- **Expiração**: `ENGINE_IDEMPOTENCY_RETENTION_SECONDS` (padrão 24 h). É aplicada na leitura e pelo `cleanup`. As linhas entram no uso de chaves e no `rewrap`.
+- **Efeito que falha sem produzir recurso**: só o reservante ORIGINAL libera a reserva, para que a repetição execute de novo. E9-R2-02: depois de uma tomada (ou numa repetição concorrente da finalização), a falha MANTÉM a reserva, porque um dono anterior ainda pode produzir o recurso com o id reservado; a lease expira e a próxima repetição reconcilia o mesmo id.
+- **Retenção (E9-R2-02)**: `ENGINE_IDEMPOTENCY_RETENTION_SECONDS` (padrão 24 h, mínimo 1 h) vale só para vínculos CONCLUÍDOS (`bound`), contada da criação.
+  - Um vínculo concluído além da retenção é ignorado na leitura e retirado pelo `cleanup`; a mesma chave vira uma operação nova. Não há idempotência indefinida.
+  - Uma reserva não resolvida (`reserved`) nunca é substituída nem apagada por idade. Com o mesmo pedido, a repetição reconcilia o mesmo id (replay se o recurso existe; 503 com a lease viva; tomada por CAS depois dela). Com pedido divergente, 409 antes de qualquer efeito.
+  - Ela deixa de existir quando é reconciliada (vira `bound` e segue a retenção, contada da criação) ou liberada pelo reservante original.
+  - Crescimento: só uma queda ou uma operação travada deixa reservas sem resolução (uma linha pequena por chave). Elas ficam até uma repetição com a mesma chave. A disponibilidade não muda: a chave fica presa só para pedidos diferentes, como já acontece dentro da retenção.
+  - As linhas, nos dois estados, entram no uso de chaves e no `rewrap`, que preserva estado, lease e id.
 - **Finalização**: idempotente pela própria E4 (`concurrent_safe`). A chave só acrescenta a detecção de divergência antes do efeito.
 - **Schema v4**: o rascunho da primeira rodada (PR #43, nunca em `main`, sem `state` e `lease_until`) é recusado explicitamente na abertura; nunca é reinterpretado.
 - **Mesmo id em uso** (dono anterior ainda rodando, ou órfão de uma queda entre o blob preparado e o registro): a repetição recebe 503 e a reserva é MANTIDA. Ela nunca inicia um segundo recurso. O mesmo id volta a ser produzível quando a limpeza de órfãos da E4 (`ENGINE_ORPHAN_GRACE_SECONDS`) remove o órfão.
@@ -145,7 +150,9 @@ Comportamento fora das rotas:
 - **[D]** Entrega ao Hub (aprovada em princípio na E9-REV-01): a finalização exporta o PDF assinado, decifrado em memória, para o storage compartilhado exatamente em `artifact_ref`. Não há rota nova nem mudança no P0. A cópia cifrada do Engine continua autoritativa: a validação de artefatos do Engine lê essa cópia.
 - **[D]** E9-REV-01, segurança contra queda:
   - o texto claro temporário fica em `.engine-staging/` (0700, do Engine; refs não podem começar com `.`), com nome `<host>.<pid>.<aleatório>.tmp`;
-  - o temporário recebe fsync e `link` para o nome final; o diretório final e os diretórios criados recebem fsync;
+  - o temporário recebe fsync e `link` para o nome final; o diretório final recebe fsync;
+  - E9-R2-01: cada diretório do caminho recebe fsync no pai a cada exportação, quem quer que o tenha criado (um exportador concorrente pode ainda não ter feito o fsync do seu `mkdir`). O replay idempotente (destino idêntico já presente) faz fsync do diretório final antes de confirmar a entrega, cobrindo uma queda entre o `link` e esse fsync. A remoção do temporário recebe fsync no staging;
+  - E9-R2-01: a criação do temporário e a tomada do seu lock acontecem sob `flock(LOCK_SH)` no diretório de staging, que a recuperação toma em `LOCK_EX` durante a varredura. A recuperação nunca vê um arquivo criado e ainda sem lock; exportadores não se bloqueiam entre si, e o lock do diretório não cobre a escrita do PDF. Qualquer falha de lock falha fechada: 503 na exportação, recuperação pulada e registrada;
   - cada exportação mantém `flock(LOCK_EX)` no seu temporário até removê-lo. O kernel libera o lock quando o processo morre. `recover_staging`, na inicialização, remove exatamente os temporários cujo lock consegue tomar e nunca o de uma exportação viva; host, pid e identidade do contêiner não decidem (reinício como PID 1, reuso de PID, pod reagendado);
   - exige `flock` funcional, ou seja, sistema de arquivos local como o diretório de dados. Onde o lock falha, o arquivo é mantido e a falha registrada;
   - a posse do namespace é verificada em cada componente de `artifacts/` durante um único percurso;
@@ -174,7 +181,13 @@ Comportamento fora das rotas:
   - Esperam por vaga no máximo `ENGINE_HTTP_MAX_QUEUE` requisições (padrão 16), cada uma por até `ENGINE_HTTP_QUEUE_TIMEOUT_MS`. Além disso, 503 imediato. Não há fila ilimitada.
   - A vaga só é liberada quando o worker TERMINA. Qualquer cancelamento da requisição (desconexão, escopo AnyIO, `Task.cancel` nativo, desligamento) é absorvido enquanto o worker roda e reemitido depois. A operação termina e persiste, preservando as garantias de recuperação da E4. Não há tarefa solta.
   - A espera da vaga usa `anyio.CancelScope(shield=True)` com `asyncio.wait` (sem repetição ativa sob cancelamento AnyIO). Um `Task.cancel` nativo é registrado e sempre reemitido.
-  - O fim do lifespan espera as operações em curso. O uvicorn tem `timeout_graceful_shutdown=60`: uma operação travada não bloqueia o SIGTERM para sempre; a recuperação da E4 reconcilia na próxima inicialização.
+  - E9-R2-03, semântica exata do desligamento:
+    - o uvicorn tem `timeout_graceful_shutdown=60`, que limita só a espera pelas requisições e conexões HTTP abertas;
+    - esse timeout não interrompe threads Python. O fim do lifespan (`Runtime.close`, `shutdown(wait=True)`) e a saída do interpretador continuam esperando os workers em curso, sem prazo;
+    - nenhuma vaga é liberada e nenhuma thread é abandonada no desligamento;
+    - um prazo rígido de término exige supervisão externa com escalonamento (por exemplo SIGKILL depois do período de graça do orquestrador);
+    - o término forçado conta com as garantias persistentes já existentes: leases da E4, reservas de idempotência e recuperação do staging;
+    - prazos efetivos da operação inteira e isolamento em processo são obrigatórios na E10.
   - O uvicorn limita as conexões (`max(128, 16 × concorrência)`). Em produção, um proxy com timeouts de cabeçalho e de corpo é requisito.
 - **[D]** E9-REV-05, páginas:
   - o `/Pages /Count` declarado não é confiável;

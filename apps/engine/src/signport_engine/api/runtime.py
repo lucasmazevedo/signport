@@ -169,7 +169,9 @@ class EngineRuntime:
         return future.result()
 
     def close(self) -> None:
-        """Lifespan end: wait for every running operation (they persist normally)."""
+        """Lifespan end: wait for every running operation (they persist normally). Unbounded
+        (E9-R2-03): a blocked worker blocks shutdown until an external supervisor kills the
+        process; no slot is released and no thread is abandoned here."""
         self._workers.shutdown(wait=True)
 
     @staticmethod
