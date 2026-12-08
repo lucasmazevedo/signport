@@ -73,6 +73,8 @@ O harness reutiliza o Engine e não é uma segunda implementação. Não é API 
 | `verify` | harness | Checagens independentes, OpenSSL, `validate_pdf` do Engine e evidência sanitizada. |
 | `cleanup` | harness | Remove o diretório, só se o marcador for exato e o dono for o usuário. |
 
+Limites (E8-REV-02): ambiente local controlado. O harness não é fronteira de segurança contra processos maliciosos com o mesmo UID, não implementa autorização remota autenticada, não substitui a P1.5 nem o Desktop P2 e não é assinador de produção. O backend Keychain exige terminal interativo e `SIGN`; `--password-stdin` é recusado com ele (E8-REV-01).
+
 A chave privada existe só na memória do processo signatário. Nunca é exportada para PEM nem copiada. O processo que importa o Engine nunca abre o PKCS#12. O Python não garante zerar memória, por isso o processo termina logo após a operação.
 
 ## 6. Bloqueio B-01 — data de assinatura da LPA oficial (resolvido localmente; decisão A, 08/12/2026)

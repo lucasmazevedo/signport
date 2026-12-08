@@ -61,4 +61,6 @@ Development-only tooling to run the real Engine step by step with an ICP-Brasil 
 | `external_signer.py` | separate signer process, which never imports the Engine. `export-public` writes the public certificates only. `sign` re-derives the digest from the document before any key use and asks for a typed confirmation. Backends: `--pkcs12` or `--keychain-cn` |
 | `keychain_signer.swift` | macOS Security.framework helper: exact-CN identity, `rsaSignatureDigestPKCS1v15SHA256` over the precomputed digest, no key export. Compiled by the operator into the workdir |
 
+Limits: a controlled local environment only. It is not a security boundary against malicious processes running under the same UID, implements no authenticated remote authorization, does not replace P1.5 or the P2 Desktop and is not a production signer. The Keychain backend always requires an interactive terminal and the typed `SIGN`; `--password-stdin` is refused with it.
+
 Synthetic tests: `apps/engine/tests/integration/test_e8_interop_harness.py`. They use the lab PKI only, and a portable test double stands in for the Keychain helper.

@@ -141,6 +141,52 @@ class Harness:
         assert (r.returncode == 0) is ok, r.stderr.decode()[-2000:]
         return r.stderr.decode()
 
+    def signer_run(self, *args: str, stdin: bytes = b"", ok: bool = True, synthetic: bool = True) -> str:
+        """The signer with exactly the given arguments (no implicit backend or password flag)."""
+        env = dict(os.environ)
+        if synthetic:
+            env["SIGNPORT_INTEROP_SYNTHETIC"] = "1"
+        command, *rest = args
+        r = subprocess.run(
+            [sys.executable, "-I", str(INTEROP / "external_signer.py"), command, str(self.workdir), *rest],
+            env=env,
+            input=stdin,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        self.outputs += [r.stdout.decode(), r.stderr.decode()]
+        assert (r.returncode == 0) is ok, r.stderr.decode()[-2000:]
+        return r.stderr.decode()
+
+    def tty(self, *args: str, answer: bytes) -> tuple[int, str]:
+        """The signer with a real pseudo-terminal as stdin (the operator typing ``answer``)."""
+        import pty
+
+        command, *rest = args
+        master, slave = pty.openpty()
+        try:
+            p = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-I",
+                    str(INTEROP / "external_signer.py"),
+                    command,
+                    str(self.workdir),
+                    *rest,
+                ],
+                stdin=slave,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            os.close(slave)
+            os.write(master, answer)
+            out, err = p.communicate(timeout=120)
+        finally:
+            os.close(master)
+        self.outputs += [out.decode(), err.decode()]
+        return p.returncode, err.decode()
+
     def sign(self, p12: Path, *, password: bytes = PASSWORD, ok: bool = True, name: str = "main") -> str:
         return self.signer("sign", p12, "--name", name, password=password, ok=ok)
 
@@ -365,12 +411,16 @@ def test_synthetic_mode_refuses_icp_brasil_certificates() -> None:
 
 FAKE_KEYCHAIN = """#!{python}
 # Test double of keychain_signer (synthetic key from a PKCS#12; same argv and I/O contract).
+# Every invocation is logged next to it, so tests can prove the helper was never reached.
 import hashlib, os, sys
+from pathlib import Path
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, utils
 from cryptography.hazmat.primitives.serialization import Encoding, pkcs12
-key, cert, _ = pkcs12.load_key_and_certificates(open(os.environ["FAKE_P12"], "rb").read(), b"{password}")
 args = sys.argv[1:]
+with open(Path(sys.argv[0]).parent / "helper.calls", "a") as log:
+    log.write(args[0] + "\\n")
+key, cert, _ = pkcs12.load_key_and_certificates(open(os.environ["FAKE_P12"], "rb").read(), b"{password}")
 der = cert.public_bytes(Encoding.DER)
 if args[args.index("--cn") + 1] != "SYNTHETIC KEYCHAIN CN":
     sys.exit("refused: no identity with that exact common name")
@@ -383,38 +433,185 @@ elif args[0] == "sign":
     assert len(digest) == 32
     sys.stdout.buffer.write(key.sign(digest, padding.PKCS1v15(), utils.Prehashed(hashes.SHA256())))
 """
+KEYCHAIN = ("--keychain-cn", "SYNTHETIC KEYCHAIN CN")
 
 
-def test_keychain_backend_end_to_end_with_a_test_double(harness: Harness) -> None:
-    """The keychain backend wiring (the real helper needs a macOS keychain identity and is only
-    exercised manually in E8): same binding, PA internal hash, confirmation and self-check."""
-    w, a = str(harness.workdir), harness.artifacts
+@pytest.fixture
+def keychain(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> Harness:
+    """A prepared workdir whose public certificate came from the Keychain test double."""
     p12 = harness.ready()
     helper = harness.workdir / "keychain_signer"
     helper.write_text(FAKE_KEYCHAIN.format(python=sys.executable, password=PASSWORD.decode()))
     helper.chmod(0o700)
-    os.environ["FAKE_P12"] = str(p12)
-    try:
-        assert "no identity" in harness.signer(
-            "export-public", p12, ok=False, backend=("--keychain-cn", "OTHER")
-        )
-        harness.signer("export-public", p12, backend=("--keychain-cn", "SYNTHETIC KEYCHAIN CN"))
-        crls = ["--crl", str(a / "root.crl"), str(a / "intermediate.crl")]
-        harness.json("diagnose", w, "--chain", str(a / "intermediate.der"), *crls)
-        harness.json("prepare", w)
-        pa = harness.workdir / "bundles" / "policies" / "PA_PAdES_AD_RB_v1_3.der"
-        kept = pa.read_bytes()
-        pa.chmod(0o600)
-        pa.write_bytes(synthetic_pa("2.999.7.1.11.1.4", PERIOD))  # another PA: other OID and hash
-        assert "internal hash of the provisioned PA" in harness.signer(
-            "sign", p12, "--name", "main", ok=False, backend=("--keychain-cn", "SYNTHETIC KEYCHAIN CN")
-        )
-        pa.write_bytes(kept)
-        harness.signer("sign", p12, "--name", "main", backend=("--keychain-cn", "SYNTHETIC KEYCHAIN CN"))
-        harness.json("complete", w)
-        evidence = harness.json("verify", w, *crls)
-        assert evidence["independent"]["openssl_signature_math"] is True
-        assert evidence["engine_decision"] == "valid"
-    finally:
-        os.environ.pop("FAKE_P12", None)
-    assert "SYNTHETIC KEYCHAIN CN" not in "".join(harness.outputs)
+    monkeypatch.setenv("FAKE_P12", str(p12))
+    harness.signer_run("export-public", *KEYCHAIN)  # no password, no flag: public certificate only
+    a = harness.artifacts
+    harness.json(  # the keychain exports no chain: supplied to diagnose, as in the real E8 run
+        "diagnose",
+        str(harness.workdir),
+        "--chain",
+        str(a / "intermediate.der"),
+        "--crl",
+        str(a / "root.crl"),
+        str(a / "intermediate.crl"),
+    )
+    harness.json("prepare", str(harness.workdir))
+    return harness
+
+
+def _calls(harness: Harness) -> list[str]:
+    log = harness.workdir / "helper.calls"
+    return log.read_text().split() if log.exists() else []
+
+
+def test_keychain_refuses_password_stdin_before_any_helper_call(keychain: Harness) -> None:
+    """E8-REV-01: --password-stdin would skip the typed confirmation; never with the Keychain."""
+    before = _calls(keychain)
+    for synthetic in (True, False):
+        r = keychain.signer_run("sign", *KEYCHAIN, "--password-stdin", synthetic=synthetic, ok=False)
+        assert "never accepted with --keychain-cn" in r
+        r = keychain.signer_run("export-public", *KEYCHAIN, "--password-stdin", synthetic=synthetic, ok=False)
+        assert "never accepted with --keychain-cn" in r
+    assert _calls(keychain) == before  # the helper (and so the key) was never reached
+    assert not (keychain.workdir / "main.signature.bin").exists()
+
+
+def test_keychain_signing_requires_an_interactive_terminal(keychain: Harness) -> None:
+    before = _calls(keychain)
+    r = keychain.signer_run("sign", *KEYCHAIN, stdin=b"SIGN\n", ok=False)  # a pipe, not a terminal
+    assert "requires an interactive terminal" in r
+    assert _calls(keychain) == before
+
+
+def test_keychain_signing_refuses_anything_but_sign(keychain: Harness) -> None:
+    before = _calls(keychain)
+    for answer in (b"sign\n", b"YES\n", b"\n", b"SIGN SIGN\n"):
+        code, err = keychain.tty("sign", *KEYCHAIN, answer=answer)
+        assert code == 1
+        assert "not confirmed" in err
+    assert _calls(keychain) == before
+    assert not (keychain.workdir / "main.signature.bin").exists()
+
+
+def test_keychain_interactive_flow_with_a_test_double(keychain: Harness) -> None:
+    """The authorized flow still works: terminal, typed SIGN, helper signs the bound digest."""
+    a = keychain.artifacts
+    code, err = keychain.tty("sign", *KEYCHAIN, answer=b"SIGN\n")
+    assert code == 0, err[-2000:]
+    assert "Type SIGN to continue" in err
+    assert _calls(keychain)[-1] == "sign"
+    keychain.json("complete", str(keychain.workdir))
+    crls = ["--crl", str(a / "root.crl"), str(a / "intermediate.crl")]
+    evidence = keychain.json("verify", str(keychain.workdir), *crls)
+    assert evidence["independent"]["openssl_signature_math"] is True
+    assert evidence["engine_decision"] == "valid"
+    assert "SYNTHETIC KEYCHAIN CN" not in "".join(keychain.outputs) + err
+
+
+def test_keychain_signing_refuses_a_foreign_pa(keychain: Harness) -> None:
+    pa = keychain.workdir / "bundles" / "policies" / "PA_PAdES_AD_RB_v1_3.der"
+    pa.chmod(0o600)
+    pa.write_bytes(synthetic_pa("2.999.7.1.11.1.4", PERIOD))  # another PA: other OID and hash
+    before = _calls(keychain)
+    code, err = keychain.tty("sign", *KEYCHAIN, answer=b"SIGN\n")
+    assert code == 1
+    assert "internal hash of the provisioned PA" in err
+    assert _calls(keychain) == before
+
+
+# ------------------------------------------------------------------ E8-REV-02: binding limits
+def _der(tag: int, content: bytes) -> bytes:
+    n = len(content)
+    if n < 0x80:
+        return bytes([tag, n]) + content
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([tag, 0x80 | len(raw)]) + raw + content
+
+
+def _children(der: bytes) -> list[bytes]:
+    from asn1crypto import core
+
+    return [child.dump() for child in core.SetOf.load(der)]  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+
+
+def _attribute(oid_der: bytes, value: bytes) -> bytes:
+    return _der(0x30, oid_der + _der(0x31, value))
+
+
+def _rewrite(harness: Harness, attrs: bytes) -> None:
+    """The attacker controls the preparation files: new attributes AND a matching digest."""
+    (harness.workdir / "main.signed_attrs.der").write_bytes(attrs)
+    prep_path = harness.workdir / "main.prep.json"
+    prep = json.loads(prep_path.read_text())
+    prep["signed_attributes_digest_b64"] = base64.b64encode(hashlib.sha256(attrs).digest()).decode()
+    prep_path.write_text(json.dumps(prep))
+
+
+SHA256_OID = bytes.fromhex("0609608648016503040201")
+SHA512_OID = bytes.fromhex("0609608648016503040203")
+
+
+def _tampered(original: bytes, kind: str) -> bytes:
+    children = _children(original)
+    if kind == "non-canonical order":
+        return _der(0x31, b"".join(reversed(children)))
+    out = []
+    for child in children:
+        if kind == "contentType" and bytes.fromhex("06092a864886f70d010903") in child:  # contentType
+            child = _attribute(
+                bytes.fromhex("06092a864886f70d010903"), bytes.fromhex("06092a864886f70d010702")
+            )
+        if kind == "policy hash algorithm" and bytes.fromhex("060b2a864886f70d010910020f") in child:
+            child = child.replace(SHA256_OID, SHA512_OID, 1)
+        if kind == "ESSCertIDv2 hash algorithm" and bytes.fromhex("060b2a864886f70d010910022f") in child:
+            # ESSCertIDv2 with an explicit SHA-512 hashAlgorithm (the default would be SHA-256)
+            from asn1crypto import core, tsp
+
+            oid_der = bytes.fromhex("060b2a864886f70d010910022f")
+            [value_der] = _children(core.Sequence.load(child)[1].dump())
+            value = tsp.SigningCertificateV2.load(value_der)  # pyright: ignore[reportUnknownMemberType]
+            value["certs"][0]["hash_algorithm"] = {"algorithm": "sha512"}
+            child = _attribute(oid_der, value.dump(force=True))
+        out.append(child)
+    return _der(0x31, b"".join(sorted(out)))
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("contentType", "contentType is not id-data"),
+        ("non-canonical order", "not canonical DER"),
+        ("policy hash algorithm", "policy hash algorithm is not SHA-256"),
+        ("ESSCertIDv2 hash algorithm", "one SHA-256 ESSCertIDv2"),
+    ],
+)
+def test_binding_refuses_tampered_signed_attributes(harness: Harness, kind: str, message: str) -> None:
+    w = str(harness.workdir)
+    p12 = harness.ready()
+    harness.signer("export-public", p12)
+    harness.json("prepare", w)
+    original = (harness.workdir / "main.signed_attrs.der").read_bytes()
+    tampered = _tampered(original, kind)
+    assert tampered != original
+    _rewrite(harness, tampered)
+    assert message in harness.sign(p12, ok=False)
+    assert not (harness.workdir / "main.signature.bin").exists()
+
+
+def test_binding_refuses_a_foreign_certificate_or_byte_range(harness: Harness) -> None:
+    w = str(harness.workdir)
+    p12 = harness.ready()
+    harness.signer("export-public", p12)
+    harness.json("prepare", w)
+    prep_path = harness.workdir / "main.prep.json"
+    kept = prep_path.read_text()
+    prep = json.loads(kept)
+    prep["certificate_sha256"] = hashlib.sha256(harness.pki.other_signer.der).hexdigest()
+    prep_path.write_text(json.dumps(prep))
+    assert "does not name the prepared certificate" in harness.sign(p12, ok=False)
+    prep_path.write_text(kept)
+    prepared = harness.workdir / "main.prepared.pdf"
+    data = prepared.read_bytes()
+    at = data.rindex(b"/ByteRange [0 ")
+    prepared.write_bytes(data[:at] + b"/ByteRange [1 " + data[at + len(b"/ByteRange [0 ") :])
+    assert "ByteRange must cover the whole update" in harness.sign(p12, ok=False)

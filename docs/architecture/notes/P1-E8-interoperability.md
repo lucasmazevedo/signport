@@ -29,7 +29,7 @@ Fluxo de cada caso:
 ## 2. Código e ferramentas
 
 - **Engine** `0.1.0.dev0`, base `main` `0bdc895` mais o commit documental `0d566c4` e alterações locais ainda não commitadas na hora da execução: correção B-01, harness, backend Keychain e testes.
-- **Identidade reproduzível do código executado** (árvores git calculadas do working tree da execução):
+- **Identidade reproduzível do código usado nos experimentos reais** (árvores git calculadas do working tree no momento da execução; registro original, preservado):
 
 | Árvore | Hash |
 |---|---|
@@ -37,7 +37,7 @@ Fluxo de cada caso:
 | `tools/engine-research/interop` | `818f7671a619067d0f1185ba0a2e049a89ac1d17` |
 | `apps/engine/tests` | `e961c5e5d139b78214a33b9c78f41a79484e0ee4` |
 
-  Os commits da E8 preservam essas árvores; a conferência está no PR.
+  O head `57eb2b4` (primeira publicação do PR #8) continha exatamente essas três árvores. A revisão posterior está registrada na §9.
 - **Versões:** Python 3.13.18, pyHanko 0.38.2, pyhanko-certvalidator 0.33.0, cryptography 50.0.2, OpenSSL 4.0.3, macOS 26.6.2, Swift 6.3.2.
 - **VALIDAR:** Verificador de Conformidade 2.33.2, Validador de Documentos 3.5.5. Fonte de verificação declarada no relatório: **Offline**.
 
@@ -139,7 +139,7 @@ Fluxo de cada caso:
   - os demais controles de data continuam recusando;
   - a expiração continua valendo;
   - horizonte de estabilidade, expiração antes da autorização e atraso dentro do horizonte (E7B-REV-07).
-- **Harness:** 7 testes sintéticos portáveis (`test_e8_interop_harness.py`):
+- **Harness:** 7 testes sintéticos portáveis na execução real; 16 depois da revisão da §9 (`test_e8_interop_harness.py`):
   - fluxo A → assinador → B;
   - recusas;
   - regras do diretório de trabalho;
@@ -184,3 +184,45 @@ Fluxo de cada caso:
   - a LPA atual vence em 01/01/2027;
   - a evidência do VALIDAR é de uma data e versões específicas.
 - **Limpeza:** o diretório de trabalho foi removido com `cleanup` (unlink), sem garantia de apagamento físico. O certificado instalado no Keychain e as permissões não foram alterados.
+
+## 9. Revisão externa posterior (E8-REV-01/02)
+
+Feita depois dos experimentos. Não houve nova assinatura real, novo upload ao VALIDAR nem acesso ao certificado instalado.
+
+- **E8-REV-01, consentimento no backend Keychain.**
+  - **Defeito.** `--password-stdin` suprimia a confirmação `SIGN`, e a trava do modo sintético só existia no caminho do PKCS#12. Assim, a combinação `--keychain-cn` + `--password-stdin` permitia assinar sem a confirmação digitada.
+  - **Por que não afetou os experimentos.** Nas execuções reais R01 e R02 essa combinação não foi usada: o mantenedor digitou `SIGN` no Terminal.
+  - **Correção.** Antes de qualquer chamada ao helper ou acesso à chave:
+    - `--password-stdin` é recusado com `--keychain-cn`, com ou sem `SIGNPORT_INTEROP_SYNTHETIC`, tanto em `sign` quanto em `export-public`;
+    - a assinatura pelo Keychain exige stdin em terminal interativo.
+
+    A confirmação `SIGN` e a autorização nativa do macOS continuam como estavam.
+  - **Regressões**, com um duble portátil que registra cada chamada ao helper e um pseudo-terminal real:
+    - as combinações acima são recusadas, sem nenhuma chamada ao helper;
+    - assinar sem terminal é recusado;
+    - qualquer resposta diferente de `SIGN` é recusada;
+    - o fluxo interativo autorizado funciona;
+    - uma PA estranha é recusada antes do helper.
+  - **Mutações** em worktree isolado: R01a (aceitar `--password-stdin` com Keychain), R01b (dispensar o terminal) e R01c (pular a confirmação no Keychain). As 3 foram detectadas.
+- **E8-REV-02, limites do binding.** O `bind()` passou a verificar também:
+  - `contentType` igual a id-data;
+  - atributos assinados em DER canônico;
+  - algoritmo do hash da política: SHA-256 sem parâmetros;
+  - `signingCertificateV2` com um único ESSCertIDv2 de SHA-256.
+
+  OID e hash interno da PA, certificado, documento e ByteRange já eram verificados. As regressões adulteram os atributos e também o digest correspondente, o que simula um atacante que controla os arquivos de preparação. Cobrem: contentType, ordem não canônica, algoritmo da política, ESSCertIDv2, certificado estranho e ByteRange.
+- **Limites declarados do harness.**
+  - Ambiente local controlado.
+  - **Não** é fronteira de segurança contra processos maliciosos com o mesmo UID.
+  - Não implementa autorização remota autenticada.
+  - Não substitui a P1.5 nem o Desktop P2.
+  - Não é assinador de produção.
+- **Árvores depois da revisão.** Registro separado; as da §2 continuam sendo as da execução real.
+
+| Árvore | Hash |
+|---|---|
+| `apps/engine/src` | `f0d7213e559b8ab3131f2cd3dea926f58d9d5951` (inalterada: nenhuma mudança de produção) |
+| `tools/engine-research/interop` | `1a4bfbb4ddbbddc15020c52f9869d9c18488a7ae` |
+| `apps/engine/tests` | `3f0484428cc80bd3e508b9aba6ae7039cb9bf48d` |
+
+  A revisão endurece controles do harness e acrescenta testes. Não invalida as evidências experimentais: o código do Engine que gerou e validou as assinaturas é o mesmo, e os controles reforçados atuam antes da chamada de assinatura.

@@ -22,6 +22,10 @@ already installed in the keychain, used through ``<workdir>/keychain_signer``, c
 digest goes to ``SecKeyCreateSignature`` with ``rsaSignatureDigestPKCS1v15SHA256``, no second
 hash). Both backends run the same binding checks and the same typed confirmation.
 
+Limits (E8-REV-02): a development tool for a controlled local environment. It is not a security
+boundary against malicious processes running under the same UID, implements no authenticated
+remote authorization, does not replace P1.5 or the P2 Desktop and is not a production signer.
+
 The password is read interactively without echo (``getpass`` on a terminal), never from argv,
 the environment or a file. ``--password-stdin`` (no confirmation prompt) is accepted only when
 ``SIGNPORT_INTEROP_SYNTHETIC=1``: the synthetic automated tests. The key is never exported (no
@@ -65,6 +69,8 @@ MANDATED_ATTRIBUTES = {
     "1.2.840.113549.1.9.16.2.47",  # signingCertificateV2
     "1.2.840.113549.1.9.16.2.15",  # sigPolicyId
 }
+ID_DATA = "1.2.840.113549.1.7.1"
+SHA256 = "2.16.840.1.101.3.4.2.1"
 _BYTE_RANGE = re.compile(rb"/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]")
 
 
@@ -162,12 +168,21 @@ def _open_pkcs12(pkcs12_path: Path, password_stdin: bool) -> tuple[Any, Any, lis
     return key, cert, list(extra)
 
 
+def _backend(pkcs12_path: Path | None, keychain_cn: str | None, password_stdin: bool) -> None:
+    """E8-REV-01: checked before any helper call or key access. The Keychain backend always
+    needs an interactive terminal and the typed confirmation: --password-stdin (which skips the
+    confirmation in the synthetic PKCS#12 tests) is refused with it, synthetic mode or not."""
+    if (pkcs12_path is None) == (keychain_cn is None):
+        raise Refused("choose exactly one backend: --pkcs12 or --keychain-cn")
+    if keychain_cn is not None and password_stdin:
+        raise Refused("--password-stdin is never accepted with --keychain-cn")
+
+
 def export_public(
     workdir: Path, pkcs12_path: Path | None, *, password_stdin: bool = False, keychain_cn: str | None = None
 ) -> dict[str, object]:
+    _backend(pkcs12_path, keychain_cn, password_stdin)
     workdir = check_workdir(workdir)
-    if (pkcs12_path is None) == (keychain_cn is None):
-        raise Refused("choose exactly one backend: --pkcs12 or --keychain-cn")
     if keychain_cn is not None:
         public = workdir / "public"
         public.mkdir(mode=0o700, exist_ok=True)
@@ -232,6 +247,13 @@ def bind(workdir: Path, name: str) -> dict[str, Any]:
         values = {x["type"].dotted: x["values"] for x in attrs}
         if len(attrs) != 4 or set(values) != MANDATED_ATTRIBUTES or any(len(v) != 1 for v in values.values()):
             raise Refused("the signed attributes are not exactly the four AD-RB attributes")
+        if attrs.dump(force=True) != attrs_der:
+            raise Refused("the signed attributes are not canonical DER")
+        content_type = core.ObjectIdentifier.load(
+            values["1.2.840.113549.1.9.3"][0].dump(), strict=True
+        ).dotted
+        if content_type != ID_DATA:
+            raise Refused("contentType is not id-data")
         message_digest = values["1.2.840.113549.1.9.4"][0].native
         # explicit types: without pyHanko loaded, asn1crypto leaves these OIDs as Any
         scv2 = tsp.SigningCertificateV2.load(values["1.2.840.113549.1.9.16.2.47"][0].dump(), strict=True)
@@ -239,13 +261,21 @@ def bind(workdir: Path, name: str) -> dict[str, Any]:
         spid = core.Sequence.load(values["1.2.840.113549.1.9.16.2.15"][0].dump(), strict=True)
         policy_oid = core.ObjectIdentifier.load(spid[0].dump(), strict=True).dotted
         policy_hash = core.Sequence.load(spid[1].dump(), strict=True)
+        policy_hash_alg = core.Sequence.load(policy_hash[0].dump(), strict=True)
+        if (
+            len(policy_hash_alg) != 1
+            or core.ObjectIdentifier.load(policy_hash_alg[0].dump()).dotted != SHA256
+        ):
+            raise Refused("the policy hash algorithm is not SHA-256 without parameters")
         policy_hash_value = core.OctetString.load(policy_hash[1].dump(), strict=True).native
-        cert_hash = certs[0]["cert_hash"].native if len(certs) == 1 else None
+        if len(certs) != 1 or certs[0]["hash_algorithm"]["algorithm"].dotted != SHA256:
+            raise Refused("signingCertificateV2 must carry one SHA-256 ESSCertIDv2")
+        cert_hash = certs[0]["cert_hash"].native
     except (ValueError, KeyError, TypeError) as exc:
         raise Refused("the signed attributes are malformed") from exc
     if message_digest != hashlib.sha256(prepared[a : a + b] + prepared[c : c + d]).digest():
         raise Refused("messageDigest does not cover the prepared document")
-    if cert_hash is None or cert_hash.hex() != prep["certificate_sha256"]:
+    if cert_hash.hex() != prep["certificate_sha256"]:
         raise Refused("signingCertificateV2 does not name the prepared certificate")
     pa_oid, pa_hash = pa_internal_hash(_regular(workdir / "bundles" / "policies" / "PA_PAdES_AD_RB_v1_3.der"))
     if policy_oid != pa_oid or policy_hash_value != pa_hash:
@@ -314,14 +344,15 @@ def sign(
     password_stdin: bool = False,
     keychain_cn: str | None = None,
 ) -> str:
+    _backend(pkcs12_path, keychain_cn, password_stdin)
+    if keychain_cn is not None and not sys.stdin.isatty():
+        raise Refused("Keychain signing requires an interactive terminal (typed SIGN confirmation)")
     if not NAME.fullmatch(name):
         raise Refused("--name must match [a-z0-9-]{1,32}")
     workdir = check_workdir(workdir)
     bound = bind(workdir, name)  # before any password: refuses a digest not derived from the document
     digest = bound["digest"]
-    if (pkcs12_path is None) == (keychain_cn is None):
-        raise Refused("choose exactly one backend: --pkcs12 or --keychain-cn")
-    if not password_stdin:
+    if not password_stdin:  # always the case with the Keychain backend (see _backend)
         # Consent complements (never replaces) the binding checked above.
         print(
             f"About to sign with the {'keychain' if keychain_cn else 'PKCS#12'} key "
