@@ -12,6 +12,11 @@ dependencies = [
   "cryptography==50.0.2",
   "asn1crypto==1.5.1",
   "aiohttp==3.14.5",
+  # E9 HTTP API (docs/plans/P1-E9-engine-http-api.md, "Dependencies")
+  "fastapi==0.165.0",
+  "uvicorn==0.54.0",
+  "jsonschema==4.26.0",
+  "referencing==0.37.0",
 ]
 
 [dependency-groups]
@@ -19,8 +24,6 @@ dev = [
   "pytest==9.2.0",
   "ruff==0.17.6",
   "pyright==1.1.414",
-  "jsonschema==4.26.0",
-  "referencing==0.37.0",
 ]
 
 [build-system]

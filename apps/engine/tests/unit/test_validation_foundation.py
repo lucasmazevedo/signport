@@ -160,7 +160,9 @@ def test_no_forbidden_validation_shortcuts_in_src() -> None:
             allowed = {"aiohttp", "socket", "ssl", "urllib"}
         elif path == SRC / "service.py":  # gethostname() for lease owners
             allowed = {"socket"}
-        elif path == SRC / "validation" / "service.py":  # TLS context type for test overrides only
+        elif (
+            path == SRC / "validation" / "service.py" or path == SRC / "api" / "__main__.py"
+        ):  # TLS context type for test overrides only
             allowed = {"ssl"}
         else:
             allowed = set()

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Run one targeted mutation battery in an ISOLATED git worktree (never the working tree).
 # Usage: tools/engine-research/mutation/run_battery.sh <battery> [mutation ids...]
-#   battery: e3e4 | e5a | e5b | e5c | e6a | e6b | e6r | e7b1 | e7b2 | e7b2r | e7c
+#   battery: e3e4 | e5a | e5b | e5c | e6a | e6b | e6r | e7b1 | e7b2 | e7b2r | e7c | e9
 # The worktree is created from HEAD and synchronised with the current apps/engine working copy
 # (uncommitted changes included), outside the repository, under ${MUT_ROOT:-/tmp/signport-mut}.
 set -euo pipefail

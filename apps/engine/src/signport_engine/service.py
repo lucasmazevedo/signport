@@ -32,6 +32,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import socket
 import time
 import uuid
@@ -100,6 +101,7 @@ _TMP_MIN_AGE_SECONDS = 300  # temp files are never referenced; only age protects
 # refuses to commit if its intent vanished, so a slow prepare can fail but never dangle (REV-07).
 _INTENT_MIN_AGE_SECONDS = 3600
 _MAX_REWRAP_ROUNDS = 10_000
+_UUID7 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,6 +274,20 @@ class PreparationService:
             self._require_current()
             yield
 
+    def keyring_current(self) -> bool:
+        """Readiness (E9): read-only, lock-free version of the REV-16/REV-17 freshness check; True
+        when the authenticated registry still has this process's generation and active key."""
+        try:
+            state = self._repo.registry_state()
+        except Exception:  # noqa: BLE001 - any failure means "not current"
+            return False
+        return state.generation == self._generation and state.active_key_id == self._keyring.active_key_id
+
+    @property
+    def normative_provisioned(self) -> bool:
+        """E9: a policy bundle is provisioned (its LPA may still need acceptance or be outdated)."""
+        return self._normative.bundle is not None
+
     def operation(self) -> contextlib.AbstractContextManager[None]:
         """Public entry for other Engine services (E5b validation): the same shared maintenance
         lock, keyring freshness check and error normalisation as every normal operation."""
@@ -384,8 +400,15 @@ class PreparationService:
         digest_algorithm: str = SUPPORTED_DIGEST_ALGORITHM,
         signature_algorithm: str = SUPPORTED_SIGNATURE_ALGORITHM,
         expires_at: dt.datetime | None = None,
+        preparation_id: str | None = None,
     ) -> PreparationView:
+        """``preparation_id`` (E9): an id chosen BEFORE the effect, so an idempotent HTTP request
+        can reserve it first and a retry reconciles the same preparation. Must be a UUIDv7 (the
+        signature field name derives from it); a second preparation with the same id is refused
+        (CONFLICT) by the repository, never duplicated."""
         require_uuid(document_version_id, "document_version_id")
+        if preparation_id is not None and not _UUID7.fullmatch(preparation_id):
+            raise EngineError(ErrorCode.VALIDATION_FAILED, "preparation_id must be a UUIDv7.")
         require_supported_algorithms(digest_algorithm, signature_algorithm)
         if policy not in SUPPORTED_POLICIES:
             raise EngineError(ErrorCode.UNSUPPORTED_POLICY, "Unknown signature policy.")
@@ -412,7 +435,7 @@ class PreparationService:
         )
         # E6a: the id exists before the preparation so that the new signature field gets a
         # name unique to this preparation (never an existing field, never a reused empty one).
-        pid = uuid7()
+        pid = preparation_id or uuid7()
         prepared = await prepare_adrb_signature(
             pdf,
             policy=entry,
@@ -886,6 +909,13 @@ class PreparationService:
             for vid in self._repo.validations_purge_due(removed_before=tomb_cutoff, limit=limit):
                 self._repo.purge_validation(vid)
                 stats["validations_purged"] += 1
+            # E9: completed Idempotency-Key bindings expire after their retention (a later reuse
+            # of the same key is then a new operation). E9-R2-02: unresolved reservations are
+            # never retired by age; a retry reconciles them under their reserved id.
+            idem_cutoff = now - dt.timedelta(seconds=self._s.idempotency_retention_seconds)
+            stats["idempotency_purged"] = self._repo.idempotency_purge_due(
+                created_before=idem_cutoff, limit=limit
+            )
             return stats
 
     # ------------------------------------------------------------------ keys (REV-01, REV-02, REV-10)
@@ -914,10 +944,17 @@ class PreparationService:
             for _ in range(_MAX_REWRAP_ROUNDS):  # E5b: validation reports, same guarantees
                 ids = self._repo.validation_rewrap_candidates(active_key_id=active, limit=batch)
                 if not ids:
-                    return done
+                    break
                 for vid in ids:
                     self._rewrap_validation(vid, active)
                     done += 1
+            else:
+                raise EngineError(ErrorCode.INTERNAL_ERROR, "Rewrap did not converge.")
+            for _ in range(_MAX_REWRAP_ROUNDS):  # E9: idempotency bindings (MAC only)
+                count = self._repo.idempotency_rewrap(active_key_id=active, limit=batch)
+                if not count:
+                    return done
+                done += count
             raise EngineError(ErrorCode.INTERNAL_ERROR, "Rewrap did not converge.")
 
     def _rewrap_validation(self, vid: str, active: str) -> None:

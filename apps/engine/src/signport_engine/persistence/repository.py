@@ -114,6 +114,46 @@ class ValidationRepository(Protocol):
     ) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class IdempotencyRecord:
+    """E9: one ``Idempotency-Key`` RESERVED before any effect, bound to the request it first
+    carried and to the resource id chosen before the effect (so a retry reconciles the same
+    resource). MAC-authenticated; the key itself is stored only as its SHA-256.
+
+    ``state``: ``reserved`` (the operation may be running; ``lease_until`` bounds how long a
+    retry must wait before taking it over) or ``bound`` (the resource exists)."""
+
+    scope: str  # the operation (and its path parameters), e.g. "complete:<preparation_id>"
+    key_sha256: str
+    request_sha256: str  # canonical request (body and scope)
+    resource_id: str
+    created_at: dt.datetime
+    state: str  # "reserved" | "bound"
+    lease_until: dt.datetime
+
+
+class IdempotencyRepository(Protocol):
+    """Storage-independent persistence of idempotency reservations (E9).
+
+    E9-R2-02: retention (``valid_after`` / ``created_before``) applies to BOUND records only; a
+    reserved record is never replaced or purged by age, only reconciled (bound) or released by
+    its original reserver."""
+
+    def idempotency_get(
+        self, scope: str, key_sha256: str, *, valid_after: dt.datetime
+    ) -> IdempotencyRecord | None: ...
+    def idempotency_reserve(
+        self, record: IdempotencyRecord, *, valid_after: dt.datetime
+    ) -> tuple[IdempotencyRecord, bool]: ...
+    def idempotency_take_over(
+        self, current: IdempotencyRecord, *, lease_until: dt.datetime, now: dt.datetime
+    ) -> IdempotencyRecord | None: ...
+    def idempotency_mark_bound(self, current: IdempotencyRecord) -> None: ...
+    def idempotency_release(self, current: IdempotencyRecord) -> None: ...
+    def idempotency_purge_due(self, *, created_before: dt.datetime, limit: int) -> int: ...
+    def idempotency_rewrap(self, *, active_key_id: str, limit: int) -> int: ...
+
+
 @dataclass(frozen=True)
 class RegistryState:
     """Verified key registry (REV-15/REV-17): authenticated generation, active key, full history."""
@@ -234,7 +274,7 @@ class PreparationRepository(NonceReservation, Protocol):
         token: FencingToken,
         authorization: PublicationAuthorization,
         deadline: dt.datetime,
-        decision_window: tuple[dt.datetime, dt.datetime] | None = None,
+        decision_window: tuple[dt.datetime, dt.datetime],
         now: dt.datetime | None = None,
     ) -> PreparationRecord: ...
     def publication_authorization(self, preparation_id: str) -> PublicationAuthorization | None: ...
@@ -287,6 +327,6 @@ class PreparationRepository(NonceReservation, Protocol):
     def invalidate_non_terminal(self, *, reason: str, now: dt.datetime) -> list[str]: ...
 
 
-class EngineRepository(PreparationRepository, ValidationRepository, Protocol):
+class EngineRepository(PreparationRepository, ValidationRepository, IdempotencyRepository, Protocol):
     """The Engine's store: preparations and validation reports in one authenticated database
     (shared key registry, nonce counters and maintenance lock)."""

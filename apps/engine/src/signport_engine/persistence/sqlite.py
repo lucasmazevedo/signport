@@ -48,6 +48,7 @@ from signport_engine.persistence.repository import (
     ClaimOutcome,
     DecisionWindowElapsed,
     FencingToken,
+    IdempotencyRecord,
     PreparationRecord,
     PreparationStatus,
     PublicationAuthorization,
@@ -163,7 +164,32 @@ MIGRATIONS: tuple[str, ...] = (
       mac BLOB NOT NULL
     ) STRICT
     """,
+    # v4 (E9): Idempotency-Key reservations of the HTTP API (reserved before any effect, then
+    # bound). Additive only; MAC-authenticated rows (key catalog format unchanged: 4). An older
+    # Engine refuses this schema ("newer"). E9-REV-03: the first draft of v4 (never on main, no
+    # state/lease columns) is refused explicitly, never reinterpreted (see _refuse_draft_v4).
+    """
+    CREATE TABLE idempotency_keys (
+      scope TEXT NOT NULL,
+      key_sha256 TEXT NOT NULL,
+      request_sha256 TEXT NOT NULL,
+      resource_id TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('reserved','bound')),
+      lease_until TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      mac_key_id TEXT NOT NULL,
+      row_mac BLOB NOT NULL,
+      PRIMARY KEY (scope, key_sha256)
+    ) STRICT;
+    CREATE INDEX idempotency_created ON idempotency_keys(created_at)
+    """,
 )
+
+
+def _idempotency_expired(record: IdempotencyRecord, valid_after: dt.datetime) -> bool:
+    """Retention applies to completed bindings only (E9-R2-02)."""
+    return record.state == "bound" and record.created_at < valid_after
+
 
 _COLUMNS = [f.name for f in dataclasses.fields(PreparationRecord)]
 _INSERT_COLUMNS = ", ".join([*_COLUMNS, "mac_key_id", "row_mac"])
@@ -291,6 +317,33 @@ class _Macs:
             raise StateIntegrityError("metadata authentication failed")
 
 
+def _refuse_draft_v4(conn: sqlite3.Connection, applied: set[int]) -> None:
+    """E9-REV-03: the draft schema v4 of the first E9 review round (Draft PR #43, never merged,
+    never released) had no ``state``/``lease_until``. Its rows cannot be reinterpreted as
+    reservations; a development database carrying it must be recreated."""
+    if 4 not in applied:
+        return
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(idempotency_keys)")}
+    if columns and not {"state", "lease_until"} <= columns:
+        raise ConfigurationError(
+            "pre-release E9 draft schema v4 (idempotency_keys without reservations); "
+            "recreate this development database"
+        )
+
+
+def _check_window(window: object) -> None:
+    """E9: the decision window of a publication authorization is mandatory and well formed."""
+    if not (isinstance(window, tuple) and len(window) == 2):  # pyright: ignore[reportUnknownArgumentType]
+        raise TypeError("decision_window must be a (evaluated, horizon) pair")
+    start, end = window  # pyright: ignore[reportUnknownVariableType]
+    if not (isinstance(start, dt.datetime) and isinstance(end, dt.datetime)):
+        raise TypeError("decision_window bounds must be datetimes")
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("decision_window bounds must be timezone-aware")
+    # An empty or reversed window is well formed: no instant lies in it, so the authorization is
+    # refused as DecisionWindowElapsed by the temporal check (the horizon may equal the decision).
+
+
 def _canonical(values: dict[str, Any]) -> bytes:
     return json.dumps(values, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
@@ -389,6 +442,7 @@ class SqlitePreparationRepository(NonceReservation):
             applied = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
             if applied and max(applied) > len(MIGRATIONS):
                 raise ConfigurationError("database schema is newer than this Engine; refusing to run")
+            _refuse_draft_v4(conn, applied)
             migrated = False
             now = self._clock.now()
             for version, sql in enumerate(MIGRATIONS, start=1):
@@ -828,6 +882,8 @@ class SqlitePreparationRepository(NonceReservation):
             ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM validations")}
             # E7B2-R04: publication authorizations (re-authenticated by rewrap)
             ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM publication_authorizations")}
+            # E9: idempotency bindings (re-authenticated by rewrap)
+            ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM idempotency_keys")}
         return ids
 
     # ------------------------------------------------------------------ rows, MACs and the event chain
@@ -1003,7 +1059,12 @@ class SqlitePreparationRepository(NonceReservation):
     # ------------------------------------------------------------------ lifecycle
     def register_intent(self, relpath: str, *, now: dt.datetime) -> None:
         with self._tx() as conn, _db_errors():
-            conn.execute("INSERT INTO blob_intents VALUES (?, ?)", (relpath, to_rfc3339(now)))
+            try:
+                conn.execute("INSERT INTO blob_intents VALUES (?, ?)", (relpath, to_rfc3339(now)))
+            except sqlite3.IntegrityError:
+                # E9-REV-03: the same predetermined id is in use (an earlier owner still running,
+                # or its crash orphan until the E4 orphan cleanup removes it): never a 500
+                raise EngineError(ErrorCode.CONFLICT, "Preparation id is in use.") from None
 
     def create(self, record: PreparationRecord, *, intent: str) -> None:
         if record.status is not PreparationStatus.PREPARED or record.state_version != 1:
@@ -1237,7 +1298,7 @@ class SqlitePreparationRepository(NonceReservation):
         token: FencingToken,
         authorization: PublicationAuthorization,
         deadline: dt.datetime,
-        decision_window: tuple[dt.datetime, dt.datetime] | None = None,
+        decision_window: tuple[dt.datetime, dt.datetime],
         now: dt.datetime | None = None,
     ) -> PreparationRecord:
         """Record, fenced by the live claim, the decision to publish exactly this artifact
@@ -1245,15 +1306,18 @@ class SqlitePreparationRepository(NonceReservation):
         deadline, time read after the write lock. Never extends the lease. One transaction: the
         transition (event "publication_authorized", version + 1) and the authenticated row.
 
-        ``decision_window`` (E7B-REV-07): ``(evaluated, horizon)`` of the normative decision; the
-        same instant read under the write lock must lie in ``[evaluated, horizon)``, otherwise
-        ``DecisionWindowElapsed`` and nothing is written. That instant is the authorization's
-        linearization instant (the commit that follows only makes it durable)."""
+        ``decision_window`` (E7B-REV-07; mandatory since E9): ``(evaluated, horizon)`` of the
+        normative decision; the same instant read under the write lock must lie in
+        ``[evaluated, horizon)``, otherwise ``DecisionWindowElapsed`` and nothing is written. That
+        instant is the authorization's linearization instant (the commit that follows only makes
+        it durable). There is no way to authorize without a window: a missing or malformed one
+        is refused before anything is read; an empty one is a temporal refusal."""
+        _check_window(decision_window)
         with self._tx() as conn, _db_errors():
             now = now or self._clock.now()  # read after the write lock is held (REV-19)
             rec, prev = self._load(conn, preparation_id)
             self._require_fence(rec, token, now, deadline)
-            if decision_window is not None and not (decision_window[0] <= now < decision_window[1]):
+            if not (decision_window[0] <= now < decision_window[1]):
                 raise DecisionWindowElapsed
             auth = authorization
             expected_ref = f"artifacts/{preparation_id}/{auth.artifact_sha256}.bin"
@@ -1674,7 +1738,10 @@ class SqlitePreparationRepository(NonceReservation):
         if row.report_envelope is None or row.report_key_id is None or row.report_removed_at is not None:
             raise ValueError("a new validation must carry its sealed report")
         with self._tx() as conn, _db_errors():
-            self._write_validation(conn, row, insert=True)
+            try:
+                self._write_validation(conn, row, insert=True)
+            except sqlite3.IntegrityError:  # E9: a predetermined id already used
+                raise EngineError(ErrorCode.CONFLICT, "Validation already exists.") from None
 
     def _load_validation(self, conn: sqlite3.Connection, validation_id: str) -> ValidationRow:
         r = conn.execute("SELECT * FROM validations WHERE validation_id = ?", (validation_id,)).fetchone()
@@ -1715,6 +1782,172 @@ class SqlitePreparationRepository(NonceReservation):
             if row.report_envelope is not None:
                 raise StateIntegrityError("refusing to purge a validation that still holds its report")
             conn.execute("DELETE FROM validations WHERE validation_id = ?", (validation_id,))
+
+    # ------------------------------------------------------------------ idempotency keys (E9)
+    def _idempotency_mac(self, key_id: str, record: IdempotencyRecord) -> bytes:
+        data = _canonical(
+            {
+                "i": self._instance_id,
+                "s": record.scope,
+                "k": record.key_sha256,
+                "q": record.request_sha256,
+                "r": record.resource_id,
+                "t": record.state,
+                "l": to_rfc3339(record.lease_until),
+                "c": to_rfc3339(record.created_at),
+            }
+        )
+        return self._macs.tag(key_id, b"idempotency-row\x00v2\x00", data)
+
+    def _idempotency_from(self, r: sqlite3.Row) -> IdempotencyRecord:
+        try:
+            record = IdempotencyRecord(
+                scope=r["scope"],
+                key_sha256=r["key_sha256"],
+                request_sha256=r["request_sha256"],
+                resource_id=r["resource_id"],
+                created_at=from_rfc3339(r["created_at"]),
+                state=r["state"],
+                lease_until=from_rfc3339(r["lease_until"]),
+            )
+        except ValueError:
+            raise StateIntegrityError("idempotency row is malformed") from None
+        if not hmac.compare_digest(self._idempotency_mac(r["mac_key_id"], record), r["row_mac"]):
+            raise StateIntegrityError("idempotency row failed authentication")
+        return record
+
+    def _idempotency_load(
+        self, conn: sqlite3.Connection, scope: str, key_sha256: str
+    ) -> IdempotencyRecord | None:
+        r = conn.execute(
+            "SELECT * FROM idempotency_keys WHERE scope = ? AND key_sha256 = ?", (scope, key_sha256)
+        ).fetchone()
+        return None if r is None else self._idempotency_from(r)
+
+    def _idempotency_write(
+        self, conn: sqlite3.Connection, record: IdempotencyRecord, *, insert: bool
+    ) -> None:
+        mac_key = self._macs.active_key_id
+        values = (
+            record.request_sha256,
+            record.resource_id,
+            record.state,
+            to_rfc3339(record.lease_until),
+            to_rfc3339(record.created_at),
+            mac_key,
+            self._idempotency_mac(mac_key, record),
+        )
+        if insert:
+            conn.execute(
+                "INSERT INTO idempotency_keys (scope, key_sha256, request_sha256, resource_id, state, "
+                "lease_until, created_at, mac_key_id, row_mac) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (record.scope, record.key_sha256, *values),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE idempotency_keys SET request_sha256 = ?, resource_id = ?, state = ?, "
+                "lease_until = ?, created_at = ?, mac_key_id = ?, row_mac = ? "
+                "WHERE scope = ? AND key_sha256 = ?",
+                (*values, record.scope, record.key_sha256),
+            )
+            if cur.rowcount != 1:
+                raise StateIntegrityError("idempotency row vanished")
+
+    def idempotency_get(
+        self, scope: str, key_sha256: str, *, valid_after: dt.datetime
+    ) -> IdempotencyRecord | None:
+        """The record in force. A BOUND record created before ``valid_after`` (retention) is
+        expired and ignored even before ``cleanup`` removes it; an unresolved reservation never
+        expires by age (E9-R2-02)."""
+        with self._read() as conn, _db_errors():
+            record = self._idempotency_load(conn, scope, key_sha256)
+        return None if record is None or _idempotency_expired(record, valid_after) else record
+
+    def idempotency_reserve(
+        self, record: IdempotencyRecord, *, valid_after: dt.datetime
+    ) -> tuple[IdempotencyRecord, bool]:
+        """Reserve the key BEFORE any effect: one short write transaction, nothing else inside.
+        Returns (the record in force, whether it is the caller's). Only a BOUND record past its
+        retention (created before ``valid_after``) is replaced. E9-R2-02: an unresolved
+        reservation is never replaced, whatever its age: its operation may still produce its
+        resource under the reserved id, so it is returned for comparison and reconciliation
+        (same request: same id, takeover once its lease expired; different request: conflict)."""
+        if record.state != "reserved":
+            raise ValueError("a new idempotency record starts reserved")
+        with self._tx() as conn, _db_errors():
+            existing = self._idempotency_load(conn, record.scope, record.key_sha256)
+            if existing is not None and not _idempotency_expired(existing, valid_after):
+                return existing, False
+            if existing is not None:
+                conn.execute(
+                    "DELETE FROM idempotency_keys WHERE scope = ? AND key_sha256 = ?",
+                    (record.scope, record.key_sha256),
+                )
+            self._idempotency_write(conn, record, insert=True)
+            return record, True
+
+    def idempotency_take_over(
+        self, current: IdempotencyRecord, *, lease_until: dt.datetime, now: dt.datetime
+    ) -> IdempotencyRecord | None:
+        """Compare-and-set: extend an EXPIRED reservation's lease for a retry of the same request
+        (the original owner died or gave up). None when anything changed or the lease is live."""
+        with self._tx() as conn, _db_errors():
+            row = self._idempotency_load(conn, current.scope, current.key_sha256)
+            if row is None or row != current or row.state != "reserved" or row.lease_until > now:
+                return None
+            taken = dataclasses.replace(row, lease_until=lease_until)
+            self._idempotency_write(conn, taken, insert=False)
+            return taken
+
+    def idempotency_mark_bound(self, current: IdempotencyRecord) -> None:
+        """The resource exists: the reservation becomes a plain binding (idempotent)."""
+        with self._tx() as conn, _db_errors():
+            row = self._idempotency_load(conn, current.scope, current.key_sha256)
+            if (
+                row is None
+                or row.state == "bound"
+                or (row.request_sha256, row.resource_id)
+                != (
+                    current.request_sha256,
+                    current.resource_id,
+                )
+            ):
+                return  # expired and replaced, or already bound: nothing to record
+            self._idempotency_write(conn, dataclasses.replace(row, state="bound"), insert=False)
+
+    def idempotency_release(self, current: IdempotencyRecord) -> None:
+        """The reserved operation failed without producing its resource: drop the reservation
+        (only if it is still exactly this one and still reserved) so a retry runs again."""
+        with self._tx() as conn, _db_errors():
+            row = self._idempotency_load(conn, current.scope, current.key_sha256)
+            if row is None or row != current or row.state != "reserved":
+                return  # taken over (new lease), bound or replaced: a stale owner never frees it
+            conn.execute(
+                "DELETE FROM idempotency_keys WHERE scope = ? AND key_sha256 = ?",
+                (current.scope, current.key_sha256),
+            )
+
+    def idempotency_purge_due(self, *, created_before: dt.datetime, limit: int) -> int:
+        """Retire BOUND records past their retention. Unresolved reservations are kept until a
+        retry reconciles them (E9-R2-02); they exist only after a crash or a hung operation."""
+        with self._tx() as conn, _db_errors():
+            cur = conn.execute(
+                "DELETE FROM idempotency_keys WHERE rowid IN (SELECT rowid FROM idempotency_keys "
+                "WHERE state = 'bound' AND created_at < ? ORDER BY created_at LIMIT ?)",
+                (to_rfc3339(created_before), limit),
+            )
+            return cur.rowcount
+
+    def idempotency_rewrap(self, *, active_key_id: str, limit: int) -> int:
+        """Re-authenticate rows under the active MAC key (verified first); returns how many."""
+        with self._tx() as conn, _db_errors():
+            rows = conn.execute(
+                "SELECT * FROM idempotency_keys WHERE mac_key_id != ? ORDER BY created_at LIMIT ?",
+                (active_key_id, limit),
+            ).fetchall()
+            for r in rows:
+                self._idempotency_write(conn, self._idempotency_from(r), insert=False)
+            return len(rows)
 
     def validation_rewrap_candidates(self, *, active_key_id: str, limit: int) -> list[str]:
         return self._ids(

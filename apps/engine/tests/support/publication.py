@@ -41,6 +41,13 @@ def authorization_for(
     return dataclasses.replace(auth, **changes)
 
 
+def open_window(now: dt.datetime | None) -> tuple[dt.datetime, dt.datetime]:
+    """A decision window that contains ``now`` (or the real current time): the temporal check is
+    mandatory (E9); tests that exercise its bounds pass their own window."""
+    at = now or dt.datetime.now(dt.UTC)
+    return (at - dt.timedelta(days=3650), at + dt.timedelta(days=3650))
+
+
 def authorize(
     repo: Any,
     record: PreparationRecord,
@@ -54,7 +61,12 @@ def authorize(
     """Authorize the publication of a synthetic artifact; returns the new token and the artifact."""
     auth = authorization_for(record, token, **changes)
     done = repo.authorize_publication(
-        record.preparation_id, token=token, authorization=auth, deadline=deadline, now=now
+        record.preparation_id,
+        token=token,
+        authorization=auth,
+        deadline=deadline,
+        decision_window=open_window(now),
+        now=now,
     )
     return FencingToken(token.owner, done.state_version), ArtifactInfo(
         auth.artifact_ref, auth.artifact_sha256, auth.artifact_size, key_id
