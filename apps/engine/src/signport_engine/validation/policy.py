@@ -33,9 +33,9 @@ STRICT_REVOCATION = CertRevTrustPolicy(
 class ValidationProfile:
     """Certificate requirements for signing certificates.
 
-    Only the SYNTHETIC E5a profile exists. Its key-usage rules (digitalSignature AND
-    nonRepudiation; keyCertSign/cRLSign forbidden) are test-profile choices, NOT definitive
-    ICP-Brasil rules; the normative ``icp-brasil`` profile is defined in E7."""
+    Two profiles exist: the SYNTHETIC E5a profile, whose key-usage rules (digitalSignature AND
+    nonRepudiation; keyCertSign/cRLSign forbidden) are test-profile choices, and the normative
+    ``icp-brasil`` profile (E7c.1, D-11), used for signatures that declare an ICP-Brasil policy."""
 
     name: str
     key_usage: frozenset[str]  # asn1crypto names; ALL are required
@@ -58,6 +58,20 @@ class ValidationProfile:
 SYNTHETIC_PROFILE = ValidationProfile(
     name="synthetic",
     key_usage=frozenset({"digital_signature", "non_repudiation"}),
+    forbidden_key_usage=frozenset({"key_cert_sign", "crl_sign"}),
+    extended_key_usage=frozenset(),
+    min_rsa_bits=2048,
+    max_chain_length=6,
+)
+
+
+# ICP-Brasil end-entity signature profile (E7c.1, D-11; DOC-ICP-04 v8.3 7.1.2.4 f):
+# digitalSignature required [N]; nonRepudiation and keyEncipherment optional [N]; keyCertSign and
+# cRLSign forbidden on a signer certificate [D]; EKU never required here (reported by the policy
+# evaluator, never used to refuse, D-11); RSA at least 2048 bits (DOC-ICP-01.01 v6.0 item 2).
+ICP_BRASIL_PROFILE = ValidationProfile(
+    name="icp-brasil",
+    key_usage=frozenset({"digital_signature"}),
     forbidden_key_usage=frozenset({"key_cert_sign", "crl_sign"}),
     extended_key_usage=frozenset(),
     min_rsa_bits=2048,
