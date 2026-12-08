@@ -33,4 +33,4 @@ curl -s http://127.0.0.1:8080/health/ready
 curl -s -H "Authorization: Bearer $ENGINE_SERVICE_TOKEN" http://127.0.0.1:8080/v1/capabilities
 ```
 
-A aceitação da LPA continua sendo manutenção do operador (`accept_policy_lpa`), fora da API. Em produção: `ENGINE_TLS_CERT_FILE`/`ENGINE_TLS_KEY_FILE` (mTLS opcional com `ENGINE_TLS_CLIENT_CA_FILE`) ou `ENGINE_TRUSTED_PROXIES` com os IPs exatos do proxy que termina TLS.
+A aceitação da LPA continua sendo manutenção do operador (`accept_policy_lpa`), fora da API. Em produção: `ENGINE_TLS_CERT_FILE`/`ENGINE_TLS_KEY_FILE` (mTLS opcional com `ENGINE_TLS_CLIENT_CA_FILE`) ou `ENGINE_TRUSTED_PROXIES` com os IPs exatos do proxy que termina TLS. Em produção, todas as rotas exigem HTTPS, inclusive `/health/*` (probes por HTTPS; EXC-01). Engine e Hub devem rodar com usuários distintos: o namespace `artifacts/` do storage compartilhado pertence ao Engine e o Hub apenas lê.

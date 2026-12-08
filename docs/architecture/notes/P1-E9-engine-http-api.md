@@ -105,8 +105,8 @@ Ver o plano, §2. Um teste de contrato compara as rotas efetivas com o OpenAPI P
 ## 8. Limitações
 
 - **Limites estruturais:** em PDF que excede um limite estrutural (páginas, revisões), a preparação responde 422 `DOCUMENT_INVALID` e a validação 413 `PAYLOAD_TOO_LARGE`. É o mapeamento herdado da E6 (`validation/signatures.py:analyse_pdf`), não alterado na E9; a harmonização é candidata à E10.
-- **Contagem de páginas:** o limite usa o `/Pages /Count` declarado. Uma contagem mentirosa não é limite rígido; o limite efetivo de recursos é da E10.
-- **Health probes:** isentos da exigência de HTTPS, só nos caminhos exatos. Um proxy com timeouts de cabeçalho e de corpo é requisito de produção, porque o uvicorn não protege contra slowloris.
+- **Contagem de páginas:** a árvore de páginas é percorrida com limites rígidos (E9-REV-05). O custo total de um documento patológico continua sendo limitado apenas pela E10.
+- **Health probes:** em produção exigem HTTPS como todas as rotas (E9-REV-02). Um proxy com timeouts de cabeçalho e de corpo é requisito de produção, porque o uvicorn não protege contra slowloris.
 - **Método desconhecido:** um 405 é respondido como 404 por decisão (o contrato não tem erro por método).
 
 - O readiness não inclui o contexto normativo. O contrato prevê só storage, trust_bundle e state_store; a geração recusa por operação quando a LPA não está aceita.
@@ -123,3 +123,52 @@ Ver o plano, §2. Um teste de contrato compara as rotas efetivas com o OpenAPI P
 - Fuzz e Hypothesis no parser e no estado.
 - Medição P95.
 - Demais itens da E10 no ROADMAP.
+
+## 10. Revisão externa (E9-REV-01..06) — rodada consolidada
+
+Head revisado: `961a04f`. Todas as correções vêm com regressão em `tests/http/test_http_review.py` (44 testes) e nos testes ajustados; nenhuma mudança de contrato P0.
+
+| Item | Veredito | Causa raiz | Correção |
+|---|---|---|---|
+| REV-01 Exportação compartilhada | Confirmado | Temporário em texto claro no diretório final, removido só em `finally` (não sobrevive a SIGKILL); namespace sem verificação de posse | Staging privado `.engine-staging/` (0700) com `flock(LOCK_EX)` mantido durante toda a exportação; recuperação na inicialização remove só arquivos cujo lock consegue tomar (independe de host, PID e reinício). Posse e permissões verificadas em cada componente de `artifacts/` (dono = euid do Engine, sem escrita de grupo ou outros). Diretórios novos recebem fsync. Destino divergente nunca é sobrescrito |
+| REV-02 Exceção HTTPS dos probes | Confirmado | Exceção indevida: `security: []` é ausência de autenticação, não de TLS | Removida. Em produção todas as rotas exigem HTTPS, health inclusive |
+| REV-03 Idempotência persistente | Confirmado | Vínculo gravado depois do efeito; compensação após o efeito | Reserva antes do efeito, com id de recurso escolhido antes (UUIDv7) e lease. Conflito detectado antes de qualquer efeito; repetição reconcilia o mesmo id; tomada da reserva por CAS após a lease; ids únicos impedem duplicação; liberação só pelo dono exato; id em uso (inclusive órfão de queda) dá 503 e mantém a reserva |
+| REV-04 Cancelamento e concorrência | Parcialmente confirmado | Sem dono explícito do worker; espera sujeita a corrida no `wait_for`; fila de espera sem limite de quantidade | Pool próprio; vaga liberada só ao fim do worker, com cancelamento absorvido sem espera ativa e sempre reemitido; `ENGINE_HTTP_MAX_QUEUE`; fechamento espera as operações; `timeout_graceful_shutdown=60` |
+| REV-05 Limites de entrada | Confirmado | `/Pages /Count` confiável; overflow de expoente, surrogate solitário e `Content-Encoding` duplicado produziam 500 ou passavam | Percurso limitado da árvore (nós, profundidade, ciclo, contagem real igual à declarada); `parse_float` finito; surrogate recusado; cabeçalho duplicado recusado. Todos com 422 ou 413 contratuais |
+| REV-06 Readiness normativo | Parcialmente confirmado | O policy bundle não era reverificado | `trust_bundle` reverifica o trust bundle e o policy bundle fixados; `state_store` cobre o catálogo e o checkpoint autenticados. A LPA aceita ausente ou expirada fica fora do readiness por decisão: só a geração é recusada, por operação; validação, certificados e consultas seguem disponíveis |
+
+**Schema v4.** Foi redefinido antes do merge: colunas `state` e `lease_until`, e o rótulo do MAC passou a ser `idempotency-row\x00v2\x00`. O rascunho da primeira rodada nunca chegou a `main` e é recusado explicitamente na abertura (`_refuse_draft_v4`); nada é reinterpretado.
+
+**Revisão de segurança dirigida (REV-01, REV-03, REV-04).** Sem achado crítico. F1 a F7 foram todos corrigidos com regressão:
+- recuperação do staging baseada em lock;
+- liberação só pelo registro idêntico;
+- `register_intent` duplicado vira `CONFLICT`, e o mesmo id em uso dá 503 sem liberar a reserva;
+- espera sem espera ativa;
+- cancelamento nunca perdido;
+- posse verificada por componente;
+- log de falha na recuperação e prazo de desligamento.
+
+**Contrato (§8 da revisão).**
+- `Idempotency-Key` opcional.
+- A repetição devolve o mesmo status e o recurso no estado atual.
+- Método ou rota desconhecidos dão 404 (decisão documentada).
+- O corpo de `Liveness` passa pela validação de contrato depois da inicialização.
+- O mapeamento de erros segue o registro canônico.
+- As referências de storage seguem o padrão P0.
+- Capacidades refletem o que está implementado e provisionado.
+
+**Limites remanescentes.**
+- Uma operação que exceda a lease pode ser tomada por uma repetição, mas o id único faz a segunda execução falhar fechada (503).
+- A recuperação do staging exige `flock` funcional (storage local).
+- `unlink` não é apagamento seguro.
+- A posse do namespace depende de Engine e Hub rodarem com usuários distintos.
+- O custo total de um PDF patológico e os limites de CPU e memória continuam na E10.
+
+**Evidência da rodada (08/12/2026).**
+- **Gate.** Engine **1768 passed, 0 skipped** em 4 min 54 s (antes 1723), com `SIGNPORT_REQUIRE_OPENSSL=1`, `SIGNPORT_REQUIRE_LEGACY_ENGINE=1`, `UV_PYTHON_PREFERENCE=only-managed` e `--durations=25`. `ruff`, `format` e `pyright` (strict) sem erros. Protocol: 279 passed, OpenAPI lint válido, contratos inalterados.
+- **HTTP.** 227 testes, cerca de 12 s.
+- **Bateria `e9`.** 80 mutantes (baseline verde verificada antes), **76 detectados** em cerca de 21 min. Os 4 restantes são equivalentes:
+  - **H15b e R41**: o trust bundle e o policy bundle são fixados por SHA-256. Qualquer conteúdo diferente já falha no carregamento; a comparação posterior de digest é defesa em profundidade sem diferença observável.
+  - **R03a**: o CAS de `idempotency_take_over` também recusa uma lease viva com o mesmo 503.
+  - **R32**: todo campo de texto dos schemas de requisição tem `pattern` ou `enum` e `additionalProperties: false`, então um surrogate já é recusado pelo schema com 422.
+- **REV-07 afetadas.** T01–T04 e T13: 5/5.

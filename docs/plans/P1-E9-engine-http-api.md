@@ -59,7 +59,7 @@ Comportamento fora das rotas:
   - com `ENGINE_BASE_URL` `http://`;
   - sem TLS próprio (`ENGINE_TLS_CERT_FILE` + `ENGINE_TLS_KEY_FILE`) e sem `ENGINE_TRUSTED_PROXIES`.
 - **[D]** Cada requisição de produção precisa chegar com `scheme == "https"`, como reportado pelo servidor ASGI. Caso contrário, 403 `FORBIDDEN`: o contrato não tem código para transporte, então o caso é tratado como "não permitido". Uma URL https na configuração nunca prova o transporte.
-- **[D]** Exceção: `/health/live` e `/health/ready`, apenas nos caminhos exatos. Não carregam credencial nem dados e ficam na rede privada, onde orquestradores sondam por HTTP.
+- **[R]** E9-REV-02: sem exceção. Em produção, HTTPS vale para TODAS as rotas, health inclusive: `security: []` significa sem autenticação, não sem TLS (EXC-01). Os probes usam HTTPS. Qualquer alternativa (probe local de processo, listener separado) fica para a P8 ou para uma ADR própria.
 - **[D]** O uvicorn não tem timeout para cabeçalho ou corpo incompletos (slowloris). Em produção, um proxy com timeouts de cabeçalho e de corpo é requisito; o limite de conexões do uvicorn é só uma salvaguarda.
 - **[D]** `X-Forwarded-Proto` e `X-Forwarded-For` só são aceitos dos IPs exatos de `ENGINE_TRUSTED_PROXIES`, nunca `*`. Sem proxies configurados, os cabeçalhos são ignorados.
 - **[R]** mTLS é opcional (`ENGINE_TLS_CLIENT_CA_FILE`, certificado de cliente obrigatório) e se soma ao token.
@@ -113,31 +113,53 @@ Comportamento fora das rotas:
 
 ## 9. Idempotency-Key
 
-- **[R]** Aceito nos três POSTs mutáveis. A mesma chave com corpo diferente dá 409 `IDEMPOTENCY_CONFLICT`.
-- **[D]** Persistência em `idempotency_keys` (migração v4, aditiva, uma transação, linha com MAC, catálogo formato 4 inalterado). Um Engine anterior recusa o schema novo. O par `(escopo, SHA-256 da chave)` fica vinculado ao SHA-256 do pedido canônico e ao recurso.
-- Escopos: `create-preparation`, `complete:<preparation_id>` e `create-validation`.
-- Comportamento:
-  - **Repetição idêntica**: devolve o recurso existente (mesmo status, estado atual).
-  - **Concorrência**: as duas requisições executam; a primeira vinculação vence. A preparação perdedora é cancelada; a validação perdedora é só um relatório a mais.
-  - **Reinício do processo**: o vínculo persiste.
-  - **Expiração**: `ENGINE_IDEMPOTENCY_RETENTION_SECONDS`, padrão 24 h, removida pelo `cleanup`.
-  - **Rotação de chaves**: as linhas entram no uso de chaves e no `rewrap`.
-- **[R]** A finalização continua idempotente pela própria E4 em `(preparação, tentativa, assinatura)`. A chave só acrescenta a detecção de divergência. Uma resposta perdida após a conclusão é reconciliada pela repetição.
+- **[R]** Aceito nos três POSTs mutáveis. A mesma chave com corpo diferente dá 409 `IDEMPOTENCY_CONFLICT`. A repetição devolve o mesmo status e o recurso no estado atual.
+- **[D]** E9-REV-03: reserva persistente ANTES de qualquer efeito, na tabela `idempotency_keys` da migração v4.
+  - A linha tem MAC. O catálogo continua no formato 4. Um Engine anterior recusa o schema.
+  - O par `(escopo, SHA-256 da chave)` fica vinculado ao SHA-256 do pedido canônico e a um id de recurso escolhido antes do efeito: UUIDv7 da preparação ou da validação, ou a própria preparação no caso da finalização.
+  - A linha tem estado (`reserved` ou `bound`) e uma lease (`ENGINE_IDEMPOTENCY_LEASE_SECONDS`, padrão 300 s).
+  - Cada passo é uma transação curta sob `engine.operation()`: lock de manutenção compartilhado e frescor do keyring. Nenhuma transação atravessa criptografia, rede ou parsing.
+- **Pedido divergente**: 409 antes de qualquer efeito.
+- **Primeiro uso concorrente**: uma reserva vence. A outra requisição nunca executa o efeito; recebe 409 se o corpo difere, ou 503 enquanto a lease vive se o corpo é igual.
+- **Repetição após queda ou resposta perdida**: reconcilia o MESMO id.
+  - Se o recurso existe, faz replay e marca `bound`.
+  - Se não existe e a lease expirou, toma a reserva por CAS e executa de novo com o mesmo id. O repositório recusa um segundo recurso com esse id (`CONFLICT`, reconciliado), então nada se duplica.
+- **Efeito que falha sem produzir recurso**: libera a reserva, para que a repetição execute de novo.
+- **Expiração**: `ENGINE_IDEMPOTENCY_RETENTION_SECONDS` (padrão 24 h). É aplicada na leitura e pelo `cleanup`. As linhas entram no uso de chaves e no `rewrap`.
+- **Finalização**: idempotente pela própria E4 (`concurrent_safe`). A chave só acrescenta a detecção de divergência antes do efeito.
+- **Schema v4**: o rascunho da primeira rodada (PR #43, nunca em `main`, sem `state` e `lease_until`) é recusado explicitamente na abertura; nunca é reinterpretado.
+- **Mesmo id em uso** (dono anterior ainda rodando, ou órfão de uma queda entre o blob preparado e o registro): a repetição recebe 503 e a reserva é MANTIDA. Ela nunca inicia um segundo recurso. O mesmo id volta a ser produzível quando a limpeza de órfãos da E4 (`ENGINE_ORPHAN_GRACE_SECONDS`) remove o órfão.
+- **Liberação**: só pelo dono exato (registro idêntico, lease incluída). Um dono antigo após a tomada nunca libera a reserva de outro.
+- **Limites remanescentes**:
+  - uma operação que dure mais que a lease pode ser tomada por uma repetição, mas o id único impede a duplicação (a segunda execução falha fechada);
+  - uma linha apagada por quem tem acesso ao disco só faz a próxima repetição virar uma nova operação.
 
 ## 10. Storage
 
 - **[R]** `storage_ref` e `artifact_ref` são chaves autorizadas, nunca URL ou caminho (ADR-0014). O original vem do storage privado gravado pelo Hub.
-- **[D]** Raiz em `ENGINE_STORAGE_DIR`, diferente do diretório de dados. Cada componente é aberto relativo ao anterior com `O_NOFOLLOW`. A leitura é limitada a `max_pdf_bytes`.
+- **[D]** Raiz em `ENGINE_STORAGE_DIR`, disjunta do diretório de dados. Cada componente é aberto com `O_NOFOLLOW`. A leitura é limitada a `max_pdf_bytes`.
 - Respostas:
-  - ref inexistente, symlink, diretório ou especial: 422 `STORAGE_REF_INVALID`;
+  - ref inválida ou especial: 422 `STORAGE_REF_INVALID`;
   - tamanho acima do limite: 413;
-  - falha de E/S: 503.
-- **[D]** Entrega ao Hub (plano E3–E6 §2: "a entrega ao Hub (E9) decifra em memória"), sem rota nova:
-  - a finalização exporta o PDF assinado, decifrado em memória, para o storage compartilhado exatamente em `artifact_ref` (`artifacts/<preparation_id>/<sha256>.bin`);
-  - a escrita é atômica por `link` de temporário, idempotente para os mesmos bytes e erro de integridade para bytes diferentes; nunca sobrescreve;
-  - a cópia cifrada do Engine continua sendo a autoritativa: `POST /v1/pdf/validations` com referência de artefato do Engine valida essa cópia;
-  - outras referências leem o storage compartilhado e conferem `expected_sha256`.
-- **[R]** Nenhuma busca por URL: nenhuma superfície SSRF além da E5c.
+  - permissão ou E/S: 503.
+- **[D]** Entrega ao Hub (aprovada em princípio na E9-REV-01): a finalização exporta o PDF assinado, decifrado em memória, para o storage compartilhado exatamente em `artifact_ref`. Não há rota nova nem mudança no P0. A cópia cifrada do Engine continua autoritativa: a validação de artefatos do Engine lê essa cópia.
+- **[D]** E9-REV-01, segurança contra queda:
+  - o texto claro temporário fica em `.engine-staging/` (0700, do Engine; refs não podem começar com `.`), com nome `<host>.<pid>.<aleatório>.tmp`;
+  - o temporário recebe fsync e `link` para o nome final; o diretório final e os diretórios criados recebem fsync;
+  - cada exportação mantém `flock(LOCK_EX)` no seu temporário até removê-lo. O kernel libera o lock quando o processo morre. `recover_staging`, na inicialização, remove exatamente os temporários cujo lock consegue tomar e nunca o de uma exportação viva; host, pid e identidade do contêiner não decidem (reinício como PID 1, reuso de PID, pod reagendado);
+  - exige `flock` funcional, ou seja, sistema de arquivos local como o diretório de dados. Onde o lock falha, o arquivo é mantido e a falha registrada;
+  - a posse do namespace é verificada em cada componente de `artifacts/` durante um único percurso;
+  - `unlink` não é apagamento seguro.
+- **[D]** E9-REV-01, namespace `artifacts/`:
+  - pertence ao usuário do Engine e não pode ser gravável por grupo ou outros; caso contrário, 503;
+  - os diretórios criados pelo Engine têm modo 0750 e o Hub só lê;
+  - Engine e Hub devem rodar com usuários distintos;
+  - um destino diferente, modificado ou plantado, é erro de integridade (500) e nunca é sobrescrito.
+- **Ciclo de vida**:
+  - concluído mas não exportado: a repetição da finalização (idempotente) exporta;
+  - exportado mas com resposta perdida: a repetição faz um no-op e devolve o mesmo resultado;
+  - as cópias entregues são geridas pelo Hub (o Engine não as apaga); a cópia cifrada segue `ENGINE_ARTIFACT_RETENTION_SECONDS`.
+- **[R]** Nenhuma busca por URL.
 
 ## 11. Decision window (pendência E7B-REV-07)
 
@@ -148,10 +170,19 @@ Comportamento fora das rotas:
 
 ## 12. Limites e concorrência
 
-- **[D]** Toda operação do Engine roda numa thread de trabalho com loop próprio. No máximo `ENGINE_HTTP_MAX_CONCURRENCY` (padrão 4) rodam ao mesmo tempo; quem espera mais de `ENGINE_HTTP_QUEUE_TIMEOUT_MS` (padrão 2 s) recebe 503. Não há fila ilimitada.
-- **[D]** A desconexão do cliente não abandona a operação: ela termina e persiste, e a repetição idempotente reconcilia.
-- **[D]** Limite de páginas `MAX_PDF_PAGES = 1000`, pelo `/Pages /Count` declarado, aplicado no leitor estrutural comum à preparação e à validação e anunciado em Capabilities. Os limites E6 (revisões, assinaturas, campos, profundidade) continuam.
-- **[R]** O timeout do `asyncio` não limita CPU. Limite efetivo de CPU e memória, deadline do processamento completo e isolamento de PDFs não confiáveis são obrigatórios na E10 (plano P1-E5-E6 §19), em relação com a P8.
+- **[D]** E9-REV-04: as operações rodam num pool próprio do runtime, com `ENGINE_HTTP_MAX_CONCURRENCY` threads (padrão 4).
+  - Esperam por vaga no máximo `ENGINE_HTTP_MAX_QUEUE` requisições (padrão 16), cada uma por até `ENGINE_HTTP_QUEUE_TIMEOUT_MS`. Além disso, 503 imediato. Não há fila ilimitada.
+  - A vaga só é liberada quando o worker TERMINA. Qualquer cancelamento da requisição (desconexão, escopo AnyIO, `Task.cancel` nativo, desligamento) é absorvido enquanto o worker roda e reemitido depois. A operação termina e persiste, preservando as garantias de recuperação da E4. Não há tarefa solta.
+  - A espera da vaga usa `anyio.CancelScope(shield=True)` com `asyncio.wait` (sem repetição ativa sob cancelamento AnyIO). Um `Task.cancel` nativo é registrado e sempre reemitido.
+  - O fim do lifespan espera as operações em curso. O uvicorn tem `timeout_graceful_shutdown=60`: uma operação travada não bloqueia o SIGTERM para sempre; a recuperação da E4 reconcilia na próxima inicialização.
+  - O uvicorn limita as conexões (`max(128, 16 × concorrência)`). Em produção, um proxy com timeouts de cabeçalho e de corpo é requisito.
+- **[D]** E9-REV-05, páginas:
+  - o `/Pages /Count` declarado não é confiável;
+  - a árvore é percorrida com limites rígidos (`MAX_PAGE_TREE_NODES = 2 × 1000 + 64`, profundidade 64, ciclo ou subárvore compartilhada é malformação) e o percurso para assim que as folhas passam de `MAX_PDF_PAGES`;
+  - contagem declarada diferente da real é malformação;
+  - JSON, Base64 e validação de schema rodam fora das vagas, mas limitados pelo corpo (512 KiB);
+  - números não finitos por overflow (`1e999`), surrogates solitários e `Content-Encoding` duplicado dão 422.
+- **[R]** O timeout do `asyncio` não limita CPU. Limite efetivo de CPU e memória, deadline e isolamento de documentos patológicos continuam obrigatórios na E10.
 
 ## 13. Policies, Capabilities e health
 
@@ -170,8 +201,10 @@ Comportamento fora das rotas:
 | `trust_bundle` | bundle fixado ainda íntegro em disco e igual ao servido |
 | `state_store` | catálogo de chaves autenticado legível |
 
+  - E9-REV-06: `trust_bundle` cobre todos os artefatos de confiança fixados que o processo serve: o trust bundle e, quando provisionado (sempre em produção), o policy bundle (PA/LPA). Eles são recarregados e comparados por digest.
+  - `state_store` verifica o catálogo autenticado, que inclui o checkpoint normativo, além da geração e da chave ativa.
   - Qualquer falha dá 503 `not_ready`.
-  - O contexto normativo não entra no readiness: validação e certificados não dependem dele, e a geração o recusa por operação.
+  - A LPA aceita ausente ou expirada NÃO entra no readiness: validação, certificados e consultas continuam disponíveis; só a geração é recusada, por operação. O P0 não tem campo para isso, e o schema não é alterado.
   - Sem paths nem erros na resposta.
 - **Liveness:** sempre 200 `ok`, sem verificação pesada.
 
@@ -219,9 +252,9 @@ As 12 rotas, sem extras:
 Funcionamento:
 - [x] fluxo completo pelo HTTP;
 - [x] `decision_window` estruturalmente obrigatório;
-- [x] mutações E9 detectadas (37/40, 3 equivalentes analisadas).
+- [x] mutações E9 detectadas (primeira rodada 37/40; após a revisão externa 76/80, com 4 equivalentes argumentados).
 
 Fechamento:
-- [x] gate completo uma vez (Engine 1723, zero skips, OpenSSL e legacy obrigatórios; Protocol 279);
+- [x] gate completo uma vez (após a revisão externa: Engine 1768, zero skips, OpenSSL e legacy obrigatórios; Protocol 279);
 - [x] nota `docs/architecture/notes/P1-E9-engine-http-api.md`;
 - [ ] Draft PR com seis checks.
