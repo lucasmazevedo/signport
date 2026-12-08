@@ -291,6 +291,19 @@ class _Macs:
             raise StateIntegrityError("metadata authentication failed")
 
 
+def _check_window(window: object) -> None:
+    """E9: the decision window of a publication authorization is mandatory and well formed."""
+    if not (isinstance(window, tuple) and len(window) == 2):  # pyright: ignore[reportUnknownArgumentType]
+        raise TypeError("decision_window must be a (evaluated, horizon) pair")
+    start, end = window  # pyright: ignore[reportUnknownVariableType]
+    if not (isinstance(start, dt.datetime) and isinstance(end, dt.datetime)):
+        raise TypeError("decision_window bounds must be datetimes")
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("decision_window bounds must be timezone-aware")
+    # An empty or reversed window is well formed: no instant lies in it, so the authorization is
+    # refused as DecisionWindowElapsed by the temporal check (the horizon may equal the decision).
+
+
 def _canonical(values: dict[str, Any]) -> bytes:
     return json.dumps(values, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
@@ -1237,7 +1250,7 @@ class SqlitePreparationRepository(NonceReservation):
         token: FencingToken,
         authorization: PublicationAuthorization,
         deadline: dt.datetime,
-        decision_window: tuple[dt.datetime, dt.datetime] | None = None,
+        decision_window: tuple[dt.datetime, dt.datetime],
         now: dt.datetime | None = None,
     ) -> PreparationRecord:
         """Record, fenced by the live claim, the decision to publish exactly this artifact
@@ -1245,15 +1258,18 @@ class SqlitePreparationRepository(NonceReservation):
         deadline, time read after the write lock. Never extends the lease. One transaction: the
         transition (event "publication_authorized", version + 1) and the authenticated row.
 
-        ``decision_window`` (E7B-REV-07): ``(evaluated, horizon)`` of the normative decision; the
-        same instant read under the write lock must lie in ``[evaluated, horizon)``, otherwise
-        ``DecisionWindowElapsed`` and nothing is written. That instant is the authorization's
-        linearization instant (the commit that follows only makes it durable)."""
+        ``decision_window`` (E7B-REV-07; mandatory since E9): ``(evaluated, horizon)`` of the
+        normative decision; the same instant read under the write lock must lie in
+        ``[evaluated, horizon)``, otherwise ``DecisionWindowElapsed`` and nothing is written. That
+        instant is the authorization's linearization instant (the commit that follows only makes
+        it durable). There is no way to authorize without a window: a missing or malformed one
+        is refused before anything is read; an empty one is a temporal refusal."""
+        _check_window(decision_window)
         with self._tx() as conn, _db_errors():
             now = now or self._clock.now()  # read after the write lock is held (REV-19)
             rec, prev = self._load(conn, preparation_id)
             self._require_fence(rec, token, now, deadline)
-            if decision_window is not None and not (decision_window[0] <= now < decision_window[1]):
+            if not (decision_window[0] <= now < decision_window[1]):
                 raise DecisionWindowElapsed
             auth = authorization
             expected_ref = f"artifacts/{preparation_id}/{auth.artifact_sha256}.bin"

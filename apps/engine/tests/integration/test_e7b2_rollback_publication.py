@@ -42,7 +42,7 @@ from support.forge import artifact_aad, blob_store, forge_signed_pdf, load_prepa
 from support.icp_policy import LpaItem, lpa_signer, sign_lpa, synthetic_lpa
 from support.icp_policy import write_bundle as write_policy_bundle
 from support.pki import NOW, LabPki
-from support.publication import FAR, authorization_for, authorize
+from support.publication import FAR, authorization_for, authorize, open_window
 from support.revocation import crl, no_network, trust_store
 
 from signport_engine.crypto.envelope import EnvelopeKind
@@ -857,7 +857,14 @@ def test_repository_refuses_mismatching_authorizations_and_commits(
     for name, value in wrong.items():
         auth = authorization_for(claim.record, claim.token, **{name: value})
         with pytest.raises(EngineError) as exc:
-            repo.authorize_publication(pid, token=claim.token, authorization=auth, deadline=FAR, now=now)
+            repo.authorize_publication(
+                pid,
+                token=claim.token,
+                authorization=auth,
+                deadline=FAR,
+                decision_window=open_window(now),
+                now=now,
+            )
         assert exc.value.code is ErrorCode.CONFLICT, name
     late = now + dt.timedelta(seconds=31)  # lease expired
     with pytest.raises(EngineError):
@@ -1374,3 +1381,50 @@ def test_horizon_fails_closed_on_unreadable_evidence(
     damaged = dataclasses.replace(bundle, crls=(*bundle.crls, b"\x30\x03\x02\x01\x00"))
     trust = trust_store(tmp_path, [pki.root])
     assert stability_horizon(damaged, trust, signed_at=None, at=NOW) == NOW
+
+
+# ------------------------------------------------------------------ E9: the window is mandatory
+@pytest.mark.parametrize(
+    "window",
+    [
+        None,
+        (NOW,),
+        (NOW.replace(tzinfo=None), NOW.replace(tzinfo=None) + dt.timedelta(seconds=1)),  # naive
+        ("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"),
+    ],
+)
+def test_publication_cannot_be_authorized_without_a_valid_decision_window(
+    tmp_path: Path, pki: LabPki, pdf: bytes, window: Any
+) -> None:
+    """E9 (E7B-REV-07 carry-over): no production path persists an authorization without the
+    temporal check; a missing or malformed window is refused before anything is written."""
+    repo, record, token, now = _claimed(tmp_path, pki, pdf)
+    pid = record.preparation_id
+    auth = authorization_for(record, token)
+    with pytest.raises((TypeError, ValueError)):
+        repo.authorize_publication(
+            pid, token=token, authorization=auth, deadline=FAR, decision_window=window, now=now
+        )
+    with pytest.raises(TypeError):
+        repo.authorize_publication(pid, token=token, authorization=auth, deadline=FAR, now=now)  # pyright: ignore[reportCallIssue]
+    assert repo.publication_authorization(pid) is None
+    assert repo.get(pid).state_version == record.state_version
+
+
+@pytest.mark.parametrize("offsets", [(0, 0), (1, 0), (-10, -1)])  # empty, reversed, elapsed
+def test_empty_or_elapsed_decision_window_is_a_temporal_refusal(
+    tmp_path: Path, pki: LabPki, pdf: bytes, offsets: tuple[int, int]
+) -> None:
+    repo, record, token, now = _claimed(tmp_path, pki, pdf)
+    pid = record.preparation_id
+    window = (now + dt.timedelta(seconds=offsets[0]), now + dt.timedelta(seconds=offsets[1]))
+    with pytest.raises(DecisionWindowElapsed):
+        repo.authorize_publication(
+            pid,
+            token=token,
+            authorization=authorization_for(record, token),
+            deadline=FAR,
+            decision_window=window,
+            now=now,
+        )
+    assert repo.publication_authorization(pid) is None

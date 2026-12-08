@@ -234,7 +234,7 @@ class PreparationRepository(NonceReservation, Protocol):
         token: FencingToken,
         authorization: PublicationAuthorization,
         deadline: dt.datetime,
-        decision_window: tuple[dt.datetime, dt.datetime] | None = None,
+        decision_window: tuple[dt.datetime, dt.datetime],
         now: dt.datetime | None = None,
     ) -> PreparationRecord: ...
     def publication_authorization(self, preparation_id: str) -> PublicationAuthorization | None: ...

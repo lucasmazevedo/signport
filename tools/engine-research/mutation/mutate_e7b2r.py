@@ -46,7 +46,8 @@ M = [
  # raises an error recovery already catches: same outcome (nothing adopted); kept to avoid the read.
  ("A18 recovery adopts without an existing artifact check", [(SVC, "                if auth is None or not self._blobs.exists(auth.artifact_ref):", "                if auth is None:")]),
  # E7B-REV-07 — normative time between the re-authentication and the authorization
- ("T01 decision window not checked under the write lock", [(SQL, "            if decision_window is not None and not (decision_window[0] <= now < decision_window[1]):", "            if False:")]),
+ # T01 re-anchored at E9 (the window became mandatory: no "is not None" guard any more).
+ ("T01 decision window not checked under the write lock", [(SQL, "            if not (decision_window[0] <= now < decision_window[1]):", "            if False:")]),
  ("T02 completion passes no decision window", [(SVC, "                decision_window=(decided_at, horizon),", "                decision_window=None,")]),
  ("T03 lower bound of the window not checked", [(SQL, "not (decision_window[0] <= now < decision_window[1])", "not (now < decision_window[1])")]),
  ("T04 upper bound inclusive", [(SQL, "not (decision_window[0] <= now < decision_window[1])", "not (decision_window[0] <= now <= decision_window[1])")]),
@@ -57,6 +58,8 @@ M = [
  ("T09 horizon ignores the library tolerance", [(LPA, "        constants += (c - LIBRARY_TIME_TOLERANCE, c, c + LIBRARY_TIME_TOLERANCE)", "        constants += (c,)")]),
  ("T10 unreadable evidence does not fail closed", [(LPA, "    except (ValueError, TypeError, KeyError, AttributeError):\n        return at", "    except (ValueError, TypeError, KeyError, AttributeError):\n        evidence = []")]),
  ("T11 elapsed window reported without the current refusal", [(SVC, "            await self._require_normative(loaded, self._clock.now())\n            raise", "            raise")]),
+ # T13 (E9): the window optional again, as before E9: structural check removed and None tolerated.
+ ("T13 decision window optional again", [(SQL, "        _check_window(decision_window)\n", "        pass\n"), (SQL, "            if not (decision_window[0] <= now < decision_window[1]):", "            if decision_window is not None and not (decision_window[0] <= now < decision_window[1]):")]),
  ("T12 horizon is the LPA nextUpdate only", [(RT, "        return stability_horizon(self.bundle, self.trust, signed_at=context.authentication.signed_at, at=at)", "        return context.lpa.next_update if context.lpa is not None else at")]),
 ]
 TESTS = ["tests/integration/test_e7b2_rollback_publication.py", "tests/integration/test_e7b2_adrb.py",
