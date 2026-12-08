@@ -1,6 +1,6 @@
 # P1 E8 — Interoperabilidade com certificado real (plano executivo)
 
-Status: autorizada em 08/12/2026 para preparação, infraestrutura de interoperabilidade e testes sintéticos. O uso de certificado real e o envio ao VALIDAR exigem **duas autorizações específicas e separadas** do titular. Especializa o §17 de `P1-E7-E8-icp-brasil-policy-interoperability.md`. Base: `main` em `0bdc895` (E7c mergeada).
+Status: executada em 08/12/2026 (R01 e R02 aprovadas pelo OpenSSL, pelo Engine e pelo VALIDAR; evidência em `docs/architecture/notes/P1-E8-interoperability.md`). Autorizada inicialmente para preparação, infraestrutura de interoperabilidade e testes sintéticos. O uso de certificado real e o envio ao VALIDAR exigem **duas autorizações específicas e separadas** do titular. Especializa o §17 de `P1-E7-E8-icp-brasil-policy-interoperability.md`. Base: `main` em `0bdc895` (E7c mergeada).
 
 Etiquetas: [N] texto normativo lido; [I] interpretação; [D] decisão de projeto. Nenhuma conclusão aqui tem confirmação formal do ITI.
 
@@ -21,7 +21,7 @@ Fora de escopo: E9 (API HTTP), E10, P1.5, contratos P0, atualização de depend�
 ## 2. Pré-requisitos
 
 - E7b e E7c mergeadas (PR #6 `a533a6c`, PR #7 `0bdc895`).
-- Bloqueio **B-01** resolvido (§6).
+- Bloqueio **B-01** resolvido (§6; decisão A aplicada localmente, pendente de commit e revisão).
 - LPA vigente no instante da execução. A LPA atual tem `nextUpdate` em 01/01/2027; depois disso é preciso o novo ciclo.
 - Autorização 1: uso do certificado real, conforme o roteiro do §8.
 - Autorização 2: envio manual ao VALIDAR. Só depois da autorização 1 e da validação local.
@@ -45,7 +45,7 @@ O Engine não baixa nada implicitamente. Os artefatos oficiais ficam no diretór
 | `LPA_PAdES.p7s` | `http://politicas.icpbrasil.gov.br/LPA_PAdES.p7s` | O `*-sha256.txt` publicado é só conferência, porque vem por HTTP. A autenticidade vem da assinatura CMS, da identidade (CNPJ do ITI), do papel e da cadeia, verificados pelo Engine. |
 | AC Raiz v5 e v12 | `https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv{5,12}.crt`, por HTTPS com o trust store do sistema | O builder do trust bundle só aceita as raízes cujo hash DER está pinado no build (`ROOT_V5`, `ROOT_V12`). |
 | AC Presidência da República v5 (AC do signatário da LPA) | `http://repositorio.serpro.gov.br/cadeias/acprv5.p7b` (AIA do certificado do ITI) | Encadeamento até a raiz pinada, verificado pelo Engine. O `.p7s` traz só o certificado do ITI. |
-| LCRs da cadeia da LPA | `http://repositorio.serpro.gov.br/lcr/acprv5.crl` e `http://acraiz.icpbrasil.gov.br/LCRacraizv5.crl` | Assinatura e validade verificadas pelo Engine. A LCR da AC PR v5 tem ciclo de 1 dia: baixar no dia da execução. |
+| LCRs da cadeia da LPA | `http://repositorio.serpro.gov.br/lcr/acprv5.crl` e `http://acraiz.icpbrasil.gov.br/LCRacraizv5.crl` | Assinatura e validade verificadas pelo Engine. A LCR da AC PR v5 tem validade de cerca de 6 h (observado em 08/12/2026): baixar imediatamente antes do `provision`. |
 | Cadeia e LCRs do titular | AIA e CRL DP do certificado do titular | Idem. Com `init --online-revocation`, o Engine coleta sob a política E5c (SSRF guardado). |
 
 O operador **não desabilita** verificações. Se o bundle real não autenticar, isso é bloqueio, não ajuste.
@@ -67,24 +67,50 @@ O harness reutiliza o Engine e não é uma segunda implementação. Não é API 
 | `pdf` | harness | PDF sintético de texto fixo, sem dados pessoais, e seu SHA-256. |
 | `export-public` | **signatário** | Abre o PKCS#12 e grava só os certificados públicos (DER). |
 | `diagnose` | harness | Diagnóstico sanitizado (§7). |
-| `prepare` | harness (**A**) | `PreparationService.prepare(policy="icpbr-pades-rb")` e `signed_attributes_digest`. |
-| `sign` | **signatário** | Mostra a preparação e o prefixo do digest, e exige digitar `SIGN`. Confere o certificado com a preparação. RSA PKCS#1 v1.5 com `Prehashed(SHA256)`, sem duplo hash. Grava só a assinatura bruta. Core dump desabilitado. |
+| `prepare` | harness (**A**) | `PreparationService.prepare(policy="icpbr-pades-rb")` e `signed_attributes_digest`. Exporta os atributos assinados e o PDF preparado (dados públicos) para a verificação independente do assinador. |
+| `sign` | **signatário** | Não é um assinador genérico de digest. Antes da senha, recalcula a cadeia sem confiar no `prep.json`: documento → PDF preparado (incremental; ByteRange com placeholder zero) → `messageDigest` → atributos assinados DER (os 4 AD-RB, `signingCertificateV2` do certificado preparado) → SHA-256 igual ao digest. Mostra documento, SHA-256 calculado, preparação e OID da política, e exige digitar `SIGN` (complemento, não substituto, da vinculação). Confere o certificado do PKCS#12. RSA PKCS#1 v1.5 com `Prehashed(SHA256)`, sem duplo hash. Grava só a assinatura bruta. Core dump desabilitado. No modo sintético recusa certificado com marcas ICP-Brasil. |
 | `complete` | harness (**B**) | Novo processo: retoma o estado cifrado, verifica vínculos e assinatura, revalida as normas e publica (E4/E7b). |
 | `verify` | harness | Checagens independentes, OpenSSL, `validate_pdf` do Engine e evidência sanitizada. |
 | `cleanup` | harness | Remove o diretório, só se o marcador for exato e o dono for o usuário. |
 
 A chave privada existe só na memória do processo signatário. Nunca é exportada para PEM nem copiada. O processo que importa o Engine nunca abre o PKCS#12. O Python não garante zerar memória, por isso o processo termina logo após a operação.
 
-## 6. Bloqueio B-01 — data de assinatura da LPA oficial
+## 6. Bloqueio B-01 — data de assinatura da LPA oficial (resolvido localmente; decisão A, 08/12/2026)
 
-- **Fato.** A `LPA_PAdES` vigente (hash pinado `ffb2404d…`) declara `signingTime` 15/09/2026 14:50:50Z e `nextUpdate` 01/01/2027. Entre as duas datas há 108 dias. A página do ITI publica o ciclo como de 03/10/2026 a 01/01/2027: 90 dias, assinado com 18 dias de antecedência.
-- **Regra do Engine (E7B1-R01, [I] aprovada).** Exige `nextUpdate − agora ≤ 90 d` e, quando há `signingTime`, também `nextUpdate − signingTime ≤ 90 d`. A segunda condição recusa a LPA oficial.
-- **Base [N].** DOC-ICP-15.03 Anexo 3 §4.3 diz que a LPA é atualizada no máximo a cada 90 dias e traz a data da próxima atualização. O texto limita o **ciclo de publicação**. Não limita a distância entre a assinatura e o `nextUpdate`.
-- **Diagnóstico (em memória, repositório intocado).** Com o limite da segunda condição afrouxado, a LPA oficial autentica (`LPA_AUTHENTICATED`). A data é o único impedimento.
-- **Proposta [D], pendente de aprovação humana** (altera decisão aprovada):
-  - **(A, recomendada)** Manter `nextUpdate − agora ≤ 90 d`, `signingTime ≤ agora` e `signingTime < nextUpdate`. Remover `nextUpdate − signingTime ≤ 90 d`. O frescor continua limitado pela primeira condição e pela aceitação monotônica.
-  - **(B)** Manter a condição com uma tolerância explícita de assinatura antecipada, por exemplo 90 + 30 d. A tolerância seria empírica, e não normativa.
-- **Se aprovada.** Reprodução sintética sanitizada (LPA assinada 108 d antes do `nextUpdate`), correção com regressão positiva e negativa, mutação dedicada e reexecução dos controles históricos de datas (E7b.1). Registrar como emenda da E7B1-R01.
+- **Evidência.**
+  - A `LPA_PAdES` vigente (SHA-256 `ffb2404d…`, hash pinado) declara `signingTime` 15/09/2026 14:50:50Z e `nextUpdate` 01/01/2027, 108 dias depois.
+  - A página do ITI publica o ciclo de 03/10/2026 a 01/01/2027 (90 dias). A assinatura veio 18 dias antes do início do ciclo.
+  - Antes da correção, a aceitação falhava com `LPA_DATES_INCOHERENT`. Assinatura, identidade, papel, cadeia e revogação passavam.
+- **Regra revisada.** A E7B1-R01 tinha introduzido, como interpretação defensiva [I/D], a condição `nextUpdate − signingTime ≤ 90 d`.
+  - A interpretação foi revisada diante da evidência de interoperabilidade. O registro original da E7B1-R01 fica preservado (`P1-E7b1-review.md`).
+  - A assinatura CMS e o início do ciclo de publicação são eventos distintos.
+- **Base [N].** DOC-ICP-15.03 v9.1 (IN ITI 34/2025), Anexo 3:
+  - §4.3: "As LPAs são atualizadas pela AC Raiz pelo prazo máximo de 90 dias e contêm em seus corpos a data da sua próxima atualização".
+  - §4.4: assinatura por certificado de pessoa jurídica do ITI.
+  - §7.3: "A LPA DEVE ser verificada em relação ao momento atual".
+  - Nenhum dispositivo mede o ciclo a partir do `signingTime`.
+  - A IN 33/2025 altera o §1.7 (signatário ITI) e a IN 34/2025 aprova a v9.1 e as PAs PAdES. Nenhuma das duas altera os itens 4.3, 4.4 ou 7.3.
+  - Sem confirmação formal do ITI.
+- **Decisão A (aprovada pelo mantenedor).**
+  - Removida só `nextUpdate − signingTime ≤ 90 d`.
+  - Mantidas:
+    - `nextUpdate − agora ≤ 90 d`, decisão conservadora interna [D], que não prova o intervalo real de publicação;
+    - `signingTime ≤ agora`;
+    - `signingTime < nextUpdate`;
+    - tratamento de `signingTime` ausente;
+    - expiração e todos os demais controles de autenticação, aceitação, monotonicidade, revogações cumulativas, checkpoint, autorização durável e recuperação.
+  - Sem configuração para desligar, sem exceção por hash ou data, sem tolerância empírica.
+- **Horizonte de estabilidade (E7B-REV-07).** Sem mudança funcional: a condição removida comparava duas constantes. Os limites dependentes do instante atual continuam: `nextUpdate`, `nextUpdate − 90 d`, `signingTime`, períodos e revogações, certificados, evidências e tolerância.
+- **Testes.**
+  - `test_lpa_signed_before_its_publication_cycle_is_authenticated`: reprodução com as mesmas distâncias em torno do relógio injetável do laboratório. O controle mostra que só os 108 dias eram o motivo. Inclui aceitação persistida e contexto disponível.
+  - `test_early_signed_lpa_keeps_the_other_date_controls`: `nextUpdate` > agora + 90 d, `signingTime` futuro e `signingTime` igual a `nextUpdate`.
+  - `test_early_signed_lpa_still_expires`.
+  - `test_lpa_dates_must_be_coherent`: o caso de −61 d passa a `LPA_AUTHENTICATED`, mudança de decisão documentada.
+  - Na E7b.2: `test_horizon_of_an_early_signed_lpa_stops_at_its_next_update`, `test_early_signed_lpa_expiring_before_authorization_is_refused` e `test_early_signed_lpa_authorizes_inside_the_stability_horizon`.
+- **Mutações (worktrees isolados, imports verificados, `src` restaurado).**
+  - E7b.1: P67, P68, P69R (reintroduz a condição) e P70, 4/4 detectadas. A P69 original foi aposentada.
+  - REV-07: T01–T12, 12/12 detectadas.
+- **Provisionamento oficial sem bypass (08/12/2026, código corrigido).** O `provision` aceitou a LPA oficial com sequência 1, `signingTime` 15/09/2026 e `nextUpdate` 01/01/2027. Em processo novo: aceitação persistida, contexto `available`/`LPA_AUTHENTICATED`, reaceitação idempotente.
 
 ## 7. Critérios do certificado e diagnóstico sanitizado
 
@@ -188,12 +214,13 @@ Limpeza: `$U $H cleanup "$W"` e remoção de `$A`. A remoção apaga os arquivos
 
 ## 14. Critérios de aceite
 
-- [ ] B-01 resolvido com decisão aprovada, regressão e mutação.
-- [ ] Harness sintético verde. Feito em 08/12/2026: 4 testes, incluindo a assinatura incremental.
-- [ ] Execução real conforme o §8, com a autorização 1.
-- [ ] OpenSSL e checagens independentes verdes; validação local `valid` com `policy = passed`.
-- [ ] VALIDAR: PDF aceito como conforme à PA AD-RB 1.3 (autorização 2), indicadores transcritos.
-- [ ] Nota de evidência sanitizada. Gate completo uma vez antes da publicação final (OpenSSL e legacy obrigatórios, zero skips, P0).
+- [x] B-01 resolvido com decisão aprovada, regressão e mutação (local, 08/12/2026; commit pendente de revisão).
+- [x] Harness sintético verde: 6 testes, incluindo a assinatura incremental e a vinculação independente do assinador.
+- [x] Execução real conforme o §8, com a autorização 1 (08/12/2026: R01 e R02, backend macOS Keychain).
+- [x] OpenSSL e checagens independentes verdes; validação local `valid` com `policy = passed`.
+- [x] VALIDAR: PDFs aprovados conforme a PA AD-RB 1.3 (autorização 2), indicadores transcritos.
+- [x] Nota de evidência sanitizada (`docs/architecture/notes/P1-E8-interoperability.md`).
+- [x] Gate completo uma vez antes da publicação final (08/12/2026): Engine 1525 passed, 0 skips (OpenSSL e legacy obrigatórios, Python gerenciado), ruff, format e pyright limpos; Protocol 279 passed e OpenAPI lint válido.
 
 ## 15. Pendências normativas (análise E8, 08/12/2026)
 
