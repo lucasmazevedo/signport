@@ -210,10 +210,11 @@ def test_registry_is_valid_immutable_and_hash_stable() -> None:
     assert generating.internal_hash == "23e4be4b9b362172e4ebb0e72b86a133ece5aad843d8651c6e38a0ba3f08fc60"
     assert generating.file_sha256 == "23da544aef71f7a75dc85fa6e17a83875741e4baef41ec178258a5c86ace54dd"
     assert (generating.pdf_filter, generating.pdf_subfilter) == ("PBAD_PAdES", "PBAD.PAdES")
-    # E7b.2: only the AD-RB 1.3 entry generates; nothing is supported for validation yet (E7c)
+    # E7b.2: only the AD-RB 1.3 entry generates; E7c: only it is evaluated normatively
     assert generation_enabled("icpbr-pades-rb")
     assert [p.version for p in REGISTRY if p.generation_enabled] == ["1.3"]
-    assert all(Support.VALIDATION not in p.support for p in REGISTRY)
+    assert [p.version for p in REGISTRY if Support.VALIDATION in p.support] == ["1.3"]
+    assert generating.support == frozenset({Support.GENERATION, Support.VALIDATION})
     for p in REGISTRY:
         if p is not generating:
             assert p.support == frozenset({Support.RECOGNIZED})
