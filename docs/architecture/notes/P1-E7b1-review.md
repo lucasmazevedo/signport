@@ -131,3 +131,15 @@ All identity members (`policy_id` vs. column, internal id, OID, version, hash al
 | `git diff --check` | clean |
 
 Details of tests and mutations: `P1-E7b1-policy-foundation.md`.
+
+## Revisão posterior (E8, B-01, 08/12/2026)
+
+A coerência de datas de R01 foi **revisada** na E8 (decisão A, aprovada pelo mantenedor). O texto acima fica como registro da decisão original.
+
+- **Removida** a condição `signingTime` no máximo 90 dias antes do `nextUpdate`. A LPA oficial vigente foi assinada em 15/09/2026, para o ciclo publicado de 03/10/2026 a 01/01/2027: 108 dias entre `signingTime` e `nextUpdate`. Por isso era recusada.
+- **Base [N]:** DOC-ICP-15.03 v9.1, Anexo 3, §4.3. O texto limita o prazo de atualização a 90 dias e não mede o ciclo pelo `signingTime`. A assinatura e o início do ciclo são eventos distintos.
+- **Mantidas:**
+  - `nextUpdate` ≤ agora + 90 dias, como limite conservador interno [D];
+  - `signingTime` não futuro e anterior ao `nextUpdate`;
+  - todos os demais controles.
+- **Testes e mutações:** ver `docs/plans/P1-E8-real-certificate-interoperability.md` §6. A mutação P69 foi aposentada; a P69R reintroduz a condição e é detectada.

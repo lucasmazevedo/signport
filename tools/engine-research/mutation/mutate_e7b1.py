@@ -80,7 +80,9 @@ M = [
  ("P66 contradictory provisioning used at runtime", [(ST, "    if kind in (UpdateKind.NEWER, UpdateKind.CONTRADICTORY):", "    if kind is UpdateKind.NEWER:")]),
  ("P67 nextUpdate beyond the 90-day cycle accepted", [(LPA, "    if next_update - now > MAX_LPA_CYCLE:", "    if False:")]),
  ("P68 signingTime in the future accepted", [(LPA, "    return signed_at > now or signed_at >= next_update", "    return signed_at >= next_update")]),
- ("P69 cycle longer than 90 days from signingTime accepted", [(LPA, " or next_update - signed_at > MAX_LPA_CYCLE", "")]),
+ # P69 ("cycle longer than 90 days from signingTime accepted") retired in E8 (B-01, decision A): the
+ # bound it protected was removed. P69R reintroduces it and must be detected by the B-01 regression.
+ ("P69R signingTime-to-nextUpdate bound reintroduced", [(LPA, "    return signed_at > now or signed_at >= next_update\n", "    return signed_at > now or signed_at >= next_update or next_update - signed_at > MAX_LPA_CYCLE\n")]),
  ("P70 signingTime ignored", [(LPA, '        signed_at = _attribute(attrs, "signing_time", optional=True)', "        signed_at = None")]),
  ("P71 CA certificate accepted as LPA signer", [(LPA, "    if (constraints is not None and constraints.ca) or key_usage.key_cert_sign or key_usage.crl_sign:", "    if False:")]),
  ("P72 duplicated EKU presumed compatible", [(LPA, "        if len(found) != 1:\n            raise _fail(\"LPA_SIGNER_EKU_AMBIGUOUS\")", "        if False:\n            raise _fail(\"LPA_SIGNER_EKU_AMBIGUOUS\")")]),

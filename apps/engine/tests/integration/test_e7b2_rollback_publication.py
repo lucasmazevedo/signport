@@ -120,6 +120,7 @@ def newer_bundle(
     crl_days: int = 365,
     revoked_at: dt.datetime | None = None,
     signer_not_after: dt.datetime | None = None,
+    signing_time: dt.datetime | None = None,
 ) -> dict[str, str]:
     """A synthetic LPA with ``nextUpdate`` = NOW + ``days`` (optionally revoking the policy, now or
     at ``revoked_at``; optionally with an LPA signer certificate ending at ``signer_not_after``)."""
@@ -135,12 +136,16 @@ def newer_bundle(
         NOW + dt.timedelta(days=days),
     )
     this, nxt = NOW - dt.timedelta(days=30), NOW + dt.timedelta(days=crl_days)
-    suffix = "".join(f"-{v.timestamp():.0f}" for v in (revoked_at, signer_not_after) if v is not None)
+    suffix = "".join(
+        f"-{v.timestamp():.0f}" for v in (revoked_at, signer_not_after, signing_time) if v is not None
+    )
     directory = tmp / f"lpa-{days}-{revoked}-{crl_days}{suffix}"
     digest = write_policy_bundle(
         directory,
         lpa=lpa,
-        signature=sign_lpa(lpa, lpa_signer(pki.intermediate, not_after=signer_not_after)),
+        signature=sign_lpa(
+            lpa, lpa_signer(pki.intermediate, not_after=signer_not_after), signing_time=signing_time
+        ),
         policies=[env.pa],
         certificates=[pki.intermediate.der],
         crls=[
@@ -1304,6 +1309,57 @@ def test_horizon_is_the_first_boundary_of_the_evaluated_inputs(
     assert stability_horizon(bundle, trust, signed_at=None, at=crl_next) == crl_next  # boundary itself
     later = stability_horizon(bundle, trust, signed_at=None, at=crl_next + dt.timedelta(seconds=2))
     assert later > crl_next
+
+
+# E8 B-01: an LPA signed before its publication cycle (official distances: signed 84 days before
+# the evaluation, nextUpdate 24 days after it). Removing the signingTime-to-nextUpdate bound must
+# not widen the stable interval of a publication decision.
+EARLY_SIGNED, EARLY_NEXT_UPDATE_DAYS = NOW - dt.timedelta(days=84), 24
+
+
+def test_horizon_of_an_early_signed_lpa_stops_at_its_next_update(
+    tmp_path: Path, pki: LabPki, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    bundle_env = newer_bundle(
+        tmp_path, pki, synthetic_policy_environment, days=EARLY_NEXT_UPDATE_DAYS, signing_time=EARLY_SIGNED
+    )
+    bundle = load_policy_bundle(
+        Path(bundle_env["ENGINE_POLICY_BUNDLE_DIR"]),
+        expected_manifest_sha256=bundle_env["ENGINE_POLICY_BUNDLE_SHA256"],
+        registry=current_basis().registry,
+    )
+    trust = trust_store(tmp_path, [pki.root])
+    next_update = NOW + dt.timedelta(days=EARLY_NEXT_UPDATE_DAYS)
+    assert stability_horizon(bundle, trust, signed_at=EARLY_SIGNED, at=NOW) == next_update
+    assert stability_horizon(bundle, trust, signed_at=EARLY_SIGNED, at=EARLY_SIGNED) == EARLY_SIGNED
+
+
+def test_early_signed_lpa_expiring_before_authorization_is_refused(
+    tmp_path: Path, pki: LabPki, pdf: bytes, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    env = engine_env(tmp_path / "engine") | newer_bundle(
+        tmp_path, pki, synthetic_policy_environment, days=EARLY_NEXT_UPDATE_DAYS, signing_time=EARLY_SIGNED
+    )
+    clock = FakeClock(NOW + dt.timedelta(days=EARLY_NEXT_UPDATE_DAYS, seconds=-1))
+    pid, outcome = _delayed_completion(env, clock, pki, pdf, seconds=5)
+    assert _refused_without_trace(env, clock, pid, outcome) is ErrorCode.SERVICE_UNAVAILABLE
+    assert "LPA_EXPIRED" in outcome.message
+
+
+def test_early_signed_lpa_authorizes_inside_the_stability_horizon(
+    tmp_path: Path, pki: LabPki, pdf: bytes, synthetic_policy_environment: normative.SyntheticNormative
+) -> None:
+    env = engine_env(tmp_path / "engine") | newer_bundle(
+        tmp_path, pki, synthetic_policy_environment, days=EARLY_NEXT_UPDATE_DAYS, signing_time=EARLY_SIGNED
+    )
+    clock = FakeClock()
+    start = clock.now()
+    pid, outcome = _delayed_completion(env, clock, pki, pdf, seconds=30)
+    assert not isinstance(outcome, EngineError)
+    auth = repository(env).publication_authorization(pid)
+    assert auth is not None
+    assert auth.decided_at == start
+    assert outcome.record.status is PreparationStatus.COMPLETED
 
 
 def test_horizon_fails_closed_on_unreadable_evidence(

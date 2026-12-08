@@ -218,3 +218,12 @@ Não sobrou nenhuma mutação não equivalente sem detecção.
 - A recuperação precisa rodar dentro da janela de graça E4.
 - O lock invariante assume host único e filesystem local.
 - A identidade do ITI ainda não foi confirmada, a interoperabilidade externa (E8/VALIDAR) não foi testada e a validação normativa (E7c) não foi implementada. Assinatura criptograficamente válida **não** é conformidade ICP-Brasil.
+
+## Nota posterior (E8, B-01, 08/12/2026)
+
+A remoção da condição `nextUpdate − signingTime ≤ 90 d` (decisão A) não altera o horizonte de estabilidade.
+
+- Essa condição comparava duas constantes e nunca foi um limite temporal do horizonte.
+- Os limites do horizonte continuam: `nextUpdate`, `nextUpdate − 90 d`, `signingTime`, entradas da LPA e evidências com tolerância.
+- T01–T12 foram reexecutadas: 12/12 detectadas.
+- Novas regressões cobrem uma LPA assinada antecipadamente: o horizonte termina no `nextUpdate`, a expiração antes da autorização é recusada e um atraso dentro do horizonte é autorizado.
