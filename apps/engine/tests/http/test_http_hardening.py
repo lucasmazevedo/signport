@@ -2,10 +2,12 @@
 """P1 E9 hardening regressions: ECMA patterns, maintenance lock, key freshness, provisioning,
 storage errors and export cleanup, client disconnects."""
 
+import contextlib
 import datetime as dt
 import json
 import logging
 import os
+import sqlite3
 import threading
 import uuid
 from pathlib import Path
@@ -94,41 +96,62 @@ def test_idempotent_requests_respect_the_maintenance_lock(tmp_path: Path, pki: L
         assert engine.post("/v1/pdf/preparations", body, {"Idempotency-Key": "k" * 20}).json() == ok.json()
 
 
+def test_idempotency_reservation_is_guarded_by_the_maintenance_lock(tmp_path: Path, pki: LabPki) -> None:
+    """E9-REV-03: the key is reserved BEFORE any effect and that write is under the shared
+    lock: with maintenance holding the lock at reservation time there is no effect at all."""
+    with api(tmp_path, ENGINE_LOCK_TIMEOUT_MS="200") as engine:
+        ref, sha = engine.store(synthetic_pdf())
+        body = preparation_body(pki, ref, sha)
+        lock = MaintenanceLock(Path(engine.env["ENGINE_DATA_DIR"]), timeout_seconds=1)
+        with lock.exclusive():
+            r = engine.post("/v1/pdf/preparations", body, {"Idempotency-Key": "b" * 20})
+            assert_http_error(r, "SERVICE_UNAVAILABLE")
+        db = Path(engine.env["ENGINE_DATA_DIR"]) / "engine.sqlite3"
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("SELECT count(*) FROM idempotency_keys").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM preparations").fetchone()[0] == 0
+        assert engine.post("/v1/pdf/preparations", body, {"Idempotency-Key": "b" * 20}).status_code == 201
+
+
 def test_idempotency_bind_is_guarded_by_the_maintenance_lock(
     tmp_path: Path, pki: LabPki, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Maintenance that starts between the operation and the binding write (the instant the bind
-    reads the clock) must block the write: the binding is never written outside the shared lock."""
-    from signport_engine.api.runtime import EngineRuntime
+    """Maintenance that starts between the effect and the bind write blocks the write (503);
+    the reservation stays, and the retry reconciles the SAME preparation (no second effect)."""
+    from signport_engine.service import PreparationService
 
     with api(tmp_path, ENGINE_LOCK_TIMEOUT_MS="200") as engine:
         ref, sha = engine.store(synthetic_pdf())
         body = preparation_body(pki, ref, sha)
         lock = MaintenanceLock(Path(engine.env["ENGINE_DATA_DIR"]), timeout_seconds=1)
         held = lock.exclusive()
-        calls = {"n": 0}
-        original = EngineRuntime.now
+        entered = {"n": 0}
+        original = PreparationService.prepare
 
-        def now(self: EngineRuntime) -> dt.datetime:
-            calls["n"] += 1
-            if calls["n"] == 2:  # 1: retention of the lookup; 2: the instant of the bind
-                held.__enter__()
-            return original(self)
+        async def prepare_then_maintenance(self: PreparationService, *a: Any, **kw: Any) -> Any:
+            result = await original(self, *a, **kw)  # the preparation is durable...
+            held.__enter__()  # ...and maintenance starts before the binding write
+            entered["n"] += 1
+            return result
 
-        monkeypatch.setattr(EngineRuntime, "now", now)
+        monkeypatch.setattr(PreparationService, "prepare", prepare_then_maintenance)
         try:
             r = engine.post("/v1/pdf/preparations", body, {"Idempotency-Key": "b" * 20})
             assert_http_error(r, "SERVICE_UNAVAILABLE")
         finally:
-            if calls["n"] >= 2:
+            if entered["n"]:
                 held.__exit__(None, None, None)
         monkeypatch.undo()
+        assert entered["n"] == 1
         db = Path(engine.env["ENGINE_DATA_DIR"]) / "engine.sqlite3"
-        import contextlib
-        import sqlite3
-
         with contextlib.closing(sqlite3.connect(db)) as conn:
-            assert conn.execute("SELECT count(*) FROM idempotency_keys").fetchone()[0] == 0
+            assert conn.execute("SELECT state FROM idempotency_keys").fetchall() == [("reserved",)]
+            assert conn.execute("SELECT count(*) FROM preparations").fetchone()[0] == 1
+        retry = engine.post("/v1/pdf/preparations", body, {"Idempotency-Key": "b" * 20})
+        assert retry.status_code == 201, retry.text
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("SELECT state FROM idempotency_keys").fetchall() == [("bound",)]
+            assert conn.execute("SELECT count(*) FROM preparations").fetchone()[0] == 1
 
 
 @pytest.mark.parametrize(
@@ -289,7 +312,7 @@ def test_permission_errors_are_503_and_long_names_are_422(tmp_path: Path, pki: L
                 "SERVICE_UNAVAILABLE",
             )
         finally:
-            os.chmod(engine.storage / "noaccess", 0o750)  # noqa: S103 - test fixture restores access
+            os.chmod(engine.storage / "noaccess", 0o750)  # noqa: S103
         assert_http_error(
             engine.post("/v1/pdf/preparations", {**body, "storage_ref": "a" * 300}), "STORAGE_REF_INVALID"
         )

@@ -32,6 +32,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import socket
 import time
 import uuid
@@ -100,6 +101,7 @@ _TMP_MIN_AGE_SECONDS = 300  # temp files are never referenced; only age protects
 # refuses to commit if its intent vanished, so a slow prepare can fail but never dangle (REV-07).
 _INTENT_MIN_AGE_SECONDS = 3600
 _MAX_REWRAP_ROUNDS = 10_000
+_UUID7 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,8 +400,15 @@ class PreparationService:
         digest_algorithm: str = SUPPORTED_DIGEST_ALGORITHM,
         signature_algorithm: str = SUPPORTED_SIGNATURE_ALGORITHM,
         expires_at: dt.datetime | None = None,
+        preparation_id: str | None = None,
     ) -> PreparationView:
+        """``preparation_id`` (E9): an id chosen BEFORE the effect, so an idempotent HTTP request
+        can reserve it first and a retry reconciles the same preparation. Must be a UUIDv7 (the
+        signature field name derives from it); a second preparation with the same id is refused
+        (CONFLICT) by the repository, never duplicated."""
         require_uuid(document_version_id, "document_version_id")
+        if preparation_id is not None and not _UUID7.fullmatch(preparation_id):
+            raise EngineError(ErrorCode.VALIDATION_FAILED, "preparation_id must be a UUIDv7.")
         require_supported_algorithms(digest_algorithm, signature_algorithm)
         if policy not in SUPPORTED_POLICIES:
             raise EngineError(ErrorCode.UNSUPPORTED_POLICY, "Unknown signature policy.")
@@ -426,7 +435,7 @@ class PreparationService:
         )
         # E6a: the id exists before the preparation so that the new signature field gets a
         # name unique to this preparation (never an existing field, never a reused empty one).
-        pid = uuid7()
+        pid = preparation_id or uuid7()
         prepared = await prepare_adrb_signature(
             pdf,
             policy=entry,

@@ -154,40 +154,58 @@ def test_same_key_different_body_conflicts_before_any_effect(tmp_path: Path, pki
         assert engine.post("/v1/pdf/preparations", body, {"Idempotency-Key": bad_key}).status_code == 201
 
 
+def _meet_at_reservation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both requests reach the reservation before either has reserved."""
+    barrier = threading.Barrier(2)
+    original = SqlitePreparationRepository.idempotency_reserve
+
+    def meet(self: SqlitePreparationRepository, *a: Any, **kw: Any) -> Any:
+        barrier.wait(30)
+        return original(self, *a, **kw)
+
+    monkeypatch.setattr(SqlitePreparationRepository, "idempotency_reserve", meet)
+
+
+def _post_concurrently(engine: Api, bodies: list[dict[str, Any]]) -> list[Any]:
+    results: list[Any] = []
+    threads = [
+        threading.Thread(
+            target=lambda b=b: results.append(  # pyright: ignore[reportUnknownLambdaType]
+                engine.post("/v1/pdf/preparations", b, {"Idempotency-Key": KEY})
+            )
+        )
+        for b in bodies
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    return results
+
+
 def test_concurrent_first_uses_converge_on_the_first_binding(
     tmp_path: Path, pki: LabPki, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """E9-REV-03: exactly ONE effect. The loser never runs its own: it answers 503 (the winner's
+    lease is live) or, if the winner already finished, replays the winner's preparation."""
     with api(tmp_path) as engine:
         ref, sha = engine.store(synthetic_pdf())
         body = preparation_body(pki, ref, sha)
-        barrier = threading.Barrier(2)
-        original = SqlitePreparationRepository.idempotency_get
-
-        def meet(self: SqlitePreparationRepository, scope: str, key_sha256: str, **kw: Any) -> Any:
-            found = original(self, scope, key_sha256, **kw)
-            barrier.wait(30)  # both requests have seen "no binding" before either produces
-            return found
-
-        monkeypatch.setattr(SqlitePreparationRepository, "idempotency_get", meet)
-        results: list[Any] = []
-
-        def call() -> None:
-            results.append(engine.post("/v1/pdf/preparations", body, {"Idempotency-Key": KEY}))
-
-        threads = [threading.Thread(target=call) for _ in range(2)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(60)
+        _meet_at_reservation(monkeypatch)
+        results = _post_concurrently(engine, [body, body])
         monkeypatch.undo()
-        assert [r.status_code for r in results] == [201, 201]
-        ids = {r.json()["preparation_id"] for r in results}
-        assert len(ids) == 1, "the loser must answer with the bound preparation, not its own"
-        assert counts(engine, "preparations") == 2
-        assert counts(engine, "preparations", "status = 'prepared'") == 1  # the loser's was discarded
-        assert counts(engine, "preparations", "status = 'cancelled'") == 1
-        [bound] = ids
-        assert engine.get(f"/v1/pdf/preparations/{bound}").json()["status"] == "prepared"
+        assert sorted(r.status_code for r in results) in ([201, 201], [201, 503])
+        ok_ids = {r.json()["preparation_id"] for r in results if r.status_code == 201}
+        assert len(ok_ids) == 1
+        for r in results:
+            if r.status_code == 503:
+                assert_http_error(r, "SERVICE_UNAVAILABLE")
+        assert counts(engine, "preparations") == 1  # one effect, nothing discarded afterwards
+        assert counts(engine, "preparations", "status = 'prepared'") == 1
+        assert counts(engine, "idempotency_keys") == 1
+        retry = engine.post("/v1/pdf/preparations", body, {"Idempotency-Key": KEY})
+        assert retry.status_code == 201
+        assert {retry.json()["preparation_id"]} == ok_ids
 
 
 def test_concurrent_first_uses_with_different_bodies_conflict(
@@ -196,35 +214,12 @@ def test_concurrent_first_uses_with_different_bodies_conflict(
     with api(tmp_path) as engine:
         ref, sha = engine.store(synthetic_pdf())
         bodies = [preparation_body(pki, ref, sha), preparation_body(pki, ref, sha)]
-        barrier = threading.Barrier(2)
-        original = SqlitePreparationRepository.idempotency_get
-
-        def meet(self: SqlitePreparationRepository, scope: str, key_sha256: str, **kw: Any) -> Any:
-            found = original(self, scope, key_sha256, **kw)
-            barrier.wait(30)
-            return found
-
-        monkeypatch.setattr(SqlitePreparationRepository, "idempotency_get", meet)
-        results: list[Any] = []
-        threads = [
-            threading.Thread(
-                target=lambda b=b: results.append(  # pyright: ignore[reportUnknownLambdaType]
-                    engine.post("/v1/pdf/preparations", b, {"Idempotency-Key": KEY})
-                )
-            )
-            for b in bodies
-        ]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(60)
+        _meet_at_reservation(monkeypatch)
+        results = _post_concurrently(engine, bodies)
         monkeypatch.undo()
         assert sorted(r.status_code for r in results) == [201, 409]
-        loser = next(r for r in results if r.status_code == 409)
-        assert_http_error(loser, "IDEMPOTENCY_CONFLICT")
-        assert (
-            counts(engine, "preparations", "status = 'prepared'") == 1
-        )  # the loser's resource was discarded
+        assert_http_error(next(r for r in results if r.status_code == 409), "IDEMPOTENCY_CONFLICT")
+        assert counts(engine, "preparations") == 1  # the loser had no effect at all
 
 
 # ---------------------------------------------------------------- completion

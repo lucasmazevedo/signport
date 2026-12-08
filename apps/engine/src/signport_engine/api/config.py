@@ -97,6 +97,7 @@ class HttpSettings:
     port: int = 8080
     max_body_bytes: int = 512 * KIB
     max_concurrency: int = 4
+    max_queue: int = 16  # requests waiting for a slot (beyond: SERVICE_UNAVAILABLE at once)
     queue_timeout_seconds: float = 2.0
 
     @property
@@ -157,5 +158,6 @@ class HttpSettings:
             port=_int(env, "ENGINE_HTTP_PORT", 8080, 1, 65535),
             max_body_bytes=_int(env, "ENGINE_HTTP_MAX_BODY_BYTES", 512 * KIB, 64 * KIB, 4096 * KIB),
             max_concurrency=_int(env, "ENGINE_HTTP_MAX_CONCURRENCY", 4, 1, 64),
+            max_queue=_int(env, "ENGINE_HTTP_MAX_QUEUE", 16, 0, 1024),
             queue_timeout_seconds=_int(env, "ENGINE_HTTP_QUEUE_TIMEOUT_MS", 2000, 0, 60_000) / 1000,
         )

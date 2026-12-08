@@ -190,7 +190,7 @@ def test_readiness_reports_each_dependency_independently(tmp_path: Path) -> None
             }
             assert engine.raw("GET", "/health/live").status_code == 200
         finally:
-            os.chmod(engine.storage, 0o750)  # noqa: S103 - test fixture restores access
+            os.chmod(engine.storage, 0o750)  # noqa: S103
         assert ready(engine).status_code == 200
         # a file where the root directory was
         moved = engine.storage.with_name("moved")
@@ -280,7 +280,7 @@ def test_startup_failures_abort_the_lifespan(tmp_path: Path) -> None:
 
     cases: dict[str, Callable[[dict[str, str], Path], object]] = {
         "no token": lambda env, d: env.pop("ENGINE_SERVICE_TOKEN"),
-        "short token": lambda env, d: env.update(ENGINE_SERVICE_TOKEN="short"),  # noqa: S106 - synthetic, deliberately invalid
+        "short token": lambda env, d: env.update(ENGINE_SERVICE_TOKEN="short"),  # noqa: S106
         "empty protocol dir": lambda env, d: env.update(ENGINE_PROTOCOL_DIR=str(empty)),
         "protocol without schemas": unreadable_registry,
         "production without tls": lambda env, d: env.update(ENGINE_PROFILE="production"),
@@ -468,7 +468,7 @@ def test_readiness_is_cached_and_evaluated_one_at_a_time(
         try:
             assert ready(engine).status_code == 200  # still the cached answer
         finally:
-            os.chmod(engine.storage, 0o750)  # noqa: S103 - test fixture restores access
+            os.chmod(engine.storage, 0o750)  # noqa: S103
 
 
 # ---------------------------------------------------------------- responses are validated too

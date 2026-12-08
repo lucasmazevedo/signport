@@ -29,7 +29,7 @@ from signport_engine.api.config import HttpSettings
 from signport_engine.errors import ConfigurationError
 from signport_engine.service import PreparationService
 
-TOKEN_SECRET_MARK = "SECRET-VALUE-123"  # noqa: S105 - synthetic marker, not a credential
+TOKEN_SECRET_MARK = "SECRET-VALUE-123"  # noqa: S105
 
 
 def hdr(engine: Api, **extra: str) -> list[tuple[str, str]]:
@@ -305,10 +305,10 @@ def test_production_requires_https_as_reported_by_the_server(tmp_path: Path, pki
         for scheme in ("ws", "wss", ""):  # only an https scope is accepted
             assert engine.raw("GET", "/v1/policies", headers=engine.auth, scheme=scheme).status_code == 403
         assert engine.raw("GET", "/v1/policies", headers=engine.auth, scheme="https").status_code == 200
-        # health probes (no credential, no data) answer over plain HTTP inside the private network
-        assert engine.raw("GET", "/health/live", scheme="http").status_code == 200
-        assert engine.raw("GET", "/health/ready", scheme="http").json()["status"] in {"ready", "not_ready"}
-        assert engine.raw("GET", "/health/live/", scheme="http").status_code == 403  # exact paths only
+        # E9-REV-02 / EXC-01: health is unauthenticated but NOT exempt from HTTPS in production
+        for probe in ("/health/live", "/health/ready"):
+            assert_http_error(engine.raw("GET", probe, scheme="http"), "FORBIDDEN")
+            assert engine.raw("GET", probe, scheme="https").status_code in {200, 503}
         # TLS is not authentication
         assert_http_error(engine.raw("GET", "/v1/policies", scheme="https"), "UNAUTHENTICATED")
         ref, sha = engine.store(synthetic_pdf())

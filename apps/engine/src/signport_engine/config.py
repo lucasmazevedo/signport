@@ -65,6 +65,7 @@ class EngineSettings:
     revocation_max_total_raw_bytes: int = 32 * MIB  # per validation, all responses together
     revocation_max_total_decoded_bytes: int = 32 * MIB
     idempotency_retention_seconds: int = 86400  # E9: Idempotency-Key bindings, from creation
+    idempotency_lease_seconds: int = 300  # E9-REV-03: how long a reservation blocks a retry
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "EngineSettings":
@@ -123,4 +124,5 @@ class EngineSettings:
             idempotency_retention_seconds=_int(
                 env, "ENGINE_IDEMPOTENCY_RETENTION_SECONDS", 86400, 3600, 30 * 86400
             ),
+            idempotency_lease_seconds=_int(env, "ENGINE_IDEMPOTENCY_LEASE_SECONDS", 300, 30, 3600),
         )

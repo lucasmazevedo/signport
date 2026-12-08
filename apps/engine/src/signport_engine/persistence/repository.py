@@ -116,25 +116,36 @@ class ValidationRepository(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class IdempotencyRecord:
-    """E9: one ``Idempotency-Key`` bound to the request it first carried and the resource it
-    produced. MAC-authenticated; the key itself is stored only as its SHA-256."""
+    """E9: one ``Idempotency-Key`` RESERVED before any effect, bound to the request it first
+    carried and to the resource id chosen before the effect (so a retry reconciles the same
+    resource). MAC-authenticated; the key itself is stored only as its SHA-256.
+
+    ``state``: ``reserved`` (the operation may be running; ``lease_until`` bounds how long a
+    retry must wait before taking it over) or ``bound`` (the resource exists)."""
 
     scope: str  # the operation (and its path parameters), e.g. "complete:<preparation_id>"
     key_sha256: str
     request_sha256: str  # canonical request (body and scope)
     resource_id: str
     created_at: dt.datetime
+    state: str  # "reserved" | "bound"
+    lease_until: dt.datetime
 
 
 class IdempotencyRepository(Protocol):
-    """Storage-independent persistence of idempotency bindings (E9)."""
+    """Storage-independent persistence of idempotency reservations (E9)."""
 
     def idempotency_get(
         self, scope: str, key_sha256: str, *, valid_after: dt.datetime
     ) -> IdempotencyRecord | None: ...
-    def idempotency_bind(
+    def idempotency_reserve(
         self, record: IdempotencyRecord, *, valid_after: dt.datetime
-    ) -> IdempotencyRecord: ...
+    ) -> tuple[IdempotencyRecord, bool]: ...
+    def idempotency_take_over(
+        self, current: IdempotencyRecord, *, lease_until: dt.datetime, now: dt.datetime
+    ) -> IdempotencyRecord | None: ...
+    def idempotency_mark_bound(self, current: IdempotencyRecord) -> None: ...
+    def idempotency_release(self, current: IdempotencyRecord) -> None: ...
     def idempotency_purge_due(self, *, created_before: dt.datetime, limit: int) -> int: ...
     def idempotency_rewrap(self, *, active_key_id: str, limit: int) -> int: ...
 

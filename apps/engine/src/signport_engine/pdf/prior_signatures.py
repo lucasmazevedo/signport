@@ -53,9 +53,13 @@ from pyhanko.sign.validation.status import SignatureCoverageLevel
 
 MAX_PRIOR_SIGNATURES = 20
 MAX_REVISIONS = 64
-# E9: announced as Capabilities.limits.max_pdf_pages; the declared /Pages /Count of the document
-# catalog (what viewers use), checked before any further processing, for preparation and validation.
+# E9: announced as Capabilities.limits.max_pdf_pages; the ACTUAL pages of the page tree (bounded
+# traversal, E9-REV-05), checked before any further processing, for preparation and validation.
 MAX_PDF_PAGES = 1000
+# E9-REV-05: the page tree is walked, never trusted: at most this many nodes (pages and
+# intermediate nodes) and this depth, so a hostile tree cannot exhaust the traversal itself.
+MAX_PAGE_TREE_NODES = 2 * MAX_PDF_PAGES + 64
+MAX_PAGE_TREE_DEPTH = 64
 MAX_FIELDS = 10_000
 MAX_FIELD_DEPTH = 32
 _COVERED = (SignatureCoverageLevel.ENTIRE_FILE, SignatureCoverageLevel.ENTIRE_REVISION)
@@ -238,16 +242,59 @@ def _reader(pdf: bytes) -> PdfFileReader:
             raise PriorSignatureError("too many revisions")
         if reader.xrefs.hybrid_xrefs_present:
             raise PriorSignatureError("hybrid cross-reference documents are not supported")
-        pages = reader.root["/Pages"].get_object()["/Count"]
-        if not isinstance(pages, int) or isinstance(pages, bool) or pages < 0:
-            raise PriorSignatureError("PDF is malformed")
-        if pages > MAX_PDF_PAGES:
-            raise PriorSignatureError("too many pages")
+        _count_pages(reader)
     except PriorSignatureError:
         raise
     except Exception:  # noqa: BLE001 - any parse failure of untrusted input
         raise PriorSignatureError("PDF is malformed") from None
     return reader
+
+
+def _count_pages(reader: PdfFileReader) -> int:
+    """E9-REV-05: the page count is NOT trusted from ``/Pages /Count``. The tree is walked with
+    hard bounds (nodes, depth; a node visited twice is a cycle or a shared subtree) and stops as
+    soon as the leaves exceed ``MAX_PDF_PAGES``; the declared count must equal the actual one."""
+    root: Any = reader.root.raw_get("/Pages")
+    top = root.get_object() if isinstance(root, generic.IndirectObject) else root
+    if not isinstance(top, generic.DictionaryObject):
+        raise PriorSignatureError("PDF is malformed")
+    declared = top.get("/Count")
+    if not isinstance(declared, int) or isinstance(declared, bool) or declared < 0:
+        raise PriorSignatureError("PDF is malformed")
+    if declared > MAX_PDF_PAGES:
+        raise PriorSignatureError("too many pages")
+    seen: set[tuple[int, int]] = set()
+    stack: list[tuple[Any, int]] = [(root, 0)]
+    leaves = nodes = 0
+    while stack:
+        ref, depth = stack.pop()
+        nodes += 1
+        if nodes > MAX_PAGE_TREE_NODES or depth > MAX_PAGE_TREE_DEPTH:
+            raise PriorSignatureError("too many page tree nodes")
+        if isinstance(ref, generic.IndirectObject):
+            ident = (ref.idnum, ref.generation)
+            if ident in seen:
+                raise PriorSignatureError("PDF is malformed")  # cycle or shared page subtree
+            seen.add(ident)
+        node = ref.get_object() if isinstance(ref, generic.IndirectObject) else ref
+        if not isinstance(node, generic.DictionaryObject):
+            raise PriorSignatureError("PDF is malformed")
+        kind = node.get("/Type")
+        if kind == "/Pages":
+            kids = node.raw_get("/Kids") if "/Kids" in node else None
+            kids = kids.get_object() if isinstance(kids, generic.IndirectObject) else kids
+            if not isinstance(kids, generic.ArrayObject):
+                raise PriorSignatureError("PDF is malformed")
+            stack.extend((kid, depth + 1) for kid in kids)
+        elif kind == "/Page":
+            leaves += 1
+            if leaves > MAX_PDF_PAGES:
+                raise PriorSignatureError("too many pages")
+        else:
+            raise PriorSignatureError("PDF is malformed")
+    if leaves != declared:
+        raise PriorSignatureError("PDF is malformed")  # the declared count lies
+    return leaves
 
 
 def field_names(reader: PdfFileReader) -> frozenset[str]:

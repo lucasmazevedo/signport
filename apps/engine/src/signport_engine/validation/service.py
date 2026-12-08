@@ -224,6 +224,7 @@ class ValidationService:
         expected_certificate_sha256: str | None = None,
         evidence: RevocationEvidence | None = None,
         extra_certificates: Sequence[bytes] = (),
+        validation_id: str | None = None,
     ) -> ValidationReport:
         """Validate a signed artifact stored by this Engine (``artifacts/<id>/<sha>.bin``)."""
         match = _ARTIFACT_REF.fullmatch(artifact_ref)
@@ -244,6 +245,7 @@ class ValidationService:
             expected_certificate_sha256=expected_certificate_sha256,
             evidence=evidence,
             extra_certificates=extra_certificates,
+            validation_id=validation_id,
         )
 
     async def _collect(
@@ -286,8 +288,13 @@ class ValidationService:
         expected_certificate_sha256: str | None = None,
         evidence: RevocationEvidence | None = None,
         extra_certificates: Sequence[bytes] = (),
+        validation_id: str | None = None,
     ) -> ValidationReport:
+        """``validation_id`` (E9): chosen before the effect for idempotent HTTP requests; a second
+        report with the same id is refused (CONFLICT), never duplicated."""
         settings = self._engine.settings
+        if validation_id is not None:
+            require_uuid(validation_id, "validation_id")
         if len(pdf) > settings.max_pdf_bytes:
             raise EngineError(ErrorCode.PAYLOAD_TOO_LARGE, "PDF exceeds the configured limit.")
         if not _SHA256.fullmatch(expected_sha256):
@@ -313,7 +320,7 @@ class ValidationService:
         gathered: list[RevocationEvidence] = []
         clock: Clock = self._engine.clock
         created = clock.now()
-        vid = uuid7()
+        vid = validation_id or uuid7()
         try:
             async with asyncio.timeout(settings.validation_timeout_seconds):
                 if online:  # no HTTP session at all in offline mode

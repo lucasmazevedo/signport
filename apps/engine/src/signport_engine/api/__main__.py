@@ -74,6 +74,9 @@ def main() -> int:
         limit_concurrency=max(128, settings.max_concurrency * 16),
         h11_max_incomplete_event_size=16 * 1024,
         timeout_keep_alive=5,
+        # a hung operation must not block SIGTERM forever: past this, the process exits and the
+        # E4 recovery reconciles any interrupted completion at the next start
+        timeout_graceful_shutdown=60,
         ssl_certfile=str(settings.tls_cert_file) if settings.tls_cert_file else None,
         ssl_keyfile=str(settings.tls_key_file) if settings.tls_key_file else None,
         ssl_ca_certs=str(settings.tls_client_ca_file) if settings.tls_client_ca_file else None,

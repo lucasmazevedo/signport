@@ -14,6 +14,7 @@ P1-E5-E6 §19), related to P8.
 """
 
 import asyncio
+import concurrent.futures
 import datetime as dt
 import hashlib
 import importlib.metadata
@@ -35,6 +36,7 @@ from signport_engine.errors import ConfigurationError
 from signport_engine.pdf.prior_signatures import MAX_PDF_PAGES
 from signport_engine.policies.icp_brasil.basis import current_basis
 from signport_engine.policies.icp_brasil.registry import Support
+from signport_engine.policies.icp_brasil.runtime import NormativeRuntime
 from signport_engine.service import SUPPORTED_POLICIES, PreparationService, open_engine
 from signport_engine.validation.policy import ICP_BRASIL_PROFILE
 from signport_engine.validation.service import CertificateService, ValidationService
@@ -104,11 +106,17 @@ class EngineRuntime:
             trust, self.engine.clock, profile=ICP_BRASIL_PROFILE, settings=self.engine.settings
         )
         self.storage = SharedStorage(self.http.storage_dir, max_bytes=self.engine.settings.max_pdf_bytes)
+        # E9-REV-01: plaintext temporaries left by a crashed export of this host (dead process)
+        self.recovered_staging = self.storage.recover_staging()
         self._token_sha256 = hashlib.sha256(self.http.service_token.encode("ascii")).digest()
         if self.http.profile == "production" and not self.engine.normative_provisioned:
             # Production announces and generates AD-RB: it needs the operator's policy bundle.
             raise ConfigurationError("production requires the policy bundle (ENGINE_POLICY_BUNDLE_DIR)")
         self._slots = asyncio.Semaphore(self.http.max_concurrency)
+        self._waiting = 0
+        self._workers = concurrent.futures.ThreadPoolExecutor(
+            max_workers=self.http.max_concurrency, thread_name_prefix="engine-op"
+        )
         self._probe = asyncio.Lock()
         self._probe_result: tuple[float, ReadinessReport] | None = None
         self.version = engine_version()
@@ -120,17 +128,49 @@ class EngineRuntime:
 
     # ------------------------------------------------------------------ execution
     async def run(self, operation: Callable[[], T]) -> T:
-        """Run a blocking Engine operation in a worker thread under the concurrency bound."""
+        """Run a blocking Engine operation on the runtime's own worker pool (E9-REV-04).
+
+        Bounds: at most ``max_concurrency`` operations run (one worker each); at most
+        ``max_queue`` requests wait for a slot, each for at most ``queue_timeout_seconds``;
+        anything beyond answers SERVICE_UNAVAILABLE at once. Lifetime: a slot is released only
+        when its worker has FINISHED. Any cancellation of the awaiting request (client
+        disconnect, AnyIO scope, native ``Task.cancel``, server shutdown) is absorbed while the
+        worker runs and re-raised afterwards: the operation always completes and persists
+        (E4 recovery guarantees unchanged) and no slot is ever freed early. No detached task."""
+        if self._slots.locked() and self._waiting >= self.http.max_queue:
+            raise ApiError("SERVICE_UNAVAILABLE")  # no free slot and the waiting room is full
+        self._waiting += 1
         try:
-            await asyncio.wait_for(self._slots.acquire(), timeout=self.http.queue_timeout_seconds or 0.001)
+            # Semaphore.acquire is cancellation-safe (a cancelled waiter never keeps a slot);
+            # asyncio.timeout cancels only that await (no wait_for wrapper race).
+            async with asyncio.timeout(self.http.queue_timeout_seconds or 0.001):
+                await self._slots.acquire()
         except TimeoutError:
             raise ApiError("SERVICE_UNAVAILABLE") from None
-        try:
-            # abandon_on_cancel=False: a client disconnect does not abandon the operation, which
-            # completes (and persists) in its thread before the slot is released.
-            return await anyio.to_thread.run_sync(operation, abandon_on_cancel=False)
         finally:
+            self._waiting -= 1
+        try:
+            future = asyncio.get_running_loop().run_in_executor(self._workers, operation)
+        except BaseException:
             self._slots.release()
+            raise
+        cancelled: BaseException | None = None
+        while not future.done():
+            try:
+                # Shielded from AnyIO scopes (no busy re-delivery while the worker runs); a native
+                # Task.cancel still interrupts this await once per call and is recorded below.
+                with anyio.CancelScope(shield=True):
+                    await asyncio.wait({future})
+            except asyncio.CancelledError as exc:
+                cancelled = exc  # never lost, even if the worker finished meanwhile
+        self._slots.release()  # only now: the worker is done
+        if cancelled is not None:
+            raise cancelled
+        return future.result()
+
+    def close(self) -> None:
+        """Lifespan end: wait for every running operation (they persist normally)."""
+        self._workers.shutdown(wait=True)
 
     @staticmethod
     def sync(coroutine_factory: Callable[[], object]) -> object:
@@ -182,12 +222,21 @@ class EngineRuntime:
     def readiness(self) -> ReadinessReport:
         """Blocking (worker thread). Each check is independent and never raises."""
         storage = self.storage.check()
-        try:  # the pinned bundle is still on disk, intact and the one this process serves
+        # "trust_bundle" (P0 has three checks; E9-REV-06): every pinned trust artifact this
+        # process serves is still on disk, intact and the same: the trust bundle and, when
+        # provisioned (always in production), the policy bundle (PA/LPA). Whether the accepted
+        # LPA is usable NOW is a per-operation decision (generation refuses; validation and
+        # queries stay available), never readiness.
+        try:
             again = load_trust_store_from_env(self._env)
             trust_ok = (again.manifest_sha256, again.version) == (
                 self.trust.manifest_sha256,
                 self.trust.version,
             )
+            served = self.engine.normative.bundle
+            if trust_ok and served is not None:
+                reloaded = NormativeRuntime.from_env(self._env).bundle
+                trust_ok = reloaded is not None and reloaded.manifest_sha256 == served.manifest_sha256
         except Exception:  # noqa: BLE001 - a failing dependency is reported, never raised
             trust_ok = False
         # verified catalog (MAC) with this process's generation and active key (REV-16/REV-17):
