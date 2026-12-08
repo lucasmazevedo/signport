@@ -19,6 +19,7 @@ from pyhanko.sign.fields import enumerate_sig_fields
 
 from signport_engine.errors import StateIntegrityError
 from signport_engine.pdf.byte_range import ByteRange
+from signport_engine.pdf.policy_profile import SignatureExpectation, check_signature_dictionary
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +28,11 @@ class BoundSignature:
     contents: bytes  # decoded /Contents of the field's signature dictionary (with padding)
 
 
-def bind_signature_field(pdf: bytes, field_name: str, *, start: int, end: int) -> BoundSignature:
+def bind_signature_field(
+    pdf: bytes, field_name: str, *, start: int, end: int, expectation: SignatureExpectation | None = None
+) -> BoundSignature:
+    """``expectation`` None: the generic PAdES dictionary (``/ETSI.CAdES.detached``, E2-E6).
+    Otherwise the dictionary mandated by the policy (E7b.2), derived from the registry."""
     try:
         reader = PdfFileReader(BytesIO(pdf), strict=True)
         fields = [(name, value) for name, value, _ in enumerate_sig_fields(reader, filled_status=None)]
@@ -37,8 +42,14 @@ def bind_signature_field(pdf: bytes, field_name: str, *, start: int, end: int) -
         sig = matching[0].get_object()
         if not isinstance(sig, generic.DictionaryObject):
             raise StateIntegrityError("signature value is not a dictionary")
-        if sig.get("/Type") not in (None, "/Sig") or sig.get("/SubFilter") != "/ETSI.CAdES.detached":
-            raise StateIntegrityError("unexpected signature dictionary type or subfilter")
+        if expectation is None:
+            if sig.get("/Type") not in (None, "/Sig") or sig.get("/SubFilter") != "/ETSI.CAdES.detached":
+                raise StateIntegrityError("unexpected signature dictionary type or subfilter")
+        else:
+            try:
+                check_signature_dictionary(sig, expectation)
+            except ValueError as exc:
+                raise StateIntegrityError(str(exc)) from None
         byte_range = [int(v) for v in sig["/ByteRange"]]
         contents = sig.raw_get("/Contents")
         if not isinstance(contents, (generic.ByteStringObject, generic.TextStringObject)):

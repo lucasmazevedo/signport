@@ -202,6 +202,18 @@ def test_8_cms_signature_value_is_verified(pki: LabPki, prepare: Prepare) -> Non
             verify_signed_artifact(p, region, forged, expected_signature_sha256=None)
 
 
+def test_8_cms_signed_attributes_must_be_the_frozen_ones(pki: LabPki, prepare: Prepare) -> None:
+    """A valid signature over OTHER attributes (another preparation of the same signer)."""
+    p, other = prepare(), prepare()
+    region = verify_preparation_bindings(p, **kwargs(p))
+    sig = pki.signer.key.sign(
+        other.signed_attributes_digest, padding.PKCS1v15(), utils.Prehashed(hashes.SHA256())
+    )
+    forged = run(forge_signed_pdf(p, signature=sig, signed_attrs_der=other.signed_attrs_der))
+    with pytest.raises(StateIntegrityError, match="differ from the frozen"):
+        verify_signed_artifact(p, region, forged, expected_signature_sha256=None)
+
+
 def _replace_scv2(target_der: bytes, source_der: bytes) -> bytes:
     target, source = cms.CMSAttributes.load(target_der), cms.CMSAttributes.load(source_der)
     scv2 = next(a for a in source if a["type"].native == "signing_certificate_v2")

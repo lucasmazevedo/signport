@@ -15,6 +15,7 @@ from pyhanko_certvalidator.registry import SimpleCertificateStore
 from support.engine import cipher
 
 from signport_engine.crypto.envelope import AadContext, EnvelopeKind
+from signport_engine.pdf.adrb import assemble_cms
 from signport_engine.pdf.external_signing import PreparedSignature
 from signport_engine.persistence.repository import PreparationRecord
 from signport_engine.state.model import decode_state
@@ -23,6 +24,20 @@ from signport_engine.storage.blobs import EncryptedBlobStore
 
 def blob_store(env: Mapping[str, str]) -> EncryptedBlobStore:
     return EncryptedBlobStore(Path(env["ENGINE_DATA_DIR"]), cipher(env))
+
+
+def open_state(env: Mapping[str, str], r: PreparationRecord) -> bytes:
+    """The decrypted state document of a preparation (test view)."""
+    assert r.state_envelope is not None
+    return cipher(env).open(
+        EnvelopeKind.PREPARATION_STATE,
+        r.state_envelope,
+        AadContext(
+            env["ENGINE_INSTANCE_ID"],
+            r.preparation_id,
+            (r.document_sha256, r.certificate_sha256, r.prepared_pdf_sha256),
+        ),
+    )
 
 
 def load_prepared(env: Mapping[str, str], r: PreparationRecord) -> PreparedSignature:
@@ -49,8 +64,24 @@ async def forge_signed_pdf(
     signature: bytes,
     signed_attrs_der: bytes | None = None,
     certificate_der: bytes | None = None,
+    pyhanko_assembly: bool = False,
 ) -> bytes:
-    """Embed an arbitrary CMS into the prepared PDF, bypassing every Engine verification."""
+    """Embed an arbitrary CMS into the prepared PDF, bypassing every Engine verification. The CMS
+    uses the AD-RB encodings (E7b.2) so that only the forged element differs; ``pyhanko_assembly``
+    uses pyHanko's own assembly instead (NULL digest parameters)."""
+    if not pyhanko_assembly:
+        der = assemble_cms(
+            signed_attrs_der or prepared.signed_attrs_der,
+            signature,
+            certificate_der or prepared.certificate_der,
+            prepared.chain_der,
+        )
+        out = BytesIO(prepared.prepared_pdf)
+        digest = PreparedByteRangeDigest(
+            prepared.byte_range_digest, prepared.reserved_region_start, prepared.reserved_region_end
+        )
+        await PdfTBSDocument.async_finish_signing(out, digest, cms.ContentInfo.load(der))
+        return out.getvalue()
     cert = asn1_x509.Certificate.load(certificate_der or prepared.certificate_der)
     chain = [asn1_x509.Certificate.load(d) for d in prepared.chain_der]
     signer = ExternalSigner(

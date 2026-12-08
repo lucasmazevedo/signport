@@ -243,7 +243,7 @@ Resposta de preparação (resumo; schema completo no OpenAPI): `{"preparation_id
 
 Validação deve verificar integridade, cobertura de revisão, cadeia até âncora ICP-Brasil confiável, período de validade, revogação CRL/OCSP, uso da chave, identidade, política, carimbo quando requerido, alterações incrementais e assinaturas anteriores. Resultado com dimensões separadas e decisão final. Falhas externas de revogação não equivalem a certificado válido. Manter bundle de confiança versionado; não confiar em raiz enviada pelo cliente.
 
-Política: implementar PAdES RB conforme versão vigente DOC-ICP-15 e alterações normativas, com OIDs e atributos corretos. RT depende de ACT e evidência temporal. Não presumir que PAdES Baseline B/T genérico equivale automaticamente a RB/RT ICP-Brasil. Não prometer LTV sem definir perfil aceito e homologar. A aparência visual, QR de verificação e CRM são opcionais, gerados antes do digest. CRM deve vir de cadastro autorizado e não ser inferido do certificado.
+Política: implementar PAdES RB conforme versão vigente DOC-ICP-15 e alterações normativas, com OIDs e atributos corretos. O id `icpbr-pades-rb` designa a versão AD-RB PAdES de geração do registro de políticas do Engine, hoje a 1.3 (OID 2.16.76.1.7.1.11.1.3), cujo dicionário de assinatura usa `/Filter /PBAD_PAdES` e `/SubFilter /PBAD.PAdES` (DOC-ICP-15.03 v9.1, Tabela A.18); registro, artefatos e LPA seguem o ADR-0015. Sem carimbo do tempo, a validação AD-RB só se afirma no instante da validação (Tref, DOC-ICP-15 v4.0 §6.12); `/M` é referência declarada (Tdec), não confiável, e nunca prova o instante da assinatura. RT depende de ACT e evidência temporal. Não presumir que PAdES Baseline B/T genérico equivale automaticamente a RB/RT ICP-Brasil. Não prometer LTV sem definir perfil aceito e homologar. A aparência visual, QR de verificação e CRM são opcionais, gerados antes do digest. CRM deve vir de cadastro autorizado e não ser inferido do certificado.
 
 ## 8. SignPortExtension, SignPortSDK e SignPortDesktop — assinatura local
 
@@ -915,7 +915,7 @@ GitHub Actions: Pest/PHPUnit/Larastan, Pytest/Hypothesis/Pyright, xUnit, Vitest/
 
 ## 26. ADRs — decisões arquiteturais v2.2
 
-ADR-0001 permanece na seção 22; ADR-0012 na seção 29; ADRs 0013 e 0014 na seção 30 e em `docs/architecture/`. Os ADRs seguintes são decisões de projeto aprovadas como baseline, com gates técnicos ainda abertos. Alterações exigem novo ADR, não edição silenciosa da decisão histórica.
+ADR-0001 permanece na seção 22; ADR-0012 na seção 29; ADRs 0013 e 0014 na seção 30 e em `docs/architecture/`; ADR-0015 (registro de políticas ICP-Brasil) em `docs/architecture/`. Os ADRs seguintes são decisões de projeto aprovadas como baseline, com gates técnicos ainda abertos. Alterações exigem novo ADR, não edição silenciosa da decisão histórica.
 
 | ADR | Contexto e decisão | Alternativas / consequência | Gate |
 |---|---|---|---|

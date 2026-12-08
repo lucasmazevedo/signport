@@ -12,6 +12,7 @@ from conftest import run
 from cryptography.hazmat.primitives import serialization
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.sign import fields, signers
+from pyhanko.sign.ades.api import CAdESSignedAttrSpec
 from pyhanko.sign.fields import FieldMDPAction, FieldMDPSpec, MDPPerm, SigFieldSpec
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 from support.pki import Issued
@@ -33,6 +34,7 @@ def pyhanko_sign(
     field_name: str,
     *,
     certify: bool = False,
+    signed_attributes: CAdESSignedAttrSpec | None = None,
     docmdp: MDPPerm = MDPPerm.FILL_FORMS,
     field_mdp: FieldMDPSpec | None = None,
     lock_p: MDPPerm | None = None,
@@ -48,6 +50,7 @@ def pyhanko_sign(
         field_name=field_name,
         subfilter=fields.SigSeedSubFilter.PADES,
         certify=certify,
+        cades_signed_attr_spec=signed_attributes,
         docmdp_permissions=docmdp,
     )
     spec: Any = None

@@ -14,6 +14,15 @@ State machine: prepared -> completing -> completed | failed; prepared -> cancell
   semantically and the binding (REV-05) before adopting anything.
 - ``completed`` means "signed and cryptographically bound", never "normatively valid": validation
   (E5/E7) and the Hub decide release.
+- E7B2-R04 (ADR-0016): publication is decided once, by the live lease holder, under the shared
+  lock: the normative context is re-authenticated, then a durable authenticated publication
+  authorization naming the exact artifact is committed (linearization point), then the artifact
+  is written durably, then ``completed`` is committed. Recovery reconciles an artifact only with
+  the matching authorization, without re-deciding the normative context; it never signs again.
+- E7b.2: ``icpbr-pades-rb`` means PAdES AD-RB of the registry's generation entry, nothing else.
+  Preparation, completion and recovery consult the normative context at the current instant
+  (accepted and authenticated LPA, active policy); a refusal never transitions a preparation
+  and there is no generic fallback. v1 states (no policy binding) are refused with CONFLICT.
 """
 
 import asyncio
@@ -31,7 +40,7 @@ from dataclasses import dataclass
 
 from cryptography import x509
 
-from signport_engine.clock import Clock, SystemClock, to_rfc3339
+from signport_engine.clock import Clock, SystemClock, from_rfc3339, to_rfc3339
 from signport_engine.cms.bindings import verify_preparation_bindings, verify_signed_artifact
 from signport_engine.cms.raw_signature import (
     SUPPORTED_DIGEST_ALGORITHM,
@@ -46,28 +55,44 @@ from signport_engine.errors import ConfigurationError, EngineError, ErrorCode, S
 from signport_engine.faults import FaultPoints, NoFaults
 from signport_engine.ids import require_uuid, uuid7
 from signport_engine.locking import MaintenanceLock
+from signport_engine.pdf.adrb import complete_adrb_signature, prepare_adrb_signature
 from signport_engine.pdf.byte_range import ByteRange
-from signport_engine.pdf.external_signing import (
-    PreparedSignature,
-    complete_external_signature,
-    prepare_external_signature,
-    sha256_hex,
-    signature_field_name,
-)
+from signport_engine.pdf.external_signing import PreparedSignature, sha256_hex, signature_field_name
+from signport_engine.pdf.policy_profile import SignatureExpectation, expectation_for
 from signport_engine.persistence.repository import (
     TERMINAL,
     ArtifactInfo,
     ClaimKind,
+    DecisionWindowElapsed,
     EngineRepository,
+    FencingToken,
     PreparationRecord,
     PreparationStatus,
+    PublicationAuthorization,
     ValidationRow,
 )
 from signport_engine.persistence.sqlite import SqlitePreparationRepository, pending_migrations
-from signport_engine.state.model import decode_state, encode_state, is_compatible_pyhanko
+from signport_engine.policies.icp_brasil.acceptance import LpaAcceptance
+from signport_engine.policies.icp_brasil.basis import current_basis
+from signport_engine.policies.icp_brasil.binding import binding_for, check_state_policy
+from signport_engine.policies.icp_brasil.registry import (
+    SignaturePolicy,
+    by_internal_id,
+    generation_entry,
+    registry_sha256,
+)
+from signport_engine.policies.icp_brasil.runtime import NormativeRuntime, refusal_error
+from signport_engine.policies.icp_brasil.state import PolicyContext, completion_refusal, generation_refusal
+from signport_engine.state.model import (
+    DecodedState,
+    PolicyBinding,
+    decode_state_document,
+    encode_state,
+    is_compatible_pyhanko,
+)
 from signport_engine.storage.blobs import EncryptedBlobStore
 
-SUPPORTED_POLICIES = frozenset({"icpbr-pades-rb"})  # declared only; policy attributes arrive in E7
+SUPPORTED_POLICIES = frozenset({"icpbr-pades-rb"})  # P0 PolicyId values; each maps to a generation entry
 _POLL_SECONDS = 0.05
 _TMP_MIN_AGE_SECONDS = 300  # temp files are never referenced; only age protects in-flight writes
 # Intents protect a prepared blob between its write and the row insert. Cleanup may only expire an
@@ -152,6 +177,16 @@ def validation_aad(instance_id: str, row: ValidationRow) -> AadContext:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Loaded:
+    """A decrypted, policy-checked preparation state (v2 only, since E7b.2)."""
+
+    prepared: PreparedSignature
+    policy: SignaturePolicy
+    binding: PolicyBinding
+    expectation: SignatureExpectation
+
+
 @contextlib.contextmanager
 def _combined(*managers: contextlib.AbstractContextManager[None]) -> Generator[None]:
     with contextlib.ExitStack() as stack:
@@ -183,8 +218,10 @@ class PreparationService:
         *,
         clock: Clock | None = None,
         faults: FaultPoints | None = None,
+        normative: NormativeRuntime | None = None,
     ) -> None:
         self._s = settings
+        self._normative = normative or NormativeRuntime(None, None)
         self._repo = repository
         self._cipher = cipher
         self._blobs = blobs
@@ -271,23 +308,45 @@ class PreparationService:
     def _artifact_aad(self, r: PreparationRecord, artifact_sha256: str) -> AadContext:
         return self._aad(r.preparation_id, r.completion_binding or "", artifact_sha256)
 
-    def _load_prepared(self, r: PreparationRecord) -> PreparedSignature:
+    def _load_prepared(self, r: PreparationRecord) -> _Loaded:
         if r.state_envelope is None or r.prepared_blob is None:
             raise StateIntegrityError("preparation state was discarded")
         state = self._cipher.open(EnvelopeKind.PREPARATION_STATE, r.state_envelope, self._state_aad(r))
         pdf = self._blobs.get(
             r.prepared_blob, EnvelopeKind.PREPARED_PDF, self._aad(r.preparation_id, r.prepared_pdf_sha256)
         )
-        prepared, pyhanko_version = decode_state(state, pdf)
-        if not is_compatible_pyhanko(pyhanko_version):  # REV-14: never finish with another engine build
+        decoded: DecodedState = decode_state_document(state, pdf)
+        if not is_compatible_pyhanko(decoded.pyhanko_version):  # REV-14: never finish with another build
             raise EngineError(
                 ErrorCode.CONFLICT, "Prepared by an incompatible Engine version; prepare again."
             )
-        return prepared
+        registry = current_basis().registry
+        check_state_policy(r.policy, decoded, registry)  # v1 -> CONFLICT; v2 bound to the registry
+        binding = decoded.policy
+        policy = None if binding is None else by_internal_id(binding.policy_internal_id, registry)
+        if binding is None or policy is None:  # unreachable after check_state_policy: fail closed
+            raise StateIntegrityError("preparation state carries no usable policy binding")
+        # The expected profile comes from the registry entry, never from the frozen bytes.
+        return _Loaded(decoded.prepared, policy, binding, expectation_for(policy))
+
+    async def _require_normative(self, loaded: _Loaded, now: dt.datetime) -> PolicyContext:
+        """Completion and recovery: the policy must be usable NOW (accepted and authenticated LPA,
+        policy active). A different but accepted LPA does not invalidate the preparation; an LPA
+        older than the one the preparation was bound to means the accepted state went back."""
+        context = await self._normative.context(self._repo, now)
+        refusal = completion_refusal(loaded.policy, context, now)
+        if refusal is not None:
+            raise refusal_error(refusal, context_reason=None if context.available else context.reason)
+        if context.lpa is None:  # unreachable when available: fail closed
+            raise StateIntegrityError("normative context without an LPA")
+        if from_rfc3339(loaded.binding.lpa_next_update) > context.lpa.next_update:
+            raise StateIntegrityError("preparation is bound to an LPA newer than the accepted one")
+        return context
 
     def _verify_for(
-        self, r: PreparationRecord, prepared: PreparedSignature, *, cert: str, sig_alg: str, dig_alg: str
+        self, r: PreparationRecord, loaded: _Loaded, *, cert: str, sig_alg: str, dig_alg: str
     ) -> ByteRange:
+        prepared = loaded.prepared
         return verify_preparation_bindings(
             prepared,
             persisted_certificate_sha256=r.certificate_sha256,
@@ -297,7 +356,15 @@ class PreparationService:
             requested_certificate_sha256=cert,
             requested_signature_algorithm=sig_alg,
             requested_digest_algorithm=dig_alg,
+            expectation=loaded.expectation,
         )
+
+    # ------------------------------------------------------------------ normative maintenance
+    async def accept_policy_lpa(self) -> LpaAcceptance:
+        """Maintenance (operator): accept the provisioned LPA after authenticating it at the
+        current instant; monotonic and coherent, under the exclusive maintenance lock (ADR-0015)."""
+        with _guard():
+            return await self._normative.accept(self._repo, self._lock, self._clock.now())
 
     # ------------------------------------------------------------------ prepare / get
     async def prepare(
@@ -316,16 +383,35 @@ class PreparationService:
         require_uuid(document_version_id, "document_version_id")
         require_supported_algorithms(digest_algorithm, signature_algorithm)
         if policy not in SUPPORTED_POLICIES:
-            raise EngineError(ErrorCode.VALIDATION_FAILED, "Unsupported policy.")
+            raise EngineError(ErrorCode.UNSUPPORTED_POLICY, "Unknown signature policy.")
         now = self._clock.now()
         expires = expires_at or now + dt.timedelta(seconds=self._s.preparation_ttl_seconds)
         if not now < expires <= now + dt.timedelta(seconds=self._s.max_preparation_ttl_seconds):
             raise EngineError(ErrorCode.VALIDATION_FAILED, "expires_at outside the allowed window.")
+        # E7b.2: the label means AD-RB of the generation entry, never a generic PAdES. The entry
+        # must be enabled and the normative context usable now (no fallback, no download).
+        registry = current_basis().registry
+        entry = generation_entry(policy, registry)
+        with _guard(), self._shared():  # keyring freshness first (REV-16), then the catalog
+            context = await self._normative.context(self._repo, now)
+        refusal = generation_refusal(entry, context, now)
+        if refusal is not None:
+            raise refusal_error(refusal, context_reason=None if context.available else context.reason)
+        if entry is None or context.lpa is None:  # unreachable without a refusal: fail closed
+            raise EngineError(ErrorCode.INTERNAL_ERROR, "Normative context is inconsistent.")
+        binding = binding_for(
+            entry,
+            registry_sha256=registry_sha256(registry),
+            lpa_sha256=context.lpa.sha256,
+            lpa_next_update=to_rfc3339(context.lpa.next_update),
+        )
         # E6a: the id exists before the preparation so that the new signature field gets a
         # name unique to this preparation (never an existing field, never a reused empty one).
         pid = uuid7()
-        prepared = await prepare_external_signature(
+        prepared = await prepare_adrb_signature(
             pdf,
+            policy=entry,
+            signing_time=now,
             expected_document_sha256=expected_document_sha256,
             certificate_der=certificate_der,
             chain_der=chain_der,
@@ -366,7 +452,7 @@ class PreparationService:
                 prepared_key_id=self._blobs.key_id(pdf_ref),
             )
             envelope = self._cipher.seal(
-                EnvelopeKind.PREPARATION_STATE, encode_state(prepared), self._state_aad(record)
+                EnvelopeKind.PREPARATION_STATE, encode_state(prepared, binding), self._state_aad(record)
             )
             record = dataclasses.replace(
                 record, state_envelope=envelope, state_key_id=parse_envelope(envelope).key_id
@@ -428,14 +514,17 @@ class PreparationService:
                 ErrorCode.CONFLICT, "Preparation is being completed with a different signature."
             )
 
-        # 1) Verify everything before any state transition (plan P1 §12.1, checks 1-7).
-        prepared = self._load_prepared(record)
+        # 1) Verify everything before any state transition (plan P1 §12.1, checks 1-7), then the
+        #    normative context at the current instant (E7b.2): a refusal never transitions.
+        loaded = self._load_prepared(record)
+        prepared = loaded.prepared
         region = self._verify_for(
-            record, prepared, cert=certificate_sha256, sig_alg=signature_algorithm, dig_alg=digest_algorithm
+            record, loaded, cert=certificate_sha256, sig_alg=signature_algorithm, dig_alg=digest_algorithm
         )
         verify_raw_rsa_signature(
             x509.load_der_x509_certificate(prepared.certificate_der), prepared.signed_attrs_der, signature
         )
+        await self._require_normative(loaded, self._clock.now())
 
         # 2) Claim. Wait boundedly if another process holds a live lease.
         owner = self._owner()
@@ -467,8 +556,9 @@ class PreparationService:
 
         # 3) Build the CMS (deterministic) and verify the output semantically (checks 8-9, REV-05).
         try:
-            signed = await complete_external_signature(
+            signed = await complete_adrb_signature(
                 prepared,
+                expectation=loaded.expectation,
                 signature=signature,
                 signature_algorithm=signature_algorithm,
                 certificate_sha256=certificate_sha256,
@@ -490,11 +580,65 @@ class PreparationService:
                     # The caller still gets CMS_RESERVATION_EXCEEDED.
             raise
         verify_signed_artifact(
-            prepared, region, signed, expected_signature_sha256=hashlib.sha256(signature).hexdigest()
+            prepared,
+            region,
+            signed,
+            expected_signature_sha256=hashlib.sha256(signature).hexdigest(),
+            expectation=loaded.expectation,
         )
         artifact_sha = sha256_hex(signed)
         ref = f"artifacts/{pid}/{artifact_sha}.bin"
         self._faults.hit("before_artifact_write")
+        # The lock fences LPA updates, but time can advance during claim and CMS assembly (R03).
+        decided_at = self._clock.now()
+        context = await self._require_normative(loaded, decided_at)
+        if context.acceptance is None or context.lpa is None:  # unreachable when available
+            raise StateIntegrityError("normative context without an accepted LPA")
+        # E7B-REV-07: the lock keeps the normative STATE fixed, not time. The context evaluated at
+        # decided_at stays available until its stability horizon; the authorization re-checks the
+        # instant it reads under the write lock against [decided_at, horizon).
+        horizon = self._normative.horizon(context, decided_at)
+        # E7B2-R04: linearization point. The authorization is durable and fenced BEFORE the
+        # artifact exists; the shared lock held since the claim keeps the normative state fixed
+        # until the commit, so the artifact can only be published under this decision.
+        authorization = PublicationAuthorization(
+            preparation_id=pid,
+            attempt_id=attempt_id,
+            completion_binding=binding,
+            lease_owner=token.owner,
+            state_version=token.state_version + 1,
+            artifact_ref=ref,
+            artifact_sha256=artifact_sha,
+            artifact_size=len(signed),
+            signature_sha256=hashlib.sha256(signature).hexdigest(),
+            signed_attributes_digest_b64=claimed.signed_attributes_digest_b64,
+            policy_internal_id=loaded.policy.internal_id,
+            generation_profile=loaded.binding.generation_profile,
+            registry_sha256=loaded.binding.policy_registry_sha256,
+            lpa_sha256=context.acceptance.lpa_sha256,
+            lpa_sequence=context.acceptance.sequence,
+            lpa_next_update=context.acceptance.next_update,
+            decided_at=decided_at,
+        )
+        self._faults.hit("before_publication_authorization")
+        try:
+            authorized = self._repo.authorize_publication(
+                pid,
+                token=token,
+                authorization=authorization,
+                deadline=record.expires_at + self._grace(),
+                decision_window=(decided_at, horizon),
+            )
+        except DecisionWindowElapsed:
+            # Nothing was written. Report the current normative refusal when there is one.
+            await self._require_normative(loaded, self._clock.now())
+            raise
+        except EngineError as exc:
+            if exc.code is not ErrorCode.CONFLICT:
+                raise
+            return self._lease_lost(pid, binding)
+        token = FencingToken(token.owner, authorized.state_version)
+        self._faults.hit("after_publication_authorized")
         self._blobs.put(ref, EnvelopeKind.SIGNED_ARTIFACT, signed, self._artifact_aad(claimed, artifact_sha))
         self._faults.hit("after_artifact_write")
 
@@ -513,11 +657,15 @@ class PreparationService:
         except EngineError as exc:
             if exc.code is not ErrorCode.CONFLICT:
                 raise
-            current = self._repo.get(pid)  # our lease was lost (expired / taken over)
-            if current.status is PreparationStatus.COMPLETED and current.completion_binding == binding:
-                return self._existing(current)[0]
-            raise EngineError(ErrorCode.SERVICE_UNAVAILABLE, "Completion lease lost; retry later.") from None
+            return self._lease_lost(pid, binding)
         return CompletionResult(done)
+
+    def _lease_lost(self, pid: str, binding: str) -> CompletionResult:
+        """Our lease was lost (expired / taken over): the existing result, or retry later."""
+        current = self._repo.get(pid)
+        if current.status is PreparationStatus.COMPLETED and current.completion_binding == binding:
+            return self._existing(current)[0]
+        raise EngineError(ErrorCode.SERVICE_UNAVAILABLE, "Completion lease lost; retry later.")
 
     def _existing(self, record: PreparationRecord) -> tuple[CompletionResult, bytes]:
         """Decrypt once (REV-14) and distinguish retention removal from unexpected loss (REV-12)."""
@@ -547,23 +695,56 @@ class PreparationService:
             return self._repo.cancel(preparation_id, now=self._clock.now())
 
     # ------------------------------------------------------------------ recovery (REV-05/06/08/09)
-    def _verified_artifact(self, record: PreparationRecord, ref: str) -> bytes:
-        """Adopt nothing on AEAD authenticity alone: full semantic and binding verification."""
+    def _reconcilable(self, record: PreparationRecord, auth: PublicationAuthorization, signed: bytes) -> None:
+        """E7B2-R04: the authorization must name exactly this completion and this artifact, and
+        the accepted normative state must not have gone back behind it (rollback, R02)."""
+        if (
+            auth.attempt_id != record.completion_attempt_id
+            or auth.completion_binding != record.completion_binding
+            or auth.signed_attributes_digest_b64 != record.signed_attributes_digest_b64
+            or auth.artifact_sha256 != sha256_hex(signed)
+            or auth.artifact_size != len(signed)
+        ):
+            raise StateIntegrityError("artifact does not match its publication authorization")
+        accepted = self._repo.lpa_acceptance()
+        if (
+            accepted is None
+            or accepted.sequence < auth.lpa_sequence
+            or (accepted.sequence == auth.lpa_sequence and accepted.lpa_sha256 != auth.lpa_sha256)
+        ):
+            raise StateIntegrityError("accepted normative state is older than the publication authorization")
+
+    async def _verified_artifact(self, record: PreparationRecord, auth: PublicationAuthorization) -> bytes:
+        """Adopt nothing on AEAD authenticity alone: full semantic and binding verification of the
+        artifact the durable publication authorization names (E7B2-R04). The normative context is
+        NOT decided again: the publication was decided, under it, before the artifact existed; a
+        later expiry or revocation does not undo it (and never allows a new signature). A refusal
+        leaves the preparation as it is: nothing is adopted and nothing is destroyed."""
         if record.completion_binding is None or record.completion_attempt_id is None:
             raise StateIntegrityError("completing preparation without binding")
-        sha = ref.rsplit("/", 1)[1].removesuffix(".bin")
-        signed = self._blobs.get(ref, EnvelopeKind.SIGNED_ARTIFACT, self._artifact_aad(record, sha))
-        if sha256_hex(signed) != sha:
-            raise StateIntegrityError("artifact hash mismatch")
-        prepared = self._load_prepared(record)
+        ref = auth.artifact_ref
+        signed = self._blobs.get(
+            ref, EnvelopeKind.SIGNED_ARTIFACT, self._artifact_aad(record, auth.artifact_sha256)
+        )
+        self._reconcilable(record, auth, signed)
+        loaded = self._load_prepared(record)
+        if (
+            auth.policy_internal_id != loaded.policy.internal_id
+            or auth.generation_profile != loaded.binding.generation_profile
+            or auth.registry_sha256 != loaded.binding.policy_registry_sha256
+            or auth.lpa_next_update < from_rfc3339(loaded.binding.lpa_next_update)
+        ):
+            raise StateIntegrityError("publication authorization does not match the preparation state")
         region = self._verify_for(
             record,
-            prepared,
+            loaded,
             cert=record.certificate_sha256,
             sig_alg=record.signature_algorithm,
             dig_alg=record.digest_algorithm,
         )
-        signature = verify_signed_artifact(prepared, region, signed, expected_signature_sha256=None)
+        signature = verify_signed_artifact(
+            loaded.prepared, region, signed, expected_signature_sha256=None, expectation=loaded.expectation
+        )
         recovered = completion_binding(
             record.preparation_id,
             record.completion_attempt_id,
@@ -574,10 +755,14 @@ class PreparationService:
         )
         if recovered != record.completion_binding:
             raise StateIntegrityError("artifact signature does not match the claimed completion")
+        if hashlib.sha256(signature).hexdigest() != auth.signature_sha256:
+            raise StateIntegrityError("artifact signature does not match its publication authorization")
         return signed
 
     async def recover_stale(self, *, limit: int = 100) -> list[str]:
-        """Finish completions whose process died after publishing a verifiable artifact."""
+        """Reconcile completions whose process died after durably publishing the artifact its
+        publication authorization names (E7B2-R04). Without a matching authorization, or without
+        the artifact, nothing is adopted and nothing is signed: the E4 deadline then fails it."""
         recovered: list[str] = []
         with _guard(), self._shared():
             for pid in self._repo.stale_completing(now=self._clock.now(), limit=limit):
@@ -587,24 +772,27 @@ class PreparationService:
                 now = self._clock.now()  # per row: never a timestamp from before earlier slow work
                 lease = dt.timedelta(seconds=self._s.lease_seconds)
                 deadline = record.expires_at + self._grace()
-                candidates = [b for b in self._blobs.all_blobs() if b.startswith(f"artifacts/{pid}/")]
-                if now >= deadline or len(candidates) != 1:
-                    if now >= deadline:  # claim marks it failed: no indefinite recovery (REV-09)
-                        self._repo.claim_completion(
-                            pid,
-                            binding=record.completion_binding,
-                            attempt_id=record.completion_attempt_id,
-                            owner=self._owner(),
-                            lease=lease,
-                            deadline=deadline,
-                        )
+                if now >= deadline:  # claim marks it failed: no indefinite recovery (REV-09)
+                    self._repo.claim_completion(
+                        pid,
+                        binding=record.completion_binding,
+                        attempt_id=record.completion_attempt_id,
+                        owner=self._owner(),
+                        lease=lease,
+                        deadline=deadline,
+                    )
                     continue
-                ref = candidates[0]
                 try:
-                    signed = self._verified_artifact(record, ref)
+                    auth = self._repo.publication_authorization(pid)
+                except StateIntegrityError:
+                    continue  # never adopt on inconsistent evidence; integrity is reported on read
+                if auth is None or not self._blobs.exists(auth.artifact_ref):
+                    continue  # (C, D) authorization without artifact, or no authorization
+                try:
+                    signed = await self._verified_artifact(record, auth)
                 except (StateIntegrityError, EngineError):
                     continue  # never publish anything that fails re-verification
-                self._blobs.ensure_durable(ref)  # REV-08: durable before it becomes referenced
+                self._blobs.ensure_durable(auth.artifact_ref)  # REV-08: durable before it becomes referenced
                 claim = self._repo.claim_completion(
                     pid,
                     binding=record.completion_binding,
@@ -614,12 +802,16 @@ class PreparationService:
                     deadline=deadline,
                 )
                 if claim.kind is ClaimKind.TAKEN_OVER:
-                    sha = ref.rsplit("/", 1)[1].removesuffix(".bin")
                     self._repo.mark_completed(
                         pid,
                         token=claim.token,
                         binding=record.completion_binding,
-                        artifact=ArtifactInfo(ref, sha, len(signed), self._blobs.key_id(ref)),
+                        artifact=ArtifactInfo(
+                            auth.artifact_ref,
+                            auth.artifact_sha256,
+                            len(signed),
+                            self._blobs.key_id(auth.artifact_ref),
+                        ),
                         deadline=deadline,
                     )
                     recovered.append(pid)
@@ -819,6 +1011,9 @@ def open_engine(
     if not current:  # registering keys or changing the active key needs effective exclusion
         with lock.exclusive():
             repo.sync_key_registry(keyring, now=(clock or SystemClock()).now())
+    normative = NormativeRuntime.from_env(env)  # E7b.2: provisioned policy bundle (optional)
     cipher = EnvelopeCipher(keyring, repo)
     blobs = EncryptedBlobStore(settings.data_dir, cipher)
-    return PreparationService(settings, repo, cipher, blobs, keyring, lock, clock=clock, faults=faults)
+    return PreparationService(
+        settings, repo, cipher, blobs, keyring, lock, clock=clock, faults=faults, normative=normative
+    )

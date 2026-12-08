@@ -6,18 +6,27 @@ its SHA-256. Compatibility policy (REV-14): a preparation may only be completed 
 exact pyHanko version that created it (``COMPATIBLE_PYHANKO_VERSIONS`` lists extra
 versions explicitly verified to produce identical CMS/PDF bytes; empty in P1).
 Parsing is strict: exact member set, no duplicates, typed values, strict Base64.
+
+Versions (E7b.1, errata E-1): ``v1`` carries no policy binding; ``v2`` adds the normative identity
+of the policy the preparation was bound to (contract and internal id, OID, version, hash algorithm,
+internal and file hash), the generation profile, the registry hash and the LPA context. A v1 state
+is never reinterpreted as v2, missing members are never filled in, and unknown versions are refused.
 """
 
 import base64
 import binascii
 import json
+import re
+from dataclasses import dataclass
 from importlib.metadata import version
 from typing import Any
 
+from signport_engine.clock import from_rfc3339
 from signport_engine.errors import StateIntegrityError
 from signport_engine.pdf.external_signing import PreparedSignature
 
 SCHEMA = "signport-engine/preparation-state/v1"
+SCHEMA_V2 = "signport-engine/preparation-state/v2"
 COMPATIBLE_PYHANKO_VERSIONS: frozenset[str] = frozenset()
 
 
@@ -44,6 +53,69 @@ _STR = (
 )
 _INT = ("reserved_region_start", "reserved_region_end")
 _KEYS = frozenset((*_STR, *_INT, "chain_der_b64"))
+_POLICY = (
+    "policy_id",
+    "policy_internal_id",
+    "policy_oid",
+    "policy_version",
+    "policy_hash_algorithm",
+    "policy_hash_hex",
+    "policy_file_sha256",
+    "generation_profile",
+    "policy_registry_sha256",
+    "lpa_sha256",
+    "lpa_next_update",
+)
+_KEYS_V2 = frozenset((*_KEYS, *_POLICY))
+_PATTERNS = {
+    "policy_id": re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$"),
+    "policy_internal_id": re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$"),
+    "policy_oid": re.compile(r"^[0-2](\.(0|[1-9][0-9]*))+$"),
+    "policy_version": re.compile(r"^[0-9]+(\.[0-9]+){0,3}$"),
+    "policy_hash_algorithm": re.compile(r"^[0-2](\.(0|[1-9][0-9]*))+$"),
+    "policy_hash_hex": re.compile(r"^[0-9a-f]{64}$"),
+    "policy_file_sha256": re.compile(r"^[0-9a-f]{64}$"),
+    "generation_profile": re.compile(r"^[a-z0-9][a-z0-9-]{0,62}/[0-9]{1,6}$"),
+    "policy_registry_sha256": re.compile(r"^[0-9a-f]{64}$"),
+    "lpa_sha256": re.compile(r"^[0-9a-f]{64}$"),
+    "lpa_next_update": re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"),
+}
+
+
+def _valid_member(name: str, value: object) -> bool:
+    if not isinstance(value, str) or not _PATTERNS[name].fullmatch(value):
+        return False
+    if name == "lpa_next_update":  # a real instant, not only the shape of one (E7B1-R08)
+        try:
+            from_rfc3339(value)
+        except ValueError:
+            return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyBinding:
+    """Normative identity frozen with a v2 preparation (authenticated by the state AEAD)."""
+
+    policy_id: str
+    policy_internal_id: str
+    policy_oid: str
+    policy_version: str
+    policy_hash_algorithm: str
+    policy_hash_hex: str
+    policy_file_sha256: str
+    generation_profile: str
+    policy_registry_sha256: str
+    lpa_sha256: str
+    lpa_next_update: str  # RFC 3339 UTC, as recorded in the accepted LPA
+
+
+@dataclass(frozen=True, slots=True)
+class DecodedState:
+    prepared: PreparedSignature
+    pyhanko_version: str
+    schema: str
+    policy: PolicyBinding | None  # None exactly for v1
 
 
 def _b64(data: bytes) -> str:
@@ -68,9 +140,10 @@ def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def encode_state(prepared: PreparedSignature) -> bytes:
-    doc = {
-        "schema": SCHEMA,
+def encode_state(prepared: PreparedSignature, policy: PolicyBinding | None = None) -> bytes:
+    """v1 without ``policy``; v2 with it (the only producer of v2 is AD-RB generation, E7b.2)."""
+    doc: dict[str, Any] = {
+        "schema": SCHEMA if policy is None else SCHEMA_V2,
         "pyhanko_version": current_pyhanko_version(),
         "field_name": prepared.field_name,
         "document_sha256": prepared.document_sha256,
@@ -85,16 +158,31 @@ def encode_state(prepared: PreparedSignature) -> bytes:
         "digest_algorithm": prepared.digest_algorithm,
         "signature_algorithm": prepared.signature_algorithm,
     }
+    if policy is not None:
+        for name in _POLICY:
+            value = getattr(policy, name)
+            if not _valid_member(name, value):
+                raise StateIntegrityError(f"invalid policy binding member: {name}")
+            doc[name] = value
     return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def decode_state(data: bytes, prepared_pdf: bytes) -> tuple[PreparedSignature, str]:
-    """Return the prepared signature and the pyHanko version that produced it."""
+    """Return the prepared signature and the pyHanko version that produced it (v1 or v2)."""
+    decoded = decode_state_document(data, prepared_pdf)
+    return decoded.prepared, decoded.pyhanko_version
+
+
+def decode_state_document(data: bytes, prepared_pdf: bytes) -> DecodedState:
     try:
         doc = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicates)
     except (UnicodeDecodeError, ValueError):
         raise StateIntegrityError("state is not valid JSON") from None
-    if not isinstance(doc, dict) or frozenset(doc) != _KEYS or doc["schema"] != SCHEMA:
+    if not isinstance(doc, dict):
+        raise StateIntegrityError("unexpected state schema")
+    schema = doc.get("schema")
+    expected = {SCHEMA: _KEYS, SCHEMA_V2: _KEYS_V2}.get(schema) if isinstance(schema, str) else None
+    if expected is None or frozenset(doc) != expected:
         raise StateIntegrityError("unexpected state schema")
     if not all(isinstance(doc[k], str) for k in _STR):
         raise StateIntegrityError("state string field has wrong type")
@@ -118,4 +206,10 @@ def decode_state(data: bytes, prepared_pdf: bytes) -> tuple[PreparedSignature, s
         digest_algorithm=doc["digest_algorithm"],
         signature_algorithm=doc["signature_algorithm"],
     )
-    return prepared, doc["pyhanko_version"]
+    policy: PolicyBinding | None = None
+    if schema == SCHEMA_V2:
+        for name in _POLICY:
+            if not _valid_member(name, doc[name]):
+                raise StateIntegrityError(f"invalid policy binding member: {name}")
+        policy = PolicyBinding(**{name: doc[name] for name in _POLICY})
+    return DecodedState(prepared, doc["pyhanko_version"], str(schema), policy)

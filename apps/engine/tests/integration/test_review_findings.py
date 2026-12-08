@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, utils
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
-from support import workers
+from support import normative, workers
 from support.engine import (
     ALG,
     ATTEMPT_ID,
@@ -35,18 +35,22 @@ from support.engine import (
     SimulatedCrash,
     engine_env,
     new_key,
+    normative_env,
     repository,
     service,
     sign_view,
 )
 from support.forge import artifact_aad, blob_store, forge_signed_pdf, load_prepared
+from support.normative import SyntheticNormative
 from support.pki import LabPki, reissue_same_key
 
 from signport_engine.cms.bindings import verify_preparation_bindings
 from signport_engine.crypto.envelope import EnvelopeKind
 from signport_engine.crypto.keys import Keyring, Purpose, load_keyring
 from signport_engine.errors import ConfigurationError, EngineError, ErrorCode, StateIntegrityError
-from signport_engine.pdf.external_signing import complete_external_signature, sha256_hex
+from signport_engine.pdf.adrb import complete_adrb_signature
+from signport_engine.pdf.external_signing import sha256_hex
+from signport_engine.pdf.policy_profile import expectation_for
 from signport_engine.pdf.signature_field import bind_signature_field
 from signport_engine.persistence.repository import ClaimKind, FencingToken, PreparationStatus
 from signport_engine.service import PreparationService, PreparationView, completion_binding
@@ -80,7 +84,12 @@ def keyfile(path: Path, active: str, keys: dict[str, str]) -> str:
 
 
 def base_env(tmp_path: Path, **extra: str) -> dict[str, str]:
-    return {"ENGINE_DATA_DIR": str(tmp_path / "engine"), "ENGINE_INSTANCE_ID": INSTANCE, **extra}
+    return {
+        "ENGINE_DATA_DIR": str(tmp_path / "engine"),
+        "ENGINE_INSTANCE_ID": INSTANCE,
+        **normative_env(),
+        **extra,
+    }
 
 
 @contextlib.contextmanager
@@ -367,8 +376,12 @@ def test_rev05_valid_artifact_not_matching_the_claimed_binding_is_not_adopted(
     )
     prepared = load_prepared(env, repository(env).get(pid))
     genuine = run(
-        complete_external_signature(
-            prepared, signature=sig, signature_algorithm=ALG, certificate_sha256=prepared.certificate_sha256
+        complete_adrb_signature(
+            prepared,
+            expectation=expectation_for(normative.ACTIVE.entry),  # type: ignore[union-attr]
+            signature=sig,
+            signature_algorithm=ALG,
+            certificate_sha256=prepared.certificate_sha256,
         )
     )
     _plant(env, pid, genuine)
@@ -394,13 +407,14 @@ def test_rev06_stale_token_and_expired_lease_cannot_commit(tmp_path: Path, pki: 
         lease_until=now + dt.timedelta(seconds=10),
         deadline=far,
     )
-    from signport_engine.persistence.repository import ArtifactInfo
+    from support.publication import authorize
 
-    art = ArtifactInfo("artifacts/x/y.bin", "0" * 64, 1, "k1")
+    # E7B2-R04: the publication is authorized by the live holder before the commit
+    first_token, art = authorize(repo, first.record, first.token, deadline=far, now=now)
     with pytest.raises(EngineError):  # lease expired, no takeover yet: the old owner may NOT commit
         repo.mark_completed(
             pid,
-            token=first.token,
+            token=first_token,
             binding="b",
             artifact=art,
             deadline=far,
@@ -417,12 +431,15 @@ def test_rev06_stale_token_and_expired_lease_cannot_commit(tmp_path: Path, pki: 
         deadline=far,
     )
     assert second.kind is ClaimKind.TAKEN_OVER
-    for token in (first.token, FencingToken("B", first.token.state_version)):  # old owner / stale version
+    for token in (first_token, FencingToken("B", first_token.state_version)):  # old owner / stale version
         with pytest.raises(EngineError):
             repo.mark_completed(pid, token=token, binding="b", artifact=art, deadline=far, now=later)
+    with pytest.raises(EngineError):  # nor authorize another publication with a stale token
+        authorize(repo, second.record, first_token, deadline=far, now=later)
+    second_token, art = authorize(repo, second.record, second.token, deadline=far, now=later)
     assert (
         repo.mark_completed(
-            pid, token=second.token, binding="b", artifact=art, deadline=far, now=later
+            pid, token=second_token, binding="b", artifact=art, deadline=far, now=later
         ).status
         is PreparationStatus.COMPLETED
     )
@@ -802,7 +819,7 @@ def test_rev12_contracts_hold_in_every_state_and_after_cleanup(
     async def overflow(*_a: object, **_k: object) -> bytes:
         raise EngineError(ErrorCode.CMS_RESERVATION_EXCEEDED, "simulated")
 
-    monkeypatch.setattr(service_module, "complete_external_signature", overflow)
+    monkeypatch.setattr(service_module, "complete_adrb_signature", overflow)
     with pytest.raises(EngineError):
         complete(svc, failed, sign_view(pki.signer, failed))
     monkeypatch.undo()
@@ -992,7 +1009,9 @@ def test_rev14_corrupted_database_fails_closed(tmp_path: Path) -> None:
         service(env)
 
 
-def test_rev14_distinct_certificates_sharing_one_public_key(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:
+def test_rev14_distinct_certificates_sharing_one_public_key(
+    tmp_path: Path, pki: LabPki, pdf: bytes, synthetic_policy_environment: SyntheticNormative
+) -> None:
     twin = reissue_same_key(pki.signer, pki.intermediate)
     env = engine_env(tmp_path / "engine")
     svc = service(env)
@@ -1015,6 +1034,7 @@ def test_rev14_distinct_certificates_sharing_one_public_key(tmp_path: Path, pki:
             requested_certificate_sha256=swapped.certificate_sha256,
             requested_signature_algorithm=ALG,
             requested_digest_algorithm="SHA-256",
+            expectation=expectation_for(synthetic_policy_environment.entry),  # E7b.2: AD-RB profile
         )
     assert err.value.code is ErrorCode.CERTIFICATE_MISMATCH  # signingCertificateV2 pins the original
     assert complete(svc, view, sig).record.status is PreparationStatus.COMPLETED
@@ -1216,11 +1236,10 @@ def test_rev19_lease_never_outlives_the_deadline(tmp_path: Path, pki: LabPki, pd
 def test_rev19_commit_is_refused_at_the_deadline_even_with_a_live_lease(
     tmp_path: Path, pki: LabPki, pdf: bytes
 ) -> None:
-    from signport_engine.persistence.repository import ArtifactInfo
+    from support.publication import authorize
 
     env = engine_env(tmp_path / "engine")
     svc = service(env)
-    art = ArtifactInfo("artifacts/x/y.bin", "0" * 64, 1, "k1")
     repo = repository(env)
     for offset, ok in ((-1, True), (0, False)):
         view = prepare(svc, pki, pdf)
@@ -1236,17 +1255,17 @@ def test_rev19_commit_is_refused_at_the_deadline_even_with_a_live_lease(
         )
         deadline = now + dt.timedelta(seconds=10)  # tighter than the lease
         at = deadline + dt.timedelta(seconds=offset)
+        token, art = authorize(repo, claim.record, claim.token, deadline=deadline, now=now)
         if ok:
-            done = repo.mark_completed(
-                pid, token=claim.token, binding="b", artifact=art, deadline=deadline, now=at
-            )
+            done = repo.mark_completed(pid, token=token, binding="b", artifact=art, deadline=deadline, now=at)
             assert done.status is PreparationStatus.COMPLETED
         else:
             with pytest.raises(EngineError) as err:
-                repo.mark_completed(
-                    pid, token=claim.token, binding="b", artifact=art, deadline=deadline, now=at
-                )
+                repo.mark_completed(pid, token=token, binding="b", artifact=art, deadline=deadline, now=at)
             assert err.value.code is ErrorCode.CONFLICT
+            with pytest.raises(EngineError) as late:  # nor a publication authorized at the deadline
+                authorize(repo, claim.record, token, deadline=deadline, now=at)
+            assert late.value.code is ErrorCode.CONFLICT
 
 
 def test_rev19_time_is_read_after_waiting_for_the_write_lock(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:
@@ -1346,7 +1365,7 @@ def test_rev19_cms_reservation_exceeded_is_reported_even_past_the_deadline(
         clock.current = view.record.expires_at  # CMS assembly finished exactly at the deadline
         raise EngineError(ErrorCode.CMS_RESERVATION_EXCEEDED, "simulated")
 
-    monkeypatch.setattr(service_module, "complete_external_signature", overflow_at_deadline)
+    monkeypatch.setattr(service_module, "complete_adrb_signature", overflow_at_deadline)
     with pytest.raises(EngineError) as err:
         complete(svc, view, sign_view(pki.signer, view))
     assert err.value.code is ErrorCode.CMS_RESERVATION_EXCEEDED  # semantics preserved

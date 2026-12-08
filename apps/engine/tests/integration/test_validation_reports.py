@@ -704,6 +704,33 @@ def test_without_expected_policy_a_generic_cryptographic_evaluation_can_be_valid
     assert r.decision is Decision.VALID
 
 
+def test_external_signature_with_unknown_policy_keeps_independent_crypto_result(
+    ctx: Ctx, pki: LabPki, pdf: bytes
+) -> None:
+    from pyhanko.sign.ades.api import CAdESSignedAttrSpec
+    from pyhanko.sign.ades.cades_asn1 import SignaturePolicyIdentifier
+    from support.signed_pdfs import pyhanko_sign
+
+    policy = SignaturePolicyIdentifier(
+        name="signature_policy_id",
+        value={
+            "sig_policy_id": "2.999.987.1",
+            "sig_policy_hash": {"digest_algorithm": {"algorithm": "sha256"}, "digest": bytes(32)},
+        },
+    )
+    signed = pyhanko_sign(
+        pdf,
+        pki.signer,
+        (pki.intermediate,),
+        "External",
+        signed_attributes=CAdESSignedAttrSpec(signature_policy_identifier=policy),
+    )
+    assert validate(ctx, signed, evidence=good(pki)).decision is Decision.VALID
+    report = validate(ctx, signed, evidence=good(pki), expected_policy="icpbr-pades-rb")
+    assert report.signatures[0].checks["policy"].code == POLICY_NOT_EVALUATED
+    assert report.decision is Decision.INDETERMINATE
+
+
 def test_historical_reports_keep_their_original_context(tmp_path: Path, pki: LabPki, pdf: bytes) -> None:
     from support.revocation import write_bundle
 

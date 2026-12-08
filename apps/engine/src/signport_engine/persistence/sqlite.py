@@ -10,7 +10,12 @@ Integrity (all HMAC-SHA256 with the metadata subkey):
 - ``row_mac`` over every column of a preparation;
 - ``chain_mac`` chaining every event; reads verify the chain ends at the row's version/status;
 - ``nonce_counters.mac`` over (installation, key id, key fingerprint, purpose, counter);
-- ``key_registry`` binds key id <-> non-secret key fingerprint (no secret stored).
+- ``key_registry`` binds key id <-> non-secret key fingerprint (no secret stored);
+- ``engine_meta['key_catalog']`` (format 4) authenticates the key history, the counters and the
+  accepted LPA; ``engine_meta['normative_checkpoint']``, written in the same transaction, binds
+  the exact catalog (E7B2-R02): an isolated restore of either record fails closed;
+- ``publication_authorizations`` (schema v3, E7B2-R04/ADR-0016): the fenced decision to publish
+  one exact artifact, cross-checked with the last ``publication_authorized`` event.
 Limits (documented, REV-02/REV-04): these detect tampering and inconsistent partial
 rollback. They do NOT detect a coordinated restore of authenticated rows (e.g. a
 preparation together with its earlier event chain, or older counter rows), nor a restore
@@ -41,13 +46,16 @@ from signport_engine.persistence.repository import (
     ArtifactInfo,
     ClaimKind,
     ClaimOutcome,
+    DecisionWindowElapsed,
     FencingToken,
     PreparationRecord,
     PreparationStatus,
+    PublicationAuthorization,
     RegistryState,
     ValidationRow,
     ValidationStatus,
 )
+from signport_engine.policies.icp_brasil.acceptance import LpaAcceptance
 
 _GENESIS = bytes(32)
 _UNSAFE_FILESYSTEMS = frozenset(
@@ -142,6 +150,19 @@ MIGRATIONS: tuple[str, ...] = (
     ) STRICT;
     CREATE INDEX validations_created ON validations(created_at)
     """,
+    # v3 (E7b.2, E7B2-R04, ADR-0016): durable, authenticated publication authorizations. Additive
+    # only. One row per preparation: the latest authorization, cross-checked against the
+    # authenticated event chain ("publication_authorized"); removed with its preparation. The
+    # same transaction upgrades the key catalog to format 4 (normative checkpoint, E7B2-R02).
+    """
+    CREATE TABLE publication_authorizations (
+      preparation_id TEXT PRIMARY KEY REFERENCES preparations(preparation_id) ON DELETE CASCADE,
+      state_version INTEGER NOT NULL CHECK (state_version >= 1),
+      document TEXT NOT NULL,
+      mac_key_id TEXT NOT NULL,
+      mac BLOB NOT NULL
+    ) STRICT
+    """,
 )
 
 _COLUMNS = [f.name for f in dataclasses.fields(PreparationRecord)]
@@ -159,8 +180,42 @@ _ENVELOPE_PURPOSES = (Purpose.STATE, Purpose.ARTIFACT, Purpose.VALIDATION_REPORT
 # Catalog format 2 (E5b) is authenticated under a different label, so an Engine built before
 # migration v2 (which only knows format 1) fails closed on a migrated database instead of
 # operating without knowing about validation reports.
-_CATALOG_FORMAT = 2
-_CATALOG_LABELS = {1: b"key-catalog\x00", 2: b"key-catalog\x00v2\x00"}
+# Format 3 (E7b, E7B1-R02/R03) also carries the accepted ICP-Brasil LPA ("l"), so the normative
+# state is part of the one authenticated catalog: its removal, its replacement by an earlier
+# authenticated record or a copy from another installation fail closed. The new label makes every
+# earlier Engine (E3-E6, which never refuses a generic preparation labelled with the AD-RB policy)
+# refuse the upgraded database, at start-up and, through the generation bump of the upgrade, in
+# processes that were already running. No SQLite schema change is involved.
+# Format 4 (E7b.2, E7B2-R02) has the same members as format 3 and is ALWAYS accompanied by the
+# normative checkpoint (below). Formats 1-3 are read only inside the migrating transaction that
+# upgrades them (schema v3), never afterwards: once the schema has migration v3, an earlier
+# catalog format can only come from an isolated restore and fails closed.
+_CATALOG_FORMAT = 4
+_CATALOG_LABELS = {
+    1: b"key-catalog\x00",
+    2: b"key-catalog\x00v2\x00",
+    3: b"key-catalog\x00v3\x00",
+    4: b"key-catalog\x00v4\x00",
+}
+_CATALOG_KEYS_V3 = frozenset({"v", "i", "g", "a", "k", "e", "c", "l"})
+_LPA_KEYS = frozenset({"n", "l", "u", "m", "s", "r", "a", "x", "t"})
+# Pre-release (E7b.1 development checkpoint) location of the LPA state: never read, always refused.
+_PRERELEASE_LPA_META_KEY = "icp_lpa_acceptance"
+# Normative acceptance checkpoint (E7B2-R02): a second authenticated record, logically distinct
+# from the catalog, written in the same transaction as every catalog write. It binds the
+# installation, the MAC key of the catalog, the generation, the SHA-256 of the exact catalog
+# document and the normative identity (LPA sequence and hash). Restoring, removing or editing the
+# catalog OR the checkpoint in isolation fails closed. Restoring BOTH from the same earlier state
+# (or the whole database) is a coordinated rollback and is NOT detected: this is not an external
+# monotonic anchor (P1.5).
+_CHECKPOINT_META_KEY = "normative_checkpoint"
+_CHECKPOINT_FORMAT = 1
+_CHECKPOINT_LABEL = b"normative-checkpoint\x00v1\x00"
+_CHECKPOINT_KEYS = frozenset({"v", "i", "k", "g", "c", "n", "l"})
+# Publication authorizations (E7B2-R04, ADR-0016).
+_AUTHORIZATION_LABEL = b"publication-authorization\x00v1\x00"
+_AUTHORIZATION_FORMAT = 1
+_AUTHORIZED_REASON = "publication_authorized"
 
 
 def ensure_local_filesystem(path: Path, mountinfo: Path = Path("/proc/self/mountinfo")) -> None:
@@ -349,8 +404,8 @@ class SqlitePreparationRepository(NonceReservation):
                 raise ConfigurationError(
                     "ENGINE_INSTANCE_ID does not match the one bound to this data directory"
                 )
-            if migrated:
-                self._sync_in(conn, self._keyring, now)
+            if migrated:  # the only place where an earlier catalog format is upgraded (format 4)
+                self._sync_in(conn, self._keyring, now, upgrading=True)
 
     def schema_version(self) -> int:
         return int(self._rows("SELECT max(version) FROM schema_migrations", ())[0][0])
@@ -390,12 +445,15 @@ class SqlitePreparationRepository(NonceReservation):
         ]
         return entries, counters
 
-    def _write_catalog(self, conn: sqlite3.Connection, generation: int, active_key_id: str) -> None:
+    def _write_catalog(
+        self, conn: sqlite3.Connection, generation: int, active_key_id: str, lpa: dict[str, Any] | None
+    ) -> None:
         """REV-15: one catalog of the WHOLE key history (retired keys included), authenticated by the
         active key's metadata subkey and re-authenticated on every registry change. It lists every
         registry entry and every nonce counter row, so removing or altering one in isolation is
         detected even after the retired key's material left the keyring. A coordinated rollback of
-        the catalog together with the rows it lists is NOT detected (accepted risk, REV-04)."""
+        the catalog together with the rows it lists is NOT detected (accepted risk, REV-04).
+        ``lpa`` is the accepted ICP-Brasil LPA record (E7b), carried over by every rewrite."""
         entries, counters = self._registry_contents(conn)
         doc = {
             "v": _CATALOG_FORMAT,
@@ -405,6 +463,7 @@ class SqlitePreparationRepository(NonceReservation):
             "k": active_key_id,
             "e": entries,
             "c": counters,
+            "l": lpa,
         }
         mac = self._macs.tag(active_key_id, _CATALOG_LABELS[_CATALOG_FORMAT], _canonical(doc))
         conn.execute(
@@ -412,12 +471,59 @@ class SqlitePreparationRepository(NonceReservation):
             "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             (json.dumps({"doc": doc, "mac": mac.hex()}, sort_keys=True),),
         )
+        # E7B2-R02: the checkpoint is rewritten in the SAME transaction, with the same (active) key,
+        # so it never depends on a key that may be retired later and never lags the catalog.
+        checkpoint = self._checkpoint_doc(doc)
+        tag = self._macs.tag(active_key_id, _CHECKPOINT_LABEL, _canonical(checkpoint))
+        conn.execute(
+            "INSERT INTO engine_meta VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (_CHECKPOINT_META_KEY, json.dumps({"doc": checkpoint, "mac": tag.hex()}, sort_keys=True)),
+        )
 
-    def _verify_catalog(self, conn: sqlite3.Connection) -> dict[str, Any] | None:
-        """The verified catalog, or None for a brand-new data directory (never for lost history)."""
+    def _checkpoint_doc(self, catalog: dict[str, Any]) -> dict[str, Any]:
+        """The normative acceptance checkpoint expected for ``catalog`` (E7B2-R02)."""
+        lpa = catalog["l"]
+        return {
+            "v": _CHECKPOINT_FORMAT,
+            "i": self._instance_id,
+            "k": catalog["k"],
+            "g": catalog["g"],
+            "c": hashlib.sha256(_canonical(catalog)).hexdigest(),
+            "n": 0 if lpa is None else lpa["n"],
+            "l": None if lpa is None else lpa["l"],
+        }
+
+    def _verify_checkpoint(self, conn: sqlite3.Connection, catalog: dict[str, Any]) -> None:
+        """E7B2-R02: the checkpoint must exist, authenticate under the catalog's key and match the
+        exact catalog (generation, document digest, LPA sequence and hash). Never re-created."""
+        row = conn.execute("SELECT value FROM engine_meta WHERE key = ?", (_CHECKPOINT_META_KEY,)).fetchone()
+        if row is None:
+            raise StateIntegrityError("normative checkpoint is missing")
+        try:
+            stored = json.loads(row[0])
+            doc, mac = stored["doc"], bytes.fromhex(stored["mac"])
+            valid_shape = isinstance(doc, dict) and frozenset(doc) == _CHECKPOINT_KEYS  # pyright: ignore[reportUnknownArgumentType]
+        except (ValueError, KeyError, TypeError):
+            raise StateIntegrityError("normative checkpoint is malformed") from None
+        if not valid_shape or doc["v"] != _CHECKPOINT_FORMAT or doc["k"] != catalog["k"]:
+            raise StateIntegrityError("normative checkpoint has an unknown format")
+        self._macs.verify(catalog["k"], _CHECKPOINT_LABEL, _canonical(doc), mac)  # pyright: ignore[reportUnknownArgumentType]
+        if doc != self._checkpoint_doc(catalog):
+            raise StateIntegrityError("normative checkpoint does not match the key catalog")
+
+    def _verify_catalog(self, conn: sqlite3.Connection, *, upgrading: bool = False) -> dict[str, Any] | None:
+        """The verified catalog, or None for a brand-new data directory (never for lost history).
+        ``upgrading``: only inside the migrating transaction, where formats 1-3 are accepted once
+        to be rewritten as format 4."""
+        if conn.execute("SELECT 1 FROM engine_meta WHERE key = ?", (_PRERELEASE_LPA_META_KEY,)).fetchone():
+            raise StateIntegrityError("pre-release LPA acceptance state is not supported")
+        has_checkpoint = (
+            conn.execute("SELECT 1 FROM engine_meta WHERE key = ?", (_CHECKPOINT_META_KEY,)).fetchone()
+            is not None
+        )
         row = conn.execute("SELECT value FROM engine_meta WHERE key = 'key_catalog'").fetchone()
         if row is None:
-            used = any(
+            used = has_checkpoint or any(
                 conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()  # noqa: S608 - fixed names
                 for table in ("key_registry", "nonce_counters", "preparations")
             )
@@ -439,9 +545,20 @@ class SqlitePreparationRepository(NonceReservation):
         entries, counters = self._registry_contents(conn)
         if doc.get("i") != self._instance_id or doc.get("e") != entries or doc.get("c") != counters:
             raise StateIntegrityError("key registry does not match its authenticated catalog")
-        return dict(doc)
+        if doc["v"] >= 3:
+            if frozenset(doc) != _CATALOG_KEYS_V3:
+                raise StateIntegrityError("key catalog has unexpected members")
+            if doc["l"] is not None and (not isinstance(doc["l"], dict) or frozenset(doc["l"]) != _LPA_KEYS):
+                raise StateIntegrityError("LPA acceptance state has an unknown format")
+        if doc["v"] == _CATALOG_FORMAT:
+            self._verify_checkpoint(conn, doc)
+        elif has_checkpoint:  # an earlier catalog next to a checkpoint: isolated catalog restore
+            raise StateIntegrityError("key catalog is older than its normative checkpoint")
+        elif not upgrading:  # formats 1-3 exist only before the schema v3 migration that upgrades them
+            raise StateIntegrityError("key catalog format predates the database schema")
+        return dict(doc, l=doc.get("l"))  # formats 1-2 predate the LPA state
 
-    def _check_keyring(self, conn: sqlite3.Connection, keyring: Keyring) -> bool:
+    def _check_keyring(self, conn: sqlite3.Connection, keyring: Keyring, *, upgrading: bool = False) -> bool:
         """Validate the keyring against the verified registry. True when no change is needed."""
         rows = {r["key_id"]: r for r in conn.execute("SELECT * FROM key_registry")}
         by_fp = {r["fingerprint"]: r["key_id"] for r in rows.values()}
@@ -463,9 +580,9 @@ class SqlitePreparationRepository(NonceReservation):
         if active is not None and active["retired_at"] is not None:
             raise ConfigurationError("the active key id was retired and cannot be used again")
         # Identity errors above are reported first (clearer diagnostics); every path fails closed.
-        doc = self._verify_catalog(conn)
+        doc = self._verify_catalog(conn, upgrading=upgrading)
         if doc is None or doc["a"] != keyring.active_key_id or doc["v"] != _CATALOG_FORMAT:
-            return False  # new install, active-key change, or catalog format upgrade (E5b)
+            return False  # new install, active-key change, or catalog format upgrade (E5b, E7b.2)
         have = {(r[0], r[1]) for r in conn.execute("SELECT key_id, purpose FROM nonce_counters")}
         wanted = {(kid, p.value) for kid in keyring.key_ids if kid in rows for p in _ENVELOPE_PURPOSES}
         return current and wanted <= have  # e.g. validation-report counters after migration v2
@@ -489,11 +606,14 @@ class SqlitePreparationRepository(NonceReservation):
         if not self.verify_key_registry(keyring):
             raise StateIntegrityError("key registry did not converge")
 
-    def _sync_in(self, conn: sqlite3.Connection, keyring: Keyring, now: dt.datetime) -> None:
-        """Registry changes inside the caller's transaction (no commit here)."""
-        if self._check_keyring(conn, keyring):
+    def _sync_in(
+        self, conn: sqlite3.Connection, keyring: Keyring, now: dt.datetime, *, upgrading: bool = False
+    ) -> None:
+        """Registry changes inside the caller's transaction (no commit here). Earlier catalog
+        formats are accepted only when ``upgrading`` (the migrating transaction), once."""
+        if self._check_keyring(conn, keyring, upgrading=upgrading):
             return
-        doc = self._verify_catalog(conn)  # format 1 is accepted here, once, to be upgraded
+        doc = self._verify_catalog(conn, upgrading=upgrading)
         registered = {r[0] for r in conn.execute("SELECT key_id FROM key_registry")}
         first = to_rfc3339(now)
         for kid in sorted(keyring.key_ids - registered):
@@ -514,7 +634,9 @@ class SqlitePreparationRepository(NonceReservation):
                         "INSERT INTO nonce_counters VALUES (?, ?, 0, ?)",
                         (kid, purpose.value, self._counter_mac(kid, fp, purpose.value, 0)),
                     )
-        self._write_catalog(conn, (doc["g"] if doc else 0) + 1, keyring.active_key_id)
+        self._write_catalog(
+            conn, (doc["g"] if doc else 0) + 1, keyring.active_key_id, doc["l"] if doc else None
+        )
 
     def registry_state(self) -> RegistryState:
         """The verified registry (REV-15): generation, active key and the full key history."""
@@ -550,10 +672,79 @@ class SqlitePreparationRepository(NonceReservation):
                     key_id,
                 ),
             )
-            self._write_catalog(conn, int(doc["g"]) + 1, str(doc["a"]))
+            self._write_catalog(conn, int(doc["g"]) + 1, str(doc["a"]), doc["l"])
 
     def registered_keys(self) -> dict[str, dt.datetime | None]:
         return dict(self.registry_state().keys)
+
+    # ------------------------------------------------- ICP-Brasil LPA acceptance (D-05b, E7B1-R02)
+    @staticmethod
+    def _lpa_from(doc: dict[str, Any]) -> LpaAcceptance:
+        try:
+            items: Any = doc["x"]
+            if not isinstance(items, list) or any(not isinstance(i, list) or len(i) != 2 for i in items):  # pyright: ignore[reportUnknownVariableType]
+                raise ValueError("revocations")
+            revocations = tuple((str(oid), from_rfc3339(str(at))) for oid, at in items)  # pyright: ignore[reportUnknownVariableType]
+            acceptance = LpaAcceptance(
+                sequence=int(doc["n"]),
+                lpa_sha256=str(doc["l"]),
+                next_update=from_rfc3339(str(doc["u"])),
+                bundle_manifest_sha256=str(doc["m"]),
+                signer_certificate_sha256=str(doc["s"]),
+                registry_sha256=str(doc["r"]),
+                accepted_at=from_rfc3339(str(doc["a"])),
+                revocations=revocations,
+                signed_at=None if doc["t"] is None else from_rfc3339(str(doc["t"])),
+            )
+        except (ValueError, TypeError):
+            raise StateIntegrityError("LPA acceptance state has invalid values") from None
+        if type(doc["n"]) is not int or acceptance.sequence < 1:
+            raise StateIntegrityError("LPA acceptance state has an invalid sequence")
+        return acceptance
+
+    def lpa_acceptance(self) -> LpaAcceptance | None:
+        """The accepted LPA recorded in the verified key catalog (None: never accepted)."""
+        with self._read() as conn, _db_errors():
+            doc = self._verify_catalog(conn)
+        if doc is None or doc["l"] is None:
+            return None
+        return self._lpa_from(doc["l"])
+
+    def store_lpa_acceptance(self, acceptance: LpaAcceptance, *, expected_sequence: int) -> None:
+        """Atomic compare-and-set inside the key catalog: the stored sequence must still be
+        ``expected_sequence`` (0 when none was accepted), the new one must be exactly the next and
+        ``nextUpdate`` must strictly increase. The catalog is re-authenticated with the same
+        generation (processes do not cache the normative state). Callers hold the EXCLUSIVE
+        maintenance lock; the CAS also refuses a concurrent writer that bypassed it."""
+        if acceptance.sequence != expected_sequence + 1:
+            raise StateIntegrityError("LPA acceptance sequence must advance by one")
+        with self._tx() as conn, _db_errors():
+            doc = self._verify_catalog(conn)
+            if doc is None or doc["v"] != _CATALOG_FORMAT:
+                raise StateIntegrityError("key catalog is not initialized in the current format")
+            if doc["a"] != self._keyring.active_key_id:
+                raise EngineError(
+                    ErrorCode.SERVICE_UNAVAILABLE,
+                    "Engine keyring is outdated (key registry changed); restart with the current keyring.",
+                )
+            current = None if doc["l"] is None else self._lpa_from(doc["l"])
+            stored = current.sequence if current is not None else 0
+            if stored != expected_sequence:
+                raise EngineError(ErrorCode.CONFLICT, "LPA acceptance changed concurrently; retry.")
+            if current is not None and current.next_update >= acceptance.next_update:
+                raise StateIntegrityError("LPA acceptance must be monotonic")
+            lpa = {
+                "n": acceptance.sequence,
+                "l": acceptance.lpa_sha256,
+                "u": to_rfc3339(acceptance.next_update),
+                "m": acceptance.bundle_manifest_sha256,
+                "s": acceptance.signer_certificate_sha256,
+                "r": acceptance.registry_sha256,
+                "a": to_rfc3339(acceptance.accepted_at),
+                "x": [[oid, to_rfc3339(at)] for oid, at in acceptance.revocations],
+                "t": None if acceptance.signed_at is None else to_rfc3339(acceptance.signed_at),
+            }
+            self._write_catalog(conn, int(doc["g"]), str(doc["a"]), lpa)
 
     # ------------------------------------------------------------------ nonce reservation (REV-02)
     def _counter_mac(self, key_id: str, fingerprint: str, purpose: str, value: int) -> bytes:
@@ -635,6 +826,8 @@ class SqlitePreparationRepository(NonceReservation):
                 )
             }
             ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM validations")}
+            # E7B2-R04: publication authorizations (re-authenticated by rewrap)
+            ids |= {r[0] for r in conn.execute("SELECT DISTINCT mac_key_id FROM publication_authorizations")}
         return ids
 
     # ------------------------------------------------------------------ rows, MACs and the event chain
@@ -930,6 +1123,162 @@ class SqlitePreparationRepository(NonceReservation):
         if not valid:
             raise EngineError(ErrorCode.CONFLICT, "Completion lease is no longer held by this request.")
 
+    # ------------------------------------------- publication authorization (E7B2-R04, ADR-0016)
+    @staticmethod
+    def _authorization_values(auth: PublicationAuthorization) -> dict[str, Any]:
+        return {
+            "v": _AUTHORIZATION_FORMAT,
+            "preparation_id": auth.preparation_id,
+            "attempt_id": auth.attempt_id,
+            "completion_binding": auth.completion_binding,
+            "lease_owner": auth.lease_owner,
+            "state_version": auth.state_version,
+            "artifact_ref": auth.artifact_ref,
+            "artifact_sha256": auth.artifact_sha256,
+            "artifact_size": auth.artifact_size,
+            "signature_sha256": auth.signature_sha256,
+            "signed_attributes_digest_b64": auth.signed_attributes_digest_b64,
+            "policy_internal_id": auth.policy_internal_id,
+            "generation_profile": auth.generation_profile,
+            "registry_sha256": auth.registry_sha256,
+            "lpa_sha256": auth.lpa_sha256,
+            "lpa_sequence": auth.lpa_sequence,
+            "lpa_next_update": to_rfc3339(auth.lpa_next_update),
+            "decided_at": to_rfc3339(auth.decided_at),
+        }
+
+    def _authorization_mac(self, key_id: str, document: str) -> bytes:
+        # installation-bound (metadata subkey and explicit member); the document names the preparation
+        return self._macs.tag(
+            key_id, _AUTHORIZATION_LABEL, _canonical({"i": self._instance_id, "d": document})
+        )
+
+    def _write_authorization(self, conn: sqlite3.Connection, auth: PublicationAuthorization) -> None:
+        document = _canonical(self._authorization_values(auth)).decode("ascii")
+        key_id = self._macs.active_key_id
+        conn.execute(
+            "INSERT INTO publication_authorizations VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (preparation_id) DO UPDATE SET state_version = excluded.state_version, "
+            "document = excluded.document, mac_key_id = excluded.mac_key_id, mac = excluded.mac",
+            (
+                auth.preparation_id,
+                auth.state_version,
+                document,
+                key_id,
+                self._authorization_mac(key_id, document),
+            ),
+        )
+
+    def _load_authorization(
+        self, conn: sqlite3.Connection, rec: PreparationRecord
+    ) -> PublicationAuthorization | None:
+        """The latest authorization of ``rec`` (whose event chain the caller already verified),
+        authenticated and cross-checked with the chain: the row must be the one recorded by the
+        LAST "publication_authorized" event; a row without that event, an event without its row, an
+        earlier authorization replayed over a later one or a copy from another preparation or
+        installation all fail closed."""
+        events = conn.execute(
+            "SELECT seq, to_status FROM preparation_events WHERE preparation_id = ? AND reason = ? "
+            "ORDER BY seq DESC LIMIT 1",
+            (rec.preparation_id, _AUTHORIZED_REASON),
+        ).fetchone()
+        row = conn.execute(
+            "SELECT * FROM publication_authorizations WHERE preparation_id = ?", (rec.preparation_id,)
+        ).fetchone()
+        if row is None and events is None:
+            return None
+        if row is None or events is None:
+            raise StateIntegrityError("publication authorization does not match the event chain")
+        self._macs.verify(
+            row["mac_key_id"],
+            _AUTHORIZATION_LABEL,
+            _canonical({"i": self._instance_id, "d": row["document"]}),
+            row["mac"],
+        )
+        try:
+            doc = json.loads(row["document"])
+            auth = PublicationAuthorization(
+                preparation_id=str(doc["preparation_id"]),
+                attempt_id=str(doc["attempt_id"]),
+                completion_binding=str(doc["completion_binding"]),
+                lease_owner=str(doc["lease_owner"]),
+                state_version=int(doc["state_version"]),
+                artifact_ref=str(doc["artifact_ref"]),
+                artifact_sha256=str(doc["artifact_sha256"]),
+                artifact_size=int(doc["artifact_size"]),
+                signature_sha256=str(doc["signature_sha256"]),
+                signed_attributes_digest_b64=str(doc["signed_attributes_digest_b64"]),
+                policy_internal_id=str(doc["policy_internal_id"]),
+                generation_profile=str(doc["generation_profile"]),
+                registry_sha256=str(doc["registry_sha256"]),
+                lpa_sha256=str(doc["lpa_sha256"]),
+                lpa_sequence=int(doc["lpa_sequence"]),
+                lpa_next_update=from_rfc3339(str(doc["lpa_next_update"])),
+                decided_at=from_rfc3339(str(doc["decided_at"])),
+            )
+        except (ValueError, KeyError, TypeError):
+            raise StateIntegrityError("publication authorization is malformed") from None
+        if (
+            doc.get("v") != _AUTHORIZATION_FORMAT
+            or _canonical(self._authorization_values(auth)).decode("ascii") != row["document"]
+            or auth.preparation_id != rec.preparation_id
+            or auth.state_version != row["state_version"]
+            or auth.state_version != events["seq"]
+            or events["to_status"] != PreparationStatus.COMPLETING.value
+            or auth.state_version > rec.state_version
+        ):
+            raise StateIntegrityError("publication authorization does not match the event chain")
+        return auth
+
+    def authorize_publication(
+        self,
+        preparation_id: str,
+        *,
+        token: FencingToken,
+        authorization: PublicationAuthorization,
+        deadline: dt.datetime,
+        decision_window: tuple[dt.datetime, dt.datetime] | None = None,
+        now: dt.datetime | None = None,
+    ) -> PreparationRecord:
+        """Record, fenced by the live claim, the decision to publish exactly this artifact
+        (E7B2-R04). Same temporal rules as ``mark_completed``: live lease, exact version, before the
+        deadline, time read after the write lock. Never extends the lease. One transaction: the
+        transition (event "publication_authorized", version + 1) and the authenticated row.
+
+        ``decision_window`` (E7B-REV-07): ``(evaluated, horizon)`` of the normative decision; the
+        same instant read under the write lock must lie in ``[evaluated, horizon)``, otherwise
+        ``DecisionWindowElapsed`` and nothing is written. That instant is the authorization's
+        linearization instant (the commit that follows only makes it durable)."""
+        with self._tx() as conn, _db_errors():
+            now = now or self._clock.now()  # read after the write lock is held (REV-19)
+            rec, prev = self._load(conn, preparation_id)
+            self._require_fence(rec, token, now, deadline)
+            if decision_window is not None and not (decision_window[0] <= now < decision_window[1]):
+                raise DecisionWindowElapsed
+            auth = authorization
+            expected_ref = f"artifacts/{preparation_id}/{auth.artifact_sha256}.bin"
+            if (
+                auth.preparation_id != preparation_id
+                or auth.attempt_id != rec.completion_attempt_id
+                or auth.completion_binding != rec.completion_binding
+                or auth.lease_owner != token.owner
+                or auth.state_version != rec.state_version + 1
+                or auth.signed_attributes_digest_b64 != rec.signed_attributes_digest_b64
+                or auth.artifact_ref != expected_ref
+                or auth.artifact_size < 1
+            ):
+                raise EngineError(ErrorCode.CONFLICT, "Publication authorization does not match the claim.")
+            new = self._transition(
+                conn, rec, prev, to=PreparationStatus.COMPLETING, now=now, reason=_AUTHORIZED_REASON
+            )
+            self._write_authorization(conn, auth)
+            return new
+
+    def publication_authorization(self, preparation_id: str) -> PublicationAuthorization | None:
+        with self._read() as conn, _db_errors():
+            rec, _ = self._load(conn, preparation_id)
+            return self._load_authorization(conn, rec)
+
     def mark_completed(
         self,
         preparation_id: str,
@@ -940,12 +1289,23 @@ class SqlitePreparationRepository(NonceReservation):
         deadline: dt.datetime,
         now: dt.datetime | None = None,
     ) -> PreparationRecord:
+        """Commit ``completed``, fenced (REV-06/REV-19), and only for the artifact named by the
+        latest durable publication authorization of the same completion (E7B2-R04)."""
         with self._tx() as conn, _db_errors():
             now = now or self._clock.now()  # read after the write lock is held (REV-19)
             rec, prev = self._load(conn, preparation_id)
             if rec.completion_binding != binding:
                 raise EngineError(ErrorCode.CONFLICT, "Preparation is bound to a different completion.")
             self._require_fence(rec, token, now, deadline)
+            auth = self._load_authorization(conn, rec)
+            if (
+                auth is None
+                or auth.completion_binding != binding
+                or auth.attempt_id != rec.completion_attempt_id
+                or (auth.artifact_ref, auth.artifact_sha256, auth.artifact_size)
+                != (artifact.ref, artifact.sha256, artifact.size)
+            ):
+                raise EngineError(ErrorCode.CONFLICT, "No publication authorization for this artifact.")
             return self._transition(
                 conn,
                 rec,
@@ -1161,7 +1521,9 @@ class SqlitePreparationRepository(NonceReservation):
             "AND p.artifact_key_id != ?1) "
             "OR p.mac_key_id != ?1 "
             "OR EXISTS (SELECT 1 FROM preparation_events e WHERE e.preparation_id = p.preparation_id "
-            "AND e.mac_key_id != ?1) ORDER BY p.preparation_id LIMIT ?2",
+            "AND e.mac_key_id != ?1) "
+            "OR EXISTS (SELECT 1 FROM publication_authorizations a WHERE a.preparation_id = p.preparation_id "
+            "AND a.mac_key_id != ?1) ORDER BY p.preparation_id LIMIT ?2",
             (active_key_id, limit),
         )
 
@@ -1185,6 +1547,16 @@ class SqlitePreparationRepository(NonceReservation):
                 "SELECT 1 FROM preparation_events WHERE preparation_id = ? AND mac_key_id != ?",
                 (preparation_id, active),
             ).fetchone()
+            # E7B2-R04: the authorization is verified with its key, then re-authenticated with the
+            # active one in this same transaction (never dependent on a key that may be retired).
+            auth = self._load_authorization(conn, rec)
+            auth_current = auth is None or (
+                conn.execute(
+                    "SELECT mac_key_id FROM publication_authorizations WHERE preparation_id = ?",
+                    (preparation_id,),
+                ).fetchone()[0]
+                == active
+            )
             unchanged = (
                 state_envelope == rec.state_envelope
                 and (state_key_id, prepared_key_id, artifact_key_id)
@@ -1194,10 +1566,13 @@ class SqlitePreparationRepository(NonceReservation):
                 ).fetchone()[0]
                 == active
                 and events_current
+                and auth_current
             )
             if unchanged:  # REV-01: no version bump, no event, no updated_at change
                 return rec
             prev = self._rechain(conn, preparation_id)
+            if auth is not None:
+                self._write_authorization(conn, auth)
             return self._transition(
                 conn,
                 rec,

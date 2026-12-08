@@ -10,16 +10,28 @@ import time
 from multiprocessing.synchronize import Barrier, Event
 from typing import Any
 
+from support.normative import install_from_env
+
 from signport_engine.errors import EngineError
 from signport_engine.service import open_engine
 
 DOCUMENT_VERSION_ID = "01936f3c-0000-7000-8000-000000000007"
 
 
+def _open(env: dict[str, str], **kw: Any) -> Any:
+    """Open the Engine in a spawned worker with the parent session's synthetic basis and the
+    operator's LPA acceptance done once per data directory (E7b.2, tests only)."""
+    install_from_env(env)
+    svc = open_engine(env, **kw)
+    if env.get("ENGINE_POLICY_BUNDLE_DIR") and svc.repository.lpa_acceptance() is None:
+        asyncio.run(svc.accept_policy_lpa())
+    return svc
+
+
 def prepare_worker(
     env: dict[str, str], pdf: bytes, sha: str, cert: bytes, chain: tuple[bytes, ...], out: Any
 ) -> None:
-    svc = open_engine(env)
+    svc = _open(env)
     view = asyncio.run(
         svc.prepare(
             pdf,
@@ -36,7 +48,7 @@ def prepare_worker(
 def complete_worker(
     env: dict[str, str], pid: str, attempt: str, sig: bytes, cert_sha: str, barrier: Barrier | None, out: Any
 ) -> None:
-    svc = open_engine(env)
+    svc = _open(env)
     if barrier is not None:
         barrier.wait(timeout=60)
     try:
@@ -67,7 +79,7 @@ class _HangAt:
 def hang_worker(
     env: dict[str, str], pid: str, attempt: str, sig: bytes, cert_sha: str, point: str, reached: Event
 ) -> None:
-    svc = open_engine(env, faults=_HangAt(point, reached))
+    svc = _open(env, faults=_HangAt(point, reached))
     asyncio.run(
         svc.complete(
             pid,
@@ -125,7 +137,7 @@ def stall_worker(
     resume: Event,
     out: Any,
 ) -> None:
-    svc = open_engine(env, faults=_StallAt(point, reached, resume))
+    svc = _open(env, faults=_StallAt(point, reached, resume))
     try:
         result = asyncio.run(
             svc.complete(
@@ -142,7 +154,7 @@ def stall_worker(
 
 
 def cleanup_loop_worker(env: dict[str, str], ready: Event, stop: Event, out: Any) -> None:
-    svc = open_engine(env)
+    svc = _open(env)
     runs, errors = 0, set[str]()
     while not stop.is_set():
         try:
@@ -155,5 +167,5 @@ def cleanup_loop_worker(env: dict[str, str], ready: Event, stop: Event, out: Any
 
 
 def rewrap_hold_worker(env: dict[str, str], reached: Event, resume: Event) -> None:
-    svc = open_engine(env, faults=_StallAt("rewrap_after_blob", reached, resume))
+    svc = _open(env, faults=_StallAt("rewrap_after_blob", reached, resume))
     svc.rewrap(batch=1)

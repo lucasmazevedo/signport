@@ -16,6 +16,8 @@ from typing import Protocol
 
 from signport_engine.crypto.envelope import NonceReservation
 from signport_engine.crypto.keys import Keyring
+from signport_engine.errors import EngineError, ErrorCode
+from signport_engine.policies.icp_brasil.acceptance import LpaAcceptance
 
 
 class PreparationStatus(StrEnum):  # mirrors P0 engine PreparationStatus
@@ -159,6 +161,44 @@ class ArtifactInfo:
     key_id: str
 
 
+class DecisionWindowElapsed(EngineError):
+    """E7B-REV-07: the instant read under the write lock is outside ``[evaluated, horizon)`` of
+    the normative decision; nothing was written (the caller re-evaluates the context)."""
+
+    def __init__(self) -> None:
+        super().__init__(ErrorCode.SERVICE_UNAVAILABLE, "The normative decision is no longer current; retry.")
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationAuthorization:
+    """Durable, authenticated evidence of the operational decision to publish ONE exact artifact
+    (E7B2-R04, ADR-0016). Recorded by the live lease holder, fenced, immediately after the
+    normative context was found usable at ``decided_at`` and before the artifact is written.
+
+    It is NOT a trusted timestamp and NOT historical normative evidence for third parties: it
+    only lets recovery reconcile an artifact that was published under it, after a crash, even
+    if the normative context became unavailable afterwards. It never authorizes a new signature.
+    """
+
+    preparation_id: str
+    attempt_id: str
+    completion_binding: str  # covers the external signature hash, certificate and algorithms
+    lease_owner: str
+    state_version: int  # version of the authorization transition itself (event "publication_authorized")
+    artifact_ref: str
+    artifact_sha256: str
+    artifact_size: int
+    signature_sha256: str  # external RSA signature embedded in the CMS
+    signed_attributes_digest_b64: str  # the frozen signed attributes
+    policy_internal_id: str
+    generation_profile: str
+    registry_sha256: str
+    lpa_sha256: str  # the accepted LPA authenticated at decided_at
+    lpa_sequence: int
+    lpa_next_update: dt.datetime
+    decided_at: dt.datetime  # Engine clock; operational, never proof of time
+
+
 class PreparationRepository(NonceReservation, Protocol):
     # keys
     def verify_key_registry(self, keyring: Keyring) -> bool: ...
@@ -168,6 +208,9 @@ class PreparationRepository(NonceReservation, Protocol):
     def registered_keys(self) -> dict[str, dt.datetime | None]: ...
     def nonce_key_ids(self) -> set[str]: ...
     def key_ids_referenced(self) -> set[str]: ...
+    # accepted ICP-Brasil LPA, inside the authenticated key catalog (E7b)
+    def lpa_acceptance(self) -> LpaAcceptance | None: ...
+    def store_lpa_acceptance(self, acceptance: LpaAcceptance, *, expected_sequence: int) -> None: ...
     # lifecycle
     def register_intent(self, relpath: str, *, now: dt.datetime) -> None: ...
     def create(self, record: PreparationRecord, *, intent: str) -> None: ...
@@ -184,6 +227,17 @@ class PreparationRepository(NonceReservation, Protocol):
         lease_until: dt.datetime | None = None,
         now: dt.datetime | None = None,
     ) -> ClaimOutcome: ...
+    def authorize_publication(
+        self,
+        preparation_id: str,
+        *,
+        token: FencingToken,
+        authorization: PublicationAuthorization,
+        deadline: dt.datetime,
+        decision_window: tuple[dt.datetime, dt.datetime] | None = None,
+        now: dt.datetime | None = None,
+    ) -> PreparationRecord: ...
+    def publication_authorization(self, preparation_id: str) -> PublicationAuthorization | None: ...
     def mark_completed(
         self,
         preparation_id: str,
