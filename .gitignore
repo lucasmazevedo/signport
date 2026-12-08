@@ -29,3 +29,6 @@ build/
 .DS_Store
 *.log
 /storage/
+
+# Personal Claude Code settings
+.claude/settings.local.json
