@@ -80,7 +80,6 @@
       "type": "string",
       "enum": [
         "VERSION_UNSUPPORTED",
-        "ORIGIN_DENIED",
         "AUTHORIZATION_INVALID",
         "AUTHORIZATION_EXPIRED",
         "AUTHORIZATION_REVOKED",

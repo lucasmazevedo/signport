@@ -44,14 +44,13 @@
     {
       "code": "ORIGIN_DENIED",
       "surfaces": [
-        "native",
-        "hub"
+        "native"
       ],
       "origins": [
         "extension",
         "host"
       ],
-      "http_status": 403,
+      "http_status": null,
       "retryable": false,
       "description": "Calling origin is not approved, or differs from the origin bound in the authorization."
     },
@@ -330,7 +329,7 @@
       "origins": [],
       "http_status": 409,
       "retryable": false,
-      "description": "Signing attempt is terminal, cancelled or expired."
+      "description": "Signing attempt, or its request, consent or preparation, is no longer usable."
     },
     {
       "code": "CONSENT_REQUIRED",
