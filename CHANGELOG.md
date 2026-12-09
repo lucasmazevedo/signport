@@ -1,15 +1,81 @@
 # Changelog
 
-## Unreleased
-- Initial documentation scaffold based on SPEC v2.3. No runtime implementation.
-- Rename project to SignPort; adopt founder-led personal GitHub repository strategy (ADR-0012).
-- Expand bilingual public-facing README and separate publication from production gates.
-- SPEC v2.3.1: fix `RSASignaturePadding` identifier damaged by the rename; ROADMAP.md becomes the canonical implementation order; add phase P1.5 — Authorization Foundation in `apps/hub` (ADR-0013); define canonical Engine API without aliases (ADR-0014); standardize WiX Toolset/MSI as the Windows installer (Inno Setup contingency only); rename `.env.example` `ENGINE_URL` to `ENGINE_BASE_URL` to match SPEC §12.
-- P0 (in progress): `packages/protocol` with JSON Schema 2020-12 and OpenAPI 3.1 contracts for Native Messaging v1, local authorization (P1.5), the Engine internal API and the error taxonomy; synthetic fixtures and contract tests. Contracts only — no service implemented.
-- P0 review decisions: schema namespace `https://signport.invalid/schemas/v1/`; `getVersion` negotiation (`applicationVersion`, `supportedProtocolVersions`, `capabilities`) and `VERSION_UNSUPPORTED` with supported versions; JWS profile with R||S, duplicate-member rejection and RFC 8785 JCS cross-language vectors; SPEC §10 exception EXC-01 (HTTP Hub→Engine only in isolated development/tests); GitHub Actions pinned by full SHA with `persist-credentials: false`; Apache-2.0 text verified against the official ASF text.
-- P1 E0–E2 (in review): `apps/engine` bootstrap with uv 0.13.10 and Python 3.13 (`uv.lock`, exact pins, `exclude-newer` cutoff); interrupted PAdES signing with an external raw RSA signer (pyHanko 0.38.2), frozen CMS signed attributes, raw-signature verification before CMS assembly, synthetic PKI/PDFs, OpenSSL independent verification, P0 contract compatibility tests; CI job `engine`. Finding: certvalidator legacy `hard-fail` mode skips CRLs without distribution points (see docs/architecture/notes/P1-E2-pyhanko-spike.md).
-- P1 E3–E4 (in review): persistent preparations with SQLite (WAL, synchronous=FULL, foreign_keys, busy_timeout) behind `PreparationRepository`; AES-256-GCM envelopes (v2, key_id, installation-bound HKDF subkeys per purpose and AAD, durably reserved nonce blocks) for state, prepared and signed PDFs; keyring rotation with rewrap; row MAC and authenticated event chain; finalization state machine with the eleven binding checks, idempotency, cross-process concurrency, crash recovery and cleanup; controlled recovery after backup restore. Python pinned to 3.13.18 (uv-managed only in CI).
-- P1 E3–E4 code review (REV-01..REV-14, see docs/architecture/notes/P1-E3-E4-code-review.md): paged idempotent rewrap and key retirement under an exclusive maintenance lock; authenticated key registry and nonce counters, installation-bound subkeys, envelope v2, durable nonce blocks; read snapshots; fencing tokens; semantic CMS verification shared by finalization and recovery; reference-checked cleanup with blob intents (fixes a prepare/cleanup race); directory durability; explicit expiry grace; structural signature-field binding via pyHanko's reader; logical removal of sensitive state (terminology); P0 views valid after retention; stricter key parsing and error normalization. Pre-publication checks: forked processes reserve their own nonce blocks; processes with an outdated keyring are refused after a rotation or retirement elsewhere; the startup registry sync runs under the maintenance lock. Targeted review REV-15..REV-19: authenticated key catalog covering the whole key history and every nonce counter row, with an authenticated generation; freshness checks for maintenance operations; registry mutation only under the exclusive lock; nonce counters created with the key (a missing counter is an integrity failure); leases clamped to the completion deadline, which is also checked at commit, with time read after the write lock is acquired.
-- P1 E5–E8 (merged; evidence in ROADMAP.md and docs/architecture/notes): validation with separated dimensions and strict revocation, sealed reports and guarded online revocation fetching (E5, PR #4); incremental signatures and modification validation (E6, PR #5); ICP-Brasil policy registry, LPA acceptance and AD-RB generation (E7a/E7b, PR #6); normative validation (E7c, PR #7); real A1 interoperability with OpenSSL, Engine and ITI VALIDAR sample evidence (E8, PR #8; sample evidence, not institutional homologation).
-- P1 E9 (merged via PR #43 as `040ca03`): Engine HTTP API with exactly the 12 ADR-0014 routes, service token, production TLS (EXC-01), P0 contract validation, persistent authenticated idempotency (schema v4), shared-storage artifact delivery with crash-safe staging, mandatory normative decision window, bounded concurrency and queue, input limits, readiness.
-- P1 E10 (in review, `feat/engine-hardening`): document-signer Extended Key Usage enforced by role (generic and ICP-Brasil holder profiles; LPA signer, CA and TSA unchanged) in validation and before preparation (#32); untrusted processing isolated in one single-use worker process per operation with bounded strict-JSON IPC and no service token (#34); kernel-enforced CPU time and memory limits (`RLIMIT_CPU`, `RLIMIT_AS` on Linux, resident-set watchdog), no core dumps, a wall-clock deadline fixed at admission, bounded shutdown that kills and reaps overdue workers (#35); Hypothesis property tests (dev-only dependency `hypothesis==6.170.17`, MPL-2.0) that found and fixed four pre-existing defects (an undecodable certificate on the certificate route answered 503 instead of 422; undecodable embedded certificate material, a pyHanko AttributeError on a corrupted digest algorithm and cryptography InvalidVersion escaping PDF validation or certificate loading as unexpected exceptions); a synthetic adversarial PDF corpus run through real workers; the issue #41 test-harness race reproduced and fixed; a tested P95 benchmark harness; the P1 §8 acceptance matrix and residual-risk register. Authorized P0 OpenAPI correction (L6): the existing 503 `SERVICE_UNAVAILABLE` response is now declared on `POST /v1/pdf/preparations/{preparation_id}/complete` and `POST /v1/certificates/inspect` (additive; no route, code or schema change). External review round 1 (E10-REV-01..07): the worker arms its deadline timer at the absolute admission instant before opening its services; late results are refused; resource exhaustion during worker initialization is a retryable startup failure; mutation runs clean up every process of their worktree; L02 is executed on Linux; the OpenAPI declares every response each route can actually produce (403, 422 for a malformed correlation id and 500 on all routes, 413 on body-limited operations, 422 for malformed path identifiers, 503 on retrieval and deletion; additive). Review round 2: the whole pre-ready phase, including sending the init frame, classifies crashes and resource limits as retryable startup failures; the deadline timer is armed before the heavy imports; the mutation runner writes suite output to a file, cleans up only the processes of its own execution, restores the source in all cases and counts only reproducible hangs. Not released.
+All notable changes to SignPort are recorded here. Repository releases follow the mapping in ROADMAP.md and SPEC §21; component, contract and protocol versions are independent (see "Versions" below).
+
+## [Unreleased]
+
+Nothing yet beyond the v0.1.0 release candidate.
+
+## [0.1.0] — Protocol Foundation & Engine Cryptographic Core (release candidate, pending publication)
+
+Prepared on `main` at `2c0ed13`. Not yet published: there is no tag, GitHub release or package until a separate publication authorization, and the publication date will be recorded then. Pre-alpha development milestone covering P0 and P1 only; it is not a complete end-user signing platform and not a production-readiness certification. Release notes draft: `docs/releases/v0.1.0.md` (English) and `docs/releases/v0.1.0.pt-BR.md` (Português).
+
+### Versions
+
+| Item | Value |
+|---|---|
+| Repository release | 0.1.0 |
+| Engine package (`signport-engine`, reported as `engine_version`) | 0.1.0 (was `0.1.0.dev0`) |
+| Protocol package (`@signport/protocol`, private, not published) | 0.1.0-draft.1 (unchanged) |
+| OpenAPI documents (`engine.v1.yaml`, `hub-authorization.v1.yaml`) | `info.version` 1.0.0-draft.1 (unchanged) |
+| REST API path version | `/v1` |
+| Native Messaging protocol | 1 |
+| JSON Schema namespace | `https://signport.invalid/schemas/v1/` (provisional, identifiers only) |
+| Specification | SPEC 2.3.1 |
+
+### Added
+
+**P0 — Protocol (PR #1, `d736a88`)**
+- `packages/protocol` with JSON Schema 2020-12 and OpenAPI 3.1 contracts for Native Messaging protocol 1, local authorization (P1.5 endpoints and JWS claims), the Engine internal API and the error taxonomy; synthetic fixtures with negative cases and contract tests.
+- `getVersion` negotiation (`applicationVersion`, `supportedProtocolVersions`, `capabilities`) and `VERSION_UNSUPPORTED` with supported versions.
+- Local authorization JWS profile: ES256 with R||S signatures, duplicate-member rejection, RFC 8785 JCS cross-language vectors and an RSA "no double hashing" known-answer vector.
+- Three non-interchangeable digest fields named by purpose: `document_sha256`, `byte_range_digest_b64`, `signed_attributes_digest_b64`.
+
+**P1 — Engine (E0–E10)**
+- E0–E2 (PR #2, `6539868`): `apps/engine` bootstrap with uv 0.13.10 and Python 3.13 (`uv.lock`, exact pins, `exclude-newer` cutoff); interrupted PAdES signing with an external raw RSA signer (pyHanko 0.38.2); frozen CMS signed attributes; raw-signature verification before CMS assembly; synthetic PKI and PDFs; OpenSSL independent verification; P0 contract compatibility tests; CI job `engine`.
+- E3–E4 (PR #3, `9dfa036`): persistent preparations in SQLite (WAL, `synchronous=FULL`, foreign keys, busy timeout) behind `PreparationRepository`; AES-256-GCM envelopes (v2, key id, installation-bound HKDF subkeys per purpose and AAD, durably reserved nonce blocks) for state, prepared and signed PDFs; keyring rotation with paged idempotent rewrap and key retirement; authenticated key catalog, row MAC and authenticated event chain; finalization state machine with the eleven binding checks, idempotency, cross-process concurrency, fencing tokens, crash recovery and reference-checked cleanup; controlled recovery after backup restore. Review REV-01..REV-19 (`docs/architecture/notes/P1-E3-E4-code-review.md`).
+- E5 (PR #4, `2575413`): validation with separated dimensions and strict revocation, sealed encrypted reports and guarded online revocation fetching.
+- E6 (PR #5, `3b72bcb`): incremental signatures preserving earlier ones and post-signature modification detection.
+- E7a/E7b (PR #6, `a533a6c`): ICP-Brasil policy registry (ADR-0015), operator provisioning of normative artifacts, LPA authentication and monotonic acceptance, AD-RB 1.3 generation, durable publication authorization and crash reconciliation (ADR-0016).
+- E7c (PR #7, `0bdc895`): ICP-Brasil normative validation (certificate profile, trust anchors, holder identification, policy evaluation) with encrypted evidence.
+- E8 (PR #8, `add3e83`): real A1 interoperability sample evidence — synthetic PDFs signed with a real ICP-Brasil A1 certificate (key never exported) and approved by OpenSSL, the Engine and ITI VALIDAR. Sample evidence only, not institutional homologation; certificates, signed PDFs and reports are not in the repository.
+- E9 (PR #43, `040ca03`): Engine HTTP API with exactly the 12 ADR-0014 routes, bearer service token in every profile, production HTTPS (EXC-01), P0 schema validation of requests and responses, persistent authenticated idempotency (schema v4), shared-storage artifact delivery with crash-safe staging, mandatory normative decision window, bounded concurrency and queue, input limits and readiness.
+- E10 (PR #44, `2c0ed13`): single-use worker process per untrusted operation with bounded strict-JSON IPC; kernel-enforced CPU and memory limits and an absolute admission deadline; Hypothesis property tests (dev-only `hypothesis==6.170.17`, MPL-2.0) and a synthetic adversarial PDF corpus; a tested P95 benchmark harness; the P1 acceptance matrix and residual-risk register; a hardened development-only mutation runner and a Linux CI workflow for mutation L02.
+
+### Changed
+
+- Project foundation: documentation scaffold from SPEC v2.3; project renamed to SignPort with a founder-led personal repository (ADR-0012); bilingual README; publication gates separated from production gates.
+- SPEC 2.3.1: `RSASignaturePadding` identifier fixed; ROADMAP.md becomes the canonical implementation order; phase P1.5 Authorization Foundation in `apps/hub` (ADR-0013); canonical Engine API without aliases (ADR-0014); WiX Toolset/MSI as the Windows installer (Inno Setup contingency only); `.env.example` `ENGINE_URL` renamed to `ENGINE_BASE_URL`.
+- P0 review decisions: provisional schema namespace `https://signport.invalid/schemas/v1/`; SPEC §10 exception EXC-01 (HTTP Hub→Engine only in isolated development and tests); GitHub Actions pinned by full SHA with `persist-credentials: false`.
+- Python pinned to 3.13.18, uv-managed only in CI.
+- OpenAPI `engine.v1.yaml`, additive and authorized corrections in E10 (L6, E10-REV-07, E10-R2-03): every response a route can produce is declared — 403, 422 (malformed correlation id) and 500 on all routes, 413 on body-limited operations, 422 for malformed path identifiers, 503 where reachable. No route, error code or schema was added; `/v1` and the draft version are unchanged.
+- Engine package version `0.1.0.dev0` → `0.1.0` for the release candidate (SPEC §8.4: software release SemVer).
+
+### Fixed
+
+- Found by E10 property tests: an undecodable certificate on the certificate route answered 503 instead of 422; undecodable embedded certificate material, a pyHanko `AttributeError` on a corrupted digest algorithm and a cryptography `InvalidVersion` escaped PDF validation or certificate loading as unexpected exceptions.
+- Issue #41: test-harness race reproduced and fixed.
+- E3–E4 review: a prepare/cleanup race fixed with blob intents; forked processes reserve their own nonce blocks; processes with an outdated keyring are refused after a rotation or retirement elsewhere.
+- E9 review: crash-safe export, HTTPS on every production route, idempotency reserved before effects, owned cancellation, bounded page tree, normative readiness; unresolved idempotency reservations are never replaced or purged by age.
+- E10 review rounds 1 and 2: the worker deadline timer is armed at the absolute admission instant before heavy imports and service initialization; late results are refused; crashes and resource limits anywhere in the pre-ready phase, including sending the init frame, are retryable startup failures; the mutation runner is bounded, execution-scoped and restores sources in all cases.
+
+### Security
+
+- Document-signer Extended Key Usage enforced by role (generic and ICP-Brasil holder profiles; LPA signer, CA and TSA unchanged) in validation and before preparation (#32).
+- Untrusted PDF, certificate and CMS processing isolated in one single-use worker process per operation, in its own session with a minimal environment; the service token and TLS material never reach workers (#34).
+- `RLIMIT_CPU`, `RLIMIT_AS` (Linux), a sampled resident-set watchdog, no core dumps, a wall-clock deadline fixed at admission and bounded shutdown that kills and reaps overdue workers (#35). Production requires `process` isolation on Linux.
+- certvalidator legacy `hard-fail` mode was found to skip CRLs without distribution points (E2); the Engine uses strict revocation and explicit trust stores only, never `certifi` defaults.
+- Encrypted, authenticated persistence for every sensitive artifact; no plaintext PDF on the Engine data disk.
+
+### Evidence
+
+- Post-merge CI on `2c0ed13`: Scaffold checks 48273770106 (check, protocol, engine) and Engine Linux mutation L02 48273770046, all green.
+- Engine 1928 passed, Protocol 281 passed, 0 skipped. E10 mutations 42/43 detected (S02 equivalent); L02 detected on Linux with the worker source restored identically.
+- Measured P95 on the development host (not a production benchmark or SLA): `docs/architecture/notes/P1-E10-security-hardening.md` §10.
+
+### Known limitations
+
+- Process isolation is resource containment, not a sandbox against arbitrary code execution. Resident-memory enforcement is sampled every 50 ms. Aggregate service limits (cgroups, `MemoryMax`), reverse-proxy timeouts and external supervision belong to the deployment.
+- Coordinated rollback of the Engine data directory and configuration is an accepted residual risk pending P1.5 anchoring and reconciliation.
+- Deferred: timestamping and RT/ACT, LTV, real A3 validation (P2), multiple real ICP-Brasil CAs, a redistributable trust bundle (L08) and ITI institutional confirmations.
+- No ITI homologation, no universal certificate compatibility and no production readiness of the full platform are claimed.

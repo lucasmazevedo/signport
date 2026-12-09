@@ -1,2 +1,58 @@
 # Third-party notices
-Pending dependency inventory. No runtime dependencies are installed in this scaffold. Before release, generate SBOM per artifact, verify license texts, transitive dependencies, fonts, drivers, images and trust bundles; record attribution and corresponding-source obligations.
+
+Status: dependency inventory for the v0.1.0 release candidate (not a final SBOM). No SignPort artifact or package is distributed yet; before any distribution, generate an SBOM per artifact and record attribution and corresponding-source obligations (see docs/release-gates.md).
+
+## Engine runtime dependencies (`apps/engine/uv.lock`, `uv export --locked --no-dev`)
+
+Licenses as declared in each package's metadata (License-Expression, classifiers or bundled license file); not a legal review.
+
+| Package | Version | License |
+|---|---|---|
+| aiohappyeyeballs | 2.7.1 | PSF-2.0 |
+| aiohttp | 3.14.5 | Apache-2.0 AND MIT |
+| aiosignal | 1.4.0 | Apache-2.0 |
+| annotated-doc | 0.0.7 | MIT |
+| annotated-types | 0.8.0 | MIT |
+| anyio | 4.16.0 | MIT |
+| asn1crypto | 1.5.1 | MIT |
+| attrs | 26.1.0 | MIT |
+| certifi | 2026.11.20 | MPL-2.0 (transitive; never used as a trust source) |
+| cffi | 2.1.1 | MIT-0 |
+| click | 8.5.1 | BSD-3-Clause |
+| cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
+| fastapi | 0.165.0 | MIT |
+| frozenlist | 1.8.0 | Apache-2.0 |
+| h11 | 0.16.0 | MIT |
+| idna | 3.20 | BSD-3-Clause |
+| jsonschema | 4.26.0 | MIT |
+| jsonschema-specifications | 2025.9.1 | MIT |
+| lxml | 6.1.3 | BSD-3-Clause |
+| multidict | 7.2.1 | Apache-2.0 |
+| opentelemetry-api | 1.45.2 | Apache-2.0 (API only, no exporter: no telemetry) |
+| oscrypto | 1.3.0 | MIT |
+| propcache | 0.5.4 | Apache-2.0 |
+| pycparser | 3.12 | BSD-3-Clause |
+| pydantic | 2.14.4 | MIT |
+| pydantic-core | 2.50.5 | MIT |
+| pyhanko | 0.38.2 | MIT |
+| pyhanko-certvalidator | 0.33.0 | MIT |
+| referencing | 0.37.0 | MIT |
+| rpds-py | 2026.9.1 | MIT |
+| starlette | 1.10.0 | BSD-3-Clause |
+| typing-extensions | 4.16.0 | PSF-2.0 |
+| typing-inspection | 0.4.5 | MIT |
+| tzdata | 2026.6 | Apache-2.0 (Windows only, via tzlocal) |
+| tzlocal | 5.4.5 | MIT |
+| uritools | 7.0.1 | MIT |
+| uvicorn | 0.54.0 | BSD-3-Clause |
+| yarl | 1.25.1 | Apache-2.0 |
+
+No third-party GPL or AGPL runtime dependency. Development-only tools (`pytest`, `ruff`, `pyright`, `hypothesis` (MPL-2.0) and `sortedcontainers`) are not distributed.
+
+## Protocol (`packages/protocol`)
+
+No runtime dependencies. Development dependencies (Redocly CLI, Ajv, Vitest and their transitive packages) are not distributed; `lightningcss` (MPL-2.0) arrives transitively through Vitest as a development tool, and the rest are MIT, ISC, BSD-3-Clause or Apache-2.0 (`pnpm licenses list`).
+
+## Normative and trust artifacts
+
+ICP-Brasil root certificates, LPAs and signature policies are obtained by the operator from official ITI channels and are not included in the repository; their redistribution rights are an open gate (L08).

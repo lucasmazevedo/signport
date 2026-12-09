@@ -6,7 +6,7 @@ Open-source, self-hosted digital signature infrastructure for developers.
 
 [Português (Brasil)](README.pt-BR.md) · [Specification](SPEC.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-> **Pre-alpha — specification and repository scaffold.** No functional signing service, published SDK, browser extension or ICP-Brasil compliance claim yet. The slogan expresses the project's goal, not universal certificate compatibility.
+> **Pre-alpha — v0.1.0 release candidate (Protocol Foundation & Engine Cryptographic Core), not yet published.** The protocol contracts (P0) and the private signing Engine (P1) are implemented and tested. The end-user platform — Hub, Desktop agent, browser extension, SDKs and installers — is planned, not built. Nothing here is production-ready, homologated by ITI or a claim of universal certificate compatibility; the slogan expresses the project's goal.
 
 ## Why SignPort?
 
@@ -14,49 +14,73 @@ Integrating digital signatures into web applications often requires proprietary 
 
 The name combines **Sign** and **Port**, reflecting a gateway to digital signatures and the Ports & Adapters architectural pattern.
 
+## What works today (P0 + P1)
+
+- **Protocol contracts:** OpenAPI 3.1 and JSON Schema 2020-12 for the Engine API, Native Messaging protocol 1 and local authorization, with a canonical error taxonomy and synthetic fixtures ([packages/protocol](packages/protocol/)).
+- **Engine private HTTP API:** the 12 canonical routes (ADR-0014) with service-token authentication, HTTPS in production, contract validation and persistent idempotency ([apps/engine](apps/engine/)).
+- **External signing:** preparation and completion of PAdES signatures where the private key stays with an external signer. CMS signed attributes are frozen at preparation; the document hash, the ByteRange digest and the signed-attributes digest are kept distinct, and only the latter is signed.
+- **Raw RSA signature verification** before CMS assembly (no double hashing), and incremental PAdES signing that preserves earlier signatures.
+- **Validation** of certificates and signed PDFs with separated dimensions and strict revocation; post-signature modifications are detected.
+- **Durable, authenticated and encrypted persistence** with crash recovery, idempotency and crash-safe artifact delivery.
+- **ICP-Brasil AD-RB 1.3** signature generation and normative validation within the implemented scope (no timestamping, LTV or A3 yet).
+- **Interoperability sample:** two synthetic PDFs signed with a real ICP-Brasil A1 certificate were approved by OpenSSL, the Engine and ITI VALIDAR (sample evidence, not institutional homologation).
+- **Process isolation and resource containment:** each untrusted operation runs in a single-use worker with CPU, memory and deadline limits (containment, not a sandbox).
+
 ## Planned capabilities
 
-- Local A1 certificates, A3 USB tokens and smart cards (Windows first).
-- Optional cloud certificate providers, starting with Bird ID, subject to provider terms.
-- PAdES PDF signing, external cryptographic signing, validation and ICP-Brasil policy support.
-- Individual and batch signing, multiple signatures, audit trails and tenant isolation.
-- REST API, independent PHP and JavaScript SDKs and self-hosted deployment.
+- Authorization Foundation (P1.5, next): installation identity, JWS authorization issuance and single-use consumption in the Hub.
+- Desktop agent for local A1 certificates, A3 USB tokens and smart cards (Windows first).
+- Browser extension (Chrome/Edge, Native Messaging) and JavaScript SDK.
+- Complete Hub: tenants, documents, workflow, audit, batch and multiple signatures, REST API.
+- Optional Bird ID cloud certificate provider, subject to provider terms.
+- PHP SDK, distribution and self-hosted production deployment (Compose, installer, signed artifacts, SBOM).
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    Client[External applications] -->|REST API / SDKs| Hub[SignPort Hub]
-    Hub <-->|Private API| Engine[SignPort Engine]
-    Hub <-->|Browser workflow| Ext[SignPort Extension]
-    Ext <-->|Native Messaging| Host[SignPort Desktop]
+    Client[External applications] -->|REST API / SDKs| Hub[SignPort Hub — planned]
+    Hub <-->|Private API| Engine[SignPort Engine — implemented]
+    Hub <-->|Browser workflow| Ext[SignPort Extension — planned]
+    Ext <-->|Native Messaging| Host[SignPort Desktop — planned]
     Host --> Local[A1 / A3 certificates]
-    Hub <-->|Optional REST adapter| Cloud[Bird ID]
+    Hub <-->|Optional REST adapter| Cloud[Bird ID — planned]
     Hub --> Storage[Private storage / PostgreSQL / Valkey]
+    Protocol[Protocol contracts — implemented] -.-> Hub
+    Protocol -.-> Engine
+    Protocol -.-> Host
 ```
 
-| Component | Technology | License strategy |
-|---|---|---|
-| [Hub](apps/hub/) | Laravel, React, Inertia | AGPL-3.0-or-later |
-| [Engine](apps/engine/) | Python, FastAPI, pyHanko | AGPL-3.0-or-later |
-| [Desktop](apps/desktop/) | C#, .NET, CNG, PKCS#11 | GPL-3.0-or-later |
-| [Extension](apps/extension/) | TypeScript, WXT, Manifest V3 | GPL-3.0-or-later |
-| [JS SDK](packages/sdk-js/) / [PHP SDK](packages/sdk-php/) | TypeScript / PHP | Apache-2.0 |
-| [Protocol](packages/protocol/) | OpenAPI, JSON Schema | Apache-2.0 |
-| [Bird ID adapter](providers/birdid/) | PHP, OAuth2, REST | AGPL-3.0-or-later |
-| [Documentation](docs/) | Markdown, VitePress (planned) | CC-BY-4.0 |
+The diagram shows the intended complete architecture. Implemented in v0.1.0: Protocol and Engine. Everything else is planned.
+
+| Component | Technology | Status | License strategy |
+|---|---|---|---|
+| [Hub](apps/hub/) | Laravel, React, Inertia | Planned (P1.5, P5) | AGPL-3.0-or-later |
+| [Engine](apps/engine/) | Python, FastAPI, pyHanko | Implemented (P1) | AGPL-3.0-or-later |
+| [Desktop](apps/desktop/) | C#, .NET, CNG, PKCS#11 | Planned (P2) | GPL-3.0-or-later |
+| [Extension](apps/extension/) | TypeScript, WXT, Manifest V3 | Planned (P3) | GPL-3.0-or-later |
+| [JS SDK](packages/sdk-js/) / [PHP SDK](packages/sdk-php/) | TypeScript / PHP | Planned (P4, P7) | Apache-2.0 |
+| [Protocol](packages/protocol/) | OpenAPI, JSON Schema | Implemented (P0) | Apache-2.0 |
+| [Bird ID adapter](providers/birdid/) | PHP, OAuth2, REST | Planned (P6) | AGPL-3.0-or-later |
+| [Documentation](docs/) | Markdown, VitePress (planned) | In progress | CC-BY-4.0 |
 
 ## Getting started
 
-This repository currently contains design documents, agent instructions, component scaffolds, the P0 protocol contracts (schemas and contract tests) and the in-progress P1 Engine as a Python library with tests (no HTTP API or running service yet). There is no executable installation or Docker Compose deployment yet, and no ICP-Brasil policy support.
+There is no end-user installation yet. Developers can run the contract checks and the Engine test suite (and the Engine HTTP API in an isolated development environment):
 
-1. Read [SPEC.md](SPEC.md) (v2.3.1) and [AGENTS.md](AGENTS.md).
-2. Follow [ROADMAP.md](ROADMAP.md), the canonical implementation order, beginning with P0: protocol contracts ([packages/protocol](packages/protocol/)).
-3. See [the first development task](docs/first-agent-task.md) and [release gates](docs/release-gates.md).
+```bash
+# Protocol contracts (Node.js >= 22.12, pnpm pinned in packageManager)
+cd packages/protocol && pnpm install --frozen-lockfile && pnpm run check
+
+# Engine (uv 0.13.10, managed Python 3.13.18, locked dependencies)
+cd apps/engine && uv sync --locked && SIGNPORT_REQUIRE_OPENSSL=1 uv run --locked pytest -ra
+```
+
+See [apps/engine/README.md](apps/engine/README.md) for the development HTTP API and the production prerequisites (Linux, process isolation, TLS or a trusted reverse proxy, separate Engine and Hub users, deployment-level resource limits and supervision). Read [SPEC.md](SPEC.md) (v2.3.1), [AGENTS.md](AGENTS.md) and [ROADMAP.md](ROADMAP.md), the canonical implementation order. Release notes draft: [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md); [CHANGELOG.md](CHANGELOG.md); [release gates](docs/release-gates.md).
 
 ## Security and independence
 
-Private keys remain with the local certificate provider or cloud HSM. PINs are not sent to the backend. Signing must require explicit authorization bound to the document and certificate. These are design requirements, not independently verified guarantees. No mandatory central service or telemetry is planned. External certificates, cloud APIs and infrastructure may incur costs.
+Private keys remain with the local certificate provider or cloud HSM, and PINs are not sent to the backend: the Engine only receives a raw signature over the signed-attributes digest and verifies it before assembly. Signing must require explicit authorization bound to the document and certificate; that authorization layer (P1.5) is not built yet. These are design requirements, not independently audited guarantees. No mandatory central service or telemetry is planned. External certificates, cloud APIs and infrastructure may incur costs.
 
 ## Governance and licensing
 

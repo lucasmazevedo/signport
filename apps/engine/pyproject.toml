@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [project]
 name = "signport-engine"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "SignPort Engine: PAdES preparation, external signing completion and validation (private service)."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
