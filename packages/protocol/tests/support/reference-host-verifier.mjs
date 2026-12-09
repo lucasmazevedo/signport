@@ -55,6 +55,31 @@ export function authorizationIdentity(claims, payloadBytes) {
 }
 
 /**
+ * ES256 trusted-key profile (RFC 7518 §3.4, §6.2.1; jwks.schema.json EcPublicJwk).
+ * The complete trust entry, as provisioned, is validated against the closed
+ * EcPublicJwk schema (kty EC, crv P-256, use sig, alg ES256, a profile kid and no
+ * private or unknown member such as 'd'); nothing is discarded before that check.
+ * Each coordinate must then be canonical unpadded Base64url of exactly 32 bytes,
+ * and the constructed key must be an EC public key on P-256 (OpenSSL name
+ * prime256v1); key construction rejects points that are not on the curve.
+ * Returns the KeyObject, or null when the entry is not a usable ES256 key.
+ */
+export function trustedEs256Key(jwk) {
+  if (!validatorFor(`${S}authorization/jwks.schema.json#/$defs/EcPublicJwk`)(jwk)) return null;
+  const x = decodeBase64UrlStrict(jwk.x);
+  const y = decodeBase64UrlStrict(jwk.y);
+  if (!x || !y || x.length !== 32 || y.length !== 32) return null;
+  let key;
+  try {
+    key = createPublicKey({ key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, format: 'jwk' });
+  } catch {
+    return null;
+  }
+  if (key.type !== 'public' || key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') return null;
+  return key;
+}
+
+/**
  * @param {string} jws compact JWS from the signHash payload
  * @param {object} ctx { trust: {issuer, instance_id, jwks, max_ttl_seconds, clock_skew_seconds}, now, senderOrigin, command }
  */
@@ -79,16 +104,24 @@ export async function verifyLocalAuthorization(jws, ctx) {
   // ES256 JWS signatures are exactly 64 bytes R||S (RFC 7518 §3.4), never DER.
   if (signature.length !== 64) return fail('AUTHORIZATION_INVALID', 'signature encoding');
 
-  // Only locally trusted keys; never keys or URLs from the message.
-  const jwk = ctx.trust.jwks.keys.find((k) => k.kid === header.kid);
-  if (!jwk) return fail('INSTANCE_UNTRUSTED', 'unknown kid');
+  // Only locally trusted keys; never keys or URLs from the message. The kid must
+  // resolve to exactly one entry of the local trust store.
+  const matches = ctx.trust.jwks.keys.filter((k) => k.kid === header.kid);
+  if (matches.length === 0) return fail('INSTANCE_UNTRUSTED', 'unknown kid');
+  if (matches.length !== 1) return fail('INSTANCE_UNTRUSTED', 'ambiguous kid');
+
+  // The resolved trusted key must itself satisfy the ES256 key profile before it
+  // is used. The algorithm is fixed by the profile, so a trust entry with another
+  // key type or curve (for example secp256k1, which also takes 64-byte R||S
+  // signatures over SHA-256) is never usable, whatever the header says.
+  const key = trustedEs256Key(matches[0]);
+  if (!key) return fail('INSTANCE_UNTRUSTED', 'trusted key profile');
 
   // The signature is verified over the exact received signing input: the first
   // two segments as transmitted, never re-encoded or reconstructed.
   const signingInput = Buffer.from(`${segments[0]}.${segments[1]}`, 'ascii');
   let verified = false;
   try {
-    const key = createPublicKey({ key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, format: 'jwk' });
     verified = verify('sha256', signingInput, { key, dsaEncoding: 'ieee-p1363' }, signature);
   } catch {
     verified = false;
