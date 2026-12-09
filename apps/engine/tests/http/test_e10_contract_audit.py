@@ -127,7 +127,21 @@ def _call(engine: Api, method: str, path: str) -> Any:
     return engine.post(path, {})
 
 
+def test_422_on_every_route_for_a_malformed_correlation_id(tmp_path: Path) -> None:
+    """R2-03: the Guard refuses a malformed X-Correlation-Id before any route runs, health and
+    metadata included; the semantics are unchanged (one UUID, otherwise VALIDATION_FAILED)."""
+    with api(tmp_path) as engine:
+        for method, route in DECLARED:
+            path = route.replace("{preparation_id}", ZERO).replace("{validation_id}", ZERO)
+            headers = [*engine.auth, ("x-correlation-id", "not-a-uuid")]
+            response = engine.raw(method, path, headers=headers)
+            check(response, "VALIDATION_FAILED", method, route)
+            assert response.json()["details"] == [
+                {"pointer": "/headers/x-correlation-id", "reason": "invalid"}
+            ]
+
+
 def test_the_audit_covers_all_twelve_routes() -> None:
     assert len(DECLARED) == 12
     for statuses in DECLARED.values():
-        assert {"403", "500"} <= statuses
+        assert {"403", "422", "500"} <= statuses

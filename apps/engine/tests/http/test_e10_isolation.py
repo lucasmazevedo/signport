@@ -856,3 +856,33 @@ def test_resource_exhaustion_during_initialization_is_a_retryable_startup_failur
         assert execute(rt, "test-ok", {"value": "recovered"}) == {"echo": "recovered"}
         assert rt.isolation.consecutive_failures == 0
         assert rt.readiness().ready
+
+
+# ------------------------------------------------ external review round 2 (E10-R2-01)
+NEVER_READS = {
+    # exits at once, never reading its stdin: the parent's write of a large init frame breaks
+    "crash": "import sys; sys.exit(0)",
+    # grows its resident set without reading stdin: the watchdog acts while the parent writes
+    "memory": (
+        "import time\n"
+        "b = bytearray(600 * 1024 * 1024)\n"
+        "b[::4096] = b'\\x01' * len(b[::4096])\n"
+        "time.sleep(30)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(NEVER_READS))
+def test_failures_while_sending_the_init_frame_are_startup_failures(tmp_path: Path, kind: str) -> None:
+    """R2-01: the whole pre-ready phase, including the write of the init frame, classifies a
+    crash, a broken pipe or a memory limit as a retryable startup failure (never 422)."""
+    with runtime(tmp_path, ENGINE_WORKER_MAX_RSS_MB="256") as rt:
+        assert rt.isolation is not None
+        rt.isolation._command = [sys.executable, "-I", "-c", NEVER_READS[kind]]  # pyright: ignore[reportPrivateUsage]
+        # an init frame far larger than a pipe buffer: the write blocks until the worker reads
+        rt.isolation._config["SIGNPORT_TEST_PAD"] = "x" * (1024 * 1024)  # pyright: ignore[reportPrivateUsage]
+        before = rt.isolation.consecutive_failures
+        elapsed = expect(rt, "test-ok", "SERVICE_UNAVAILABLE")  # test-ok's input limit is 422
+        assert elapsed < 4.5  # not the 5 s deadline
+        assert rt.isolation.consecutive_failures == before + 1
+        assert rt.isolation.live() == 0

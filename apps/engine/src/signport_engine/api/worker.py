@@ -119,10 +119,16 @@ def main(prepare: Callable[[Mapping[str, str]], None] | None = None) -> int:
     except (EOFError, ValueError, UnicodeDecodeError):
         return 2
 
+    try:
+        # before anything slow, including the heavy imports: initialization runs on the clock
+        arm_deadline(init["limits"])
+    except Exception:  # noqa: BLE001 - deadline already reached or limits unusable
+        send({"type": "failed", "code": "SERVICE_UNAVAILABLE"})
+        return 1
+
     from signport_engine.api.operations import OPERATIONS, code_of, open_services
 
     try:
-        arm_deadline(init["limits"])  # before anything slow: initialization runs on the clock
         config: dict[str, str] = dict(init["config"])
         if prepare is not None:
             prepare(config)

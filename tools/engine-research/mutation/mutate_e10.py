@@ -33,7 +33,7 @@ M = [
  ("L03 core dumps allowed", [(WRK, "    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # first: the init frame carries the state key", "    pass")]),
  ("L04 worker self-termination timer omitted", [(WRK, "    signal.setitimer(signal.ITIMER_REAL, remaining)", "    pass")]),
  # ---- external review round 1
- ("V01 deadline timer armed only after the services are opened (REV-01)", [(WRK, "        arm_deadline(init[\"limits\"])  # before anything slow: initialization runs on the clock\n", ""), (WRK, "        apply_limits(init[\"limits\"])\n", "        apply_limits(init[\"limits\"])\n        arm_deadline(init[\"limits\"])\n")]),
+ ("V01 deadline timer armed only after the services are opened (REV-01)", [(WRK, "    try:\n        # before anything slow, including the heavy imports: initialization runs on the clock\n        arm_deadline(init[\"limits\"])\n    except Exception:  # noqa: BLE001 - deadline already reached or limits unusable\n        send({\"type\": \"failed\", \"code\": \"SERVICE_UNAVAILABLE\"})\n        return 1\n", ""), (WRK, "        apply_limits(init[\"limits\"])\n", "        apply_limits(init[\"limits\"])\n        arm_deadline(init[\"limits\"])\n")]),
  ("V02 deadline extended by rounding up and slack (REV-01)", [(WRK, '    remaining = float(limits["deadline_monotonic"]) - time.monotonic()', '    remaining = math.ceil(float(limits["deadline_monotonic"]) - time.monotonic()) + 2')]),
  ("V03 provisional CPU limit during initialization omitted (REV-03)", [(WRK, "    resource.setrlimit(resource.RLIMIT_CPU, (provisional, hard))", "    pass")]),
  ("V04 late buffered result accepted (REV-02)", [(ISO, "                    if time.monotonic() >= self._deadline:\n                        # E10-REV-02", "                    if False:\n                        # E10-REV-02")]),
@@ -61,68 +61,64 @@ TESTS = ["tests/integration/test_e10_eku.py", "tests/unit/test_e10_properties.py
          "tests/integration/test_e7c_normative_validation.py", "tests/http/test_e10_pathological.py",
          "tests/http/test_e10_isolation.py"]
 DESELECT: list[str] = []  # the liveness-before-startup defect was fixed; nothing is deselected
-def leftovers() -> list[int]:
-    """E10-REV-04: processes created by THIS mutation run that outlived it. Engine workers run in
-    their own sessions (a pytest process-group kill misses them), but every worker and descendant
-    executes this worktree's interpreter, so its command line contains the worktree path; nothing
-    outside the worktree can match."""
-    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-    mine = {os.getpid(), os.getppid()}
-    return [int(line.split(None, 1)[0]) for line in out.splitlines()
-            if E in line and int(line.split(None, 1)[0]) not in mine]
-
-
-def cleanup(name: str) -> int:
-    pids = leftovers()
-    for pid in pids:
-        try:
-            os.kill(pid, 9)
-        except ProcessLookupError:
-            pass
-    time.sleep(0.5)
-    if leftovers():
-        sys.exit(f"{name}: processes of the mutation run survive cleanup: infrastructure failure")
-    if pids:
-        print(f"{'':52} cleanup: {len(pids)} leftover process(es) of this run killed", flush=True)
-    return len(pids)
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from runner_support import (  # noqa: E402  (E10-R2-02)
+    SUITE_EXIT_FAILED, InfrastructureError, cleanup, exclusive, restored, run_suite,
+)
 
 ONLY = set(sys.argv[1:]) or {m[0].split()[0] for m in M}
 env = dict(os.environ, SIGNPORT_REQUIRE_OPENSSL="1", SIGNPORT_REQUIRE_LEGACY_ENGINE="1")
 backup = os.environ.get("MUT_BACKUP") or tempfile.mkdtemp(prefix="signport-mut-")
-shutil.rmtree(backup, ignore_errors=True); shutil.copytree(E + "/src", backup)
-base = subprocess.run([shutil.which("uv") or "uv", "run", "--locked", "pytest", "-q", "-x", "-p", "no:cacheprovider", *[f"--deselect={d}" for d in DESELECT], *TESTS],
-                      cwd=E, env=env, capture_output=True, text=True, timeout=1200)
-print("BASELINE", "green" if base.returncode == 0 else "RED", base.stdout.strip().splitlines()[-1:], flush=True)
-cleanup("baseline")
-if base.returncode:
-    sys.exit("baseline is not green: every mutant would look detected")
-for name, edits in [m for m in M if m[0].split()[0] in ONLY]:
-    texts, ok = {}, True
-    for rel, old, new in edits:
-        path = os.path.join(E, rel); text = texts.get(path) or open(path).read()
-        if text.count(old) != 1:
-            print(f"{name:52} NOT APPLIED (count={text.count(old)}: {old[:40]!r})", flush=True); ok = False; break
-        texts[path] = text.replace(old, new)
-    if ok:
-        for path, text in texts.items():
-            open(path, "w").write(text)
+SUITE = [shutil.which("uv") or "uv", "run", "--locked", "pytest", "-q", "-x", "-p", "no:cacheprovider",
+         *[f"--deselect={d}" for d in DESELECT], *TESTS]
+
+
+def summary(out: str) -> str:
+    last = [l for l in out.splitlines() if " passed" in l or " failed" in l or "error" in l][-1:] or [out[-200:]]
+    return last[0].strip()
+
+
+def judge(name: str, started: float, timeout: float) -> str:
+    """One mutant: a test failure is a detection; a hang counts only when it REPRODUCES (a second
+    run also hangs) with a green baseline; anything else the suite reports is infrastructure."""
+    code, out = run_suite(SUITE, E, env, timeout)
+    cleaned = cleanup(E, started)
+    if code is None:
+        code2, out2 = run_suite(SUITE, E, env, timeout)
+        cleaned += cleanup(E, started)
+        if code2 is not None:
+            return f"INFRA (hang not reproduced: second run exit {code2} [{summary(out2)}]; {cleaned} leftover(s))"
+        return f"DETECTED (reproducible hang: killed after {timeout:.0f} s twice; baseline green; {cleaned} leftover(s))"
+    if code == 0:
+        return f"SURVIVED [{summary(out)}]"
+    if code == SUITE_EXIT_FAILED:
+        return f"DETECTED [{summary(out)}]" + (f" ({cleaned} leftover(s))" if cleaned else "")
+    return f"INFRA (suite exit {code} [{summary(out)}])"
+
+
+with exclusive(E):
+    shutil.rmtree(backup, ignore_errors=True); shutil.copytree(E + "/src", backup)
+    t0 = time.time()
+    code, out = run_suite(SUITE, E, env, 1800)
+    leftover = cleanup(E, t0)
+    print("BASELINE", "green" if code == 0 else "RED", [summary(out)], f"({leftover} leftover(s))", flush=True)
+    if code != 0:
+        sys.exit("baseline is not green: every mutant would look detected")
+    timeout = max(300.0, 2 * (time.time() - t0))  # twice the green baseline, at least 5 min
+    for name, edits in [m for m in M if m[0].split()[0] in ONLY]:
         t = time.time()
-        # E10: a mutant that makes the suite HANG (e.g. the deadline removed) is reported as such;
-        # the whole process group (pytest and its workers) is killed at the timeout
-        p = subprocess.Popen([shutil.which("uv") or "uv", "run", "--locked", "pytest", "-q", "-x", "-p", "no:cacheprovider", *[f"--deselect={d}" for d in DESELECT], *TESTS],
-                             cwd=E, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
         try:
-            out, _ = p.communicate(timeout=600)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, 9); p.communicate()
-            # counted only because the baseline (same tests, unmutated) completed green; the
-            # leftovers are killed below and their number reported
-            print(f"{name:52} DETECTED (suite hung: killed after 600 s; baseline green) {time.time()-t:.0f}s", flush=True)
-        else:
-            last = [l for l in out.splitlines() if " passed" in l or " failed" in l or "error" in l][-1:] or [out[-200:]]
-            print(f"{name:52} {'DETECTED' if p.returncode else 'SURVIVED'} [{last[0].strip()}] {time.time()-t:.0f}s", flush=True)
-    cleanup(name)
-    shutil.rmtree(E + "/src"); shutil.copytree(backup, E + "/src")
-r = subprocess.run(["diff", "-r", backup, E + "/src"], capture_output=True)
-print("src restored identical:", r.returncode == 0, flush=True)
+            with restored(E + "/src", backup):
+                texts, ok = {}, True
+                for rel, old, new in edits:
+                    path = os.path.join(E, rel); text = texts.get(path) or open(path).read()
+                    if text.count(old) != 1:
+                        print(f"{name:52} NOT APPLIED (count={text.count(old)}: {old[:40]!r})", flush=True); ok = False; break
+                    texts[path] = text.replace(old, new)
+                if ok:
+                    for path, text in texts.items():
+                        open(path, "w").write(text)
+                    print(f"{name:52} {judge(name, t, timeout)} {time.time()-t:.0f}s", flush=True)
+        except InfrastructureError as exc:
+            sys.exit(f"{name}: INFRASTRUCTURE FAILURE: {exc}")
+    print("src restored identical:", subprocess.run(["diff", "-r", backup, E + "/src"], capture_output=True).returncode == 0, flush=True)

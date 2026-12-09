@@ -83,7 +83,8 @@ describe('Engine OpenAPI (ADR-0014)', () => {
     );
   });
 
-  it('declares exactly the responses each route can produce (E10-REV-07 audit)', () => {
+  it('declares exactly the responses each route can produce (E10-REV-07, E10-R2-03 audit)', () => {
+    // 422 everywhere: a malformed X-Correlation-Id is refused before any route runs (R2-03)
     const errors = ['401', '403', '500'];
     const expected = {
       'POST /v1/pdf/preparations': ['201', ...errors, '409', '413', '422', '503'],
@@ -94,10 +95,10 @@ describe('Engine OpenAPI (ADR-0014)', () => {
       'GET /v1/pdf/validations/{validation_id}': ['200', ...errors, '404', '422', '503'],
       'POST /v1/certificates/inspect': ['200', ...errors, '413', '422', '503'],
       'POST /v1/certificates/validate': ['200', ...errors, '413', '422', '503'],
-      'GET /v1/policies': ['200', ...errors],
-      'GET /v1/capabilities': ['200', ...errors],
-      'GET /health/live': ['200', '403', '429', '500'],
-      'GET /health/ready': ['200', '403', '429', '500', '503'],
+      'GET /v1/policies': ['200', ...errors, '422'],
+      'GET /v1/capabilities': ['200', ...errors, '422'],
+      'GET /health/live': ['200', '403', '422', '429', '500'],
+      'GET /health/ready': ['200', '403', '422', '429', '500', '503'],
     };
     for (const o of operations(engine)) {
       expect(Object.keys(o.op.responses).sort(), o.key).toEqual([...expected[o.key]].sort());

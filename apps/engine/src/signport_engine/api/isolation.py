@@ -273,27 +273,29 @@ class ProcessIsolation:
         killed_for: str | None = None
         try:
             channel = _Channel(proc, self.settings.max_rss_bytes, deadline)
-            channel.send(
-                {
-                    "v": PROTOCOL_VERSION,
-                    "type": "init",
-                    "config": self._config,
-                    "storage_dir": self._storage_dir,
-                    "limits": {
-                        "cpu_seconds": self.settings.cpu_seconds,
-                        "address_space_bytes": self.settings.max_address_space_bytes,
-                        # E10-REV-01: the absolute admission deadline itself, never a rounded
-                        # duration re-based on the worker's own (later) start
-                        "deadline_monotonic": deadline,
-                    },
-                }
-            )
             try:
+                # E10-REV-03 / E10-R2-01: the WHOLE pre-ready phase (sending the init frame and
+                # waiting for 'ready'): the worker has seen no untrusted input, so a crash, a
+                # broken pipe, a CPU or a memory limit is a STARTUP failure (503, retryable,
+                # counted for readiness), never the operation's input-limit code. A deadline
+                # stays a deadline (not counted for readiness).
+                channel.send(
+                    {
+                        "v": PROTOCOL_VERSION,
+                        "type": "init",
+                        "config": self._config,
+                        "storage_dir": self._storage_dir,
+                        "limits": {
+                            "cpu_seconds": self.settings.cpu_seconds,
+                            "address_space_bytes": self.settings.max_address_space_bytes,
+                            # E10-REV-01: the absolute admission deadline itself, never a rounded
+                            # duration re-based on the worker's own (later) start
+                            "deadline_monotonic": deadline,
+                        },
+                    }
+                )
                 ready = channel.receive(startup=True)
             except WorkerFailure as early:
-                # E10-REV-03: a worker dying before 'ready' never saw untrusted input: a crash, a
-                # CPU or a memory limit there is a STARTUP failure (503, retryable, counted for
-                # readiness), never the operation's input-limit code
                 kind = "startup" if early.kind in ("crash", "cpu", "memory") else early.kind
                 raise WorkerFailure(kind) from None
             if ready.get("type") != "ready":
