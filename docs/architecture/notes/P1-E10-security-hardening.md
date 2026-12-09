@@ -142,7 +142,19 @@ Os metadados declarados (`/Count`, tamanhos) nunca são tomados como custo real;
 
 ## 10. P95 de preparação e finalização (E10.5)
 
-PREENCHER APÓS A EXECUÇÃO FINAL.
+Observação registrada, não promessa nem SLA; o plano P1 não define limiar e o CI não depende de latência. Dados brutos: `docs/architecture/notes/evidence/P1-E10-p95.json`.
+
+**Ambiente:** 09/12/2026 02:11 UTC; commit `cbce29a` (árvore limpa); macOS 26.6.2, Apple M4 (10 núcleos); Python 3.13.18 (uv); pyHanko 0.38.2, cryptography 50.0.2, FastAPI 0.165.0. PDF sintético determinístico de **2.092.565 bytes** (uma página com XObject pseudoaleatório semeado). PKI e bundles sintéticos; SignHash RSA 2048 PKCS#1 v1.5 externo, medido à parte. Estado e artefatos no sistema de arquivos local (diretório temporário). Revogação desligada (sem rede). Modo HTTP: aplicação ASGI real em processo (sem TCP), um worker por operação (spawn incluído), JSON estrito, validação P0, exportação do artefato. **Metodologia:** 3 iterações de aquecimento, 40 amostras; quantis por interpolação linear (`statistics.quantiles(n=100, method="inclusive")`).
+
+| Modo | Medida | n | mín. | mediana | **P95** | máx. | falhas |
+|---|---|---|---|---|---|---|---|
+| núcleo (serviços em processo) | preparação | 40 | 21,8 ms | 24,0 ms | **26,4 ms** | 30,1 ms | 0 |
+| núcleo | finalização | 40 | 23,9 ms | 27,7 ms | **35,2 ms** | 47,7 ms | 0 |
+| núcleo | assinatura externa (fora da finalização) | 40 | 0,3 ms | 0,4 ms | 0,5 ms | 1,1 ms | 0 |
+| HTTP com isolamento | preparação | 40 | 234,3 ms | 238,5 ms | **245,9 ms** | 262,2 ms | 0 |
+| HTTP com isolamento | finalização | 40 | 239,9 ms | 246,7 ms | **264,1 ms** | 295,5 ms | 0 |
+
+Partida a frio da aplicação (serviços + sonda do worker): 246,5 ms. A diferença núcleo × HTTP (~215 ms) é quase toda o custo de iniciar um worker por operação (§2); um pool pré-aquecido de workers de uso único é a otimização natural, fora desta etapa. Medição única num host de desenvolvimento; números de produção (Linux, armazenamento e concorrência reais) precisam ser medidos na implantação.
 
 ## 11. Issue #41 (falha intermitente)
 
