@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Portable-pattern compatibility lint (RS-06, A0S-REV-03 (10)). Every `pattern`
-// in the canonical schemas and OpenAPI documents must stay inside a subset that
-// ECMA-262 (AJV), PCRE (PHP validators such as Opis) and Python `re` (the
-// Engine) interpret identically, so one canonical schema set serves every
-// validator without runtime translation. The subset and the remaining dialect
-// differences are documented in the package README ("Portable patterns").
+// in the canonical schemas and OpenAPI documents must stay inside a syntactic
+// subset that ECMA-262 (AJV), PCRE (PHP validators such as Opis) and Python `re`
+// (the Engine) accept with the same meaning, so one canonical schema set serves
+// every validator without runtime schema rewriting. The equivalence holds only
+// when each consumer anchors the final `$` at the absolute end of input
+// (ECMA-262 `$`; Python `\Z`; PCRE `\z` or `$` with the D modifier; PCRE `\Z` is
+// NOT end of input). This lint is syntactic: it does not establish semantic
+// equivalence by itself, and the final Opis/AJV parity remains S-4b (A1). The
+// subset and the remaining dialect differences are documented in the package
+// README ("Portable patterns").
 import { readFileSync } from 'node:fs';
 import { isIPv6 } from 'node:net';
 import { join } from 'node:path';

@@ -42,12 +42,20 @@ ES256 only (other algorithms rejected), `typ` `signport-local-authz+jwt`, `aud` 
 - Contract status: package `0.1.0-draft.2` and OpenAPI `info.version` `1.0.0-draft.2` (Protocol and Specification Harmonization, SPEC 2.3.2) remain **draft**; SignPort v0.1.0 shipped `0.1.0-draft.1` and `1.0.0-draft.1`. They are stabilized only after the real implementations that use them (Hub, Desktop, Extension) exercise them.
 
 ## Portable patterns
-Every `pattern` in `schemas/` and `openapi/` is interpreted identically by ECMA-262 (AJV), PCRE (PHP validators) and Python `re` (the Engine), so one canonical schema set serves all validators without runtime translation. `tests/portable-patterns.test.mjs` enforces the subset:
+Every `pattern` in `schemas/` and `openapi/` stays inside a subset whose syntax ECMA-262 (AJV), PCRE (PHP validators) and Python `re` (the Engine) all accept with the same meaning, **provided each consumer anchors the final `$` at the absolute end of input** (below), so one canonical schema set serves all validators without runtime schema rewriting. `tests/portable-patterns.test.mjs` enforces the subset; the lint is syntactic and does not by itself establish semantic equivalence between dialects:
 
 - anchored as `^...$`; ASCII only; literals, character classes with ranges, `\xHH` escapes and escaped metacharacters; non-capturing groups `(?:...)`; alternation; greedy quantifiers `* + ? {n} {n,} {n,m}`;
 - not portable, therefore refused: `\u` escapes (PCRE has no `\u`), shorthand classes `\d \w \s \b` and their negations (Unicode-dependent: Python's `\d` and `\s` match non-ASCII digits and spaces, ECMA-262's `\s` matches U+FEFF and U+2028, PCRE's are ASCII unless UCP is enabled), `.` (line-terminator sets differ), lookaround, backreferences, capturing or named groups, lazy or possessive quantifiers, Unicode property escapes and inner anchors.
 
-End of input: in JSON Schema (ECMA-262) `$` matches only at the end of the input. PCRE and Python `re` also let `$` match before a final newline, so `^[^\x00-\x1F\x7F]*$` would accept `"abc\n"` there. Consumers must therefore anchor at the end of input: the Engine rewrites a final `$` to `\Z`; PHP consumers must use PCRE `D` (dollar-end-only) semantics or an equivalent. The final Opis/AJV parity over these exact schemas is an A1 gate (S-4b) and is not claimed here.
+End of input. The patterns are equivalent across dialects only when the final `$` means the absolute end of the input:
+
+| Dialect | Absolute end of input | Not the end of input |
+|---|---|---|
+| ECMA-262 (JSON Schema, AJV; no multiline flag) | `$` | — |
+| Python `re` (the Engine) | `\Z` (the Engine rewrites a final `$` to `\Z`) | `$`: also matches before a final `\n` |
+| PCRE (PHP) | `\z`, or `$` with the `D` (dollar-end-only) modifier | `$` without `D`, and **`\Z`**: both also match before a final `\n` |
+
+PCRE `\Z` is therefore **not** the equivalent of Python `\Z`. Without end-of-input anchoring `^[^\x00-\x1F\x7F]*$` accepts `"abc\n"` (a trailing CR, CRLF or any other control character is still rejected by the class itself). Supplementary evidence only, not S-4b: with PHP 8.4.26 / PCRE 10.49 (not the pinned runtime, not Opis), `/uD` agrees with ECMA-262 on every control-character boundary case and on the `HttpsUrl` and `HttpsOrigin` boundary cases (including a 201,436-case IPv6 corpus), `\z` agrees on the control-character cases, and plain `/u` and `\Z` accept a trailing LF. The final Opis/AJV parity is an A1 gate (S-4b) and is not claimed here: it must establish how Opis actually compiles `pattern` (delimiters, modifiers, end-of-input semantics), its handling of invalid UTF-8 (a failed `preg_match` must be a validation failure), its `format` behavior, and parity over the exact final canonical schemas in the pinned PHP runtime.
 
 `format` keywords (`date-time`, `uri`) are asserted by AJV with ajv-formats and are annotations in the Engine (no format checker), so every structural rule shared by all validators is expressed as a pattern; calendar and URI-syntax details beyond the patterns are validator- or component-specific. Known pre-existing difference, recorded for a future compatibility assessment and not changed here: `HttpsUrl` does not check percent-encoding triplets in its pattern, so a malformed escape such as `https://host/%zz` is rejected by AJV (`uri` format) but accepted by the Engine's validator.
 
