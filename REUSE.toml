@@ -8,7 +8,8 @@
 #   file only supplies what a file does not state itself.
 # - Not covered by design: LICENSES/ (official license texts, original terms), LICENSE and
 #   packages/protocol/LICENSE (license files, ignored by the REUSE specification), this file.
-# - NOTICE is a formal copyright declaration: copyright only, no license is granted for it here.
+# - NOTICE: only its original project-authored text is CC0-1.0 (maintainer decision of 09/12/2026);
+#   the dedication does not reach the components, licenses, third-party material or trademarks it names.
 # - Third-party material keeps its own terms and must get its own annotation or header; never
 #   extend these rules to it. Lockfiles and synthetic fixtures are original project material
 #   generated for the component that contains them.
@@ -75,8 +76,9 @@ precedence = "closest"
 SPDX-FileCopyrightText = "2026 Lucas Azevedo"
 SPDX-License-Identifier = "CC-BY-4.0"
 
-# Formal copyright declaration: copyright only (see the header of this file).
+# Formal copyright declaration; its original text only is CC0-1.0 (see the header of this file).
 [[annotations]]
 path = "NOTICE"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Lucas Azevedo"
+SPDX-License-Identifier = "CC0-1.0"

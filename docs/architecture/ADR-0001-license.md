@@ -11,7 +11,7 @@ SignPort is a monorepo with a server core (Hub, Engine), clients installed on us
 1. **Hybrid model** (strategy of 26/11/2026, SPEC §22.1). The core is AGPL-3.0-or-later, the clients are GPL-3.0-or-later, the libraries and contracts are Apache-2.0, and the documentation is CC-BY-4.0. It replaces the earlier proposal of a uniform Apache-2.0 license.
 2. **Rights holder (D-R01, 09/12/2026).** The holder is the natural person Lucas Azevedo, who confirmed that he holds the rights to his original contributions. The notice is `Copyright (c) 2026 Lucas Azevedo` in `LICENSE`, `NOTICE` and `REUSE.toml`. This is the holder's own declaration.
 3. **Formal grants (D-R02, 09/12/2026).** The holder grants the licenses below for the original material he holds the rights to, recorded in `LICENSE`, `NOTICE` and `REUSE.toml`. No component was relicensed.
-4. **Official texts (D-R03, 09/12/2026).** `LICENSES/` holds the unmodified official texts. `LICENSES/AGPL-3.0-or-later.txt` was replaced with the verbatim GNU text. SHA-256 values are recorded in `docs/release-gates.md`.
+4. **Official texts (D-R03, 09/12/2026).** `LICENSES/` holds the unmodified official texts, including `CC0-1.0.txt` (added 09/12/2026 for `NOTICE`). `LICENSES/AGPL-3.0-or-later.txt` was replaced with the verbatim GNU text. SHA-256 values are recorded in `docs/release-gates.md`.
 5. **Scope by path** (component scopes D-R02; root files and configuration D-R11, 09/12/2026):
 
 | Scope | SPDX |
@@ -21,7 +21,7 @@ SignPort is a monorepo with a server core (Hub, Engine), clients installed on us
 | `packages/protocol/`, `packages/sdk-js/`, `packages/sdk-php/`, general repository configuration under `.github/` (not `.github/workflows/`), original general-purpose configuration under `.claude/`, `.editorconfig`, `.gitignore` | Apache-2.0 |
 | Original documentation prose, diagrams and evidence under `docs/`, plus the root documents `README.md`, `README.pt-BR.md`, `SPEC.md`, `ROADMAP.md`, `CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `GOVERNANCE.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `THIRD_PARTY_NOTICES.md` and `BRAND.md` | CC-BY-4.0. Independent code examples in `docs/` are Apache-2.0 only when the file explicitly says so |
 | `LICENSES/*`, `LICENSE`, `packages/protocol/LICENSE` | Official license texts and the license index. They keep their own terms |
-| `NOTICE` | Formal copyright declaration. No license is granted for this file |
+| `NOTICE` | Formal copyright declaration. Only its original project-authored text is CC0-1.0 (maintainer decision of 09/12/2026). The dedication does not extend to the components, the licenses it names, third-party material or trademarks |
 | Third-party material: dependencies, normative artifacts, adopted templates | Its original terms. Never relicensed |
 
 `CODE_OF_CONDUCT.md` was inspected under D-R11: it is an original two-line draft with no upstream template, attribution or license, so it is classified as original root documentation. `THIRD_PARTY_NOTICES.md` is original project prose that lists third-party components; it quotes no third-party notice text, and the components keep their own licenses. Component `README`/`AGENTS` files follow the license of the component path they are in. Lockfiles and synthetic fixtures are original material generated for their component and follow its license.
@@ -56,7 +56,6 @@ SignPort is a monorepo with a server core (Hub, Engine), clients installed on us
 
 - **D-R10:** professional legal review deferred, as above.
 - **D-R13:** dependency publisher provenance (PyPI attestations; npm provenance for every transitive package) is not independently verified. Lockfile integrity remains mandatory (`docs/release-gates.md`).
-- `NOTICE` has no license of its own by design, so REUSE lint reports it as the only unlicensed file.
 - Brand: L09 is open. A materially similar name is in use (`docs/brand/L09-preliminary-search.md`), and this ADR does not decide the name.
 
 ## Consequences
