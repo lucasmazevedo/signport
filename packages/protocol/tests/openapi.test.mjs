@@ -65,6 +65,24 @@ describe('Engine OpenAPI (ADR-0014)', () => {
     }
   });
 
+  it('declares SERVICE_UNAVAILABLE on every operation the Engine runs in an isolated worker (E10, L6)', () => {
+    // a worker deadline, crash, startup failure or shutdown answers 503 SERVICE_UNAVAILABLE
+    const isolated = [
+      'POST /v1/pdf/preparations',
+      'POST /v1/pdf/preparations/{preparation_id}/complete',
+      'POST /v1/pdf/validations',
+      'POST /v1/certificates/inspect',
+      'POST /v1/certificates/validate',
+    ];
+    for (const key of isolated) {
+      const o = operations(engine).find((x) => x.key === key);
+      expect(o.op.responses['503'], key).toEqual({ $ref: '#/components/responses/Unavailable' });
+    }
+    expect(engine.components.responses.Unavailable.content['application/json'].schema.$ref).toBe(
+      '../schemas/v1/errors.schema.json#/$defs/HttpError',
+    );
+  });
+
   it('accepts Idempotency-Key on mutating POSTs', () => {
     for (const key of ['POST /v1/pdf/preparations', 'POST /v1/pdf/preparations/{preparation_id}/complete', 'POST /v1/pdf/validations']) {
       const o = operations(engine).find((x) => x.key === key);

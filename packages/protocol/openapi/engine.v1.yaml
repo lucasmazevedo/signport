@@ -125,6 +125,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '410': { $ref: '#/components/responses/Gone' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/pdf/validations:
     post:
       tags: [validations]
@@ -190,6 +191,7 @@ paths:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/CertificateInfo'
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/certificates/validate:
     post:
       tags: [certificates]

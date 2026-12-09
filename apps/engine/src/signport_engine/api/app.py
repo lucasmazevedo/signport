@@ -13,10 +13,7 @@ body limit, strict JSON, schema, then the Engine service. Health probes are unau
 (P0 ``security: []``) and reveal no configuration.
 """
 
-import base64
-import binascii
 import contextvars
-import datetime as dt
 import hashlib
 import hmac
 import json
@@ -25,7 +22,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
@@ -33,16 +30,14 @@ import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from signport_engine.api.errors import MESSAGES, ApiError
+from signport_engine.api.operations import canonical_sha256, code_of, idempotent, timestamp
 from signport_engine.api.runtime import EngineRuntime
-from signport_engine.api.storage import ARTIFACT_REF
 from signport_engine.clock import Clock
 from signport_engine.errors import ConfigurationError, EngineError, ErrorCode, StateIntegrityError
 from signport_engine.ids import UUID_RE, uuid7
-from signport_engine.persistence.repository import IdempotencyRecord
 
 log = logging.getLogger("signport_engine.http")
 _correlation: contextvars.ContextVar[str] = contextvars.ContextVar("correlation_id", default="")
@@ -108,16 +103,7 @@ def _json(status: int, body: object, correlation_id: str) -> JSONResponse:
     )
 
 
-def _code_of(exc: BaseException) -> str:
-    if isinstance(exc, ClientDisconnect):
-        return "VALIDATION_FAILED"  # the client is gone: nothing reaches it, nothing internal
-    if isinstance(exc, ApiError):
-        return exc.code
-    if isinstance(exc, EngineError):
-        return exc.code.value
-    if isinstance(exc, ConfigurationError | OSError):
-        return ErrorCode.SERVICE_UNAVAILABLE.value
-    return ErrorCode.INTERNAL_ERROR.value  # StateIntegrityError and anything unexpected
+_code_of = code_of
 
 
 # ------------------------------------------------------------------ ASGI guard
@@ -274,7 +260,13 @@ async def read_json(request: Request, runtime: EngineRuntime) -> dict[str, Any]:
         chunks.append(chunk)
     if declared and total != int(declared[0]):
         raise ApiError("VALIDATION_FAILED", ({"pointer": "/headers/content-length", "reason": "mismatch"},))
-    raw = b"".join(chunks)
+    return parse_json(b"".join(chunks))
+
+
+def parse_json(raw: bytes) -> dict[str, Any]:
+    """Strict JSON of a request body: UTF-8, no duplicate members, no NaN/Infinity or overflowing
+    numbers, no lone surrogates, an object at the top level. Any violation is VALIDATION_FAILED
+    (never a 500)."""
     try:
         doc = json.loads(
             raw.decode("utf-8", errors="strict"),
@@ -312,144 +304,20 @@ def idempotency_key(request: Request) -> str | None:
     return values[0]
 
 
-def b64(value: str) -> bytes:
-    try:
-        return base64.b64decode(value, validate=True)
-    except (binascii.Error, ValueError):
-        raise ApiError("VALIDATION_FAILED") from None
-
-
-def timestamp(value: str) -> dt.datetime:
-    if not _TIMESTAMP.fullmatch(value):
-        raise ApiError("VALIDATION_FAILED")
-    try:
-        return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        raise ApiError("VALIDATION_FAILED") from None
-
-
-def canonical_sha256(value: object) -> str:
-    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-# ------------------------------------------------------------------ idempotency
-def idempotent(
-    runtime: EngineRuntime,
-    key: str | None,
-    scope: str,
-    body: Mapping[str, Any],
-    resource_id: str,
-    produce: Callable[[str], object],
-    exists: Callable[[str], bool],
-    replay: Callable[[str], dict[str, object]],
-    *,
-    concurrent_safe: bool = False,
-) -> tuple[dict[str, object], bool]:
-    """Blocking (worker thread). Returns (response body, replayed).
-
-    E9-REV-03. The key is RESERVED, persistently and atomically, BEFORE any effect: bound to its
-    scope (operation and path parameters), the canonical request and the resource id chosen
-    before the effect (``resource_id``). Hence:
-    - a different request with the same key is IDEMPOTENCY_CONFLICT before any effect;
-    - two first uses: one reservation wins, the other never runs its effect (conflict, or
-      SERVICE_UNAVAILABLE while the winner's lease is live);
-    - a retry after a crash (or a lost response) reconciles the SAME resource id: replayed when
-      it exists, re-run with the same id when the original owner's lease expired (the
-      repository refuses a second resource with that id, so nothing is ever duplicated);
-    - E9-R2-02: an unresolved reservation is never replaced or purged by age (retention applies
-      to bound records only), and only its original reserver frees it on failure.
-    ``concurrent_safe``: the effect is itself idempotent for the same request (completion,
-    E4), so a retry need not wait for the lease. Each repository call is a short transaction
-    under ``engine.operation()``; no transaction spans the effect.
-    """
-    if key is None:
-        produce(resource_id)
-        return replay(resource_id), False
-    engine = runtime.engine
-    repo = engine.repository
-    settings = engine.settings
-    now = runtime.now().astimezone(dt.UTC).replace(microsecond=0)
-    lease = dt.timedelta(seconds=settings.idempotency_lease_seconds)
-    valid_after = now - dt.timedelta(seconds=settings.idempotency_retention_seconds)
-    mine = IdempotencyRecord(
-        scope=scope,
-        key_sha256=hashlib.sha256(key.encode("ascii")).hexdigest(),
-        request_sha256=canonical_sha256({"scope": scope, "body": body}),
-        resource_id=resource_id,
-        created_at=now,
-        state="reserved",
-        lease_until=now + lease,
-    )
-    with engine.operation():
-        current, owned = repo.idempotency_reserve(mine, valid_after=valid_after)
-    if not owned:
-        if not hmac.compare_digest(current.request_sha256, mine.request_sha256):
-            raise ApiError("IDEMPOTENCY_CONFLICT")  # before any effect
-        if current.state == "bound" or exists(current.resource_id):
-            if current.state != "bound":
-                with engine.operation():
-                    repo.idempotency_mark_bound(current)
-            return replay(current.resource_id), True
-        if not concurrent_safe:
-            if current.lease_until > now:
-                raise ApiError("SERVICE_UNAVAILABLE")  # the original is (or may be) still running
-            with engine.operation():
-                taken = repo.idempotency_take_over(current, lease_until=now + lease, now=now)
-            if taken is None:
-                raise ApiError("SERVICE_UNAVAILABLE")  # another retry took it over first
-            current = taken
-    # E9-R2-02: only the ORIGINAL reserver may free the key on failure. After a takeover (or for
-    # a concurrent retry) an earlier owner may still produce the resource under this id, so the
-    # reservation is kept: its lease expires and a retry reconciles the same id. Freeing it would
-    # let a later request reserve a new id and create a second resource.
-    may_release = owned
-    rid = current.resource_id
-    try:
-        produce(rid)
-    except EngineError as exc:
-        if exc.code is ErrorCode.CONFLICT:
-            if not exists(rid):
-                # the id is in use by another owner (still running, or a crash orphan until the
-                # E4 orphan cleanup): keep the reservation, never start a second resource
-                raise ApiError("SERVICE_UNAVAILABLE") from None
-            # produced meanwhile (an earlier owner finishing late): reconcile it below
-        else:
-            if may_release:
-                _release_unless_produced(runtime, current, exists)
-            raise
-    except BaseException:
-        if may_release:
-            _release_unless_produced(runtime, current, exists)
-        raise
-    with engine.operation():
-        repo.idempotency_mark_bound(current)
-    return replay(rid), not owned
-
-
-def _release_unless_produced(
-    runtime: EngineRuntime, current: IdempotencyRecord, exists: Callable[[str], bool]
-) -> None:
-    """A failed effect that produced nothing frees its key (a retry runs again, e.g. after a
-    transient 503); if the resource exists after all, the reservation stays (it is replayed)."""
-    try:
-        if exists(current.resource_id):
-            return
-        with runtime.engine.operation():
-            runtime.engine.repository.idempotency_release(current)
-    except Exception:  # noqa: BLE001 - best effort; the lease expiry is the fallback
-        log.warning("idempotency reservation not released", extra={"error_type": "release"})
-
-
 # ------------------------------------------------------------------ application
-def create_app(env: Mapping[str, str], *, clock: Clock | None = None) -> ASGIApp:
+def create_app(
+    env: Mapping[str, str], *, clock: Clock | None = None, worker_command: Sequence[str] | None = None
+) -> ASGIApp:
     """Build the ASGI application. The runtime is opened in the lifespan; a configuration or
-    integrity failure aborts startup (uvicorn exits) instead of serving degraded requests."""
+    integrity failure aborts startup (uvicorn exits) instead of serving degraded requests.
+    ``clock`` and ``worker_command`` are Python-level test hooks only (never configuration):
+    an injected clock needs ``ENGINE_ISOLATION=inline``; a test worker command installs the
+    synthetic normative basis before running the production worker."""
     holder: dict[str, EngineRuntime] = {}
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
-        runtime = EngineRuntime(env, clock=clock)
+        runtime = EngineRuntime(env, clock=clock, worker_command=worker_command)
         holder["runtime"] = runtime
         try:
             yield
@@ -518,48 +386,9 @@ def create_app(env: Mapping[str, str], *, clock: Clock | None = None) -> ASGIApp
         key = idempotency_key(request)
         body = await read_json(request, rt)
         check(rt, "CreatePreparationRequest", body)
-        certificate = b64(body["certificate_der_b64"])
-        chain = tuple(b64(c) for c in body["chain_der_b64"])
-        expires = timestamp(body["expires_at"])
-
-        def produce(pid: str) -> None:
-            pdf = rt.storage.read(body["storage_ref"])
-            rt.sync(
-                lambda: rt.engine.prepare(
-                    pdf,
-                    document_version_id=body["document_version_id"],
-                    expected_document_sha256=body["document_sha256"],
-                    certificate_der=certificate,
-                    chain_der=chain,
-                    policy=body["policy"],
-                    digest_algorithm=body["digest_algorithm"],
-                    signature_algorithm=body["signature_algorithm"],
-                    expires_at=expires,
-                    preparation_id=pid,
-                )
-            )
-
-        def exists(pid: str) -> bool:
-            try:
-                rt.engine.get(pid)
-            except EngineError as exc:
-                if exc.code is ErrorCode.NOT_FOUND:
-                    return False
-                raise
-            return True
-
-        out, _ = await rt.run(
-            lambda: idempotent(
-                rt,
-                key,
-                "create-preparation",
-                body,
-                uuid7(),  # chosen before the effect (reserved with the key)
-                produce,
-                exists,
-                lambda pid: rt.engine.get(pid).to_p0(),
-            )
-        )
+        # E10.2: parsing of the certificate, the chain and the PDF happens in the isolated
+        # worker; the resource id is chosen here, before the effect (reserved with the key)
+        out = await rt.execute("create-preparation", {"body": body, "key": key, "resource_id": uuid7()})
         return respond(request, 201, "Preparation", out)
 
     @app.get("/v1/pdf/preparations/{preparation_id}")
@@ -587,47 +416,7 @@ def create_app(env: Mapping[str, str], *, clock: Clock | None = None) -> ASGIApp
         key = idempotency_key(request)
         body = await read_json(request, rt)
         check(rt, "CompletePreparationRequest", body)
-        signature = b64(body["signature_b64"])
-
-        def complete() -> dict[str, object]:
-            # The E4/E6/E7b service does everything (binding, verification before the claim,
-            # lease, CAS, fencing, normative re-authentication, durable authorization within
-            # its decision window, publication, recovery); it is idempotent for the same
-            # (preparation, attempt, signature), so a lost response is reconciled by retrying.
-            result = cast(
-                Any,
-                rt.sync(
-                    lambda: rt.engine.complete(
-                        pid,
-                        attempt_id=body["attempt_id"],
-                        signature=signature,
-                        signature_algorithm=body["signature_algorithm"],
-                        certificate_sha256=body["certificate_sha256"],
-                    )
-                ),
-            )
-            out = cast(dict[str, Any], result.to_p0())
-            # Delivery to the Hub: the decrypted artifact at its artifact_ref in the shared
-            # storage (atomic, idempotent; the encrypted copy stays authoritative).
-            rt.storage.export(out["artifact"]["artifact_ref"], rt.engine.read_artifact(pid))
-            return out
-
-        def completed(_: str) -> bool:
-            return rt.engine.get(pid).record.status.value == "completed"
-
-        out, _ = await rt.run(
-            lambda: idempotent(
-                rt,
-                key,
-                f"complete:{pid}",
-                body,
-                pid,
-                lambda _: complete(),  # the effect (E4: idempotent for the same request)
-                completed,
-                lambda _: complete(),  # replay = the same idempotent call (no new effect)
-                concurrent_safe=True,
-            )
-        )
+        out = await rt.execute("complete-preparation", {"body": body, "key": key, "preparation_id": pid})
         return respond(request, 200, "CompletePreparationResponse", out)
 
     # -------------------------------------------------------------- validations
@@ -637,54 +426,7 @@ def create_app(env: Mapping[str, str], *, clock: Clock | None = None) -> ASGIApp
         key = idempotency_key(request)
         body = await read_json(request, rt)
         check(rt, "CreateValidationRequest", body)
-        ref: str = body["artifact_ref"]
-        expected_sha256: str = body["expected_sha256"]
-        expected_policy: str | None = body.get("expected_policy")
-        expected_certificate: str | None = body.get("expected_certificate_sha256")
-
-        def produce(vid: str) -> None:
-            if ARTIFACT_REF.fullmatch(ref):  # an artifact of this Engine: its encrypted copy
-                try:
-                    rt.sync(
-                        lambda: rt.validation.validate_artifact(
-                            ref,
-                            expected_sha256=expected_sha256,
-                            expected_policy=expected_policy,
-                            expected_certificate_sha256=expected_certificate,
-                            validation_id=vid,
-                        )
-                    )
-                except EngineError as exc:
-                    if exc.code is ErrorCode.NOT_FOUND:
-                        raise ApiError("STORAGE_REF_INVALID") from None
-                    raise
-            else:  # any other authorized key of the shared storage (bounded read)
-                pdf = rt.storage.read(ref)
-                rt.sync(
-                    lambda: rt.validation.validate_pdf(
-                        pdf,
-                        expected_sha256=expected_sha256,
-                        expected_policy=expected_policy,
-                        expected_certificate_sha256=expected_certificate,
-                        validation_id=vid,
-                    )
-                )
-
-        def exists(vid: str) -> bool:
-            try:
-                rt.engine.repository.get_validation(vid)
-            except EngineError as exc:
-                if exc.code is ErrorCode.NOT_FOUND:
-                    return False
-                raise
-            return True
-
-        def replay(vid: str) -> dict[str, object]:
-            return {"validation_id": vid, "status": rt.validation.get(vid).status.value}
-
-        out, _ = await rt.run(
-            lambda: idempotent(rt, key, "create-validation", body, uuid7(), produce, exists, replay)
-        )
+        out = await rt.execute("create-validation", {"body": body, "key": key, "resource_id": uuid7()})
         return respond(request, 202, "ValidationAccepted", out)
 
     @app.get("/v1/pdf/validations/{validation_id}")
@@ -700,8 +442,7 @@ def create_app(env: Mapping[str, str], *, clock: Clock | None = None) -> ASGIApp
         rt = await protected(request)
         body = await read_json(request, rt)
         check(rt, "InspectCertificateRequest", body)
-        der = b64(body["certificate_der_b64"])
-        out = await rt.run(lambda: rt.certificates.inspect(der))
+        out = await rt.execute("inspect-certificate", {"body": body})
         return respond(request, 200, "CertificateInfo", out)
 
     @app.post("/v1/certificates/validate")
@@ -709,15 +450,7 @@ def create_app(env: Mapping[str, str], *, clock: Clock | None = None) -> ASGIApp
         rt = await protected(request)
         body = await read_json(request, rt)
         check(rt, "ValidateCertificateRequest", body)
-        der = b64(body["certificate_der_b64"])
-        chain = tuple(b64(c) for c in body["chain_der_b64"])
-        moment = timestamp(body["validation_time"]) if "validation_time" in body else None
-        out = await rt.run(
-            lambda: cast(
-                dict[str, object],
-                rt.sync(lambda: rt.certificates.validate(der, chain, validation_time=moment)),
-            )
-        )
+        out = await rt.execute("validate-certificate", {"body": body})
         return respond(request, 200, "CertificateValidation", out)
 
     # -------------------------------------------------------------- metadata
@@ -753,4 +486,4 @@ def create_app(env: Mapping[str, str], *, clock: Clock | None = None) -> ASGIApp
     return Guard(app, lambda: holder.get("runtime"))
 
 
-__all__ = ["ROUTES", "create_app"]
+__all__ = ["ROUTES", "canonical_sha256", "create_app", "idempotent", "timestamp", "uuid7"]
