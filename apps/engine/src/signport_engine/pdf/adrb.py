@@ -49,6 +49,7 @@ from signport_engine.cms.raw_signature import (
     rsa_public_key,
     verify_raw_rsa_signature,
 )
+from signport_engine.eku import DOCUMENT_SIGNER_PURPOSES, document_signer_eku_compatible
 from signport_engine.errors import EngineError, ErrorCode
 from signport_engine.pdf.external_signing import (
     DEFAULT_MAX_PDF_BYTES,
@@ -115,6 +116,11 @@ def check_signer_certificate(cert: x509.Certificate, policy: SignaturePolicy, at
     if not key_usage.digital_signature or key_usage.key_cert_sign or key_usage.crl_sign:
         raise EngineError(
             ErrorCode.CERTIFICATE_INVALID, "Signer certificate Key Usage is not for signatures."
+        )
+    # E10.1 (#32): nothing is prepared for a certificate whose EKU excludes document signing
+    if not document_signer_eku_compatible(cert, DOCUMENT_SIGNER_PURPOSES):
+        raise EngineError(
+            ErrorCode.CERTIFICATE_INVALID, "Signer certificate Extended Key Usage excludes document signing."
         )
     if constraints is not None and constraints.ca:
         raise EngineError(ErrorCode.CERTIFICATE_INVALID, "A CA certificate cannot sign documents.")

@@ -676,7 +676,7 @@ def evaluate(
     if data.signer_certificate is not None:
         try:
             signer = x509.load_der_x509_certificate(data.signer_certificate)
-        except ValueError:
+        except (ValueError, x509.InvalidVersion):  # InvalidVersion is not a ValueError (E10.4)
             signer = None
     if signer is None or data.signer_certificate not in data.certificates:
         results.append(

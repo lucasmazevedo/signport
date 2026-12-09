@@ -14,6 +14,7 @@ from pyhanko_certvalidator.policy_decl import (
     RevocationCheckingRule,
 )
 
+from signport_engine.eku import DOCUMENT_SIGNER_PURPOSES
 from signport_engine.errors import EngineError, ErrorCode
 
 # The ONLY revocation policy the Engine uses. Revocation information (CRL or OCSP) is required
@@ -43,6 +44,11 @@ class ValidationProfile:
     extended_key_usage: frozenset[str]  # empty: no EKU required
     min_rsa_bits: int
     max_chain_length: int  # certificates from the end entity to the anchor, inclusive
+    # E10.1 (#32): role of a DOCUMENT SIGNER. Non-empty: a PRESENT Extended Key Usage must list
+    # at least one of these purposes (RFC 5280 §4.2.1.12: a present EKU limits the certificate
+    # to the purposes it lists); an ABSENT EKU is no restriction. Empty: this check does not
+    # apply (other roles, e.g. the LPA signer, whose stricter rule is checked explicitly).
+    document_signer_purposes: frozenset[str] = frozenset()
 
     def key_usage_constraints(self) -> KeyUsageConstraints:
         return KeyUsageConstraints(
@@ -62,14 +68,15 @@ SYNTHETIC_PROFILE = ValidationProfile(
     extended_key_usage=frozenset(),
     min_rsa_bits=2048,
     max_chain_length=6,
+    document_signer_purposes=DOCUMENT_SIGNER_PURPOSES,
 )
 
 
 # ICP-Brasil end-entity signature profile (E7c.1, D-11; DOC-ICP-04 v8.3 Annex I §1):
 # digitalSignature required [N]; nonRepudiation and keyEncipherment optional [N]; keyCertSign and
-# cRLSign forbidden on a signer certificate [D]; EKU not checked here: the policy evaluator refuses
-# a present EKU without a signing-compatible purpose (E7C-REV-01) and allows an absent one;
-# RSA at least 2048 bits (DOC-ICP-01.01 v6.0 item 2).
+# cRLSign forbidden on a signer certificate [D]; a present EKU must list a document-signing
+# purpose (E10.1, the document-signer role; the policy evaluator keeps its own E7C-REV-01 rule),
+# an absent one is no restriction; RSA at least 2048 bits (DOC-ICP-01.01 v6.0 item 2).
 ICP_BRASIL_PROFILE = ValidationProfile(
     name="icp-brasil",
     key_usage=frozenset({"digital_signature"}),
@@ -77,6 +84,7 @@ ICP_BRASIL_PROFILE = ValidationProfile(
     extended_key_usage=frozenset(),
     min_rsa_bits=2048,
     max_chain_length=6,
+    document_signer_purposes=DOCUMENT_SIGNER_PURPOSES,
 )
 
 
