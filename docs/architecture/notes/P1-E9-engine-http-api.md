@@ -215,3 +215,7 @@ Head revisado: `37e9f74`. Escopo restrito aos três achados residuais; o resto d
 - Reservas não resolvidas de clientes que nunca repetem ficam armazenadas (pequenas, só após queda ou travamento).
 - Desligamento sem prazo rígido no processo; depende de supervisão externa até a E10.
 - A recuperação do staging continua exigindo `flock` funcional (storage local).
+
+## 12. Fechamento
+
+Mergeada pelo PR #43 como `040ca03` (squash, 08/12/2026; árvore idêntica ao head aprovado `7b415f7`). CI pós-merge 48186954381 verde (check, protocol, engine). Baseline: Engine 1779 passed, Protocol 279 passed, sem skips. As pendências obrigatórias da §9 (limites efetivos de CPU e memória, deadline do processamento completo, isolamento de PDFs não confiáveis, EKU genérico, fuzz/Hypothesis, P95) são tratadas na E10 (`docs/plans/P1-E10-security-hardening.md`).
