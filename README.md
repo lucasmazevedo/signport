@@ -76,7 +76,7 @@ cd packages/protocol && pnpm install --frozen-lockfile && pnpm run check
 cd apps/engine && uv sync --locked && SIGNPORT_REQUIRE_OPENSSL=1 uv run --locked pytest -ra
 ```
 
-See [apps/engine/README.md](apps/engine/README.md) for the development HTTP API and the production prerequisites (Linux, process isolation, TLS or a trusted reverse proxy, separate Engine and Hub users, deployment-level resource limits and supervision). Read [SPEC.md](SPEC.md) (v2.3.1), [AGENTS.md](AGENTS.md) and [ROADMAP.md](ROADMAP.md), the canonical implementation order. Release notes draft: [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md); [CHANGELOG.md](CHANGELOG.md); [release gates](docs/release-gates.md).
+See [apps/engine/README.md](apps/engine/README.md) for the development HTTP API and the production prerequisites (Linux, process isolation, TLS or a trusted reverse proxy, separate Engine and Hub users, deployment-level resource limits and supervision). Read [SPEC.md](SPEC.md) (v2.3.2), [AGENTS.md](AGENTS.md) and [ROADMAP.md](ROADMAP.md), the canonical implementation order. Release notes draft: [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md); [CHANGELOG.md](CHANGELOG.md); [release gates](docs/release-gates.md).
 
 ## Security and independence
 

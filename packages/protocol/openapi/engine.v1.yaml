@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: SignPort Engine internal API
-  version: 1.0.0-draft.1
+  version: 1.0.0-draft.2
   summary: Private Hub-to-Engine API for PAdES preparation, completion and validation (ADR-0014).
   description: |
     Canonical contract (ADR-0014). Private network only; never exposed to browsers or the public internet.
@@ -14,6 +14,11 @@ info:
 
     PENDING the P1 PoC: ICP-Brasil policy OIDs and attributes, CMS reservation size, timestamping.
     Mutating POSTs accept `Idempotency-Key`. Errors use the `HttpError` schema; no stack traces.
+
+    Authentication and transport (C-11, ADR-0014): the bearer service token (`ENGINE_SERVICE_TOKEN`) is
+    mandatory on every operation except the health probes, in every profile. TLS is mandatory, except for
+    the isolated development and testing exception EXC-01 (SPEC §10). Mutual TLS is optional additional
+    transport protection configured on the server; it is never a substitute for the service token.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -22,7 +27,6 @@ servers:
     description: Placeholder for the private network address.
 security:
   - serviceToken: []
-  - mutualTLS: []
 tags:
   - name: preparations
     description: PDF preparation and completion.
@@ -320,10 +324,7 @@ components:
     serviceToken:
       type: http
       scheme: bearer
-      description: Rotatable service credential (ENGINE_SERVICE_TOKEN), private network only.
-    mutualTLS:
-      type: mutualTLS
-      description: Client certificate issued for the Hub.
+      description: Rotatable service credential (ENGINE_SERVICE_TOKEN), private network only. Mandatory in every profile; never replaced by a client certificate.
   parameters:
     IdempotencyKey:
       name: Idempotency-Key

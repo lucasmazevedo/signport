@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: SignPort Hub — Authorization Foundation API (P1.5)
-  version: 1.0.0-draft.1
+  version: 1.0.0-draft.2
   summary: Installation identity, JWKS and single-use local signing authorizations (ADR-0013).
   description: |
     Contract for phase P1.5, implemented inside `apps/hub` (no separate service). P5 extends the Hub API
@@ -16,6 +16,23 @@ info:
     Consumption is atomic and never idempotent: at most one successful consumption per `jti`, even under
     concurrency (HUB-13). A lost or ambiguous consume response fails closed and requires reconciliation and
     a new attempt; the host never retries automatically.
+
+    Rules common to every operation (C-01, C-02, C-03):
+    - JSON-only API: every error body is an `HttpError` from the canonical registry; never a redirect, an
+      HTML page or a framework-specific status such as 419.
+    - An unknown route, an unknown resource and an unsupported method answer 404 `NOT_FOUND` (405 is
+      answered as 404).
+    - `X-Correlation-Id`, when present, must be a canonical UUID; a malformed value is refused with 422
+      `VALIDATION_FAILED` and is never replaced silently. When absent, the Hub generates one. The value is
+      echoed in the `X-Correlation-Id` response header and in `HttpError.correlation_id`.
+    - POST bodies above the configured limit answer 413 `PAYLOAD_TOO_LARGE`; malformed or schema-invalid
+      bodies and parameters answer 422 `VALIDATION_FAILED`.
+    - Session operations: a missing or expired session answers 401 `UNAUTHENTICATED` (never a redirect to a
+      login page); a missing or mismatched CSRF token answers 403 `FORBIDDEN` (never 419).
+    - `RATE_LIMITED` responses carry `Retry-After`. Consume never retries automatically, whatever the header
+      says (C-04, C-09).
+    - Every declared error status lists the only registry codes it may carry; producers never emit a code
+      that is not declared for that status on that operation.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -33,22 +50,45 @@ paths:
       tags: [identity]
       operationId: getJwks
       summary: Public keys for local authorization JWS
-      description: Public EC P-256 keys only. Does not by itself bootstrap trust in the native host (SPEC §27.1).
+      description: |
+        Public EC P-256 keys only. Does not by itself bootstrap trust in the native host (SPEC §27.1).
+        Publishes 1 to 10 keys in states pending, active or verify_only, never a key with a revocation
+        tombstone and never an empty key set. When trustworthy publishable keys cannot be established
+        (no publishable key, or revocation metadata cannot be read), the response is 503
+        `SERVICE_UNAVAILABLE` (C-01).
       security: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
-          description: JWKS.
+          description: JWKS with 1 to 10 publishable keys.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/PublicCacheControl' }
           content:
             application/json:
               schema:
                 $ref: '../schemas/v1/authorization/jwks.schema.json'
+        '304':
+          description: Not modified; `If-None-Match` matched the current strong ETag. No body.
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Cache-Control: { $ref: '#/components/headers/PublicCacheControl' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/instance:
     get:
       tags: [identity]
       operationId: getInstance
       summary: Installation identity, versions and corresponding source link
+      description: Public installation identity. Its issuer is the canonical https origin in every operating mode, development included (C-12).
       security: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
       responses:
         '200':
           description: Instance metadata.
@@ -56,17 +96,35 @@ paths:
             application/json:
               schema:
                 $ref: '../schemas/v1/authorization/api.schema.json#/$defs/Instance'
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/local/authorizations:
     post:
       tags: [local-authorizations]
       operationId: issueLocalAuthorization
       summary: Issue a single-use authorization for an active attempt
       description: |
-        Requires an authenticated web session (with CSRF protection) of the user bound to the attempt,
-        an active attempt with a completed Engine preparation, and recorded consent for the exact
-        document version and manifest. All bound values are derived server-side. Integration
-        credentials cannot consent on behalf of the signer.
+        Requires an authenticated web session (with CSRF protection) of the user bound to the attempt, an
+        eligible attempt whose Engine preparation is in status `prepared`, unexpired and equal to the
+        attempt's immutable bindings (C-07: a prepared signing context, not a completed signed document), and
+        recorded consent for the exact document version and manifest. All bound values are derived
+        server-side. Integration credentials cannot consent on behalf of the signer.
+
+        Idempotent retries (C-08). A retry with the same `Idempotency-Key` and an identical request (same
+        idempotency identity and request fingerprint) returns the byte-identical body of the original 201,
+        with status 201, only when all of these hold: a fresh Engine observation of the preparation; the
+        current eligibility of a new issuance, re-checked under locks; the original signing key still
+        trusted; the authorization still issued and unexpired; and the stored original response present,
+        authentic and valid. Request-specific headers (`X-Correlation-Id`, `Date`, rate-limit headers) may
+        differ. Otherwise the retry fails: 503 `SERVICE_UNAVAILABLE` for service, integrity, keyring, clock
+        or Engine-freshness failures (the client may retry with the same key); 409 `IDEMPOTENCY_CONFLICT`
+        when the request fingerprint differs; 409 `CONFLICT` when the authorization is terminal (consumed,
+        revoked, expired), the context is no longer eligible, or the stored response is missing or invalid.
+        A terminal authorization never yields a usable replay success. Without `Idempotency-Key`, every call
+        is a new issuance that supersedes the attempt's earlier authorization.
       security:
         - sessionCookie: []
           csrfHeader: []
@@ -81,7 +139,9 @@ paths:
               $ref: '../schemas/v1/authorization/api.schema.json#/$defs/IssueAuthorizationRequest'
       responses:
         '201':
-          description: Authorization issued. The JWS is a sensitive capability; never log or persist it client-side.
+          description: Authorization issued (or the byte-identical original body of an eligible idempotent retry). The JWS is a sensitive capability; never log or persist it client-side.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
           content:
             application/json:
               schema:
@@ -89,20 +149,60 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '410': { $ref: '#/components/responses/Gone' }
+        '409': { $ref: '#/components/responses/IssueConflict' }
+        '410': { $ref: '#/components/responses/PreparationGone' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/Unprocessable' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/v1/local/authorizations/consume:
     post:
       tags: [local-authorizations]
       operationId: consumeLocalAuthorization
       summary: Atomically consume a single-use authorization (native host)
       description: |
-        Called by the native host over HTTPS after native consent and before the cryptographic operation.
-        Authenticated solely by the JWS in the body; grants no session. The Hub verifies signature, kid,
-        claims, active attempt, tenant, consent, revocation and expiration, checks that the echoed command
-        values match, and records consumption before responding. No Idempotency-Key: a second call is REPLAY.
+        Called by the native host over HTTPS after native consent and before the cryptographic operation
+        (host order step 8; claims.schema.json). Authenticated solely by the JWS in the body; grants no
+        session; cookies are ignored. The Hub verifies the token, its key, claims, persisted authorization,
+        attempt, tenant, consent, revocation and expiry, checks that the echoed command values match, and
+        records the consumption before responding. No Idempotency-Key: a second call is `REPLAY`. The request
+        carries no authenticated browser origin; the sender-origin check belongs to the native host and the
+        extension (SPEC §27), so consume never answers `ORIGIN_DENIED` (C-05).
+
+        Classification and public precedence (C-06; plan §12.1). Phase 0: service, integrity and keyring
+        gates, size, strict JSON and request schema (503, 413, 422). Then, uniformly 401
+        `AUTHORIZATION_INVALID` with no information about persisted state: compact syntax, canonical
+        Base64url, header, signature encoding, the key's existence and current trust (active, or verify_only
+        before its end, and not revoked), signature, claims and the persisted authorization lookup (`jti`,
+        key and `claims_sha256` over the decoded payload bytes). Only then, in this order: `consumed` → 409
+        `REPLAY` (an earlier execution consumed it); `revoked`, for any reason → 409 `AUTHORIZATION_REVOKED`;
+        clock regression → 503 `SERVICE_UNAVAILABLE`; expired or outside nbf/exp → 410
+        `AUTHORIZATION_EXPIRED`; inactive tenant, user or membership → 409 `AUTHORIZATION_REVOKED`; attempt,
+        request, consent, preparation, restore epoch, integrity generation or incident ineligibility,
+        cancellation included → 409 `ATTEMPT_NOT_ACTIVE`.
+
+        Host rules (C-04). Every `HttpError` emitted by this operation carries `retryable: false`, including
+        `RATE_LIMITED` and `SERVICE_UNAVAILABLE` (a permitted downgrade of the registry default). The host sends
+        exactly one consume request per authorization and never repeats it automatically, even if a faulty
+        response says `retryable: true` or carries `Retry-After`.
+        - Positive: only a 200 whose body validates against `ConsumeAuthorizationResponse`, with `status`
+          `consumed`, and `attempt_id` and `jti` equal to the verified JWS claims, received within the host's
+          monotonic consume deadline, permits step 9: re-read the certificate and compare its fingerprint,
+          repeat the final temporal checks, then exactly one SignHash. `authorization_id` is returned
+          metadata; the host holds no authenticated expected value for it and never uses it as a correlation
+          check.
+        - Definitive refusal: 401, 409, 410, 413, 422 or 429 with a schema-valid `HttpError` whose code is
+          declared for that status below. This execution granted no authority; `REPLAY` means an earlier
+          execution consumed the authorization and never authorizes this one.
+        - Ambiguous: everything else, including every 5xx (a schema-valid 503 too), timeout, transport
+          failure, non-JSON or schema-invalid body, undeclared status or code, and a 200 that is
+          schema-invalid, mismatched or late.
+        - Every non-positive outcome aborts without private-key access and without a consume retry. Native
+          mapping: `AUTHORIZATION_INVALID`, `REPLAY`, `AUTHORIZATION_REVOKED` and `AUTHORIZATION_EXPIRED` map
+          to the same native code; `ATTEMPT_NOT_ACTIVE` maps to native `AUTHORIZATION_REVOKED`; a definitive
+          413, 422 or 429 and every ambiguous outcome map to `AUTHORIZATION_CONSUME_FAILED`. No Hub-only code
+          is emitted natively. The next step is user-initiated: inspect the attempt and start a new one.
       security: []
       parameters:
         - $ref: '#/components/parameters/CorrelationId'
@@ -114,33 +214,55 @@ paths:
               $ref: '../schemas/v1/authorization/api.schema.json#/$defs/ConsumeAuthorizationRequest'
       responses:
         '200':
-          description: Consumed. The host may now perform exactly one signature.
+          description: Consumed. Permits the host's final checks (step 9) and then exactly one signature, under the positive-outcome rule above.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
           content:
             application/json:
               schema:
                 $ref: '../schemas/v1/authorization/api.schema.json#/$defs/ConsumeAuthorizationResponse'
         '401':
-          description: AUTHORIZATION_INVALID.
-          content:
-            application/json:
-              schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
-        '403':
-          description: ORIGIN_DENIED.
+          description: AUTHORIZATION_INVALID. Uniform for every failure before persisted state is revealed. retryable false.
           content:
             application/json:
               schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
         '409':
-          description: REPLAY, AUTHORIZATION_REVOKED or ATTEMPT_NOT_ACTIVE.
+          description: REPLAY, AUTHORIZATION_REVOKED or ATTEMPT_NOT_ACTIVE (precedence above). retryable false.
           content:
             application/json:
               schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
         '410':
-          description: AUTHORIZATION_EXPIRED.
+          description: AUTHORIZATION_EXPIRED. retryable false.
           content:
             application/json:
               schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
-        '422': { $ref: '#/components/responses/Unprocessable' }
-        '429': { $ref: '#/components/responses/RateLimited' }
+        '413':
+          description: PAYLOAD_TOO_LARGE. retryable false.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+        '422':
+          description: VALIDATION_FAILED (request body, or a malformed X-Correlation-Id). retryable false.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+        '429':
+          description: RATE_LIMITED. retryable false on this operation; the host never retries automatically, whatever Retry-After says.
+          headers:
+            Retry-After: { $ref: '#/components/headers/RetryAfter' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+        '500':
+          description: INTERNAL_ERROR. Ambiguous for the host. retryable false.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+        '503':
+          description: SERVICE_UNAVAILABLE (service, integrity, keyring or clock gate). Ambiguous for the host. retryable false.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
   /api/v1/local/authorizations/{authorization_id}/revoke:
     parameters:
       - name: authorization_id
@@ -152,7 +274,12 @@ paths:
       tags: [local-authorizations]
       operationId: revokeLocalAuthorization
       summary: Revoke an unconsumed authorization
-      description: Idempotent for an already revoked authorization. A consumed authorization cannot be revoked (CONFLICT); its result is governed by attempt reconciliation instead.
+      description: |
+        Idempotent for an already revoked authorization (200 with the current status). An expired
+        authorization answers 200 with `status: expired` and no state change (C-08). A consumed authorization
+        cannot be revoked (409 `CONFLICT`); its result is governed by attempt reconciliation instead. With
+        `Idempotency-Key`, a retry returns the current status, recomputed; a different request with the same
+        key is 409 `IDEMPOTENCY_CONFLICT`.
       security:
         - sessionCookie: []
           csrfHeader: []
@@ -167,7 +294,9 @@ paths:
               $ref: '../schemas/v1/authorization/api.schema.json#/$defs/RevokeAuthorizationRequest'
       responses:
         '200':
-          description: Authorization status after revocation.
+          description: Authorization status after the request (revoked, or expired, or already revoked).
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
           content:
             application/json:
               schema:
@@ -175,20 +304,24 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '409': { $ref: '#/components/responses/RevokeConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   securitySchemes:
     sessionCookie:
       type: apiKey
       in: cookie
       name: signport_session
-      description: Laravel web session cookie (Secure, HttpOnly, SameSite). Cookie name provisional.
+      description: Laravel web session cookie (Secure, HttpOnly, SameSite). Cookie name provisional. Missing or expired session → 401 UNAUTHENTICATED, never a redirect (C-03).
     csrfHeader:
       type: apiKey
       in: header
       name: X-XSRF-TOKEN
-      description: CSRF token required with the session cookie.
+      description: CSRF token required with the session cookie. Missing or mismatched → 403 FORBIDDEN, never 419 (C-03).
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -203,41 +336,90 @@ components:
       name: X-Correlation-Id
       in: header
       required: false
+      description: Canonical UUID. A malformed value is refused with 422 VALIDATION_FAILED and never replaced; when absent, the Hub generates one (C-02).
       schema:
         $ref: '../schemas/v1/common.schema.json#/$defs/Uuid'
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      required: false
+      description: Strong ETag of a previously received JWKS; a match answers 304.
+      schema:
+        type: string
+        maxLength: 256
+  headers:
+    RetryAfter:
+      description: Seconds to wait before a new request (C-09). Advisory only; consume is never retried automatically.
+      schema:
+        type: integer
+        minimum: 1
+    ETag:
+      description: Strong ETag, SHA-256 of the exact response body bytes.
+      schema:
+        type: string
+    PublicCacheControl:
+      description: Public caching, e.g. `public, max-age=300`.
+      schema:
+        type: string
+    NoStore:
+      description: Always `no-store`.
+      schema:
+        type: string
   responses:
     Unauthenticated:
-      description: UNAUTHENTICATED.
+      description: UNAUTHENTICATED (missing or expired session; never a redirect).
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
     Forbidden:
-      description: FORBIDDEN.
+      description: FORBIDDEN (missing or mismatched CSRF token; never 419). A resource that is not visible to the actor answers 404 instead (no disclosure).
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
     NotFound:
-      description: NOT_FOUND (no cross-tenant disclosure).
+      description: NOT_FOUND (unknown resource, route or method; 405 is answered as 404; no cross-tenant disclosure).
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
-    Conflict:
+    IssueConflict:
       description: CONFLICT, IDEMPOTENCY_CONFLICT, ATTEMPT_NOT_ACTIVE or CONSENT_REQUIRED.
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
-    Gone:
+    RevokeConflict:
+      description: CONFLICT (authorization consumed) or IDEMPOTENCY_CONFLICT.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    PreparationGone:
       description: PREPARATION_EXPIRED.
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    PayloadTooLarge:
+      description: PAYLOAD_TOO_LARGE.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
     Unprocessable:
-      description: VALIDATION_FAILED.
+      description: VALIDATION_FAILED (request body or parameters, including a malformed X-Correlation-Id).
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
     RateLimited:
       description: RATE_LIMITED.
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    InternalError:
+      description: INTERNAL_ERROR.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    ServiceUnavailable:
+      description: SERVICE_UNAVAILABLE (service, integrity, keyring, clock or Engine-freshness gate).
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }

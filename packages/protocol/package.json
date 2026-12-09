@@ -1,6 +1,6 @@
 {
   "name": "@signport/protocol",
-  "version": "0.1.0-draft.1",
+  "version": "0.1.0-draft.2",
   "private": true,
   "description": "Canonical SignPort contracts: JSON Schema 2020-12, OpenAPI 3.1, error taxonomy and synthetic fixtures.",
   "license": "Apache-2.0",

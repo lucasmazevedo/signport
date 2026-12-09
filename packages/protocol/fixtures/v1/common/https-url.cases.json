@@ -1,0 +1,225 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/common.schema.json#/$defs/HttpsUrl",
+  "description": "Absolute https URLs (RS-07, PR46-REV-01): structural syntax only. Host: letter-digit-hyphen hostname (an optional final dot; dotted IPv4-shaped names match structurally) or a bracketed RFC 3986 IPv6 address without zone identifier; port value 1-65535 (leading zeros allowed); RFC 3986 ASCII path, query and fragment; no userinfo. Host eligibility and operating-mode restrictions are decided by the consuming component.",
+  "valid": [
+    {
+      "name": "JWKS URI",
+      "data": "https://hub.example.invalid/.well-known/jwks.json"
+    },
+    {
+      "name": "host only",
+      "data": "https://hub.example.invalid"
+    },
+    {
+      "name": "source code URL with mixed-case path",
+      "data": "https://code.example.invalid/SignPort/signport/tree/v0.1.0"
+    },
+    {
+      "name": "port 1",
+      "data": "https://hub.example.invalid:1/x"
+    },
+    {
+      "name": "port 65535",
+      "data": "https://hub.example.invalid:65535/x"
+    },
+    {
+      "name": "explicit port 443 (allowed in a URL)",
+      "data": "https://hub.example.invalid:443/x"
+    },
+    {
+      "name": "query and fragment",
+      "data": "https://hub.example.invalid/a?b=c&d=%20#frag"
+    },
+    {
+      "name": "IPv4-shaped host (structural; eligibility decided by the consumer)",
+      "data": "https://127.0.0.1"
+    },
+    {
+      "name": "IPv4-shaped host with port",
+      "data": "https://127.0.0.1:8443"
+    },
+    {
+      "name": "digit-only labels outside the IPv4 range (structural match, not a valid IPv4 address)",
+      "data": "https://256.256.256.256/x"
+    },
+    {
+      "name": "bracketed IPv6 loopback (accepted before PR #46, restored)",
+      "data": "https://[::1]"
+    },
+    {
+      "name": "bracketed IPv6 with port and path",
+      "data": "https://[::1]:8443/x"
+    },
+    {
+      "name": "bracketed IPv6 documentation address",
+      "data": "https://[2001:db8::1]/.well-known/jwks.json"
+    },
+    {
+      "name": "bracketed IPv6, upper-case hex, full form",
+      "data": "https://[2001:0DB8:0000:0000:0000:0000:0000:0001]/"
+    },
+    {
+      "name": "bracketed IPv4-mapped IPv6",
+      "data": "https://[::ffff:127.0.0.1]/x"
+    },
+    {
+      "name": "port with leading zeros (RFC 3986; value 443)",
+      "data": "https://hub.example.invalid:0443/x"
+    },
+    {
+      "name": "port with leading zeros (value 80)",
+      "data": "https://hub.example.invalid:00080/x"
+    },
+    {
+      "name": "absolute hostname with a final dot",
+      "data": "https://hub.example.invalid./x"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "empty authority",
+      "data": "https:///path",
+      "reason": "missing host"
+    },
+    {
+      "name": "empty authority, no path",
+      "data": "https://",
+      "reason": "missing host"
+    },
+    {
+      "name": "port without host",
+      "data": "https://:8443/path",
+      "reason": "missing host"
+    },
+    {
+      "name": "query without host",
+      "data": "https://?q=1",
+      "reason": "missing host"
+    },
+    {
+      "name": "port 0",
+      "data": "https://hub.example.invalid:0/x",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "port 65536",
+      "data": "https://hub.example.invalid:65536/x",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "port 99999",
+      "data": "https://hub.example.invalid:99999/x",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "empty port",
+      "data": "https://hub.example.invalid:/x",
+      "reason": "empty port"
+    },
+    {
+      "name": "http scheme",
+      "data": "http://hub.example.invalid/x",
+      "reason": "https only"
+    },
+    {
+      "name": "userinfo",
+      "data": "https://user@hub.example.invalid/x",
+      "reason": "credentials in URL"
+    },
+    {
+      "name": "space in path",
+      "data": "https://hub.example.invalid/a b",
+      "reason": "whitespace"
+    },
+    {
+      "name": "no-break space in path",
+      "data": "https://hub.example.invalid/a b",
+      "reason": "non-ASCII character"
+    },
+    {
+      "name": "trailing newline",
+      "data": "https://hub.example.invalid/x\n",
+      "reason": "control character"
+    },
+    {
+      "name": "port of zeros only",
+      "data": "https://hub.example.invalid:000/x",
+      "reason": "port value 0, outside 1-65535"
+    },
+    {
+      "name": "port 65536 with leading zeros",
+      "data": "https://hub.example.invalid:065536/x",
+      "reason": "port value outside 1-65535"
+    },
+    {
+      "name": "IPv6 with a zone identifier",
+      "data": "https://[fe80::1%25eth0]/x",
+      "reason": "zone identifiers are not part of the profile"
+    },
+    {
+      "name": "IPv6 with nine groups",
+      "data": "https://[1:2:3:4:5:6:7:8:9]/x",
+      "reason": "not an RFC 3986 IPv6address"
+    },
+    {
+      "name": "IPv6 with two compressions",
+      "data": "https://[1::2::3]/x",
+      "reason": "not an RFC 3986 IPv6address"
+    },
+    {
+      "name": "IPv6 group of five hex digits",
+      "data": "https://[12345::1]/x",
+      "reason": "not an RFC 3986 IPv6address"
+    },
+    {
+      "name": "IPv6 with an embedded IPv4 octet above 255",
+      "data": "https://[::ffff:127.0.0.256]/x",
+      "reason": "not an RFC 3986 IPv6address"
+    },
+    {
+      "name": "non-hex bracketed host",
+      "data": "https://[hub.example.invalid]/x",
+      "reason": "not an RFC 3986 IPv6address"
+    },
+    {
+      "name": "unbracketed IPv6",
+      "data": "https://::1/x",
+      "reason": "IPv6 must be bracketed"
+    },
+    {
+      "name": "empty brackets",
+      "data": "https://[]/x",
+      "reason": "missing host"
+    },
+    {
+      "name": "label starting with a hyphen",
+      "data": "https://-hub.example.invalid/x",
+      "reason": "not a letter-digit-hyphen hostname"
+    },
+    {
+      "name": "label ending with a hyphen",
+      "data": "https://hub-.example.invalid/x",
+      "reason": "not a letter-digit-hyphen hostname"
+    },
+    {
+      "name": "underscore in a label",
+      "data": "https://_hub.example.invalid/x",
+      "reason": "not a letter-digit-hyphen hostname"
+    },
+    {
+      "name": "empty label",
+      "data": "https://hub..example.invalid/x",
+      "reason": "empty label"
+    },
+    {
+      "name": "two final dots",
+      "data": "https://hub.example.invalid../x",
+      "reason": "empty label"
+    },
+    {
+      "name": "U-label host",
+      "data": "https://exämple.invalid/x",
+      "reason": "internationalized names appear as A-labels"
+    }
+  ]
+}

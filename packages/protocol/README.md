@@ -13,7 +13,7 @@ Canonical SignPort contracts (ADR-0007, ADR-0013, ADR-0014). License: Apache-2.0
 | `openapi/engine.v1.yaml` | Engine internal API (12 canonical routes, ADR-0014) |
 | `openapi/hub-authorization.v1.yaml` | Hub Authorization Foundation, P1.5 (ADR-0013) |
 | `fixtures/v1/**/*.cases.json` | Synthetic valid cases and negative cases (RFC 6902 patches over a valid case, each with a reason) |
-| `fixtures/v1/crypto/` | Synthetic ES256 authorization vectors (incl. duplicate members, DER-vs-R||S, algorithm confusion), RFC 8785 JCS vectors and an RSA "no double hashing" known-answer vector |
+| `fixtures/v1/crypto/` | Synthetic ES256 authorization vectors (incl. duplicate members, DER-vs-R||S, algorithm confusion), strict-profile and replay-identity vectors (`authorization-jws-strict.vectors.json`, RS-01..RS-05, RS-08), RFC 8785 JCS vectors and an RSA "no double hashing" known-answer vector |
 
 ## Encoding rules
 - Document hashes and certificate fingerprints: lowercase hex SHA-256 (`*_sha256`).
@@ -24,12 +24,12 @@ Canonical SignPort contracts (ADR-0007, ADR-0013, ADR-0014). License: Apache-2.0
 - `$id` namespace `https://signport.invalid/schemas/v1/...` (approved provisionally): identifiers only, never fetched; validators load schemas locally. Migration to the official domain, if any, is decided before the first stable public release.
 
 ## Local authorization JWS profile
-ES256 only (other algorithms rejected), `typ` `signport-local-authz+jwt`, `aud` `org.signport.nativehost`; `iss`/`kid` bound to a previously authorized installation in the host's local store; no keys accepted from the JWS. Signatures are 64-byte R||S (RFC 7518 §3.4), not DER (PHP `openssl_sign` needs conversion; .NET `ECDsa` defaults to P1363). Duplicate JSON members are rejected after unescaping. The consent manifest hash uses RFC 8785 JCS; every implementation must pass `fixtures/v1/crypto/jcs.vectors.json` (alphabetical sorting is not enough). Host order and online consumption rules: `schemas/v1/authorization/claims.schema.json`.
+ES256 only (other algorithms rejected), `typ` `signport-local-authz+jwt`, `aud` `org.signport.nativehost`; `iss`/`kid` bound to a previously authorized installation in the host's local store; no keys accepted from the JWS. The `kid` resolves to exactly one trust entry, and that entry must itself be an ES256 key before use: a closed `EcPublicJwk` (kty `EC`, crv `P-256`, use `sig`, alg `ES256`, no private member), canonical 32-byte coordinates and a P-256 public key; otherwise the host reports `INSTANCE_UNTRUSTED` (PR46-REV-03). Signatures are 64-byte R||S (RFC 7518 §3.4), not DER (PHP `openssl_sign` needs conversion; .NET `ECDsa` defaults to P1363). Duplicate JSON members are rejected after unescaping. Strict parsing profile (SPEC 2.3.2 §8.5): compact JWS at most 8192 characters; every segment canonical unpadded Base64url (zero unused bits, decode/re-encode equality), signature verified over the exact received signing input; decoded header and payload at most 6144 bytes of well-formed UTF-8 without BOM; no unpaired surrogate escapes; container depth at most 64 (top-level container = 1); every number a plain safe-integer literal. Replay identity is the authenticated `jti` with the persisted context, never the token or signature bytes (ECDSA admits alternative valid signatures; no low-S rule); `claims_sha256` hashes the decoded payload bytes. The consent manifest hash uses RFC 8785 JCS; every implementation must pass `fixtures/v1/crypto/jcs.vectors.json` (alphabetical sorting is not enough). Host order and online consumption rules: `schemas/v1/authorization/claims.schema.json`.
 
 ## Versioning
 | Version | Example |
 |---|---|
-| Specification | 2.3.1 |
+| Specification | 2.3.2 |
 | Software release | 0.1.0 |
 | REST API | v1 |
 | Native Messaging protocol | 1 |
@@ -39,7 +39,27 @@ ES256 only (other algorithms rejected), `typ` `signport-local-authz+jwt`, `aud` 
 - Native Messaging: integer `protocol` (currently 1). Messages are closed in both directions; any field change requires a new protocol number. Hosts advertise supported protocols in `getVersion.supportedProtocolVersions` (N/N-1).
 - HTTP APIs: path version `/v1`. Request bodies are closed (servers reject unknown fields). Response schemas are closed for producer conformance; consumers must ignore unknown response fields, and adding optional response fields is a minor change. Removing or changing fields requires `/v2` and a migration period.
 - JWS: `typ` `signport-local-authz+jwt` and fixed `ES256`; incompatible claim changes require a new `typ`.
-- Contract status: package `0.1.0-draft.1` and OpenAPI `info.version` `1.0.0-draft.1` remain **draft** in SignPort v0.1.0. They are stabilized only after the real implementations that use them (Hub, Desktop, Extension) exercise them.
+- Contract status: package `0.1.0-draft.2` and OpenAPI `info.version` `1.0.0-draft.2` (Protocol and Specification Harmonization, SPEC 2.3.2) remain **draft**; SignPort v0.1.0 shipped `0.1.0-draft.1` and `1.0.0-draft.1`. They are stabilized only after the real implementations that use them (Hub, Desktop, Extension) exercise them.
+
+## Portable patterns
+Every `pattern` in `schemas/` and `openapi/` stays inside a subset whose syntax ECMA-262 (AJV), PCRE (PHP validators) and Python `re` (the Engine) all accept with the same meaning, **provided each consumer anchors the final `$` at the absolute end of input** (below), so one canonical schema set serves all validators without runtime schema rewriting. `tests/portable-patterns.test.mjs` enforces the subset; the lint is syntactic and does not by itself establish semantic equivalence between dialects:
+
+- anchored as `^...$`; ASCII only; literals, character classes with ranges, `\xHH` escapes and escaped metacharacters; non-capturing groups `(?:...)`; alternation; greedy quantifiers `* + ? {n} {n,} {n,m}`;
+- not portable, therefore refused: `\u` escapes (PCRE has no `\u`), shorthand classes `\d \w \s \b` and their negations (Unicode-dependent: Python's `\d` and `\s` match non-ASCII digits and spaces, ECMA-262's `\s` matches U+FEFF and U+2028, PCRE's are ASCII unless UCP is enabled), `.` (line-terminator sets differ), lookaround, backreferences, capturing or named groups, lazy or possessive quantifiers, Unicode property escapes and inner anchors.
+
+End of input. The patterns are equivalent across dialects only when the final `$` means the absolute end of the input:
+
+| Dialect | Absolute end of input | Not the end of input |
+|---|---|---|
+| ECMA-262 (JSON Schema, AJV; no multiline flag) | `$` | — |
+| Python `re` (the Engine) | `\Z` (the Engine rewrites a final `$` to `\Z`) | `$`: also matches before a final `\n` |
+| PCRE (PHP) | `\z`, or `$` with the `D` (dollar-end-only) modifier | `$` without `D`, and **`\Z`**: both also match before a final `\n` |
+
+PCRE `\Z` is therefore **not** the equivalent of Python `\Z`. Without end-of-input anchoring `^[^\x00-\x1F\x7F]*$` accepts `"abc\n"` (a trailing CR, CRLF or any other control character is still rejected by the class itself). Supplementary evidence only, not S-4b: with PHP 8.4.26 / PCRE 10.49 (not the pinned runtime, not Opis), `/uD` agrees with ECMA-262 on every control-character boundary case and on the `HttpsUrl` and `HttpsOrigin` boundary cases (including a 201,436-case IPv6 corpus), `\z` agrees on the control-character cases, and plain `/u` and `\Z` accept a trailing LF. The final Opis/AJV parity is an A1 gate (S-4b) and is not claimed here: it must establish how Opis actually compiles `pattern` (delimiters, modifiers, end-of-input semantics), its handling of invalid UTF-8 (a failed `preg_match` must be a validation failure), its `format` behavior, and parity over the exact final canonical schemas in the pinned PHP runtime.
+
+`format` keywords (`date-time`, `uri`) are asserted by AJV with ajv-formats and are annotations in the Engine (no format checker), so every structural rule shared by all validators is expressed as a pattern; calendar and URI-syntax details beyond the patterns are validator- or component-specific. Known pre-existing difference, recorded for a future compatibility assessment and not changed here: `HttpsUrl` does not check percent-encoding triplets in its pattern, so a malformed escape such as `https://host/%zz` is rejected by AJV (`uri` format) but accepted by the Engine's validator.
+
+Host forms in `HttpsUrl` and `HttpsOrigin` (PR46-REV-01) are structural: digit-only labels are allowed, so dotted IPv4-shaped hosts match without proving a valid IPv4 address; `HttpsUrl` also accepts a bracketed RFC 3986 IPv6 address (no zone identifier), while `HttpsOrigin` does not represent bracketed IPv6 (unchanged since P0; a decision is due before the stage that needs an IPv6 loopback issuer, P1.5 plan §13.1). Whether localhost, loopback or IP-literal hosts are eligible (development and testing only) is decided by the consuming component, never by the schema.
 
 ## Resolved by the P1 Engine and still pending
 The P1 proof of concept settled these points in the Engine, within the existing contracts (no contract change):
@@ -61,4 +81,6 @@ pnpm run fixtures:crypto  # regenerate synthetic crypto vectors (ephemeral keys,
 
 Dev dependencies are not distributed with the contracts. `lightningcss` (MPL-2.0) arrives transitively through Vitest as a dev-only tool; all other transitive dev dependencies are MIT, ISC, BSD-3-Clause or Apache-2.0 (`pnpm licenses list`).
 
-`tests/support/reference-host-verifier.mjs` and `tests/support/strict-json.mjs` are an executable specification of the native-host authorization checks for tests only; they are not the Desktop implementation and performs no online consumption.
+`tests/support/reference-host-verifier.mjs` and `tests/support/strict-json.mjs` are an executable specification of the native-host authorization checks (including the strict parsing profile and the replay identity) for tests only; they are not the Desktop implementation and perform no online consumption.
+
+`pnpm run fixtures:crypto -- strict` regenerates only the strict-profile vectors; the P0 vector sets are kept byte-for-byte unless explicitly selected (`authorization`, `rsa`, `jcs`).

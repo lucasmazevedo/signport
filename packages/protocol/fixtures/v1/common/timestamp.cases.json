@@ -1,0 +1,71 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/common.schema.json#/$defs/Timestamp",
+  "description": "RFC 3339 UTC timestamps in the SignPort profile (RS-07): years 0001-9999, 'Z' suffix, up to 6 fractional digits.",
+  "valid": [
+    {
+      "name": "typical",
+      "data": "2026-12-09T15:00:00Z"
+    },
+    {
+      "name": "microseconds",
+      "data": "2026-12-09T15:00:00.123456Z"
+    },
+    {
+      "name": "first year of the profile",
+      "data": "0001-01-01T00:00:00Z"
+    },
+    {
+      "name": "year 0010",
+      "data": "0010-01-01T00:00:00Z"
+    },
+    {
+      "name": "year 0100",
+      "data": "0100-01-01T00:00:00Z"
+    },
+    {
+      "name": "year 1000",
+      "data": "1000-01-01T00:00:00Z"
+    },
+    {
+      "name": "last instant of year 9999",
+      "data": "9999-12-31T23:59:59.999999Z"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "year 0000",
+      "data": "0000-01-01T00:00:00Z",
+      "reason": "year 0000 is outside the profile"
+    },
+    {
+      "name": "year 0000 at the end of the year",
+      "data": "0000-12-31T23:59:59Z",
+      "reason": "year 0000 is outside the profile"
+    },
+    {
+      "name": "five-digit year",
+      "data": "10000-01-01T00:00:00Z",
+      "reason": "four-digit years only"
+    },
+    {
+      "name": "offset instead of Z",
+      "data": "2026-12-09T15:00:00+00:00",
+      "reason": "UTC 'Z' only"
+    },
+    {
+      "name": "lowercase z",
+      "data": "2026-12-09T15:00:00z",
+      "reason": "uppercase Z only"
+    },
+    {
+      "name": "seven fractional digits",
+      "data": "2026-12-09T15:00:00.1234567Z",
+      "reason": "at most 6 fractional digits"
+    },
+    {
+      "name": "trailing newline",
+      "data": "2026-12-09T15:00:00Z\n",
+      "reason": "no characters after the timestamp"
+    }
+  ]
+}
