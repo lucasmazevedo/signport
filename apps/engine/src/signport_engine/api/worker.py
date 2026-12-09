@@ -9,7 +9,8 @@ redirected to stderr before anything is imported that could print).
    token), storage directory and limits. The worker opens the services, then applies its
    limits BEFORE it receives any untrusted input: no core dumps, ``RLIMIT_CPU`` (the CPU used
    so far plus the budget; SIGXCPU, then SIGKILL one second later), ``RLIMIT_AS`` where the
-   kernel enforces it (Linux) and ``alarm()`` at the deadline (it dies on its own even if the
+   kernel enforces it (Linux); the deadline timer (``setitimer``) is armed right after the init
+   frame, before the services are opened (it dies on its own at the deadline even if the
    parent is gone). A failure here answers ``failed`` (no job is ever run without limits).
 2. ``job``: exactly one operation of ``operations.OPERATIONS``; the answer is its JSON body or
    a P0 error code (never a message, a value or a stack trace). ``MemoryError`` is reported as a
@@ -23,6 +24,7 @@ import os
 import resource
 import signal
 import sys
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -54,16 +56,37 @@ def _read_frame(stream: BinaryIO, limit: int) -> dict[str, Any]:
     return decode_frame(raw)
 
 
-def apply_limits(limits: Mapping[str, Any]) -> None:
-    """Raises on any limit that cannot be applied (the worker then refuses to run a job).
-    ``RLIMIT_CORE`` is already 0: ``main`` sets it before reading the init frame."""
+def _cpu_used() -> float:
     usage = resource.getrusage(resource.RUSAGE_SELF)
-    soft = math.ceil(usage.ru_utime + usage.ru_stime) + int(limits["cpu_seconds"])
+    return usage.ru_utime + usage.ru_stime
+
+
+def arm_deadline(limits: Mapping[str, Any]) -> None:
+    """E10-REV-01: right after the init frame, BEFORE the services are opened. The deadline is
+    the parent's absolute monotonic instant fixed at admission (``time.monotonic`` reads the
+    same system-wide monotonic clock in every process of the host on Linux and macOS), so
+    spawn and initialization consume it and nothing extends it. ``setitimer`` (sub-second, no
+    rounding up) delivers SIGALRM, whose default action terminates the worker even if the parent
+    is gone. A provisional CPU limit bounds initialization too (the hard limit stays open so the
+    final one can be set after initialization; a worker can only lower it)."""
+    remaining = float(limits["deadline_monotonic"]) - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("operation deadline already reached")
+    signal.setitimer(signal.ITIMER_REAL, remaining)
+    provisional = math.ceil(_cpu_used()) + int(limits["cpu_seconds"])
+    _, hard = resource.getrlimit(resource.RLIMIT_CPU)
+    resource.setrlimit(resource.RLIMIT_CPU, (provisional, hard))
+
+
+def apply_limits(limits: Mapping[str, Any]) -> None:
+    """After initialization, before the job (untrusted input). Raises on any limit that cannot
+    be applied (the worker then refuses to run a job). ``RLIMIT_CORE`` is already 0 (``main``)
+    and the deadline timer is already armed (``arm_deadline``)."""
+    soft = math.ceil(_cpu_used()) + int(limits["cpu_seconds"])
     resource.setrlimit(resource.RLIMIT_CPU, (soft, soft + 1))
     if address_space_limit_supported():
         size = int(limits["address_space_bytes"])
         resource.setrlimit(resource.RLIMIT_AS, (size, size))
-    signal.alarm(int(limits["alarm_seconds"]))  # SIGALRM, default action: terminate
 
 
 def main(prepare: Callable[[Mapping[str, str]], None] | None = None) -> int:
@@ -99,6 +122,7 @@ def main(prepare: Callable[[Mapping[str, str]], None] | None = None) -> int:
     from signport_engine.api.operations import OPERATIONS, code_of, open_services
 
     try:
+        arm_deadline(init["limits"])  # before anything slow: initialization runs on the clock
         config: dict[str, str] = dict(init["config"])
         if prepare is not None:
             prepare(config)

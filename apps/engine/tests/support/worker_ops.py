@@ -110,7 +110,7 @@ def limits(_: Services, __: Mapping[str, Any]) -> dict[str, object]:
         "core": list(resource.getrlimit(resource.RLIMIT_CORE)),
         "cpu": list(resource.getrlimit(resource.RLIMIT_CPU)),
         "as": list(resource.getrlimit(resource.RLIMIT_AS)),
-        "alarm": signal.alarm(0),  # remaining seconds of the self-termination alarm (re-armed below)
+        "timer": signal.getitimer(signal.ITIMER_REAL)[0],  # seconds left on the deadline timer
     }
 
 
@@ -164,6 +164,16 @@ def exhaust(kind: str) -> None:
         block = bytearray(16 * 1024 * 1024)
         block[::4096] = b"\x01" * len(block[::4096])
         chunks.append(block)
+
+
+def initialization(spec: str) -> None:
+    """Runs during worker initialization (after the deadline timer, before the services are
+    opened): ``sleep:<seconds>`` (slow or hung), ``cpu`` or ``memory`` (exhaustion)."""
+    kind, _, value = spec.partition(":")
+    if kind == "sleep":
+        time.sleep(float(value))
+    else:
+        exhaust(kind)
 
 
 def install_fault(spec: str) -> None:

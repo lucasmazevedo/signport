@@ -119,7 +119,7 @@ def test_success_and_capacity_recovered_after_every_failure_kind(tmp_path: Path)
 def test_wall_clock_deadline_kills_a_hung_worker(tmp_path: Path) -> None:
     with runtime(tmp_path) as rt:
         elapsed = expect(rt, "test-hang", "SERVICE_UNAVAILABLE")
-        assert 4.5 <= elapsed < 6.5  # the parent kills at the deadline (the worker's alarm is +2 s)
+        assert 4.5 <= elapsed < 6.5  # killed at the admission deadline (parent kill and worker timer)
         assert rt.isolation is not None
         assert rt.isolation.live() == 0
         assert execute(rt, "test-ok", {"value": 1}) == {"echo": 1}
@@ -160,7 +160,7 @@ def test_limits_are_applied_before_the_job(tmp_path: Path) -> None:
         soft, hard = out["cpu"]  # type: ignore[misc]
         assert 2 <= soft <= 2 + 5  # init CPU (a few seconds at most) + the 2 s budget
         assert hard == soft + 1
-        assert 0 < out["alarm"] <= 5 + 2  # type: ignore[operator]
+        assert 0 < out["timer"] <= 5  # type: ignore[operator]  # the admission deadline, never extended
         if sys.platform.startswith("linux"):
             assert out["as"] == [4096 * 1024 * 1024] * 2
 
@@ -183,7 +183,11 @@ def test_an_orphaned_worker_dies_on_its_own_at_its_deadline(tmp_path: Path) -> N
         "type": "init",
         "config": config,
         "storage_dir": env["ENGINE_STORAGE_DIR"],
-        "limits": {"cpu_seconds": 5, "address_space_bytes": 4096 * 1024 * 1024, "alarm_seconds": 2},
+        "limits": {
+            "cpu_seconds": 5,
+            "address_space_bytes": 4096 * 1024 * 1024,
+            "deadline_monotonic": time.monotonic() + 2,
+        },
     }
     proc.stdin.write(isolation.encode_frame(init))
     proc.stdin.flush()
@@ -704,3 +708,151 @@ def test_inline_close_never_abandons_a_thread_after_the_grace_period(tmp_path: P
         asyncio.run(scenario())
     finally:
         release.set()
+
+
+# ------------------------------------------------ external review round 1 (E10-REV-01..03)
+def worker_init(env: dict[str, str], deadline: float, **extra: str) -> dict[str, Any]:
+    config = {k: v for k, v in env.items() if k.startswith(("ENGINE_", "SIGNING_", "SIGNPORT_TEST_"))}
+    config.pop("ENGINE_SERVICE_TOKEN")
+    config.update(extra)
+    return {
+        "v": 1,
+        "type": "init",
+        "config": config,
+        "storage_dir": env["ENGINE_STORAGE_DIR"],
+        "limits": {
+            "cpu_seconds": 5,
+            "address_space_bytes": 4096 * 1024 * 1024,
+            "deadline_monotonic": deadline,
+        },
+    }
+
+
+def test_slow_initialization_consumes_the_admission_deadline(tmp_path: Path) -> None:
+    """REV-01: initialization runs on the admission deadline; it never extends it, and a
+    deadline reached during initialization is not counted as a broken environment."""
+    with runtime(tmp_path) as rt:
+        assert rt.isolation is not None
+        rt.isolation._config["SIGNPORT_TEST_INIT"] = "sleep:60"  # pyright: ignore[reportPrivateUsage]
+        elapsed = expect(rt, "test-ok", "SERVICE_UNAVAILABLE")
+        assert 4.5 <= elapsed < 6.5
+        assert rt.isolation.consecutive_failures == 0
+        assert rt.isolation.live() == 0
+
+
+def test_a_worker_hung_in_initialization_dies_at_its_deadline_without_a_supervisor(tmp_path: Path) -> None:
+    """REV-01: the deadline timer is armed before the services are opened. The worker never
+    becomes ready and nobody kills it: it must end by itself at the admission deadline."""
+    import subprocess
+
+    env = env_for(tmp_path)
+    proc = subprocess.Popen(
+        WORKER_COMMAND,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env={"PATH": os.defpath},
+        start_new_session=True,
+    )
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    started = time.monotonic()
+    proc.stdin.write(isolation.encode_frame(worker_init(env, started + 2, SIGNPORT_TEST_INIT="sleep:60")))
+    proc.stdin.flush()
+    try:
+        code = proc.wait(timeout=30)
+    finally:
+        proc.stdin.close()
+        proc.stdout.close()
+    assert code == -signal.SIGALRM
+    assert time.monotonic() - started < 3.5
+
+
+SUPERVISOR = """
+import json, os, subprocess, sys, time
+sys.path.insert(0, {tests!r})
+from signport_engine.api import isolation
+command, env = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={{"PATH": os.defpath}},
+                        start_new_session=True)
+config = {{k: v for k, v in env.items() if k.startswith(("ENGINE_", "SIGNING_", "SIGNPORT_TEST_"))}}
+config.pop("ENGINE_SERVICE_TOKEN")
+config["SIGNPORT_TEST_INIT"] = "sleep:60"
+init = {{"v": 1, "type": "init", "config": config, "storage_dir": env["ENGINE_STORAGE_DIR"],
+        "limits": {{"cpu_seconds": 5, "address_space_bytes": 4294967296,
+                    "deadline_monotonic": time.monotonic() + 3}}}}
+proc.stdin.write(isolation.encode_frame(init)); proc.stdin.flush()
+print(proc.pid, flush=True)
+time.sleep(600)
+"""
+
+
+def test_a_worker_whose_supervisor_disappears_during_initialization_still_dies_at_the_deadline(
+    tmp_path: Path,
+) -> None:
+    """REV-01 with a real supervisor process SIGKILLed while its worker initializes."""
+    import json
+    import subprocess
+
+    env = env_for(tmp_path)
+    script = tmp_path / "supervisor.py"
+    script.write_text(SUPERVISOR.format(tests=str(Path(__file__).resolve().parents[1])))
+    supervisor = subprocess.Popen(
+        [sys.executable, "-I", str(script), json.dumps(list(WORKER_COMMAND)), json.dumps(env)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert supervisor.stdout is not None
+    worker_pid = int(supervisor.stdout.readline())
+    started = time.monotonic()
+    supervisor.kill()  # the supervisor disappears; nobody will ever kill or reap-wait for the worker
+    supervisor.wait()
+    supervisor.stdout.close()
+    assert gone(worker_pid, within=6.0), "an orphaned initializing worker outlived its deadline"
+    assert time.monotonic() - started < 6.0
+
+
+def test_a_late_result_is_never_accepted(tmp_path: Path) -> None:
+    """REV-02: a complete frame already buffered when the deadline is reached is refused."""
+    import subprocess
+
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        channel = isolation._Channel(proc, 1 << 40, time.monotonic() - 0.01)  # pyright: ignore[reportPrivateUsage]
+        late = isolation.encode_frame({"type": "result", "ok": True, "body": {"echo": "late"}})
+        channel._buffer += late  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(isolation.WorkerFailure) as caught:
+            channel.receive(startup=False)
+        assert caught.value.kind == "deadline"
+    finally:
+        proc.kill()
+        proc.wait()
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                stream.close()
+
+
+@pytest.mark.parametrize("kind", ["memory", "cpu"])
+def test_resource_exhaustion_during_initialization_is_a_retryable_startup_failure(
+    tmp_path: Path, kind: str
+) -> None:
+    """REV-03: before 'ready' the worker has seen no untrusted input: CPU or memory exhaustion
+    there is SERVICE_UNAVAILABLE (never the operation's input-limit code), counted for
+    readiness, and readiness recovers after a successful start."""
+    with runtime(tmp_path, ENGINE_WORKER_MAX_RSS_MB="256") as rt:
+        assert rt.isolation is not None
+        config = rt.isolation._config  # pyright: ignore[reportPrivateUsage]
+        config["SIGNPORT_TEST_INIT"] = kind
+        for _ in range(3):
+            elapsed = expect(rt, "test-ok", "SERVICE_UNAVAILABLE")  # test-ok's input limit is 422
+            assert elapsed < 4.5  # killed by the limit, before the 5 s deadline
+        assert rt.isolation.consecutive_failures >= 3
+        assert not rt.readiness().ready
+        del config["SIGNPORT_TEST_INIT"]
+        assert execute(rt, "test-ok", {"value": "recovered"}) == {"echo": "recovered"}
+        assert rt.isolation.consecutive_failures == 0
+        assert rt.readiness().ready

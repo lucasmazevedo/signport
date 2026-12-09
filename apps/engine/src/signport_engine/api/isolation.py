@@ -6,7 +6,7 @@ Architecture: ONE SINGLE-USE WORKER PROCESS PER OPERATION, owned by the HTTP pro
 - The HTTP process authenticates, parses and schema-validates the request, admits it (at most
   ``ENGINE_HTTP_MAX_CONCURRENCY`` operations, so at most that many workers, plus a bounded
   queue), then starts ``python -I -m signport_engine.api.worker`` in a NEW SESSION (own process
-  group), with an empty environment, only fds 0-2, cwd ``/``.
+  group), with a minimal environment (only ``PATH``), only fds 0-2, cwd ``/``.
 - The worker receives its configuration over stdin (never argv or environ; the HTTP service
   token and TLS settings are not sent), opens the services, applies its limits, answers
   ``ready``, then receives exactly one job, answers exactly one result and exits.
@@ -15,7 +15,8 @@ Architecture: ONE SINGLE-USE WORKER PROCESS PER OPERATION, owned by the HTTP pro
 - Enforcement, measured by the parent and by the kernel:
   * wall-clock deadline (``ENGINE_OPERATION_DEADLINE_SECONDS``) from admission to result: the
     parent SIGKILLs the worker's process group when it is reached; the worker also arms
-    ``alarm()`` so it dies even if the parent is gone;
+    a ``setitimer`` deadline timer before opening its services, so it dies even if the parent
+    is gone (before the init frame arrives an orphaned worker ends on stdin EOF);
   * CPU time (``ENGINE_WORKER_CPU_SECONDS``): ``RLIMIT_CPU`` soft limit (SIGXCPU) at the CPU
     used by initialization plus the budget, hard limit one second later (SIGKILL);
   * memory: ``RLIMIT_AS`` (address space, Linux; ``ENGINE_WORKER_MAX_ADDRESS_SPACE_MB``) and a
@@ -24,7 +25,8 @@ Architecture: ONE SINGLE-USE WORKER PROCESS PER OPERATION, owned by the HTTP pro
     the address-space limit is the hard bound). macOS does not enforce ``RLIMIT_AS``:
     production refuses to start anywhere the address-space limit is not available;
   * no core dumps (``RLIMIT_CORE`` 0): a worker holds decrypted state and keys in memory.
-- A worker's slot is released only after it was killed (process group) and reaped. A worker
+- A worker's slot is released only after its process group was signalled (SIGKILL) and the
+  direct child reaped (descendants are reaped by init once orphaned). A worker
   never outlives its operation.
 
 What this protects against: CPU exhaustion, memory exhaustion, parser hangs, crashes and
@@ -41,7 +43,6 @@ import ctypes.util
 import errno
 import json
 import logging
-import math
 import os
 import select
 import signal
@@ -272,7 +273,6 @@ class ProcessIsolation:
         killed_for: str | None = None
         try:
             channel = _Channel(proc, self.settings.max_rss_bytes, deadline)
-            remaining = max(1, math.ceil(deadline - time.monotonic()))
             channel.send(
                 {
                     "v": PROTOCOL_VERSION,
@@ -282,17 +282,24 @@ class ProcessIsolation:
                     "limits": {
                         "cpu_seconds": self.settings.cpu_seconds,
                         "address_space_bytes": self.settings.max_address_space_bytes,
-                        "alarm_seconds": remaining,  # never later than the parent's own kill
+                        # E10-REV-01: the absolute admission deadline itself, never a rounded
+                        # duration re-based on the worker's own (later) start
+                        "deadline_monotonic": deadline,
                     },
                 }
             )
             try:
                 ready = channel.receive(startup=True)
             except WorkerFailure as early:
-                # a worker dying before 'ready' never saw untrusted input: a startup failure
-                raise WorkerFailure("startup" if early.kind == "crash" else early.kind) from None
+                # E10-REV-03: a worker dying before 'ready' never saw untrusted input: a crash, a
+                # CPU or a memory limit there is a STARTUP failure (503, retryable, counted for
+                # readiness), never the operation's input-limit code
+                kind = "startup" if early.kind in ("crash", "cpu", "memory") else early.kind
+                raise WorkerFailure(kind) from None
             if ready.get("type") != "ready":
-                raise WorkerFailure("startup")
+                # the worker refused to start; when the deadline had already passed (queue
+                # wait), that is the deadline, not a broken environment (readiness)
+                raise WorkerFailure("deadline" if time.monotonic() >= deadline else "startup")
             with self._lock:
                 self.consecutive_failures = 0  # a worker started with every limit applied
             if op is None:  # startup probe: imports and headroom under the limits
@@ -377,6 +384,11 @@ class _Channel:
                 if size > MAX_RESULT_BYTES:
                     raise WorkerFailure("protocol")
                 if len(self._buffer) >= HEADER.size + size:
+                    if time.monotonic() >= self._deadline:
+                        # E10-REV-02: a frame completed at or after the deadline is never
+                        # accepted (a late result is not a success; whatever the worker
+                        # persisted is reconciled by the idempotent retry)
+                        raise WorkerFailure("deadline")
                     raw = bytes(self._buffer[HEADER.size : HEADER.size + size])
                     del self._buffer[: HEADER.size + size]
                     try:
@@ -405,6 +417,8 @@ class _Channel:
                 info = os.waitid(os.P_PID, self._proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
         except ChildProcessError:
             return "crash"
+        if info is not None and info.si_code == os.CLD_KILLED and info.si_status == signal.SIGALRM:
+            return "deadline"  # its own timer at the admission deadline (E10-REV-01)
         if info is not None and info.si_code == os.CLD_KILLED and info.si_status == signal.SIGXCPU:
             return "cpu"
         if info is not None and info.si_code == os.CLD_DUMPED and info.si_status == signal.SIGXCPU:

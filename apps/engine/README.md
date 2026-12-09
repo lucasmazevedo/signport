@@ -37,7 +37,7 @@ A aceitação da LPA continua sendo manutenção do operador (`accept_policy_lpa
 
 ## Isolamento e limites (E10)
 
-Toda operação que interpreta PDF, certificado ou CMS roda num **worker de uso único** (um processo por operação, sessão própria, ambiente vazio), com limites aplicados antes de qualquer entrada não confiável:
+Toda operação que interpreta PDF, certificado ou CMS roda num **worker de uso único** (um processo por operação, sessão própria, ambiente mínimo: só `PATH`), com limites aplicados antes de qualquer entrada não confiável:
 
 | Variável | Padrão | Efeito |
 |---|---|---|
@@ -46,6 +46,6 @@ Toda operação que interpreta PDF, certificado ou CMS roda num **worker de uso 
 | `ENGINE_WORKER_CPU_SECONDS` | 60 | `RLIMIT_CPU` por worker |
 | `ENGINE_WORKER_MAX_ADDRESS_SPACE_MB` | 4096 (mínimo 1024) | `RLIMIT_AS` (Linux) |
 | `ENGINE_WORKER_MAX_RSS_MB` | 1024 | watchdog de memória residente (amostrado a cada 50 ms) |
-| `ENGINE_SHUTDOWN_GRACE_SECONDS` | 30 | graça no desligamento; depois os workers são mortos e colhidos |
+| `ENGINE_SHUTDOWN_GRACE_SECONDS` | 30 | graça no desligamento; depois o grupo de processos de cada worker recebe SIGKILL e o filho direto é colhido |
 
-Pré-requisitos de produção: Linux (o `RLIMIT_AS` só é aplicado pelo kernel Linux; produção recusa subir em outra plataforma); proxy reverso com timeouts de cabeçalho e corpo; limites agregados do serviço (cgroups/systemd `MemoryMax`, `KillMode=control-group`) são da implantação. O isolamento contém CPU, memória, travamentos e crashes; **não** é sandbox contra execução arbitrária (o worker tem o UID e o keyring do Engine). Detalhes: `docs/architecture/notes/P1-E10-security-hardening.md`.
+Pré-requisitos de produção: Linux (o `RLIMIT_AS` só é aplicado pelo kernel Linux; produção recusa subir em outra plataforma); proxy reverso com timeouts de cabeçalho e corpo; limites agregados do serviço (cgroups/systemd `MemoryMax`, `KillMode=control-group`) são da implantação. O isolamento contém CPU, memória, travamentos e crashes **por worker**; não limita o consumo agregado do serviço (isso é do cgroup/implantação) e **não** é sandbox contra execução arbitrária (o worker tem o UID e o keyring do Engine). Detalhes: `docs/architecture/notes/P1-E10-security-hardening.md`.

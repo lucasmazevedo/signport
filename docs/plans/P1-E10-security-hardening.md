@@ -26,7 +26,7 @@ Legenda: **[R]** requisito já aprovado (plano P1 §5 E10 e §8, carry-overs E6-
 |---|---|---|
 | Esgotamento de CPU por documento | thread presa até terminar | `RLIMIT_CPU` por worker (SIGXCPU, depois SIGKILL) |
 | Esgotamento de memória | processo HTTP inteiro | `RLIMIT_AS` (Linux) + watchdog de RSS do pai |
-| Parser travado | thread presa indefinidamente | deadline de relógio: SIGKILL do grupo |
+| Parser travado | thread presa indefinidamente | deadline de relógio: SIGKILL do grupo de processos do worker |
 | Crash nativo (segfault) | derruba o Engine | só o worker; 503 e capacidade devolvida |
 | Entrada malformada | 4xx (exceto casos achados, §8) | idem, inclusive o defeito achado por Hypothesis |
 | Execução arbitrária num worker comprometido | — | **não contida**: o worker tem o UID e o keyring do Engine |
@@ -35,7 +35,7 @@ Entradas não confiáveis: corpo HTTP, PDFs do storage compartilhado (escritos p
 
 ## 4. Arquitetura de processos [D]
 
-- **Escolha:** um worker **de uso único por operação**, de propriedade do processo HTTP, iniciado como `python -I -m signport_engine.api.worker` numa **nova sessão** (grupo de processos próprio), ambiente vazio, só fds 0–2, cwd `/`.
+- **Escolha:** um worker **de uso único por operação**, de propriedade do processo HTTP, iniciado como `python -I -m signport_engine.api.worker` numa **nova sessão** (grupo de processos próprio), ambiente mínimo (só `PATH`), só fds 0–2, cwd `/`.
 - **Alternativas avaliadas:**
   - pool reciclável de processos: evita ~0,3 s de spawn, mas `RLIMIT_CPU` é cumulativo por processo e um worker reaproveitado carrega estado de outra operação; descartado nesta etapa;
   - `ProcessPoolExecutor`: cancelar o `Future` não interrompe o processo, e usa pickle; descartado.
@@ -68,7 +68,7 @@ Não há outro caminho HTTP para esses serviços: as rotas só chamam `EngineRun
 
 | Limite | Variável (padrão) | Mecanismo |
 |---|---|---|
-| Deadline de relógio | `ENGINE_OPERATION_DEADLINE_SECONDS` (120; 5–900) | pai: SIGKILL do grupo; worker: `alarm()` no tempo restante |
+| Deadline de relógio | `ENGINE_OPERATION_DEADLINE_SECONDS` (120; 5–900) | pai: SIGKILL do grupo; worker: `setitimer` até o instante absoluto da admissão, armado antes de abrir os serviços (E10-REV-01) |
 | CPU | `ENGINE_WORKER_CPU_SECONDS` (60; ≤ deadline) | `RLIMIT_CPU` soft (CPU da inicialização + orçamento) → SIGXCPU; hard +1 s → SIGKILL |
 | Espaço de endereçamento | `ENGINE_WORKER_MAX_ADDRESS_SPACE_MB` (4096; mínimo 1024) | `RLIMIT_AS` (Linux); `MemoryError` vira limite; a sonda de inicialização exige 64 MiB de folga e os imports pesados sob o limite |
 | Memória residente | `ENGINE_WORKER_MAX_RSS_MB` (1024) | watchdog do pai a cada 50 ms (`/proc/<pid>/statm`; `proc_pid_rusage` no macOS) |
@@ -76,7 +76,7 @@ Não há outro caminho HTTP para esses serviços: as rotas só chamam `EngineRun
 | Fila | `ENGINE_HTTP_MAX_QUEUE` (16), `ENGINE_HTTP_QUEUE_TIMEOUT_MS` | E9; a espera conta no deadline |
 | IPC | 1 MiB (resultado), 64 MiB (job) | framing |
 | Core dumps | — | `RLIMIT_CORE` 0 |
-| Graça no desligamento | `ENGINE_SHUTDOWN_GRACE_SECONDS` (30) | depois, SIGKILL e reap |
+| Graça no desligamento | `ENGINE_SHUTDOWN_GRACE_SECONDS` (30) | depois, SIGKILL do grupo e reap do filho direto |
 
 Os limites são aplicados no worker **antes** de qualquer entrada não confiável; falha ao aplicar = worker não fica `ready` = operação recusada (503). Coerência validada na configuração: deadline > `ENGINE_VALIDATION_TIMEOUT_SECONDS`; deadline + 10 s ≤ `ENGINE_IDEMPOTENCY_LEASE_SECONDS` (a lease de uma reserva sobrevive, com margem para spawn, arredondamento do relógio e kill/reap, ao worker que a detém); CPU ≤ deadline. Limites agregados do serviço (cgroups, systemd `MemoryMax`, `KillMode=control-group`) são da implantação (P8) e não são anunciados como implementados.
 
@@ -104,7 +104,7 @@ Nunca sucesso, nunca veredito criptográfico. Readiness: três falhas consecutiv
 
 ## 11. Desligamento [D]
 
-Recusa trabalho novo imediatamente (503); operações em curso têm `ENGINE_SHUTDOWN_GRACE_SECONDS`; depois todos os grupos de workers vivos levam SIGKILL e são colhidos pelas threads donas; nenhuma vaga é liberada antes. Em modo processo o desligamento é limitado por graça + kill + reap. O supervisor externo continua responsável por um processo HTTP que não sai (por exemplo, travado em I/O do kernel).
+Recusa trabalho novo imediatamente (503); operações em curso têm `ENGINE_SHUTDOWN_GRACE_SECONDS`; depois o grupo de processos de cada worker vivo recebe SIGKILL e o filho direto é colhido pela thread dona (descendentes órfãos são colhidos pelo init); nenhuma vaga é liberada antes. Em modo processo o desligamento é limitado por graça + kill + reap. O supervisor externo continua responsável por um processo HTTP que não sai (por exemplo, travado em I/O do kernel).
 
 ## 12. EKU (E10.1) [D]
 

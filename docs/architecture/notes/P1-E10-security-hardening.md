@@ -9,8 +9,8 @@ Plano: `docs/plans/P1-E10-security-hardening.md`. Branch `feat/engine-hardening`
 | EKU (E10.1, #32) | `eku.py`, `validation/policy.py`, `validation/certificate.py`, `pdf/adrb.py` | Regra do signatário de documento por papel; dimensão `key_usage` e preparação |
 | Operações (E10.2) | `api/operations.py`, `api/app.py` | As rotas que interpretam entrada não confiável chamam `EngineRuntime.execute(op, payload)`; o código das operações saiu do `app.py` sem mudança de semântica |
 | Isolamento (E10.2, #34) | `api/isolation.py`, `api/worker.py`, `api/runtime.py` | Um worker de uso único por operação, IPC JSON enquadrado |
-| Limites (E10.3, #35) | `api/isolation.py`, `api/worker.py` | `RLIMIT_CPU`, `RLIMIT_AS` (Linux), watchdog de RSS, `RLIMIT_CORE` 0, `alarm`, deadline desde a admissão |
-| Desligamento e readiness | `api/runtime.py` | Recusa trabalho novo, graça, SIGKILL + reap; falhas repetidas de inicialização → `state_store` failing |
+| Limites (E10.3, #35) | `api/isolation.py`, `api/worker.py` | `RLIMIT_CPU`, `RLIMIT_AS` (Linux), watchdog de RSS, `RLIMIT_CORE` 0, temporizador `setitimer`, deadline absoluto desde a admissão |
+| Desligamento e readiness | `api/runtime.py` | Recusa trabalho novo, graça, SIGKILL do grupo + reap do filho direto; falhas repetidas de inicialização → `state_store` failing |
 | Defeitos achados (E10.4) | `validation/certificate.py`, `validation/service.py`, `validation/signatures.py`, `policies/icp_brasil/evaluator.py` | Quatro defeitos pré-existentes de mapeamento de erro (§8) |
 | Testes | `tests/http/test_e10_isolation.py`, `test_e10_pathological.py`, `tests/integration/test_e10_eku.py`, `tests/unit/test_e10_properties.py`, `test_e10_issue41.py`, `test_e10_benchmark.py`; `tests/support/worker_boot.py`, `worker_ops.py`, `pathological.py` | Processos reais, Hypothesis, corpus adversarial |
 | Ferramentas | `tools/engine-research/bench/p95.py`, `tools/engine-research/mutation/mutate_e10.py` | Benchmark testado; bateria de mutações |
@@ -21,7 +21,7 @@ Sem mudança de rotas (continuam exatamente as 12 da ADR-0014), de JSON Schema, 
 ## 2. Arquitetura de processos
 
 - **Dono:** o processo HTTP (`EngineRuntime`) possui cada worker, do spawn ao reap. Nenhum processo solto, nenhum pool implícito, nenhum `ProcessPoolExecutor` (cancelar um `Future` não interrompe o processo e o transporte é pickle).
-- **Ciclo:** admissão (slot + fila) → deadline fixado → `Popen([python, -I, -m, signport_engine.api.worker])` em sessão nova, ambiente `{"PATH": os.defpath}`, `close_fds`, cwd `/` → `init` → worker abre os serviços e aplica os limites → `ready` → `job` → `result` → `killpg(SIGKILL)` do grupo → `wait()` → vaga liberada.
+- **Ciclo:** admissão (slot + fila) → deadline fixado → `Popen([python, -I, -m, signport_engine.api.worker])` em sessão nova, ambiente mínimo (só `PATH`), `close_fds`, cwd `/` → `init` → worker abre os serviços e aplica os limites → `ready` → `job` → `result` → `killpg(SIGKILL)` do grupo → `wait()` → vaga liberada.
 - **Uso único:** cada operação começa num processo limpo; `RLIMIT_CPU` vale por operação; nenhum estado vaza entre operações.
 - **Custo:** spawn + imports + abertura dos serviços ≈ 0,23–0,25 s no host de desenvolvimento (§10). Um pool pré-aquecido de workers de uso único é uma otimização possível, fora desta etapa.
 - **Descendentes:** morrem com o grupo (teste com processo filho real). Um descendente que deixa o grupo deliberadamente (`setsid`) exige execução de código arbitrário: fora da contenção prometida; em produção, `KillMode=control-group`/cgroup da implantação cobre esse caso.
@@ -45,7 +45,7 @@ Sem mudança de rotas (continuam exatamente as 12 da ADR-0014), de JSON Schema, 
 | CPU por operação | `RLIMIT_CPU` soft = CPU da inicialização + orçamento (SIGXCPU), hard +1 s (SIGKILL) | idem | `test_cpu_limit_is_enforced_by_the_kernel` (morto antes do deadline) |
 | Espaço de endereçamento | `RLIMIT_AS` (hard); `MemoryError` → limite | **não aplicado** (o kernel aceita e ignora ou recusa) | `test_address_space_limit_on_linux_or_production_refused_elsewhere` (Linux: alocação de 3 GiB recusada com 2 GiB; macOS: produção recusa iniciar) |
 | Memória residente | watchdog do pai, 50 ms (`/proc/<pid>/statm`) | watchdog, 50 ms (`proc_pid_rusage`) | `test_resident_memory_watchdog_kills_the_worker`; amostrado: um pico menor que o período pode passar, o `RLIMIT_AS` é o limite rígido |
-| Relógio | deadline do pai (SIGKILL do grupo) + `alarm()` do worker no tempo restante (morre sozinho mesmo sem o pai) | idem | `test_wall_clock_deadline_kills_a_hung_worker`, `test_an_orphaned_worker_dies_on_its_own_at_its_deadline` |
+| Relógio | deadline do pai (SIGKILL do grupo) + `setitimer` do worker até o mesmo instante absoluto, armado antes de abrir os serviços (morre sozinho mesmo sem o pai; antes de receber o `init`, um órfão termina por EOF no stdin) | idem | `test_wall_clock_deadline_kills_a_hung_worker`, `test_an_orphaned_worker_dies_on_its_own_at_its_deadline` |
 | Core dumps | `RLIMIT_CORE` 0, aplicado antes de ler o frame `init` (que carrega a chave de estado) | idem | `test_limits_are_applied_before_the_job` |
 | Workers simultâneos | = `ENGINE_HTTP_MAX_CONCURRENCY` | idem | `test_saturation_never_starts_more_workers_than_slots` |
 
@@ -80,7 +80,7 @@ Nenhuma transação SQLite atravessa PDF, criptografia ou rede; nenhuma reserva 
 
 - Mapeamento (registro P0, nenhum código novo): CPU/memória → `DOCUMENT_INVALID` (preparação e validação de PDF) ou `CERTIFICATE_INVALID` (certificado), e `SERVICE_UNAVAILABLE` na finalização (pode já ter efeitos duráveis: reivindicação, autorização de publicação; a resposta precisa continuar retentável); deadline, crash, inicialização, desligamento → `SERVICE_UNAVAILABLE`; IPC malformado → `INTERNAL_ERROR`; erro de domínio → o próprio código. Nunca sucesso, nunca veredito criptográfico. Respostas sem detalhes internos.
 - Readiness: o schema P0 continua com três checks. Falhas consecutivas de **inicialização** de worker (≥ 3) tornam `state_store` `failing`; falhas causadas por um job (CPU, memória, crash de parser) não. A semântica normativa aprovada na E9 não muda.
-- Desligamento: recusa imediata de trabalho novo; graça `ENGINE_SHUTDOWN_GRACE_SECONDS`; depois SIGKILL de todos os grupos vivos e reap pelas threads donas; nenhuma vaga liberada antes. Testado com worker real travado: `close()` em ≈ 1 s de graça + kill + reap, em vez do deadline de 60 s. Responsabilidade remanescente do supervisor externo: um processo HTTP que não termina por outro motivo (I/O de kernel, bug do servidor).
+- Desligamento: recusa imediata de trabalho novo; graça `ENGINE_SHUTDOWN_GRACE_SECONDS`; depois SIGKILL do grupo de cada worker vivo e reap do filho direto pela thread dona; nenhuma vaga liberada antes. Testado com worker real travado: `close()` em ≈ 1 s de graça + kill + reap, em vez do deadline de 60 s. Responsabilidade remanescente do supervisor externo: um processo HTTP que não termina por outro motivo (I/O de kernel, bug do servidor).
 
 ## 7b. Correção de contrato autorizada (L6)
 
@@ -154,7 +154,7 @@ Observação registrada, não promessa nem SLA; o plano P1 não define limiar e 
 | HTTP com isolamento | preparação | 40 | 234,3 ms | 238,5 ms | **245,9 ms** | 262,2 ms | 0 |
 | HTTP com isolamento | finalização | 40 | 239,9 ms | 246,7 ms | **264,1 ms** | 295,5 ms | 0 |
 
-Partida a frio da aplicação (serviços + sonda do worker): 246,5 ms. A diferença núcleo × HTTP (~215 ms) é quase toda o custo de iniciar um worker por operação (§2); um pool pré-aquecido de workers de uso único é a otimização natural, fora desta etapa. Medição única num host de desenvolvimento; números de produção (Linux, armazenamento e concorrência reais) precisam ser medidos na implantação.
+Partida a frio da aplicação (serviços + sonda do worker): 246,5 ms. A diferença núcleo × HTTP (~215 ms) é compatível com o custo de iniciar um worker medido à parte (spawn + imports + abertura dos serviços ≈ 0,23–0,25 s, §2; partida a frio 246,5 ms), mas não foi decomposta por requisição: inclui também o transporte ASGI, a validação P0 e a exportação. Um pool pré-aquecido de workers de uso único é a otimização natural, fora desta etapa. Medição única num host de desenvolvimento; números de produção (Linux, armazenamento e concorrência reais) precisam ser medidos na implantação.
 
 ## 11. Issue #41 (falha intermitente)
 
@@ -241,7 +241,7 @@ Ajustados: `test_e7c_normative_validation.py` (EKU agora também na dimensão `k
 | Verificação independente (OpenSSL) no CI | job `engine`, `SIGNPORT_REQUIRE_OPENSSL=1` | passo "Pytest (includes OpenSSL independent verification)" | cumprido | #2 |
 | AD-RB: OID e hash da política conferidos contra a fonte oficial | registro de políticas (ADR-0015) | E7a/E7b, manifesto de fontes | cumprido | #6 |
 | PDF com A1 real aceito no VALIDAR (evidência registrada) | E8 | `P1-E8-interoperability.md` (amostras E8-R01/R02; evidência de amostra, **não** homologação institucional) | cumprido como amostra | #8 |
-| API HTTP aderente aos schemas P0 e às rotas da ADR-0014; autenticação de serviço; EXC-01 | `api/` | `test_http_contract.py` (rotas exatas), `test_http_security.py`; E10 sem rota nova | cumprido | #43, E10 |
+| API HTTP aderente aos schemas P0 e às rotas da ADR-0014; autenticação de serviço; EXC-01 | `api/`, `packages/protocol/openapi/engine.v1.yaml` | `test_http_contract.py` (rotas exatas), `test_http_security.py`, `test_e10_contract_audit.py` e o teste Protocol de respostas exatas por rota (E10-REV-07: toda resposta emitida está declarada); E10 sem rota nova | cumprido | #43, E10 |
 | Sem chaves, PFX, PDFs reais ou dados pessoais no Git | — | varredura E10: nenhum `.pfx/.p12/.key/.p8/.jks`, nenhum bloco `PRIVATE KEY` versionado; evidência E8 sanitizada | cumprido | todos |
 | Licenças das dependências verificadas | `uv.lock` | tabela da §12 (nenhuma GPL/AGPL de terceiros; MPL-2.0 só em `certifi`, transitiva e nunca usada como confiança, e `hypothesis`, só desenvolvimento) | cumprido | E10 |
 | Gates pendentes registrados: RT/ACT, LTV, A3, múltiplas ACs ICP-Brasil reais, trust bundle redistribuível (L08) | — | §15 | registrados, **não concluídos** | — |
@@ -284,6 +284,46 @@ Nenhum residual novo foi promovido a bloqueador de release; os bloqueadores est�
 
 **Pré-requisitos de implantação (produção):** Linux; `ENGINE_ISOLATION=process` (padrão); proxy reverso com TLS e timeouts de cabeçalho/corpo (ou TLS nativo); Engine e Hub com usuários distintos; storage local com `flock`; limites agregados do serviço e `KillMode=control-group` (ou equivalente) no supervisor; supervisor que escala para SIGKILL se o processo HTTP não terminar; aceitação periódica da LPA pelo operador.
 
-**Bloqueadores de release (v0.1.0):** revisão externa independente da E10 e aprovação do PR; CI Linux verde da E10 (é o que prova o `RLIMIT_AS`, não aplicável no macOS de desenvolvimento); nenhum outro bloqueador técnico conhecido. A release em si (tag, notas) exige autorização separada.
+**Bloqueadores de release (v0.1.0):** aprovação da revisão externa independente da E10 (rodada 1 respondida, §16) e do PR; CI verde no head final, incluindo o job Linux do L02 (prova de que o teste detecta a ausência do `RLIMIT_AS`); nenhum outro bloqueador técnico conhecido. A release em si (tag, notas) exige autorização separada.
 
 **Gates adiados (não concluídos nesta etapa nem na P1):** RT/ACT e carimbo de tempo confiável; LTV; A3 (P2); múltiplas ACs ICP-Brasil reais; trust bundle redistribuível (L08); confirmações institucionais do ITI; Adobe Reader; Q-02/Q-03; D-13; P-01..P-05. A evidência E8 é de amostra no VALIDAR, não homologação institucional, e nada aqui declara prontidão de produção do produto SignPort inteiro.
+
+## 16. Revisão externa — rodada 1 (E10-REV-01..07)
+
+Head revisado: `e71c5c8`. Correções no mesmo branch e PR (#44, Draft).
+
+| Item | Disposição | Causa / evidência | Correção | Regressões |
+|---|---|---|---|---|
+| REV-01 deadline absoluto e inicialização órfã | **Confirmado** | O worker abria os serviços antes de `apply_limits`, onde ficava o `alarm`; o pai mandava uma duração arredondada para cima, aplicada só depois da inicialização. Um worker cujo pai morresse durante a inicialização podia não ter alarme, e a inicialização estendia o prazo | O pai envia o **instante absoluto** da admissão (`deadline_monotonic`; `time.monotonic` lê o mesmo relógio monotônico do sistema em todos os processos do host, Linux e macOS). Logo após o `init` e **antes** de abrir os serviços o worker arma `setitimer(ITIMER_REAL)` com o tempo restante exato (sem arredondar) e um limite provisório de CPU; o `RLIMIT_CORE` 0 continua antes de ler o `init`. Prazo já vencido: o worker recusa (e o pai classifica como deadline, não como ambiente quebrado). Como o temporizador do worker e o do pai vencem no mesmo instante, um worker morto pelo próprio SIGALRM é classificado como `deadline` (não como crash); a corrida apareceu na baseline da bateria desta rodada (`test_completion_killed_at_a_persistent_boundary_is_recovered[before_publication_authorization]`: `crash` ≠ `deadline`, mesma resposta 503) e foi corrigida antes das mutações. Limitação inevitável: antes de receber o `init` o worker não conhece o prazo; um órfão nessa fase termina por EOF no stdin (o pai morto fecha o pipe), e o pai vivo o mata pelo próprio deadline/`STARTUP_SECONDS` | `test_slow_initialization_consumes_the_admission_deadline`, `test_a_worker_hung_in_initialization_dies_at_its_deadline_without_a_supervisor`, `test_a_worker_whose_supervisor_disappears_during_initialization_still_dies_at_the_deadline` (supervisor real morto por SIGKILL), `test_limits_are_applied_before_the_job` (temporizador ≤ deadline) |
+| REV-02 deadline ao aceitar o resultado | **Confirmado** | `_Channel.receive` devolvia um frame completo já no buffer antes de checar o deadline | O deadline é checado imediatamente antes de aceitar qualquer frame completo; um resultado tardio é 503 (nunca sucesso HTTP). Nada é desfeito: o que o worker persistiu (inclusive uma publicação durável) é reconciliado pela repetição idempotente | `test_a_late_result_is_never_accepted`; as repetições das §6 e M1 |
+| REV-03 esgotamento na inicialização | **Confirmado** | CPU/memória antes do `ready` caíam no código de limite de entrada (422) | Antes do `ready` (nenhuma entrada não confiável vista), crash, CPU e memória são falha de inicialização: 503 retentável, contada para readiness; o limite de entrada continua distinto; a regra especial da finalização é preservada | `test_resource_exhaustion_during_initialization_is_a_retryable_startup_failure[memory|cpu]` (workers reais; 3 falhas → não pronto; recupera após um início bem-sucedido) |
+| REV-04 limpeza do timeout de mutação | **Confirmado** | O L06 deixou **1 processo órfão** (PPID 1, PGID do worker morto, 51 min, comando dentro do worktree): o descendente do teste, fora do grupo do pytest porque o worker roda em sessão própria. Encerrado manualmente após o registro | Após a baseline e após cada mutante o runner procura processos cujo comando contém o caminho do worktree (o interpretador do worktree, que todo worker e descendente executa) e os mata; nada fora do worktree casa. Sobrevivente após a limpeza aborta a bateria como falha de infraestrutura. Um travamento só conta como detecção com a baseline verde da mesma execução | bateria `e10` desta rodada (§16.2) |
+| REV-05 documentação | **Confirmado** | Comentário do teste de deadline com "+2 s"; "ambiente vazio"; sinal ao grupo × reap do filho; contenção por worker × agregado × sandbox; atribuição do overhead HTTP | Corrigidos no plano, nesta nota, no README, no AGENTS.md e nos comentários do código | — |
+| REV-06 L02 no Linux | **Executado** | Ver §16.3 | Script `tools/engine-research/mutation/linux_l02.py` e workflow estreito `Engine Linux mutation L02` (só em push que toque os limites do worker, seu teste ou o próprio check, ou manual) | — |
+| REV-07 consistência do OpenAPI | **Corrigido (autorização limitada)** | Auditoria das 12 rotas (tabela abaixo) | Declarados só os status que cada rota realmente produz, com componentes de resposta novos `Forbidden` e `InternalError` (corpo `HttpError` existente; códigos do registro); sem rota, código ou JSON Schema novos; `/v1` e versão de rascunho mantidos; contrato do Hub intacto | Protocol `declares exactly the responses each route can produce (E10-REV-07 audit)` (falha sem a correção); Engine `tests/http/test_e10_contract_audit.py` (7 testes: 413, 422 de path, 503/500 em consulta e exclusão, 500 em metadados, 403 em todas as rotas) |
+
+**Auditoria de respostas (REV-07).** 403 (produção sem HTTPS, EXC-01) e 500 (falha inesperada) em **todas** as 12 rotas, inclusive `/health/*`; 413 em todas as operações com corpo (`complete`, `certificates/inspect` e `certificates/validate` passaram a declarar); 422 de identificador de path malformado em `GET`/`DELETE` de preparação e `GET` de validação; 503 em `GET`/`DELETE` de preparação e `GET` de validação (fila cheia, falha de armazenamento/lock). Não declarado por não ser alcançável: 503 em `policies`/`capabilities` (só sem runtime, o que o uvicorn não serve: o lifespan termina depois do tráfego), 422 em rotas sem corpo nem path, 401 em `/health/*`. `/health/ready` mantém seu 503 com corpo `Readiness`. Compatibilidade: mudança **aditiva** na descrição de respostas de `/v1` (status e códigos já existentes no registro e já emitidos pelo Engine desde a E9); não exige `/v2` nem alteração da versão de rascunho (`1.0.0-draft.1`). Consumidores que tratam `HttpError` genericamente não mudam.
+
+**Benchmark.** As correções mudam a inicialização do worker só por um `setitimer` e um `getrlimit`/`setrlimit` a mais (microssegundos) e a aceitação do resultado por uma leitura de relógio; spawn, imports, abertura dos serviços e processamento são os mesmos. As medidas da §10 continuam representativas; não foram refeitas.
+
+### 16.1 R22 × S06
+
+R22 (bateria `e9`) e S06 (bateria `e10`) são **a mesma mutação** (`shutdown(wait=True)` → `wait=False` em `close()`). R22 sobreviveu às suítes da bateria `e9` (que não incluem o teste novo); o teste `test_inline_close_never_abandons_a_thread_after_the_grace_period` fecha a lacuna e S06 é detectado. Na contagem acumulada ela conta **uma vez** (como S06 detectado); R22 fica registrado como a lacuna histórica que motivou o teste.
+
+### 16.2 Mutações desta rodada (bateria `e10`, worktree isolado, protocolo sincronizado)
+
+- Primeira tentativa: **baseline vermelha** (a corrida SIGALRM × deadline do pai, §16 REV-01); nenhum mutante julgado. Corrigida a classificação, baseline verde (156 passed).
+- Executados: os 16 mutantes cujas âncoras estão nos arquivos alterados (`worker.py`, `isolation.py`: I04–I07, L01, L03, L04 reancorado em `setitimer`, L05, L06, L08, L10–L14, S04) e os 5 novos (V01 temporizador armado só depois de abrir os serviços; V02 prazo estendido por arredondamento e folga; V03 limite provisório de CPU omitido; V04 resultado tardio aceito; V05 esgotamento na inicialização respondido como limite de entrada): **21/21 detectados**, 02:39:01–03:17:26 UTC.
+- L06 continua detectado por **travamento** da suíte (baseline verde na mesma execução; o descendente do teste mantém o pipe aberto e só o deadline do pai encerra a espera).
+- Limpeza (REV-04): 3 processos remanescentes do próprio worktree foram mortos após I07, V01 e L06 (sempre descendentes de testes que matam o pai); **0** processos do worktree depois da bateria.
+- Mantidos sem reexecução (código e testes que os detectam inalterados): K01–K10, I01–I03, I08, L07, L09, L15, S01–S03, S06.
+
+**Total da bateria `e10`:** 43 mutantes; 41 detectados localmente; S02 equivalente (§12.3); L02 executado no Linux (§16.3).
+
+### 16.4 Gate final da rodada (09/12/2026, uma vez, árvore estável)
+
+`uv sync --locked`, `UV_PYTHON_PREFERENCE=only-managed`, OpenSSL e legado obrigatórios: `ruff check`, `ruff format --check` (137 arquivos) e `pyright` strict limpos; Engine **1920 passed, 0 skipped** em 356,1 s (03:17:53–03:23:50 UTC; +13 testes: 6 de REV-01..03 em `test_e10_isolation.py`, 7 em `test_e10_contract_audit.py`); Protocol **281 passed**; OpenAPI lint válido; `git diff --check` limpo.
+
+### 16.3 L02 no Linux (REV-06)
+
+PREENCHER-L02

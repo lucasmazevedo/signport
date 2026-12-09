@@ -1,0 +1,41 @@
+name: Engine Linux mutation L02
+# E10-REV-06: executes mutation L02 (RLIMIT_AS not applied) on Linux, the only platform where the
+# kernel enforces the limit. Narrow scope: runs only when the worker limits, their regression test
+# or this check change, or on demand. Never part of the release process.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - apps/engine/src/signport_engine/api/worker.py
+      - apps/engine/src/signport_engine/api/isolation.py
+      - apps/engine/tests/http/test_e10_isolation.py
+      - tools/engine-research/mutation/linux_l02.py
+      - .github/workflows/engine-linux-mutation.yml
+permissions:
+  contents: read
+jobs:
+  l02:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+    defaults:
+      run:
+        working-directory: apps/engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.10'
+          checksum: 'bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c'
+          enable-cache: false
+          working-directory: apps/engine
+      - name: Python pinned by .python-version (managed by uv)
+        run: uv python install
+      - name: Reproducible environment from uv.lock
+        run: uv sync --locked
+      - name: Mutation L02 on Linux (baseline, mutate, expect the assertion, restore)
+        run: uv run --locked python ../../tools/engine-research/mutation/linux_l02.py

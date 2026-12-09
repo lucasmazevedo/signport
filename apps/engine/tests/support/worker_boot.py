@@ -22,6 +22,10 @@ def prepare(config: Mapping[str, str]) -> None:
         from support import worker_ops
 
         worker_ops.install()
+    if init := config.get("SIGNPORT_TEST_INIT"):  # slow, hung or exhausting initialization
+        from support import worker_ops
+
+        worker_ops.initialization(init)
     if fault := config.get("SIGNPORT_TEST_FAULT"):
         from support import worker_ops
 
