@@ -6,6 +6,7 @@
 // validator without runtime translation. The subset and the remaining dialect
 // differences are documented in the package README ("Portable patterns").
 import { readFileSync } from 'node:fs';
+import { isIPv6 } from 'node:net';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -203,5 +204,52 @@ describe('RS-06 control-character pattern: equivalence with the original', () =>
       const re = new RegExp(pattern, 'u');
       expect(re.test('\n'), pattern).toBe(false);
     }
+  });
+});
+
+describe('HttpsUrl bracketed IPv6 host (PR46-REV-01): exactly the RFC 3986 IPv6address grammar', () => {
+  // Deterministic corpus (seeded); oracle: node:net isIPv6, which agrees with
+  // RFC 3986 IPv6address except that it also accepts zone identifiers ('%'),
+  // which the profile excludes.
+  let seed = 0x5eed2026;
+  const rand = (n) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return seed % n;
+  };
+  const group = () => rand(0x10000).toString(16).padStart(rand(5) === 0 ? 4 : 1, '0');
+  const corpus = new Set(['::', '::1', '1::', '::ffff:127.0.0.1', '2001:db8::1', '1:2:3:4:5:6:7:8', '1:2:3:4:5:6::7', '::2:3:4:5:6:7:8']);
+  for (let k = 0; k < 400; k++) {
+    const groups = Array.from({ length: 8 }, group);
+    const v4 = Array.from({ length: 4 }, () => rand(256)).join('.');
+    corpus.add(groups.join(':'));
+    corpus.add(`${groups.slice(0, 6).join(':')}:${v4}`);
+    const i = rand(8);
+    const j = i + rand(9 - i);
+    corpus.add(`${groups.slice(0, i).join(':')}::${groups.slice(j).join(':')}`);
+    corpus.add(`${groups.slice(0, Math.min(i, 5)).join(':')}::${v4}`);
+  }
+  for (const s of [...corpus]) {
+    for (const bad of [`${s}:`, `:${s}`, s.replace(':', ':::'), `${s}:1:2:3:4:5:6:7:8`, s.replace(':', ':12345:'), s.replace(':', ':g:'), `${s}%25eth0`, `${s}.1`, s.toUpperCase()]) corpus.add(bad);
+  }
+  for (const bad of ['', ':', ':::', '1', '1.2.3.4', '::1.2.3.256', '::1.2.3', '::01.2.3.4', '1.2.3.4::', '1::2::3', '1:2:3:4:5:6:7:8:9']) corpus.add(bad);
+  const url = validatorFor(`${S}common.schema.json#/$defs/HttpsUrl`);
+  const origin = validatorFor(`${S}common.schema.json#/$defs/HttpsOrigin`);
+
+  it('accepts a bracketed literal if and only if it is a valid IPv6 address without zone identifier', () => {
+    const disagreements = [];
+    let accepted = 0;
+    for (const s of corpus) {
+      const expected = !s.includes('%') && isIPv6(s);
+      const actual = url(`https://[${s}]/x`);
+      if (actual) accepted++;
+      if (actual !== expected) disagreements.push(s);
+    }
+    expect(disagreements).toEqual([]);
+    expect(accepted).toBeGreaterThan(1000);
+    expect(corpus.size - accepted).toBeGreaterThan(1000);
+  });
+
+  it('HttpsOrigin does not represent bracketed IPv6 (unchanged since P0; future decision, P1.5 plan section 13.1)', () => {
+    for (const s of ['::1', '2001:db8::1', '::ffff:127.0.0.1']) expect(origin(`https://[${s}]`)).toBe(false);
   });
 });

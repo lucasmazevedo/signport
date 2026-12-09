@@ -1,6 +1,6 @@
 {
   "schema": "https://signport.invalid/schemas/v1/common.schema.json#/$defs/HttpsOrigin",
-  "description": "Canonical HTTPS origins (C-12, RS-07): lowercase host, port 1-65535 without leading zeros, default port 443 never written.",
+  "description": "Canonical HTTPS origins (C-12, RS-07, PR46-REV-01): lowercase host, port 1-65535 without leading zeros, default port 443 never written. Dotted IPv4-shaped hosts match structurally; bracketed IPv6 is not representable in this profile version. Trust and operating-mode eligibility are decided by the consuming component.",
   "valid": [
     {
       "name": "plain origin",
@@ -37,6 +37,14 @@
     {
       "name": "single-label host (development only)",
       "data": "https://localhost:8443"
+    },
+    {
+      "name": "IPv4-shaped loopback host (structural; development and testing only, decided by the consumer)",
+      "data": "https://127.0.0.1"
+    },
+    {
+      "name": "IPv4-shaped loopback host with port",
+      "data": "https://127.0.0.1:8443"
     }
   ],
   "invalid": [
@@ -124,6 +132,26 @@
       "name": "trailing newline",
       "data": "https://hub.example.invalid\n",
       "reason": "no characters after the origin (end-of-input anchoring)"
+    },
+    {
+      "name": "bracketed IPv6 loopback",
+      "data": "https://[::1]",
+      "reason": "bracketed IPv6 is not representable in this profile version (unchanged since P0)"
+    },
+    {
+      "name": "bracketed IPv6 with port",
+      "data": "https://[::1]:8443",
+      "reason": "bracketed IPv6 is not representable in this profile version (unchanged since P0)"
+    },
+    {
+      "name": "trailing dot",
+      "data": "https://hub.example.invalid.",
+      "reason": "canonical origins have no trailing dot"
+    },
+    {
+      "name": "U-label host",
+      "data": "https://exämple.invalid",
+      "reason": "internationalized names appear as A-labels"
     }
   ]
 }
