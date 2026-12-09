@@ -54,6 +54,13 @@ Implementation evidence: `main` at `2c0ed13` (E10 merge). Release preparation is
 - SPEC 2.3.1 status statements corrected (header, §§21, 22.1, 23, 28) without normative change or version increment.
 - Protocol README: copyright stated; the stale "Pending PoC (P1)" list was split into what the P1 Engine resolved and what remains pending (timestamping, LTV, `signBatch`). Contract versions stay draft.
 - `docs/release-gates.md` reorganized into source-only publication, artifact distribution, production deployment and feature/normative gates, with a build-tool provenance audit.
+- Publication gates finalized (maintainer decisions D-R08 to D-R13 of 09/12/2026):
+  - CI installs Node.js 22.19.0 from the official distribution through `tools/ci/install-node.sh`. Before extraction it checks the pinned release-signing key (`5BE8A3F6…D356`), the signed `SHASUMS256.txt` and the pinned archive SHA-256, and it fails closed; `actions/setup-node` was removed. pnpm stays 12.4.2.
+  - The licensing scope of root documents (CC-BY-4.0), generic repository configuration (Apache-2.0) and CI workflows and `.env.example` (AGPL-3.0-or-later) is approved, and `REUSE.toml` maps every path. Licensing is consolidated in the final `docs/architecture/ADR-0001-license.md`. Professional legal review is explicitly deferred for the source-only pre-release and has not taken place.
+  - `BRAND.md` sets a preliminary brand policy, and `docs/brand/L09-preliminary-search.md` records the name search. A materially similar name is in use, so L09 remains open for a maintainer decision.
+  - The full Git history was scanned with Gitleaks 8.30.1: 67 findings, all synthetic test vectors or false positives, with no allowlist added.
+  - Accepted residual risk for the source-only release: dependency publisher provenance is not independently verified, while lockfile integrity stays enforced.
+  - SPEC 2.3.1 §§22.1, 23 and 26 record these states without a normative change.
 
 ### Fixed
 
