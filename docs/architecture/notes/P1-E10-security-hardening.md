@@ -318,7 +318,7 @@ R22 (bateria `e9`) e S06 (bateria `e10`) são **a mesma mutação** (`shutdown(w
 - Limpeza (REV-04): 3 processos remanescentes do próprio worktree foram mortos após I07, V01 e L06 (sempre descendentes de testes que matam o pai); **0** processos do worktree depois da bateria.
 - Mantidos sem reexecução (código e testes que os detectam inalterados): K01–K10, I01–I03, I08, L07, L09, L15, S01–S03, S06.
 
-**Total da bateria `e10`:** 43 mutantes; 41 detectados localmente; S02 equivalente (§12.3); L02 executado no Linux (§16.3).
+**Total da bateria `e10`:** 43 mutantes; 41 detectados localmente, L02 detectado no Linux (§16.3), S02 equivalente (§12.3): **42/43 detectados, 1 equivalente**.
 
 ### 16.4 Gate final da rodada (09/12/2026, uma vez, árvore estável)
 
@@ -326,4 +326,18 @@ R22 (bateria `e9`) e S06 (bateria `e10`) são **a mesma mutação** (`shutdown(w
 
 ### 16.3 L02 no Linux (REV-06)
 
-PREENCHER-L02
+Executado pelo workflow `Engine Linux mutation L02` (run [48220607088](https://github.com/lucasmazevedo/signport/actions/runs/48220607088)) sobre o commit `3da5ff1` (código idêntico ao do head final; o commit seguinte só altera documentação).
+
+| Campo | Valor |
+|---|---|
+| Plataforma | Linux-7.0.0-1020-azure-x86_64 (glibc 2.43), runner `ubuntu-latest` |
+| Python | 3.13.18 (uv, `only-managed`, `uv sync --locked`) |
+| Fonte | `apps/engine/src/signport_engine/api/worker.py`, SHA-256 `7a4c1e8a…dc416d5` |
+| Comando | `python -m pytest -q -rf -p no:cacheprovider tests/http/test_e10_isolation.py::test_address_space_limit_on_linux_or_production_refused_elsewhere` (OpenSSL e legado obrigatórios) |
+| Baseline | exit 0, `1 passed in 3.00s` |
+| Mutação | só a linha `resource.setrlimit(resource.RLIMIT_AS, (size, size))` removida (âncora única) |
+| Resultado mutado | exit 1, `1 failed in 3.08s`: `Failed: DID NOT RAISE ApiError` (a alocação de 3 GiB, recusada com o limite de 2 GiB, passa sem ele) |
+| Restauração | SHA-256 idêntico ao original |
+| Veredito | **DETECTADO** |
+
+Com isso a bateria `e10` fica **42/43 detectados** e 1 equivalente (S02); nenhum mutante sem veredito.
