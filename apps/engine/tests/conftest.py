@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import asyncio
+import os
 import sys
 from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import Any
 
 import pytest
 from cryptography import x509
+from hypothesis import settings
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -19,6 +21,16 @@ from signport_engine.pdf.external_signing import (
     prepare_external_signature,
     sha256_hex,
 )
+
+# E10.4: property-based tests. The routine profile ("ci") is bounded and REPRODUCIBLE
+# (derandomized, no example database, no deadline flakiness); longer local campaigns:
+#   SIGNPORT_HYPOTHESIS_PROFILE=long uv run pytest tests/unit/test_e10_properties.py
+# ("long": random seeds, 2000 examples per property, examples kept in .hypothesis/).
+settings.register_profile(
+    "ci", max_examples=60, derandomize=True, database=None, deadline=None, print_blob=True
+)
+settings.register_profile("long", max_examples=2000, deadline=None, print_blob=True)
+settings.load_profile(os.environ.get("SIGNPORT_HYPOTHESIS_PROFILE", "ci"))
 
 ENGINE_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = ENGINE_ROOT.parents[1]

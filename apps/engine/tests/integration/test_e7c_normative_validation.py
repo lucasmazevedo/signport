@@ -245,14 +245,26 @@ EKU_CLIENT_AUTH = x509.ObjectIdentifier("1.3.6.1.5.5.7.3.2")
 EKU_SERVER_AUTH = x509.ObjectIdentifier("1.3.6.1.5.5.7.3.1")
 
 
-def test_eku_server_auth_only_signer_never_passes_the_policy(ctx: Ctx, pki: LabPki, pdf: bytes) -> None:
+def test_eku_server_auth_only_signer_never_passes_the_policy(
+    ctx: Ctx, pki: LabPki, pdf: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from signport_engine.pdf import adrb
+
     signer = make_end_entity(pki.intermediate, "EKU SERVER AUTH", eku=(EKU_SERVER_AUTH,))
-    r = validate(ctx, engine_signed(ctx, pdf, signer, pki), evidence=good(pki), expected_policy=POLICY)
+    # E10.1: the Engine refuses to prepare for this certificate; another producer may not
+    with monkeypatch.context() as m:
+        m.setattr(adrb, "document_signer_eku_compatible", lambda *_a, **_k: True)  # pyright: ignore[reportUnknownLambdaType]
+        signed = engine_signed(ctx, pdf, signer, pki)
+    r = validate(ctx, signed, evidence=good(pki), expected_policy=POLICY)
     (s,) = r.signatures
     assert s.policy_evidence is not None
     assert codes(s.policy_evidence)["certificate_profile"] == (FAILED, "POLICY_CERTIFICATE_PROFILE")
     assert (s.checks["policy"].status, s.checks["policy"].code) == (FAILED, "POLICY_CERTIFICATE_PROFILE")
-    assert s.checks["key_usage"].status is PASSED  # the EKU is judged only by the policy dimension
+    # E10.1 (#32): the document-signer role is now also judged in the certificate dimension
+    assert (s.checks["key_usage"].status, s.checks["key_usage"].code) == (
+        FAILED,
+        "EXTENDED_KEY_USAGE_INVALID",
+    )
     assert all(
         c.status is PASSED
         for rule, c in rules(s.policy_evidence).items()

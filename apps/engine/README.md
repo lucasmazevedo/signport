@@ -34,3 +34,18 @@ curl -s -H "Authorization: Bearer $ENGINE_SERVICE_TOKEN" http://127.0.0.1:8080/v
 ```
 
 A aceitação da LPA continua sendo manutenção do operador (`accept_policy_lpa`), fora da API. Em produção: `ENGINE_TLS_CERT_FILE`/`ENGINE_TLS_KEY_FILE` (mTLS opcional com `ENGINE_TLS_CLIENT_CA_FILE`) ou `ENGINE_TRUSTED_PROXIES` com os IPs exatos do proxy que termina TLS. Em produção, todas as rotas exigem HTTPS, inclusive `/health/*` (probes por HTTPS; EXC-01). Engine e Hub devem rodar com usuários distintos: o namespace `artifacts/` do storage compartilhado pertence ao Engine e o Hub apenas lê.
+
+## Isolamento e limites (E10)
+
+Toda operação que interpreta PDF, certificado ou CMS roda num **worker de uso único** (um processo por operação, sessão própria, ambiente mínimo: só `PATH`), com limites aplicados antes de qualquer entrada não confiável:
+
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `ENGINE_ISOLATION` | `process` | `inline` (threads, sem limites) só em `test`/`development` |
+| `ENGINE_OPERATION_DEADLINE_SECONDS` | 120 | deadline de relógio desde a admissão (fila incluída); deadline + 10 s ≤ `ENGINE_IDEMPOTENCY_LEASE_SECONDS` e deadline > `ENGINE_VALIDATION_TIMEOUT_SECONDS` |
+| `ENGINE_WORKER_CPU_SECONDS` | 60 | `RLIMIT_CPU` por worker |
+| `ENGINE_WORKER_MAX_ADDRESS_SPACE_MB` | 4096 (mínimo 1024) | `RLIMIT_AS` (Linux) |
+| `ENGINE_WORKER_MAX_RSS_MB` | 1024 | watchdog de memória residente (amostrado a cada 50 ms) |
+| `ENGINE_SHUTDOWN_GRACE_SECONDS` | 30 | graça no desligamento; depois o grupo de processos de cada worker recebe SIGKILL e o filho direto é colhido |
+
+Pré-requisitos de produção: Linux (o `RLIMIT_AS` só é aplicado pelo kernel Linux; produção recusa subir em outra plataforma); proxy reverso com timeouts de cabeçalho e corpo; limites agregados do serviço (cgroups/systemd `MemoryMax`, `KillMode=control-group`) são da implantação. O isolamento contém CPU, memória, travamentos e crashes **por worker**; não limita o consumo agregado do serviço (isso é do cgroup/implantação) e **não** é sandbox contra execução arbitrária (o worker tem o UID e o keyring do Engine). Detalhes: `docs/architecture/notes/P1-E10-security-hardening.md`.

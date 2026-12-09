@@ -65,6 +65,54 @@ describe('Engine OpenAPI (ADR-0014)', () => {
     }
   });
 
+  it('declares SERVICE_UNAVAILABLE on every operation the Engine runs in an isolated worker (E10, L6)', () => {
+    // a worker deadline, crash, startup failure or shutdown answers 503 SERVICE_UNAVAILABLE
+    const isolated = [
+      'POST /v1/pdf/preparations',
+      'POST /v1/pdf/preparations/{preparation_id}/complete',
+      'POST /v1/pdf/validations',
+      'POST /v1/certificates/inspect',
+      'POST /v1/certificates/validate',
+    ];
+    for (const key of isolated) {
+      const o = operations(engine).find((x) => x.key === key);
+      expect(o.op.responses['503'], key).toEqual({ $ref: '#/components/responses/Unavailable' });
+    }
+    expect(engine.components.responses.Unavailable.content['application/json'].schema.$ref).toBe(
+      '../schemas/v1/errors.schema.json#/$defs/HttpError',
+    );
+  });
+
+  it('declares exactly the responses each route can produce (E10-REV-07, E10-R2-03 audit)', () => {
+    // 422 everywhere: a malformed X-Correlation-Id is refused before any route runs (R2-03)
+    const errors = ['401', '403', '500'];
+    const expected = {
+      'POST /v1/pdf/preparations': ['201', ...errors, '409', '413', '422', '503'],
+      'GET /v1/pdf/preparations/{preparation_id}': ['200', ...errors, '404', '422', '503'],
+      'DELETE /v1/pdf/preparations/{preparation_id}': ['200', ...errors, '404', '409', '422', '503'],
+      'POST /v1/pdf/preparations/{preparation_id}/complete': ['200', ...errors, '404', '409', '410', '413', '422', '503'],
+      'POST /v1/pdf/validations': ['202', ...errors, '413', '422', '503'],
+      'GET /v1/pdf/validations/{validation_id}': ['200', ...errors, '404', '422', '503'],
+      'POST /v1/certificates/inspect': ['200', ...errors, '413', '422', '503'],
+      'POST /v1/certificates/validate': ['200', ...errors, '413', '422', '503'],
+      'GET /v1/policies': ['200', ...errors, '422'],
+      'GET /v1/capabilities': ['200', ...errors, '422'],
+      'GET /health/live': ['200', '403', '422', '429', '500'],
+      'GET /health/ready': ['200', '403', '422', '429', '500', '503'],
+    };
+    for (const o of operations(engine)) {
+      expect(Object.keys(o.op.responses).sort(), o.key).toEqual([...expected[o.key]].sort());
+      for (const [code, response] of Object.entries(o.op.responses)) {
+        if (code.startsWith('2') || (o.key === 'GET /health/ready' && code === '503')) continue; // Readiness body
+        const name = response.$ref?.split('/').pop();
+        const target = name ? engine.components.responses[name] : response;
+        expect(target.content['application/json'].schema.$ref, `${o.key} ${code}`).toBe(
+          '../schemas/v1/errors.schema.json#/$defs/HttpError',
+        );
+      }
+    }
+  });
+
   it('accepts Idempotency-Key on mutating POSTs', () => {
     for (const key of ['POST /v1/pdf/preparations', 'POST /v1/pdf/preparations/{preparation_id}/complete', 'POST /v1/pdf/validations']) {
       const o = operations(engine).find((x) => x.key === key);

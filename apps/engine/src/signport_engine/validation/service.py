@@ -39,7 +39,11 @@ from signport_engine.policies.icp_brasil.holder import HolderStatus, holder_iden
 from signport_engine.policies.icp_brasil.registry import by_oid, registry_sha256
 from signport_engine.policies.icp_brasil.state import ContextStatus, PolicyContext
 from signport_engine.service import SUPPORTED_POLICIES, PreparationService, validation_aad
-from signport_engine.validation.certificate import ValidationExecutionError, assess_certificate
+from signport_engine.validation.certificate import (
+    ValidationExecutionError,
+    assess_certificate,
+    require_decodable,
+)
 from signport_engine.validation.checks import Check, CheckStatus, Decision, decide
 from signport_engine.validation.policy import (
     SYNTHETIC_PROFILE,
@@ -524,7 +528,7 @@ class CertificateService:
             raise EngineError(ErrorCode.PAYLOAD_TOO_LARGE, "Certificate too large.")
         try:
             cert = x509.load_der_x509_certificate(certificate_der)
-        except ValueError:
+        except (ValueError, x509.InvalidVersion):  # InvalidVersion is not a ValueError (E10.4)
             raise EngineError(ErrorCode.CERTIFICATE_INVALID, "Certificate is not valid DER.") from None
         if cert.public_bytes(Encoding.DER) != certificate_der:
             raise EngineError(ErrorCode.CERTIFICATE_INVALID, "Certificate is not canonical DER.")
@@ -568,6 +572,9 @@ class CertificateService:
         evidence: RevocationEvidence | None = None,
     ) -> dict[str, object]:
         """Client-supplied roots are ignored: trust comes only from the bundle (P0 contract)."""
+        for der in (certificate_der, *chain_der):
+            if len(der) <= self._limits.max_certificate_bytes:  # larger: refused by the assessment
+                require_decodable(der)
         moment = validation_time or self._clock.now()
         if moment.tzinfo is None:
             raise EngineError(ErrorCode.VALIDATION_FAILED, "validation_time must be timezone-aware.")

@@ -9,6 +9,7 @@ and evidence. pyHanko's own trust verdict is a cross-check that can only downgra
 
 import datetime as dt
 import hashlib
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -45,6 +46,8 @@ from signport_engine.validation.trust import TrustStore
 
 SIGNATURE_KIND = "signature"  # approval or certification: has a signer
 TIMESTAMP_KIND = "document-timestamp"  # /DocTimeStamp: has a TSA, never a signer
+
+log = logging.getLogger("signport_engine.validation")
 
 
 @dataclass(frozen=True)
@@ -319,16 +322,24 @@ async def _signature(
             policy_input=data,
             anchor_sha256=cert.anchor_sha256,
         )
-    context = build_validation_context(
-        trust=trust,
-        evidence=combined,
-        other_certs=[
-            *sig.other_embedded_certs,
-            *(asn1_x509.Certificate.load(d) for d in extra_certificates),
-        ],
-        moment=t,
-        fetchers=fetchers,
-    )
+    try:
+        context = build_validation_context(
+            trust=trust,
+            evidence=combined,
+            other_certs=[
+                *sig.other_embedded_certs,
+                *(asn1_x509.Certificate.load(d) for d in extra_certificates),
+            ],
+            moment=t,
+            fetchers=fetchers,
+        )
+    except (ValueError, TypeError, UnicodeDecodeError, OverflowError) as exc:
+        # E10.4 (found by property testing; pre-existing since E5): certificate material
+        # embedded in the CMS that asn1crypto cannot decode used to escape as an unexpected
+        # exception (HTTP 500). Only this decoding step is guarded: a malformed document,
+        # refused as a whole, never a verdict; the cause is logged by type only.
+        log.warning("embedded certificates not decodable", extra={"error_type": type(exc).__name__})
+        raise EngineError(ErrorCode.DOCUMENT_INVALID, "PDF signatures could not be analysed.") from None
     try:
         status = await async_validate_pdf_signature(
             sig,
@@ -336,7 +347,10 @@ async def _signature(
             key_usage_settings=profile.key_usage_constraints(),
             skip_diff=True,  # modifications: the shared E6 analysis
         )
-    except (PdfError, ValueError) as exc:
+    except (PdfError, ValueError, AttributeError, TypeError) as exc:
+        # AttributeError/TypeError: pyHanko defects on malformed CMS (e.g. a corrupted digest
+        # algorithm OID reaches ``compute_digest`` without ``external_md_algorithm``; found by
+        # property testing in E10.4): a validation that could not run, never a verdict
         raise ValidationExecutionError(type(exc).__name__) from exc
     if not status.intact:
         integrity = Check.failed(C.DIGEST_MISMATCH)

@@ -1,0 +1,81 @@
+{
+  "environment": {
+    "date": "2026-12-09T02:11:06Z",
+    "commit": "cbce29a5e0ba57c9f93b35169efd9b7c2f930b5c",
+    "tree_dirty": false,
+    "os": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu": "Apple M4",
+    "cpu_count": 10,
+    "python": "3.13.18",
+    "packages": {
+      "signport-engine": "0.1.0.dev0",
+      "pyhanko": "0.38.2",
+      "cryptography": "50.0.2",
+      "fastapi": "0.165.0"
+    },
+    "pdf_bytes": 2092565,
+    "pdf_sha256": "a100c79d969e77a58f4374d41e8af289f7e3e868437322986ef0278d9e390219",
+    "warmup": 3,
+    "samples": 40,
+    "storage": "local filesystem (temporary directory)",
+    "revocation": "offline (ENGINE_REVOCATION_FETCH off; no network)",
+    "quantiles": "statistics.quantiles(n=100, method='inclusive'), P95 = 95th cut"
+  },
+  "core": {
+    "prepare": {
+      "n": 40,
+      "min_ms": 21.8,
+      "median_ms": 24.0,
+      "p95_ms": 26.4,
+      "max_ms": 30.1,
+      "mean_ms": 24.3
+    },
+    "complete": {
+      "n": 40,
+      "min_ms": 23.9,
+      "median_ms": 27.7,
+      "p95_ms": 35.2,
+      "max_ms": 47.7,
+      "mean_ms": 28.2
+    },
+    "external_signing": {
+      "n": 40,
+      "min_ms": 0.3,
+      "median_ms": 0.4,
+      "p95_ms": 0.5,
+      "max_ms": 1.1,
+      "mean_ms": 0.4
+    },
+    "failures": 0
+  },
+  "http": {
+    "prepare": {
+      "n": 40,
+      "min_ms": 234.3,
+      "median_ms": 238.5,
+      "p95_ms": 245.9,
+      "max_ms": 262.2,
+      "mean_ms": 239.7
+    },
+    "complete": {
+      "n": 40,
+      "min_ms": 239.9,
+      "median_ms": 246.7,
+      "p95_ms": 264.1,
+      "max_ms": 295.5,
+      "mean_ms": 248.8
+    },
+    "external_signing": {
+      "n": 40,
+      "min_ms": 0.4,
+      "median_ms": 0.4,
+      "p95_ms": 0.4,
+      "max_ms": 0.6,
+      "mean_ms": 0.4
+    },
+    "failures": 0,
+    "cold_startup_ms": 246.5,
+    "isolation": "process (one worker per operation)"
+  }
+}

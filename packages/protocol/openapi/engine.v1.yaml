@@ -58,9 +58,11 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/Preparation'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/pdf/preparations/{preparation_id}:
     parameters:
@@ -79,7 +81,11 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/Preparation'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
     delete:
       tags: [preparations]
       operationId: cancelPreparation
@@ -94,8 +100,12 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/CancelPreparationResponse'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/pdf/preparations/{preparation_id}/complete:
     parameters:
       - $ref: '#/components/parameters/PreparationId'
@@ -121,10 +131,14 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/CompletePreparationResponse'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '410': { $ref: '#/components/responses/Gone' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/pdf/validations:
     post:
       tags: [validations]
@@ -147,8 +161,10 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/ValidationAccepted'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/pdf/validations/{validation_id}:
     parameters:
@@ -167,7 +183,11 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/ValidationReport'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/certificates/inspect:
     post:
       tags: [certificates]
@@ -189,7 +209,11 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/CertificateInfo'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/certificates/validate:
     post:
       tags: [certificates]
@@ -212,7 +236,10 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/CertificateValidation'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/policies:
     get:
@@ -227,6 +254,9 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/PolicyList'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/capabilities:
     get:
       tags: [metadata]
@@ -240,6 +270,9 @@ paths:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/Capabilities'
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /health/live:
     get:
       tags: [health]
@@ -254,7 +287,10 @@ paths:
             application/json:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/Liveness'
+        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /health/ready:
     get:
       tags: [health]
@@ -269,7 +305,10 @@ paths:
             application/json:
               schema:
                 $ref: '../schemas/v1/engine/api.schema.json#/$defs/Readiness'
+        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/InternalError' }
         '503':
           description: Not ready.
           content:
@@ -348,6 +387,16 @@ components:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
     RateLimited:
       description: RATE_LIMITED.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    Forbidden:
+      description: FORBIDDEN (production received the request without HTTPS; SPEC EXC-01).
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    InternalError:
+      description: INTERNAL_ERROR (unexpected failure; no stack trace or sensitive data).
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }

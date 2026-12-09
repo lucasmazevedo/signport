@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.serialization import Encoding
 from pyhanko_certvalidator import CertificateValidator
 from pyhanko_certvalidator import errors as cv_errors
 
+from signport_engine.eku import document_signer_eku_compatible
 from signport_engine.errors import EngineError, ErrorCode
 from signport_engine.network.fetchers import GuardedFetchers
 from signport_engine.validation import checks as C
@@ -85,7 +86,20 @@ def _load(der: bytes, limits: EvidenceLimits) -> x509.Certificate:
         raise EngineError(ErrorCode.PAYLOAD_TOO_LARGE, "Certificate too large.")
     try:
         return x509.load_der_x509_certificate(der)
-    except ValueError:
+    except (ValueError, x509.InvalidVersion):  # InvalidVersion is not a ValueError (E10.4)
+        raise EngineError(ErrorCode.CERTIFICATE_INVALID, "Certificate is not valid DER.") from None
+
+
+def require_decodable(der: bytes) -> None:
+    """E10.4 (found by property testing): ``cryptography`` parses lazily while the PKIX library
+    (certvalidator, asn1crypto) decodes every field. A CLIENT-SUPPLIED certificate (certificate
+    route) that either cannot read is malformed input (CERTIFICATE_INVALID, 422), never
+    "validation could not run" (SERVICE_UNAVAILABLE). Certificates embedded in a PDF keep the
+    E5/E6 semantics: they are judged per signature inside the report."""
+    try:
+        x509.load_der_x509_certificate(der)
+        _ = asn1_x509.Certificate.load(der).native
+    except (ValueError, TypeError, UnicodeDecodeError, OverflowError, x509.InvalidVersion):
         raise EngineError(ErrorCode.CERTIFICATE_INVALID, "Certificate is not valid DER.") from None
 
 
@@ -133,6 +147,8 @@ def _key_usage(leaf: x509.Certificate, profile: ValidationProfile) -> Check:
         ku = leaf.extensions.get_extension_for_class(x509.KeyUsage).value
     except x509.ExtensionNotFound:
         return Check.failed(C.KEY_USAGE_INVALID)
+    except (ValueError, x509.DuplicateExtension, x509.UnsupportedGeneralNameType):
+        return Check.failed(C.KEY_USAGE_INVALID)  # malformed extensions: never usable
     flags = {
         "digital_signature": ku.digital_signature,
         "non_repudiation": ku.content_commitment,
@@ -153,6 +169,10 @@ def _key_usage(leaf: x509.Certificate, profile: ValidationProfile) -> Check:
             return Check.failed(C.EXTENDED_KEY_USAGE_INVALID)
         if not {x509.ObjectIdentifier(o) for o in profile.extended_key_usage} <= set(eku):
             return Check.failed(C.EXTENDED_KEY_USAGE_INVALID)
+    if profile.document_signer_purposes and not document_signer_eku_compatible(
+        leaf, profile.document_signer_purposes
+    ):
+        return Check.failed(C.EXTENDED_KEY_USAGE_INVALID)
     return Check.passed()
 
 

@@ -7,7 +7,9 @@ Everything is generated in memory (or under tmp_path); nothing is written to the
 import datetime as dt
 import hashlib
 import json
+import os
 import socket
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -184,12 +186,23 @@ def write_bundle(
     entries = []
     for n, root in enumerate(roots, start=1):
         name = f"root-{n}.der"
-        (directory / name).write_bytes(root.der)
+        _atomic_write(directory / name, root.der)
         entries.append({"file": name, "sha256": hashlib.sha256(root.der).hexdigest()})
     doc = manifest or {"format": 1, "bundle_id": bundle_id, "version": version, "certificates": entries}
     raw = json.dumps(doc).encode()
-    (directory / "manifest.json").write_bytes(raw)
+    _atomic_write(directory / "manifest.json", raw)
     return hashlib.sha256(raw).hexdigest()
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    """Issue #41 (E10): a reader never sees a truncated file while another thread rewrites the
+    same bundle (``write_bytes`` truncates first; a concurrent loader then read a partial
+    manifest: "trust bundle manifest does not match the configured hash")."""
+    temp = (
+        path.parent.parent / f".{path.parent.name}.{path.name}.{uuid.uuid4().hex}.tmp"
+    )  # outside the bundle
+    temp.write_bytes(data)
+    os.replace(temp, path)
 
 
 def trust_store(tmp_path: Path, roots: list[Issued]) -> TrustStore:
