@@ -37,7 +37,7 @@ P1.5 Protocol and Specification Harmonization (plan `docs/plans/P1.5-authorizati
 
 ### Added
 
-- `fixtures/v1/crypto/authorization-jws-strict.vectors.json` (36 synthetic cases with valid signatures, including two alternative ES256 signatures for the same claims); boundary case files for `Timestamp`, `HttpsUrl`, `DisplayText`, `ShortText` and extended `HttpsOrigin` cases; portable-pattern compatibility lint over every schema and OpenAPI pattern. The P0 vector files are unchanged.
+- `fixtures/v1/crypto/authorization-jws-strict.vectors.json` (34 synthetic cases, including two alternative ES256 signatures for the same claims; every RS-02..RS-05 case below the size limit carries a valid signature over its exact signing input, so its rejection comes from the profile check; the count was misstated as 36 before the PR46 review follow-up); boundary case files for `Timestamp`, `HttpsUrl`, `DisplayText`, `ShortText` and extended `HttpsOrigin` cases; portable-pattern compatibility lint over every schema and OpenAPI pattern. The P0 vector files are unchanged.
 
 ### Not included
 
