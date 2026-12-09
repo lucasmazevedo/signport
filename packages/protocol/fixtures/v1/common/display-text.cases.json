@@ -1,0 +1,88 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/common.schema.json#/$defs/DisplayText",
+  "description": "DisplayText: portable control-character exclusion (RS-06). Every C0 control and DEL is covered exhaustively by tests/portable-patterns.test.mjs.",
+  "valid": [
+    {
+      "name": "ordinary ASCII",
+      "data": "Laudo sintetico 001"
+    },
+    {
+      "name": "printable ASCII range",
+      "data": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    },
+    {
+      "name": "Latin-1 and other BMP characters",
+      "data": "Assinatura é €       ﻿ ￿"
+    },
+    {
+      "name": "supplementary characters",
+      "data": "Contrato 📄 𐀀 􏿿"
+    },
+    {
+      "name": "maximum length in code points (supplementary)",
+      "data": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "empty string",
+      "data": "",
+      "reason": "minLength 1"
+    },
+    {
+      "name": "embedded NUL",
+      "data": "a\u0000b",
+      "reason": "C0 control"
+    },
+    {
+      "name": "embedded unit separator U+001F",
+      "data": "a\u001fb",
+      "reason": "C0 control"
+    },
+    {
+      "name": "embedded DEL",
+      "data": "ab",
+      "reason": "DEL"
+    },
+    {
+      "name": "leading control",
+      "data": "\u0001abc",
+      "reason": "C0 control"
+    },
+    {
+      "name": "trailing control",
+      "data": "abc\u0007",
+      "reason": "C0 control"
+    },
+    {
+      "name": "trailing LF",
+      "data": "abc\n",
+      "reason": "LF is a C0 control; end-of-input anchoring"
+    },
+    {
+      "name": "trailing CR",
+      "data": "abc\r",
+      "reason": "C0 control"
+    },
+    {
+      "name": "trailing CRLF",
+      "data": "abc\r\n",
+      "reason": "C0 controls"
+    },
+    {
+      "name": "embedded tab",
+      "data": "a\tb",
+      "reason": "C0 control"
+    },
+    {
+      "name": "only LF",
+      "data": "\n",
+      "reason": "C0 control"
+    },
+    {
+      "name": "too long",
+      "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reason": "maxLength 500"
+    }
+  ]
+}

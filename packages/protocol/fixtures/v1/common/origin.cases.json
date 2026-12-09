@@ -1,6 +1,6 @@
 {
   "schema": "https://signport.invalid/schemas/v1/common.schema.json#/$defs/HttpsOrigin",
-  "description": "Exact HTTPS origins.",
+  "description": "Canonical HTTPS origins (C-12, RS-07): lowercase host, port 1-65535 without leading zeros, default port 443 never written.",
   "valid": [
     {
       "name": "plain origin",
@@ -9,6 +9,34 @@
     {
       "name": "origin with port",
       "data": "https://sign.example.invalid:8443"
+    },
+    {
+      "name": "port 1 (lower bound)",
+      "data": "https://hub.example.invalid:1"
+    },
+    {
+      "name": "port 65535 (upper bound)",
+      "data": "https://hub.example.invalid:65535"
+    },
+    {
+      "name": "port 442 (next to the default port)",
+      "data": "https://hub.example.invalid:442"
+    },
+    {
+      "name": "port 444 (next to the default port)",
+      "data": "https://hub.example.invalid:444"
+    },
+    {
+      "name": "port 4430 (prefix of the default port)",
+      "data": "https://hub.example.invalid:4430"
+    },
+    {
+      "name": "port 80 over https",
+      "data": "https://hub.example.invalid:80"
+    },
+    {
+      "name": "single-label host (development only)",
+      "data": "https://localhost:8443"
     }
   ],
   "invalid": [
@@ -41,6 +69,61 @@
       "name": "uppercase host",
       "data": "https://Hub.example.invalid",
       "reason": "must be normalized lowercase"
+    },
+    {
+      "name": "explicit default port 443",
+      "data": "https://hub.example.invalid:443",
+      "reason": "canonical origin omits the default port"
+    },
+    {
+      "name": "port 0",
+      "data": "https://hub.example.invalid:0",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "port 65536",
+      "data": "https://hub.example.invalid:65536",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "port 99999",
+      "data": "https://hub.example.invalid:99999",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "port with leading zero",
+      "data": "https://hub.example.invalid:08443",
+      "reason": "non-canonical port"
+    },
+    {
+      "name": "default port with leading zero",
+      "data": "https://hub.example.invalid:0443",
+      "reason": "non-canonical port"
+    },
+    {
+      "name": "empty port",
+      "data": "https://hub.example.invalid:",
+      "reason": "empty port"
+    },
+    {
+      "name": "missing host",
+      "data": "https://",
+      "reason": "no host"
+    },
+    {
+      "name": "missing host with port",
+      "data": "https://:8443",
+      "reason": "no host"
+    },
+    {
+      "name": "empty label",
+      "data": "https://hub..example.invalid",
+      "reason": "empty DNS label"
+    },
+    {
+      "name": "trailing newline",
+      "data": "https://hub.example.invalid\n",
+      "reason": "no characters after the origin (end-of-input anchoring)"
     }
   ]
 }

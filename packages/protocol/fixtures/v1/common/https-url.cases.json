@@ -1,0 +1,106 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/common.schema.json#/$defs/HttpsUrl",
+  "description": "Absolute https URLs (RS-07): non-empty DNS host, port 1-65535, RFC 3986 ASCII path, query and fragment; no userinfo.",
+  "valid": [
+    {
+      "name": "JWKS URI",
+      "data": "https://hub.example.invalid/.well-known/jwks.json"
+    },
+    {
+      "name": "host only",
+      "data": "https://hub.example.invalid"
+    },
+    {
+      "name": "source code URL with mixed-case path",
+      "data": "https://code.example.invalid/SignPort/signport/tree/v0.1.0"
+    },
+    {
+      "name": "port 1",
+      "data": "https://hub.example.invalid:1/x"
+    },
+    {
+      "name": "port 65535",
+      "data": "https://hub.example.invalid:65535/x"
+    },
+    {
+      "name": "explicit port 443 (allowed in a URL)",
+      "data": "https://hub.example.invalid:443/x"
+    },
+    {
+      "name": "query and fragment",
+      "data": "https://hub.example.invalid/a?b=c&d=%20#frag"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "empty authority",
+      "data": "https:///path",
+      "reason": "missing host"
+    },
+    {
+      "name": "empty authority, no path",
+      "data": "https://",
+      "reason": "missing host"
+    },
+    {
+      "name": "port without host",
+      "data": "https://:8443/path",
+      "reason": "missing host"
+    },
+    {
+      "name": "query without host",
+      "data": "https://?q=1",
+      "reason": "missing host"
+    },
+    {
+      "name": "port 0",
+      "data": "https://hub.example.invalid:0/x",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "port 65536",
+      "data": "https://hub.example.invalid:65536/x",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "port 99999",
+      "data": "https://hub.example.invalid:99999/x",
+      "reason": "port outside 1-65535"
+    },
+    {
+      "name": "empty port",
+      "data": "https://hub.example.invalid:/x",
+      "reason": "empty port"
+    },
+    {
+      "name": "http scheme",
+      "data": "http://hub.example.invalid/x",
+      "reason": "https only"
+    },
+    {
+      "name": "userinfo",
+      "data": "https://user@hub.example.invalid/x",
+      "reason": "credentials in URL"
+    },
+    {
+      "name": "space in path",
+      "data": "https://hub.example.invalid/a b",
+      "reason": "whitespace"
+    },
+    {
+      "name": "no-break space in path",
+      "data": "https://hub.example.invalid/a b",
+      "reason": "non-ASCII character"
+    },
+    {
+      "name": "trailing newline",
+      "data": "https://hub.example.invalid/x\n",
+      "reason": "control character"
+    },
+    {
+      "name": "IPv6 literal host",
+      "data": "https://[::1]/x",
+      "reason": "IP-literal hosts are not part of the profile"
+    }
+  ]
+}
