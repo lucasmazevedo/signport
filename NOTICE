@@ -1,1 +1,6 @@
-SignPort — draft notice. Copyright holder and year to be confirmed before publication. Preserve all applicable third-party notices. See LICENSE and THIRD_PARTY_NOTICES.md.
+SignPort
+Copyright (c) 2026 Lucas Azevedo
+
+This product includes original SignPort software and documentation licensed per component as listed in LICENSE (AGPL-3.0-or-later, GPL-3.0-or-later, Apache-2.0 and CC-BY-4.0).
+
+The copyright above covers original SignPort material only. Third-party dependencies, tools and normative artifacts keep their own copyright and license notices; see THIRD_PARTY_NOTICES.md. Contributions from other authors remain their authors' copyright and are licensed under the license of the path they change (Developer Certificate of Origin 1.1).

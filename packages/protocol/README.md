@@ -1,6 +1,6 @@
 # @signport/protocol
 
-Canonical SignPort contracts (ADR-0007, ADR-0013, ADR-0014). License: Apache-2.0 (copyright holder pending, SPEC §23 L01). Contracts only: no service is implemented here.
+Canonical SignPort contracts (ADR-0007, ADR-0013, ADR-0014). License: Apache-2.0 (`LICENSE`); Copyright (c) 2026 Lucas Azevedo (see the root NOTICE). Contracts only: no service is implemented in this package; the Engine (`apps/engine`) implements the Engine API.
 
 ## Contents
 | Path | Contract |
@@ -39,7 +39,16 @@ ES256 only (other algorithms rejected), `typ` `signport-local-authz+jwt`, `aud` 
 - Native Messaging: integer `protocol` (currently 1). Messages are closed in both directions; any field change requires a new protocol number. Hosts advertise supported protocols in `getVersion.supportedProtocolVersions` (N/N-1).
 - HTTP APIs: path version `/v1`. Request bodies are closed (servers reject unknown fields). Response schemas are closed for producer conformance; consumers must ignore unknown response fields, and adding optional response fields is a minor change. Removing or changing fields requires `/v2` and a migration period.
 - JWS: `typ` `signport-local-authz+jwt` and fixed `ES256`; incompatible claim changes require a new `typ`.
-- Pending PoC (P1): ICP-Brasil policy OIDs, CMS attributes and reservation size, timestamping, CPF extraction rules. `signBatch` and batch manifests are reserved for a later protocol.
+- Contract status: package `0.1.0-draft.1` and OpenAPI `info.version` `1.0.0-draft.1` remain **draft** in SignPort v0.1.0. They are stabilized only after the real implementations that use them (Hub, Desktop, Extension) exercise them.
+
+## Resolved by the P1 Engine and still pending
+The P1 proof of concept settled these points in the Engine, within the existing contracts (no contract change):
+- ICP-Brasil policy identifiers: the Engine's policy registry supports AD-RB 1.3 PAdES, with the OID and policy hash checked against the official source (ADR-0015); `GET /v1/policies` lists what an installation supports.
+- CMS signed attributes: frozen at preparation and signed only through `signed_attributes_digest_b64`; AD-RB adds the signature-policy attribute.
+- Reservation size: estimated by the Engine; an overflow is `CMS_RESERVATION_EXCEEDED` and requires a new preparation.
+- Holder identification (CPF/CNPJ): extracted from ICP-Brasil certificates by the Engine for normative validation. It never goes to logs, exceptions or reports; the rule changes for the alphanumeric CPF after 2028 are tracked.
+
+Still pending and not part of the contracts: timestamping (RT/ACT) and LTV. `signBatch` and batch manifests remain reserved for a later protocol.
 
 ## Commands
 Requires Node.js >= 22.12 and pnpm (version pinned in `packageManager`).

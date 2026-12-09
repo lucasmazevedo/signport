@@ -8,7 +8,7 @@ Nothing yet beyond the v0.1.0 release candidate.
 
 ## [0.1.0] — Protocol Foundation & Engine Cryptographic Core (release candidate, pending publication)
 
-Prepared on `main` at `2c0ed13`. Not yet published: there is no tag, GitHub release or package until a separate publication authorization, and the publication date will be recorded then. Pre-alpha development milestone covering P0 and P1 only; it is not a complete end-user signing platform and not a production-readiness certification. Release notes draft: `docs/releases/v0.1.0.md` (English) and `docs/releases/v0.1.0.pt-BR.md` (Português).
+Implementation evidence: `main` at `2c0ed13` (E10 merge). Release preparation is a later commit on `chore/prepare-v0.1.0` (PR #45); the tagged release commit is decided at publication. Not yet published: there is no tag, GitHub release or package until a separate publication authorization, and the publication date will be recorded then. Pre-alpha development milestone covering P0 and P1 only; it is not a complete end-user signing platform and not a production-readiness certification. Release notes draft: `docs/releases/v0.1.0.md` (English) and `docs/releases/v0.1.0.pt-BR.md` (Português).
 
 ### Versions
 
@@ -50,6 +50,10 @@ Prepared on `main` at `2c0ed13`. Not yet published: there is no tag, GitHub rele
 - Python pinned to 3.13.18, uv-managed only in CI.
 - OpenAPI `engine.v1.yaml`, additive and authorized corrections in E10 (L6, E10-REV-07, E10-R2-03): every response a route can produce is declared — 403, 422 (malformed correlation id) and 500 on all routes, 413 on body-limited operations, 422 for malformed path identifiers, 503 where reachable. No route, error code or schema was added; `/v1` and the draft version are unchanged.
 - Engine package version `0.1.0.dev0` → `0.1.0` for the release candidate (SPEC §8.4: software release SemVer).
+- Licensing formalized (maintainer decisions of 09/12/2026): `Copyright (c) 2026 Lucas Azevedo` for the original material in `LICENSE` and `NOTICE`. `LICENSE` is now a per-path index of the approved grants (AGPL-3.0-or-later, GPL-3.0-or-later, Apache-2.0, CC-BY-4.0); no component was relicensed. Contributions use DCO 1.1 without a CLA. `LICENSES/AGPL-3.0-or-later.txt` was replaced by the verbatim official GNU text (SHA-256 `0d96a4ff…abcb0`).
+- SPEC 2.3.1 status statements corrected (header, §§21, 22.1, 23, 28) without normative change or version increment.
+- Protocol README: copyright stated; the stale "Pending PoC (P1)" list was split into what the P1 Engine resolved and what remains pending (timestamping, LTV, `signBatch`). Contract versions stay draft.
+- `docs/release-gates.md` reorganized into source-only publication, artifact distribution, production deployment and feature/normative gates, with a build-tool provenance audit.
 
 ### Fixed
 
@@ -66,6 +70,8 @@ Prepared on `main` at `2c0ed13`. Not yet published: there is no tag, GitHub rele
 - `RLIMIT_CPU`, `RLIMIT_AS` (Linux), a sampled resident-set watchdog, no core dumps, a wall-clock deadline fixed at admission and bounded shutdown that kills and reaps overdue workers (#35). Production requires `process` isolation on Linux.
 - certvalidator legacy `hard-fail` mode was found to skip CRLs without distribution points (E2); the Engine uses strict revocation and explicit trust stores only, never `certifi` defaults.
 - Encrypted, authenticated persistence for every sensitive artifact; no plaintext PDF on the Engine data disk.
+
+- GitHub private vulnerability reporting enabled; `SECURITY.md` now points to https://github.com/lucasmazevedo/signport/security/advisories/new.
 
 ### Evidence
 

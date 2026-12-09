@@ -2,7 +2,7 @@
 
 **Open Source Edition**
 
-**Versão:** 2.3.1 | **Data:** 27/11/2026 | **Estado:** arquitetura e estratégia de licença aprovadas pelo solicitante; publicação, integração cloud e homologação pendentes
+**Versão:** 2.3.1 | **Data:** 27/11/2026 (estado atualizado em 09/12/2026, sem mudança normativa) | **Estado:** arquitetura e estratégia de licença aprovadas; P0 (Protocol) e P1 (Engine) implementadas e verificadas; release v0.1.0 em preparação, não publicada; P1.5 e fases seguintes não iniciadas; integração cloud e homologação pendentes
 
 **Histórico v2.3.1:** corrige identificador .NET alterado no rename (`RSASignaturePadding`); adota ROADMAP.md como referência canônica da ordem de implementação e harmoniza as seções 13, 21 e 28; introduz a fase P1.5 — Authorization Foundation no Hub (ADR-0013); define a API interna canônica do Engine sem aliases (ADR-0014); padroniza WiX Toolset/MSI como instalador Windows; define negociação de protocolo Native Messaging e separação de versões (§8.4); perfil JWS ES256 com R||S, rejeição de membros duplicados e JCS RFC 8785 (§8.5); exceção explícita EXC-01 para HTTP Hub→Engine apenas em desenvolvimento e testes isolados (§10). Seção 30 registra os ADRs 0013 e 0014.
 
@@ -660,7 +660,7 @@ CI de PR não recebe segredos de produção nem credenciais Bird ID; builds de r
 
 ## 21. Roadmap público e entregáveis
 
-Versão da especificação 2.0 não corresponde a uma versão já publicada do software. Roadmap abaixo mapeia as fases do ROADMAP.md (seção 13) em releases; pode haver releases locais antes da integração cloud.
+A versão da especificação (2.3.1) é independente das versões do software (§8.4). Estado em 09/12/2026: P0 e P1 implementadas e verificadas (ROADMAP.md); a release v0.1.0 está preparada e ainda não publicada; nenhuma release posterior foi iniciada. Roadmap abaixo mapeia as fases do ROADMAP.md (seção 13) em releases; pode haver releases locais antes da integração cloud.
 
 | Release | Entrega | Gate |
 |---|---|---|
@@ -678,7 +678,7 @@ Gate anterior à primeira publicação pública: concluir a seção 23, remover 
 
 ### 22.1 ADR-0001 — modelo híbrido
 
-**Status:** estratégia aprovada pelo solicitante em 26/11/2026; titularidade, inventário e publicação formal pendentes. Substitui a proposta de Apache-2.0 uniforme. Motivação: reciprocidade nas melhorias do núcleo, inclusive em SaaS, com liberdade de integração comercial, inspirada no Orthanc.
+**Status:** estratégia aprovada pelo solicitante em 26/11/2026. Em 09/12/2026 o mantenedor confirmou a titularidade do material original (Copyright (c) 2026 Lucas Azevedo) e formalizou as concessões conforme esta estratégia (LICENSE, NOTICE); inventário por artefato (SBOM) e revisão jurídica continuam pendentes. Substitui a proposta de Apache-2.0 uniforme. Motivação: reciprocidade nas melhorias do núcleo, inclusive em SaaS, com liberdade de integração comercial, inspirada no Orthanc.
 
 | Escopo | SPDX | Regra |
 |---|---|---|
@@ -741,18 +741,18 @@ As referências orientam a análise. A v2.1 consultou a orientação GNU sobre c
 
 ## 23. Checklist — formalização do licenciamento híbrido
 
-Estado inicial: estratégia L02 definida pelo solicitante; formalização e demais evidências pendentes. Os itens L01–L12 são gate da primeira distribuição pública; L13–L15 são gates específicos de distribuição/produção conforme aplicabilidade. A decisão de licenciar o código próprio pode preceder alguns testes operacionais, mas não autoriza distribuir componentes de terceiros sem direitos.
+Estado inicial: estratégia L02 definida pelo solicitante. Estado em 09/12/2026: L01, L02 e L10 registrados; L03, L04, L08 e L11 parciais (evidência em `docs/release-gates.md`); demais pendentes. Os itens L01–L12 são gate da primeira distribuição pública; L13–L15 são gates específicos de distribuição/produção conforme aplicabilidade. A decisão de licenciar o código próprio pode preceder alguns testes operacionais, mas não autoriza distribuir componentes de terceiros sem direitos.
 
-- [ ] **L01 — Titularidade:** decidir se o titular será pessoa física ou empresa; confirmar direitos patrimoniais sobre todo o código, inclusive contribuições de empregados, prestadores, código de projetos anteriores e materiais gerados com IA. Evidência: inventário de autoria, contratos e autorizações pertinentes.
-- [x] **L02 — Estratégia:** adotar AGPL no núcleo, GPL nos clientes locais e Apache nos SDKs/protocolo; uso comercial permitido, reciprocidade conforme licença. Decisão do solicitante registrada nesta revisão; assinatura formal pelo titular ainda pendente em L12.
-- [ ] **L03 — Escopo:** definir licença de cada módulo, documentação, exemplos, assets e fixtures; confirmar se documentação CC BY 4.0 será adotada. Evidência: matriz de escopo e metadados por diretório/pacote.
+- [x] **L01 — Titularidade:** decidir se o titular será pessoa física ou empresa; confirmar direitos patrimoniais sobre todo o código, inclusive contribuições de empregados, prestadores, código de projetos anteriores e materiais gerados com IA. Evidência: inventário de autoria, contratos e autorizações pertinentes. **Registro 09/12/2026:** titular pessoa física, Lucas Azevedo; o mantenedor declarou deter os direitos sobre suas contribuições originais; o histórico Git tem um único autor. Declaração do titular, não parecer jurídico.
+- [x] **L02 — Estratégia:** adotar AGPL no núcleo, GPL nos clientes locais e Apache nos SDKs/protocolo; uso comercial permitido, reciprocidade conforme licença. Decisão do solicitante registrada nesta revisão; concessão formal pelo titular registrada em 09/12/2026 (LICENSE, NOTICE). A revisão jurídica de L12 continua pendente.
+- [ ] **L03 — Escopo:** definir licença de cada módulo, documentação, exemplos, assets e fixtures; confirmar se documentação CC BY 4.0 será adotada. Evidência: matriz de escopo e metadados por diretório/pacote. **Parcial (09/12/2026):** matriz por caminho em LICENSE e metadados dos pacotes existentes; documentos da raiz e configuração do repositório ainda sem escopo decidido.
 - [ ] **L04 — Inventário:** fixar versões de Composer, npm, Python, NuGet, ferramentas de build, imagens-base e bibliotecas nativas; gerar SBOM por artefato e registrar licenças diretas e transitivas. Evidência: lockfiles, SBOM e relatório de scanner revisado.
 - [ ] **L05 — Compatibilidade:** analisar MIT/BSD/Apache, copyleft, licenças não identificadas, dual licensing e componentes modificados/incorporados; escolher licença aplicável e remover ou substituir itens incompatíveis. Evidência: matriz componente/versão/licença/uso/distribuição/obrigações e exceções justificadas.
 - [ ] **L06 — Redis/MinIO:** decidir se serão opcionais, externos, redistribuídos ou substituídos; validar Valkey/Horizon e filesystem/S3 alternativo; cumprir obrigações da edição escolhida. Evidência: Compose revisado, resultados de testes e parecer sobre distribuição.
 - [ ] **L07 — Drivers e instalador:** confirmar termos de middleware A3, SDKs, runtime .NET, WPF e ferramenta de instalação; não empacotar drivers proprietários sem autorização. Evidência: EULAs e manifesto de conteúdo do instalador.
 - [ ] **L08 — Conteúdo e dados:** autorizar redistribuição de trust bundles, políticas, certificados de teste, fontes, logotipos, documentação e trechos externos; excluir dados clínicos e segredos. Evidência: registro de proveniência e scan do histórico Git.
 - [ ] **L09 — Marca:** pesquisar disponibilidade de SignPort no INPI e mercados pretendidos, domínios, organização GitHub e namespaces npm/Packagist/PyPI; definir política de marca. Evidência: buscas e decisão de naming. Apache-2.0 não protege nem libera marcas de terceiros.
-- [ ] **L10 — Contribuições:** escolher DCO ou CLA, aprovar CONTRIBUTING, política de autoria e direitos de contribuições de terceiros; estabelecer processo de revisão. Evidência: documentos públicos e controle de PR.
+- [x] **L10 — Contribuições:** escolher DCO ou CLA, aprovar CONTRIBUTING, política de autoria e direitos de contribuições de terceiros; estabelecer processo de revisão. Evidência: documentos públicos e controle de PR. **Registro 09/12/2026:** DCO 1.1 sem CLA nem cessão (CONTRIBUTING.md, GOVERNANCE.md).
 - [ ] **L11 — Avisos:** incluir textos oficiais e índice LICENSE, oferta de fonte correspondente, identificadores SPDX, titular/ano, NOTICE quando aplicável, avisos de terceiros e indicações de arquivos alterados; validar distribuição fonte/binário, SDKs, extensão e imagens. Evidência: artefatos de teste e checklist de release.
 - [ ] **L12 — Revisão jurídica e decisão:** revisar patentes, obrigações de redistribuição, direitos de terceiros e responsabilidade com profissional habilitado quando necessário; aprovar ADR final, responsável e data. Não declarar auditoria concluída sem evidência. Evidência: registro formal da decisão e pendências resolvidas.
 - [ ] **L13 — Bird ID:** confirmar autocadastro, credenciais, termos de uso, cotas, custos, integração multi-tenant, uso em SaaS e direito de publicar adaptador/exemplos; segredos ficam fora do código. Bloqueia a oferta cloud se não resolvido, não necessariamente o núcleo local. Evidência: termos/aceite do provedor.
@@ -761,7 +761,7 @@ Estado inicial: estratégia L02 definida pelo solicitante; formalização e dema
 
 **Registro de decisão sugerido:** `ADR-0001-license.md`, com titular, escopo, licença, alternativas e justificativa do modelo híbrido, versões de dependências, riscos, exceções, responsáveis, evidências e data. Não incluir dados pessoais desnecessários nesse registro público.
 
-**Conclusão:** o modelo híbrido é a escolha estratégica definida para o SignPort. A concessão definitiva depende de titularidade, estratégia e análise de direitos/obrigações dos componentes efetivamente distribuídos. O código e artefatos ainda não foram implementados, auditados ou homologados. Este documento é especificação técnica, não parecer jurídico.
+**Conclusão:** o modelo híbrido é a escolha estratégica definida para o SignPort. Titularidade e concessão formal sobre o material original foram registradas em 09/12/2026; obrigações dos componentes efetivamente distribuídos dependem da análise por artefato. P0 e P1 estão implementadas e testadas; nenhum artefato binário foi distribuído, e não há auditoria jurídica nem homologação. Este documento é especificação técnica, não parecer jurídico.
 
 
 ## 24. Bird ID e open source — análise de viabilidade, 26/11/2026
@@ -991,7 +991,7 @@ A numeração segue ROADMAP.md (P0–P9, incluindo P1.5).
 - [ ] Revisar threat model, LGPD, confiança ICP-Brasil, segurança de artefatos e ausência de telemetria obrigatória.
 - [ ] Publicar somente capacidades comprovadas; não declarar homologação institucional ou compatibilidade universal sem evidências.
 
-**Estado:** especificação arquitetural v2.3.1; nenhum teste de runtime, hardware, compatibilidade ou auditoria jurídica foi executado nesta atualização. O objetivo continua sendo uma plataforma aberta, sem tarifa de assinatura imposta pelo SignPort, com serviços externos opcionais sujeitos aos respectivos custos e contratos.
+**Estado (09/12/2026):** especificação arquitetural v2.3.1. P0 e P1 implementadas: contratos com testes de contrato em CI e Engine com suíte de runtime, verificação independente OpenSSL e amostra de interoperabilidade no VALIDAR (E8, não homologação); evidência em ROADMAP.md. Nenhum teste de hardware A3, auditoria jurídica ou homologação institucional foi executado; os itens do checklist acima seguem abertos salvo evidência registrada. O objetivo continua sendo uma plataforma aberta, sem tarifa de assinatura imposta pelo SignPort, com serviços externos opcionais sujeitos aos respectivos custos e contratos.
 
 
 ## 29. ADR-0012 — Identidade SignPort e governança inicial

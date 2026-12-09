@@ -25,7 +25,7 @@ Canonical implementation order (ADR-0013). SPEC.md §§13, 21 and 28 detail gate
 - [ ] P9 — Public beta: docs, legal/security review, supported platform matrix.
 
 ## Release status
-- v0.1.0 (P0 + P1): implementation complete on `main` at `2c0ed13`; release preparation in progress (`chore/prepare-v0.1.0`; draft notes in `docs/releases/v0.1.0.md`). **Not published:** no tag, GitHub release or package exists until a separate publication authorization. It is a pre-alpha development milestone, not a production-ready platform.
+- v0.1.0 (P0 + P1): the E10 implementation evidence is tied to `main` at `2c0ed13`. Release preparation (documentation, licensing and version metadata) is on `chore/prepare-v0.1.0` (PR #45) and will have its own merge commit; the release commit is the one tagged at publication, which is not necessarily `2c0ed13`. Draft notes are in `docs/releases/v0.1.0.md`; gates are in `docs/release-gates.md`. **Not published:** no tag, GitHub release or package exists until a separate publication authorization. It is a pre-alpha development milestone, not a production-ready platform.
 - Next: v0.2.0 (P1.5–P4). P1.5 is planned and not started.
 
 ## Release mapping (SPEC §21)

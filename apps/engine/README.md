@@ -1,6 +1,6 @@
 # apps/engine — SignPort Engine
 
-Licença planejada: `AGPL-3.0-or-later`. Serviço privado (SPEC §7, ADR-0014). Consulte AGENTS.md e SPEC.md na raiz.
+Licença: `AGPL-3.0-or-later`. Serviço privado (SPEC §7, ADR-0014). Consulte AGENTS.md e SPEC.md na raiz.
 
 **Estado: P1 concluída (E0–E10), versão `0.1.0` — candidata à release v0.1.0, ainda não publicada.** Assinatura PAdES interrompida com assinante externo, persistente e recuperável (E0–E4); relatórios de validação cifrados com cadeia, revogação offline/online controlada (E5) e assinaturas incrementais (E6); geração e avaliação normativa AD-RB 1.3 (E7); interoperabilidade real aprovada pelo VALIDAR nas amostras da E8 (evidência de amostra); API HTTP das 12 rotas da ADR-0014 (E9); isolamento por worker de uso único com limites de CPU, memória e prazo e EKU do signatário (E10). Ainda **não** há confiança temporal (carimbos), LTV nem A3. Não é declarada conformidade nem homologação ICP-Brasil, e a plataforma SignPort completa não está pronta para produção; os pré-requisitos de implantação do Engine estão abaixo e em `docs/architecture/notes/P1-E10-security-hardening.md` §15.
 

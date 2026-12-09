@@ -86,6 +86,6 @@ Private keys remain with the local certificate provider or cloud HSM, and PINs a
 
 Founded and initially maintained by Lucas Azevedo. SignPort starts as a founder-led project hosted in the founder's personal GitHub account, with an independent organization possible later. See [GOVERNANCE.md](GOVERNANCE.md).
 
-The hybrid license strategy protects improvements to the core while enabling independent commercial integrations. See [LICENSE](LICENSE) for component scopes and pending formal grant, and [LICENSES](LICENSES/). Publication is subject to rights-holder and notice confirmation; the license strategy alone is not a grant for third-party material.
+The hybrid license strategy protects improvements to the core while enabling independent commercial integrations. Copyright (c) 2026 Lucas Azevedo for the original SignPort material, licensed per path as listed in [LICENSE](LICENSE): Engine, Hub, Bird ID adapter and core infrastructure AGPL-3.0-or-later; Desktop and Extension GPL-3.0-or-later; Protocol and SDKs Apache-2.0; documentation CC-BY-4.0. Official license texts are in [LICENSES](LICENSES/), and third-party material keeps its own terms ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
-Contributions are welcome once the repository is public. Please follow [CONTRIBUTING.md](CONTRIBUTING.md) and report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Contributions are welcome under the Developer Certificate of Origin (`git commit -s`, no CLA); see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/lucasmazevedo/signport/security/advisories/new) as described in [SECURITY.md](SECURITY.md), never in public issues.
