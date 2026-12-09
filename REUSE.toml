@@ -1,0 +1,84 @@
+# REUSE configuration (REUSE Specification 3.3, https://reuse.software/spec-3.3/).
+# Licensing matrix approved by the maintainer on 09/12/2026 (decisions D-R02, D-R11; ADR-0001,
+# docs/architecture/ADR-0001-license.md). Applies to original SignPort material only.
+#
+# Rules:
+# - Paths do not overlap: every tracked file matches at most one annotation below.
+# - precedence = "closest": an SPDX header inside a file is authoritative for that file; this
+#   file only supplies what a file does not state itself.
+# - Not covered by design: LICENSES/ (official license texts, original terms), LICENSE and
+#   packages/protocol/LICENSE (license files, ignored by the REUSE specification), this file.
+# - NOTICE: only its original project-authored text is CC0-1.0 (maintainer decision of 09/12/2026);
+#   the dedication does not reach the components, licenses, third-party material or trademarks it names.
+# - Third-party material keeps its own terms and must get its own annotation or header; never
+#   extend these rules to it. Lockfiles and synthetic fixtures are original project material
+#   generated for the component that contains them.
+version = 1
+
+# AGPL-3.0-or-later: core application, core infrastructure, tools, shared tests and CI.
+[[annotations]]
+path = [
+  "apps/engine/**",
+  "apps/hub/**",
+  "providers/birdid/**",
+  "infrastructure/**",
+  "tools/**",
+  "tests/**",
+  ".github/workflows/**",
+  ".env.example",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Lucas Azevedo"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# GPL-3.0-or-later: clients distributed to users.
+[[annotations]]
+path = ["apps/desktop/**", "apps/extension/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Lucas Azevedo"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Apache-2.0: protocol, SDKs and generic repository configuration (not .github/workflows/).
+[[annotations]]
+path = [
+  "packages/protocol/**",
+  "packages/sdk-js/**",
+  "packages/sdk-php/**",
+  ".github/*",
+  ".claude/**",
+  ".editorconfig",
+  ".gitignore",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Lucas Azevedo"
+SPDX-License-Identifier = "Apache-2.0"
+
+# CC-BY-4.0: documentation prose, own diagrams and evidence under docs/, and root documentation.
+# Independent code examples in docs/ are Apache-2.0 only when explicitly identified in the file.
+[[annotations]]
+path = [
+  "docs/**",
+  "README.md",
+  "README.pt-BR.md",
+  "SPEC.md",
+  "ROADMAP.md",
+  "CHANGELOG.md",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "CONTRIBUTING.md",
+  "GOVERNANCE.md",
+  "SECURITY.md",
+  "CODE_OF_CONDUCT.md",
+  "THIRD_PARTY_NOTICES.md",
+  "BRAND.md",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Lucas Azevedo"
+SPDX-License-Identifier = "CC-BY-4.0"
+
+# Formal copyright declaration; its original text only is CC0-1.0 (see the header of this file).
+[[annotations]]
+path = "NOTICE"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Lucas Azevedo"
+SPDX-License-Identifier = "CC0-1.0"

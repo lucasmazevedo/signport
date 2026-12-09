@@ -1,11 +1,28 @@
-# License index — planned component licensing
-This monorepo is intended to use multiple licenses; there is no single blanket license. Formal grant and copyright ownership must be confirmed before public distribution. Full reference texts in LICENSES/ do not by themselves grant rights to third-party material.
+# License index — SignPort component licensing
 
-- apps/hub, apps/engine, providers/birdid: AGPL-3.0-or-later
-- apps/desktop, apps/extension: GPL-3.0-or-later
-- packages/sdk-js, packages/sdk-php, packages/protocol: Apache-2.0
-- docs prose and diagrams: CC-BY-4.0
-- infrastructure and core build scripts: AGPL-3.0-or-later (proposed)
-- root documents, shared tests and fixtures: classify before publication; third-party terms remain applicable.
+Copyright (c) 2026 Lucas Azevedo
 
-See SPEC.md §22–24 and docs/release-gates.md. Do not claim this scaffold is ready for public licensing until ownership and notices are confirmed.
+This monorepo uses multiple licenses; there is no single blanket license. Each path below is licensed by Lucas Azevedo under the license shown, for the original SignPort material he holds the rights to. Full license texts are in `LICENSES/` (official, unmodified reference texts). Third-party material keeps its own license and copyright notices and is not relicensed by this index; see `THIRD_PARTY_NOTICES.md`.
+
+| Path | Component | SPDX license |
+|---|---|---|
+| `apps/engine/` | Engine | AGPL-3.0-or-later |
+| `apps/hub/` | Hub | AGPL-3.0-or-later |
+| `providers/birdid/` | Bird ID adapter | AGPL-3.0-or-later |
+| `infrastructure/`, `tools/` | Core infrastructure and build, research and validation scripts | AGPL-3.0-or-later |
+| `tests/` | Shared core integration and conformance tests | AGPL-3.0-or-later |
+| `apps/desktop/` | Desktop agent | GPL-3.0-or-later |
+| `apps/extension/` | Browser extension | GPL-3.0-or-later |
+| `packages/protocol/` | Protocol contracts, schemas and synthetic fixtures | Apache-2.0 (`packages/protocol/LICENSE`) |
+| `packages/sdk-js/` | JavaScript SDK | Apache-2.0 |
+| `packages/sdk-php/` | PHP SDK | Apache-2.0 |
+| `.github/workflows/`, `.env.example` | CI workflows and core environment template | AGPL-3.0-or-later |
+| `.github/` (other than `workflows/`), `.claude/`, `.editorconfig`, `.gitignore` | General repository configuration | Apache-2.0 |
+| `docs/` | Documentation prose, own diagrams and evidence | CC-BY-4.0; independent code examples Apache-2.0 when explicitly identified |
+| `README.md`, `README.pt-BR.md`, `SPEC.md`, `ROADMAP.md`, `CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `GOVERNANCE.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `THIRD_PARTY_NOTICES.md`, `BRAND.md` | Root documentation | CC-BY-4.0 |
+
+Source files carry `SPDX-License-Identifier` headers where present; a header takes precedence over this table for that file. `REUSE.toml` expresses this table in machine-readable form (REUSE Specification 3.3). Assets, fixtures and dependencies of third-party origin keep their original terms and are not covered by this table (SPEC §22.1). The texts in `LICENSES/`, this file and `packages/protocol/LICENSE` keep their own terms; The original text of the `NOTICE` copyright declaration is CC0-1.0 (`LICENSES/CC0-1.0.txt`); that dedication covers only that text, not the components, licenses, third-party material or trademarks it refers to.
+
+Contributions are accepted under the Developer Certificate of Origin 1.1 (`git commit -s`), without a CLA or copyright assignment; a contribution is licensed under the license of the path it changes. The SignPort name and slogan are not licensed by these grants; see `BRAND.md`.
+
+Licensing decision: `docs/architecture/ADR-0001-license.md` and SPEC §§22–23. This index is not legal advice; no professional legal review has been performed (deferred for the source-only v0.1.0 pre-release, decision D-R10).

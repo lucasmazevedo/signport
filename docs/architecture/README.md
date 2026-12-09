@@ -1,8 +1,9 @@
 # ADR index
-Canonical initial ADRs 0001–0011 are in SPEC.md §§22 and 26; ADR-0012 in §29. Add new records here only for approved changes. Do not silently override decisions.
+Canonical initial ADRs 0002–0011 are in SPEC.md §26; ADR-0012 in §29. ADR-0001 (licensing), first recorded in SPEC §22.1, is finalized below. Add new records here only for approved changes. Do not silently override decisions.
 
 | ADR | Title | Status |
 |---|---|---|
+| [0001](ADR-0001-license.md) | Hybrid licensing of SignPort | Accepted (final, 09/12/2026; professional legal review deferred, D-R10) |
 | [0013](ADR-0013-authorization-foundation-and-sequencing.md) | Authorization Foundation and implementation sequencing | Accepted |
 | [0014](ADR-0014-canonical-engine-api-contracts.md) | Canonical Engine API contracts | Accepted |
 | [0015](ADR-0015-icp-brasil-policy-registry.md) | ICP-Brasil policy registry and pinned normative artifacts | Accepted (amended 06/12/2026, E7B2-R02) |

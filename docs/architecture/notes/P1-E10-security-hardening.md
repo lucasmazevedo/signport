@@ -232,8 +232,8 @@ Ajustados: `test_e7c_normative_validation.py` (EKU agora também na dimensão `k
 
 | Critério (§8) | Implementação | Evidência | Estado | PR |
 |---|---|---|---|---|
-| E0–E10 verdes no GitHub Actions (job `engine` com setup-uv fixado por SHA, `uv sync --locked`, ruff, pyright, pytest; permissões mínimas; sem segredos) | `.github/workflows` | CI pós-merge de cada PR (E0–E9: PRs #2–#8, #43; último 48186954381); E10: CI do PR Draft (§12) | E0–E9 cumprido; E10 pendente do merge | #2–#8, #43, E10 |
-| Preparação e finalização em processos distintos (ENG-03) | `service.py`, persistência E3/E4 | `test_multiprocess.py`; E10: preparação e finalização em workers distintos (`test_full_flow_over_http_with_isolated_workers`) | cumprido | #3, E10 |
+| E0–E10 verdes no GitHub Actions (job `engine` com setup-uv fixado por SHA, `uv sync --locked`, ruff, pyright, pytest; permissões mínimas; sem segredos) | `.github/workflows` | CI pós-merge de cada PR (E0–E9: PRs #2–#8, #43; 48186954381); E10: CI pós-merge em `2c0ed13` 48273770106 (check, protocol, engine) e L02 Linux 48273770046 (§18) | cumprido | #2–#8, #43, #44 |
+| Preparação e finalização em processos distintos (ENG-03) | `service.py`, persistência E3/E4 | `test_multiprocess.py`; E10: preparação e finalização em workers distintos (`test_full_flow_over_http_with_isolated_workers`) | cumprido | #3, #44 |
 | Assinatura externa verificada antes da montagem; hash duplo rejeitado (ENG-04) | `cms/raw_signature.py`, `cms/bindings.py` | `test_raw_signature.py`, `test_external_signing.py` | cumprido | #2, #3 |
 | Três digests distintos expostos conforme o OpenAPI P0 (ENG-01/02) | `pdf/external_signing.py`, `to_p0` | testes de contrato P0 e HTTP (`test_http_contract.py`) | cumprido | #2, #43 |
 | Validação com dimensões separadas; revogação indisponível → `indeterminate` (ENG-05) | `validation/` | `test_validation_offline.py`, `test_http_flow.py` (offline nunca `passed`) | cumprido | #4 |
@@ -241,11 +241,11 @@ Ajustados: `test_e7c_normative_validation.py` (EKU agora também na dimensão `k
 | Verificação independente (OpenSSL) no CI | job `engine`, `SIGNPORT_REQUIRE_OPENSSL=1` | passo "Pytest (includes OpenSSL independent verification)" | cumprido | #2 |
 | AD-RB: OID e hash da política conferidos contra a fonte oficial | registro de políticas (ADR-0015) | E7a/E7b, manifesto de fontes | cumprido | #6 |
 | PDF com A1 real aceito no VALIDAR (evidência registrada) | E8 | `P1-E8-interoperability.md` (amostras E8-R01/R02; evidência de amostra, **não** homologação institucional) | cumprido como amostra | #8 |
-| API HTTP aderente aos schemas P0 e às rotas da ADR-0014; autenticação de serviço; EXC-01 | `api/`, `packages/protocol/openapi/engine.v1.yaml` | `test_http_contract.py` (rotas exatas), `test_http_security.py`, `test_e10_contract_audit.py` e o teste Protocol de respostas exatas por rota (E10-REV-07: toda resposta emitida está declarada); E10 sem rota nova | cumprido | #43, E10 |
+| API HTTP aderente aos schemas P0 e às rotas da ADR-0014; autenticação de serviço; EXC-01 | `api/`, `packages/protocol/openapi/engine.v1.yaml` | `test_http_contract.py` (rotas exatas), `test_http_security.py`, `test_e10_contract_audit.py` e o teste Protocol de respostas exatas por rota (E10-REV-07: toda resposta emitida está declarada); E10 sem rota nova | cumprido | #43, #44 |
 | Sem chaves, PFX, PDFs reais ou dados pessoais no Git | — | varredura E10: nenhum `.pfx/.p12/.key/.p8/.jks`, nenhum bloco `PRIVATE KEY` versionado; evidência E8 sanitizada | cumprido | todos |
-| Licenças das dependências verificadas | `uv.lock` | tabela da §12 (nenhuma GPL/AGPL de terceiros; MPL-2.0 só em `certifi`, transitiva e nunca usada como confiança, e `hypothesis`, só desenvolvimento) | cumprido | E10 |
+| Licenças das dependências verificadas | `uv.lock` | tabela da §12 (nenhuma GPL/AGPL de terceiros; MPL-2.0 só em `certifi`, transitiva e nunca usada como confiança, e `hypothesis`, só desenvolvimento) | cumprido | #44 |
 | Gates pendentes registrados: RT/ACT, LTV, A3, múltiplas ACs ICP-Brasil reais, trust bundle redistribuível (L08) | — | §15 | registrados, **não concluídos** | — |
-| Plano P1 §5 E10: Hypothesis/fuzz, PDFs patológicos com timeout, P95 de 2 MB, documentação, ROADMAP/CHANGELOG | E10 | §§8–10, ROADMAP, CHANGELOG | cumprido nesta branch | E10 |
+| Plano P1 §5 E10: Hypothesis/fuzz, PDFs patológicos com timeout, P95 de 2 MB, documentação, ROADMAP/CHANGELOG | E10 | §§8–10, ROADMAP, CHANGELOG | cumprido | #44 |
 
 ## 14. Riscos residuais
 
@@ -284,7 +284,7 @@ Nenhum residual novo foi promovido a bloqueador de release; os bloqueadores est�
 
 **Pré-requisitos de implantação (produção):** Linux; `ENGINE_ISOLATION=process` (padrão); proxy reverso com TLS e timeouts de cabeçalho/corpo (ou TLS nativo); Engine e Hub com usuários distintos; storage local com `flock`; limites agregados do serviço e `KillMode=control-group` (ou equivalente) no supervisor; supervisor que escala para SIGKILL se o processo HTTP não terminar; aceitação periódica da LPA pelo operador.
 
-**Bloqueadores de release (v0.1.0):** aprovação da revisão externa independente da E10 (rodada 1 respondida, §16) e do PR; CI verde no head final, incluindo o job Linux do L02 (prova de que o teste detecta a ausência do `RLIMIT_AS`); nenhum outro bloqueador técnico conhecido. A release em si (tag, notas) exige autorização separada.
+**Bloqueadores de release (v0.1.0):** os bloqueadores técnicos da E10 estão resolvidos (revisão externa encerrada, merge e CI pós-merge verdes com o L02 no Linux; §18). A publicação (tag, release no GitHub, notas finais) exige autorização separada e os gates documentais de publicação em `docs/release-gates.md`.
 
 **Gates adiados (não concluídos nesta etapa nem na P1):** RT/ACT e carimbo de tempo confiável; LTV; A3 (P2); múltiplas ACs ICP-Brasil reais; trust bundle redistribuível (L08); confirmações institucionais do ITI; Adobe Reader; Q-02/Q-03; D-13; P-01..P-05. A evidência E8 é de amostra no VALIDAR, não homologação institucional, e nada aqui declara prontidão de produção do produto SignPort inteiro.
 
@@ -358,3 +358,31 @@ Benchmark: não refeito; só a ordem de um import e a classificação de falhas 
 **Mutações (bateria `e10`, com o runner novo; worktree isolado e protocolo sincronizado):** só as diretamente afetadas. V01 reancorado (o bloco do temporizador mudou), V05 (classificação pré-`ready`), S04 (contagem de falhas de inicialização): **3/3 detectados**, baseline verde (158 passed, 0 processo remanescente), 1 remanescente do próprio worktree limpo após V01, fonte restaurada idêntica, 0 processos do worktree ao final (03:57 UTC). Os demais 40 resultados permanecem (código e testes que os detectam inalterados); acumulado E10 **42/43 detectados, 1 equivalente (S02)**. Não há mutante dedicado à cobertura do envio do `init` nem à ordem do import: a primeira é demonstrada pelas regressões que falham contra o código anterior (mesmo mecanismo do V05); a segunda não tem efeito observável determinístico (só antecipa o temporizador em ~0,2 s) e é registrada como melhoria sem mutante. O L02 é revalidado no Linux pelo workflow dedicado no push (o `worker.py` mudou).
 
 **Gate final (09/12/2026, uma vez):** `uv sync --locked`, `only-managed`, OpenSSL e legado obrigatórios; `ruff check`, `ruff format --check` (138 arquivos), `pyright` strict limpos; Engine **1928 passed, 0 skipped** em 357,8 s (03:57:50–04:03:49 UTC; +8: 2 de R2-01, 1 de R2-03, 5 do runner); Protocol **281 passed**; OpenAPI lint válido; `git diff --check` limpo.
+
+## 18. Fechamento da E10 e da P1 (merge e evidência pós-merge)
+
+**Revisão externa:** encerrada; rodadas 1 (E10-REV-01..07, §16) e 2 (E10-R2-01..03, §17) aceitas como resolvidas, sem achado bloqueante pendente. As limitações de identificação de processos do runner de mutação (só desenvolvimento) foram aceitas como não bloqueantes; o runner fica restrito a worktrees dedicados de mutação.
+
+**Merge:** PR #44 (`feat/engine-hardening` → `main`), squash em 09/12/2026, commit `2c0ed13ddc82d621a71af25df75bca390bbee311`. Pai único `040ca03bb580a5a879a130dde3e42a8faf72ef30` (base esperada). Head aprovado `fcb8bff80db02df5cd5cd6aa598a80d7008b6a00`; árvore do merge `1c21bea41ce00cc4f9e4828d2242f33756595283`, **idêntica** à árvore do head aprovado. Autor Lucas Azevedo com `Signed-off-by`; nenhum trailer de coautoria; sem palavras-chave de fechamento (`Refs #22, #32, #34, #35, #41`). Proteção do `main` pelo ruleset "Protect main" (deletion, non_fast_forward, pull_request), sem bypass.
+
+**CI pós-merge em `2c0ed13`:**
+
+| Run | Workflow | Jobs | Resultado |
+|---|---|---|---|
+| 48273770106 | Scaffold checks (push) | check, protocol, engine | sucesso; Engine **1928 passed** (0 skipped), Protocol **281 passed** |
+| 48273770046 | Engine Linux mutation L02 (push) | l02 | sucesso; baseline 1 passed; mutado 1 failed (`DID NOT RAISE ApiError`); `restored_identical` true; worker SHA-256 `1cb3a1c5…`; **DETECTED** |
+
+**Mutações E10 (acumulado):** 42/43 detectados, 1 equivalente (S02); L02 verificado de forma independente no Linux (antes do merge em `fcb8bff`, run 48225621847, e depois em `2c0ed13`).
+
+**Issues:** #22, #32, #34, #35 e #41 fechadas como concluídas pelo mantenedor em 09/12/2026, referenciadas pelo commit `2c0ed13` e pelo PR #44.
+
+**Estado da P1:** implementação concluída e verificada; critérios da §8 do plano canônico cumpridos (matriz §13). Fronteiras mantidas:
+
+| Categoria | Conteúdo |
+|---|---|
+| Implementação verificada | E0–E10, testes e CI acima; OpenSSL independente no CI |
+| Interoperabilidade de amostra | E8: PDFs sintéticos assinados com A1 real aprovados pelo VALIDAR; amostra, **não** homologação institucional |
+| Pré-requisitos de implantação | §15 (Linux, isolamento `process`, proxy com timeouts, usuários distintos, `flock`, limites agregados e supervisão externa) |
+| Gates adiados | RT/ACT e tempo confiável, LTV, A3 real, múltiplas ACs ICP-Brasil reais, trust bundle redistribuível (L08), confirmações institucionais do ITI, Adobe Reader, Q-02/Q-03, D-13, P-01..P-05 |
+
+Riscos residuais: §14 (inalterados). Medição Linux de concorrência e memória agregada em staging: **pendente** (recomendada antes de implantação; não realizada). Release v0.1.0: preparação em `chore/prepare-v0.1.0`; **não publicada** (sem tag, release ou pacote).

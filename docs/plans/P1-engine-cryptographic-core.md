@@ -1,6 +1,6 @@
 # Plano P1 — SignPort Engine Cryptographic Core
 
-Estado: **aprovado** em 27/11/2026 com requisitos complementares (§§11–12). E0–E2 concluídos e mergeados (PR #2, `6539868`); E3–E10 não iniciados. Plano detalhado de E3–E6: `docs/plans/P1-E3-E6-persistence-finalization-validation.md` (aprovado em 27/11/2026; E3–E4 mergeadas no PR #3, `9dfa036`). E5–E6 detalhadas em `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (aprovado em 30/11/2026): E5 na `feat/engine-validation` e E6 na `feat/engine-incremental-signatures`. Base: SPEC v2.3.1, ROADMAP (P0 concluída em `d736a88`, PR #1), ADR-0003, ADR-0013, ADR-0014, contratos `packages/protocol` (279 testes).
+Estado: **concluído** (P1 E0–E10 mergeadas; E10 pelo PR #44 como `2c0ed13`, 09/12/2026). Critérios da §8 cumpridos com evidência em `docs/architecture/notes/P1-E10-security-hardening.md` §§13 e 18; gates adiados continuam abertos. Histórico: **aprovado** em 27/11/2026 com requisitos complementares (§§11–12). E0–E2 concluídos e mergeados (PR #2, `6539868`). Plano detalhado de E3–E6: `docs/plans/P1-E3-E6-persistence-finalization-validation.md` (aprovado em 27/11/2026; E3–E4 mergeadas no PR #3, `9dfa036`). E5–E6 detalhadas em `docs/plans/P1-E5-E6-validation-incremental-signatures.md` (aprovado em 30/11/2026): E5 na `feat/engine-validation` e E6 na `feat/engine-incremental-signatures`. Base: SPEC v2.3.1, ROADMAP (P0 concluída em `d736a88`, PR #1), ADR-0003, ADR-0013, ADR-0014, contratos `packages/protocol` (279 testes).
 
 ## 1. Objetivo e escopo
 
@@ -180,17 +180,19 @@ Procedimento em §7. **Aceite:** um PDF sintético assinado pelo fluxo interromp
 
 ## 8. Critérios de aceite da P1
 
-- [ ] E0–E10 com testes verdes no GitHub Actions (job `engine`: setup-uv fixado por SHA, `uv sync --locked`, ruff, pyright, pytest; permissões mínimas; sem segredos).
-- [ ] Preparação e finalização em processos distintos (ENG-03).
-- [ ] Assinatura externa verificada antes da montagem; hash duplo rejeitado (ENG-04).
-- [ ] Os três digests distintos e expostos conforme o OpenAPI da P0 (ENG-01/02).
-- [ ] Validação com dimensões separadas; revogação indisponível → `indeterminate` (ENG-05).
-- [ ] Assinatura incremental preservando a anterior; modificação pós-assinatura detectada.
-- [ ] Verificação independente (OpenSSL) no CI.
-- [ ] AD-RB: OID e hash da política conferidos contra a fonte oficial; PDF com A1 real aceito no VALIDAR (evidência registrada).
-- [ ] API HTTP aderente aos schemas P0 e às rotas da ADR-0014; autenticação de serviço; EXC-01.
-- [ ] Sem chaves, PFX, PDFs reais ou dados pessoais no Git; licenças das dependências verificadas.
-- [ ] Gates ainda pendentes registrados explicitamente: RT/ACT, LTV, A3, múltiplas ACs ICP-Brasil reais e trust bundle redistribuível (L08).
+Cumpridos em 09/12/2026 (matriz com evidência por critério: `docs/architecture/notes/P1-E10-security-hardening.md` §13; fechamento §18). O VALIDAR é evidência de amostra (E8), não homologação institucional.
+
+- [x] E0–E10 com testes verdes no GitHub Actions (job `engine`: setup-uv fixado por SHA, `uv sync --locked`, ruff, pyright, pytest; permissões mínimas; sem segredos).
+- [x] Preparação e finalização em processos distintos (ENG-03).
+- [x] Assinatura externa verificada antes da montagem; hash duplo rejeitado (ENG-04).
+- [x] Os três digests distintos e expostos conforme o OpenAPI da P0 (ENG-01/02).
+- [x] Validação com dimensões separadas; revogação indisponível → `indeterminate` (ENG-05).
+- [x] Assinatura incremental preservando a anterior; modificação pós-assinatura detectada.
+- [x] Verificação independente (OpenSSL) no CI.
+- [x] AD-RB: OID e hash da política conferidos contra a fonte oficial; PDF com A1 real aceito no VALIDAR (evidência registrada).
+- [x] API HTTP aderente aos schemas P0 e às rotas da ADR-0014; autenticação de serviço; EXC-01.
+- [x] Sem chaves, PFX, PDFs reais ou dados pessoais no Git; licenças das dependências verificadas.
+- [x] Gates ainda pendentes registrados explicitamente (registro feito; os gates em si continuam **não concluídos**): RT/ACT, LTV, A3, múltiplas ACs ICP-Brasil reais e trust bundle redistribuível (L08).
 
 ## 9. Riscos e limitações
 

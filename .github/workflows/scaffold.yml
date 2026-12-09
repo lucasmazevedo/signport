@@ -32,19 +32,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22.19.0'
-          package-manager-cache: false
+      # Official Node.js 22.19.0 (D-R08): pinned signing key, signed SHASUMS256.txt and pinned
+      # archive SHA-256, all verified before extraction; fails closed. No cache. The verified
+      # bin directory is prepended to PATH for the following steps.
+      - name: Node.js from the official distribution (verified)
+        working-directory: .
+        run: bash tools/ci/install-node.sh "$RUNNER_TEMP/node-v22.19.0"
       # pnpm version (12.4.2) comes from packageManager in packages/protocol/package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: packages/protocol/package.json
-      - name: Toolchain versions
+      - name: Toolchain versions (fail unless the verified runtime is the one in use)
         run: |
+          expected="$RUNNER_TEMP/node-v22.19.0/bin/node"
+          expected=$(readlink -f "$expected")
+          test "$(readlink -f "$(command -v node)")" = "$expected"
+          test "$(node -p 'process.execPath')" = "$expected"
+          test "$(node --version)" = 'v22.19.0'
+          test "$(pnpm --version)" = '12.4.2'
           node --version
           pnpm --version
       - run: pnpm install --frozen-lockfile
+      - name: Package scripts resolve the verified runtime
+        run: test "$(pnpm exec node -p 'process.execPath')" = "$(readlink -f "$RUNNER_TEMP/node-v22.19.0/bin/node")"
       - name: OpenAPI lint and contract tests
         run: pnpm run check
   engine:
