@@ -1,7 +1,7 @@
 # AGENTS.md — regras obrigatórias para agentes e colaboradores
 
 ## Fonte de verdade
-Leia SPEC.md (v2.3.1), ROADMAP.md e o AGENTS.md mais próximo da área alterada. Se houver conflito, regras de segurança prevalecem; consulte os ADRs das seções 26, 29 e 30 (e `docs/architecture/`) e as seções 22–24 e 27–28. ROADMAP.md é a referência canônica da ordem de implementação (ADR-0013); o OpenAPI/JSON Schema em `packages/protocol` é a fonte canônica dos contratos (ADR-0007, ADR-0014). Não altere decisões aprovadas sem registrar proposta de ADR e obter aprovação humana. Use SignPort como marca e signport como identificador técnico; ADR-0012 na seção 29. Este arquivo é operacional; não substitui a especificação.
+Leia SPEC.md (v2.3.2), ROADMAP.md e o AGENTS.md mais próximo da área alterada. Se houver conflito, regras de segurança prevalecem; consulte os ADRs das seções 26, 29 e 30 (e `docs/architecture/`) e as seções 22–24 e 27–28. ROADMAP.md é a referência canônica da ordem de implementação (ADR-0013); o OpenAPI/JSON Schema em `packages/protocol` é a fonte canônica dos contratos (ADR-0007, ADR-0014). Não altere decisões aprovadas sem registrar proposta de ADR e obter aprovação humana. Use SignPort como marca e signport como identificador técnico; ADR-0012 na seção 29. Este arquivo é operacional; não substitui a especificação.
 
 ## Fluxo de trabalho
 1. Identifique requisito, componente, dependências e critérios de aceite; proponha mudanças pequenas e verificáveis.

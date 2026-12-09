@@ -4,7 +4,36 @@ All notable changes to SignPort are recorded here. Repository releases follow th
 
 ## [Unreleased]
 
-Nothing yet beyond the v0.1.0 release candidate.
+P1.5 Protocol and Specification Harmonization (plan `docs/plans/P1.5-authorization-foundation.md`, revision 4 with final errata, SHA-256 `2537cf89c3229bfa15d6f27fada0d4f9afe54fa29ab5b1300c8d11eaf74f6e59`). Contracts and specification only: no Hub implementation and no functional Engine change. P1.5 remains incomplete.
+
+### Versions
+
+| Item | Value |
+|---|---|
+| Specification | SPEC 2.3.2 (was 2.3.1) |
+| Protocol package (`@signport/protocol`, private, not published) | 0.1.0-draft.2 (was 0.1.0-draft.1) |
+| OpenAPI documents (`engine.v1.yaml`, `hub-authorization.v1.yaml`) | `info.version` 1.0.0-draft.2 (was 1.0.0-draft.1) |
+| Unchanged | REST `/v1`, Native Messaging protocol 1, schema namespace `https://signport.invalid/schemas/v1/`, Engine `0.1.0`, route sets (12 Engine, 5 Hub) |
+
+### Changed
+
+- Hub authorization API (C-01..C-09): every operation declares 404, 422 and 500/503 where reachable, POST operations 413, revoke 429, JWKS 304 (strong ETag) and 503 instead of an empty key set; malformed `X-Correlation-Id` is 422 and never replaced; missing or expired session is 401 and a CSRF mismatch 403 (never 419 or a redirect); `Retry-After` on `RATE_LIMITED`; consume documents the single-request host rule (every error `retryable: false`, positive outcome, definitive refusal versus ambiguous outcome, native mapping) and the public error precedence; issuance requires a `prepared` (not completed) Engine preparation and documents idempotent replay; revoke of an expired authorization returns 200 `expired`.
+- Error registry (C-05, C-06): `ORIGIN_DENIED` is native-only (removed from the consume responses and the Hub surface; the host and extension keep the origin check); `ATTEMPT_NOT_ACTIVE` reads "Signing attempt, or its request, consent or preparation, is no longer usable."
+- Engine OpenAPI and ADR-0014 (C-11): the bearer service token is the only security requirement; mTLS is optional additional transport protection, not an alternative. No Engine code change; the Engine already required the token.
+- Shared schemas (RS-06, RS-07, C-12): `DisplayText`/`ShortText` use the portable pattern `^[^\x00-\x1F\x7F]*$` (equivalent to the previous `\u` form); `Timestamp` rejects year 0000; `HttpsOrigin` rejects ports outside 1-65535, leading zeros and an explicit `:443`; `HttpsUrl` requires a DNS host and a valid port, with RFC 3986 ASCII characters only. Engine runtime: a year-0000 timestamp was already refused with 422 `VALIDATION_FAILED`; the response now carries the schema pointer.
+- Claims schema and SPEC §8.5 (RS-01..RS-05, RS-08, C-04): strict parsing profile, replay identity by authenticated `jti` and `claims_sha256` over the decoded payload bytes, host consume rules. SPEC §6 (C-13): `local_authorizations` stores the unique `jti` (public identifier) and `claims_sha256` instead of `jti_hash`.
+
+### Fixed
+
+- Reference verifier and strict JSON test support (RS-01..RS-05): canonical Base64url for all three segments with verification over the exact signing input (a non-canonical signature encoding was accepted, as by jose 6.2.18); unpaired surrogate escapes, BOM (previously stripped by the decoder), non-finite numbers (`1e400` became `Infinity`), integers reached by rounding and depth 65 (off by one) are rejected.
+
+### Added
+
+- `fixtures/v1/crypto/authorization-jws-strict.vectors.json` (36 synthetic cases with valid signatures, including two alternative ES256 signatures for the same claims); boundary case files for `Timestamp`, `HttpsUrl`, `DisplayText`, `ShortText` and extended `HttpsOrigin` cases; portable-pattern compatibility lint over every schema and OpenAPI pattern. The P0 vector files are unchanged.
+
+### Not included
+
+C-10 (authorization status endpoint) and C-14 (Engine checkpoint) stay deferred. The final Opis/AJV parity (S-4b) and the other pinned-runtime validations S-1b..S-7b, the PHP implementations and the PostgreSQL single-use evidence (A6a) are later P1.5 stages.
 
 ## [0.1.0] — Protocol Foundation & Engine Cryptographic Core (release candidate, pending publication)
 

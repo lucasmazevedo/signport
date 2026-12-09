@@ -28,7 +28,7 @@ The internal Engine API is exactly:
 Keep either earlier route set or both with aliases: rejected (ambiguity, no published consumers).
 
 ## Security and licensing impact
-Engine stays on a private network, authenticated by service credential or mTLS. Storage references are authorized keys, never URLs or user paths. Contracts Apache-2.0; Engine AGPL-3.0-or-later.
+Engine stays on a private network, authenticated by the bearer service credential, which is mandatory in every profile; TLS is mandatory outside the isolated development and testing exception EXC-01 (SPEC §10), and mutual TLS is optional additional transport protection, never a substitute for the service credential (amended 09/12/2026, SPEC 2.3.2, correction C-11: the earlier wording "service credential or mTLS" did not match the implemented Engine, which always requires the token). Storage references are authorized keys, never URLs or user paths. Contracts Apache-2.0; Engine AGPL-3.0-or-later.
 
 ## Consequences
 SDKs and Hub client code target only these routes. ICP-Brasil policy identifiers/OIDs remain pending the P1 PoC.

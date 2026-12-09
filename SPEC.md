@@ -2,7 +2,9 @@
 
 **Open Source Edition**
 
-**Versão:** 2.3.1 | **Data:** 27/11/2026 (estado atualizado em 09/12/2026, sem mudança normativa; escopo de licenciamento consolidado no ADR-0001 final, D-R11) | **Estado:** arquitetura e estratégia de licença aprovadas; P0 (Protocol) e P1 (Engine) implementadas e verificadas; release v0.1.0 em preparação, não publicada; P1.5 e fases seguintes não iniciadas; integração cloud e homologação pendentes
+**Versão:** 2.3.2 | **Data:** 09/12/2026 (harmonização de contratos e especificação da P1.5; a 2.3.1 é de 27/11/2026, com estado atualizado em 09/12/2026; escopo de licenciamento consolidado no ADR-0001 final, D-R11) | **Estado:** arquitetura e estratégia de licença aprovadas; P0 (Protocol) e P1 (Engine) implementadas e verificadas; release v0.1.0 em preparação, não publicada; P1.5 e fases seguintes não iniciadas; integração cloud e homologação pendentes
+
+**Histórico v2.3.2:** harmonização de contratos e especificação da P1.5 (plano `docs/plans/P1.5-authorization-foundation.md`, correções C-01..C-09, C-11..C-13 e RS-01..RS-08; C-10 e C-14 adiadas). §6: `local_authorizations` guarda o `jti` único (identificador público, não segredo) e `claims_sha256`, no lugar de `jti_hash`; §7: o Engine exige credencial de serviço em todo perfil, TLS fora da EXC-01 e mTLS apenas como proteção adicional; §8.5: perfil estrito de análise da autorização (Base64url canônico, UTF-8 e Unicode bem formados, sem BOM, inteiros literais seguros, limites de tamanho e profundidade), identidade de replay independente da representação da assinatura ECDSA, regras de consumo do host (uma única requisição, nunca repetida; recusa definitiva versus resultado ambíguo; mapeamento nativo), consumo sem `ORIGIN_DENIED` e emissor HTTPS canônico em todo modo de operação. Protocol `0.1.0-draft.2` e documentos OpenAPI `1.0.0-draft.2`; API REST `/v1`, Native Messaging `1`, namespace de schemas e versão do Engine inalterados.
 
 **Histórico v2.3.1:** corrige identificador .NET alterado no rename (`RSASignaturePadding`); adota ROADMAP.md como referência canônica da ordem de implementação e harmoniza as seções 13, 21 e 28; introduz a fase P1.5 — Authorization Foundation no Hub (ADR-0013); define a API interna canônica do Engine sem aliases (ADR-0014); padroniza WiX Toolset/MSI como instalador Windows; define negociação de protocolo Native Messaging e separação de versões (§8.4); perfil JWS ES256 com R||S, rejeição de membros duplicados e JCS RFC 8785 (§8.5); exceção explícita EXC-01 para HTTP Hub→Engine apenas em desenvolvimento e testes isolados (§10). Seção 30 registra os ADRs 0013 e 0014.
 
@@ -160,7 +162,7 @@ Interface de adaptador conceitual: `discoverCertificates(session)`, `authorize(r
 | signed_artifacts | attempt_id, storage_key, sha256, validation_id, published_at |
 | validation_reports | artifact_id, resultado, política, detalhes, checked_at, trust_bundle_version |
 | signature_batches / batch_items | tenant, user, request_ids, contadores, estado |
-| local_authorizations | attempt_id, jti_hash, manifest_hash, issued_at, expires_at, consumed_at, revoked_at, signing_key_id |
+| local_authorizations | attempt_id, jti (único; identificador público da autorização, não é segredo), claims_sha256 (SHA-256 dos bytes decodificados do payload), manifest_hash, issued_at, expires_at, consumed_at, revoked_at, signing_key_id |
 | local_client_versions | versões mínimas SDK/extensão/host, ambiente, status de distribuição |
 | cloud_sessions | provider, encrypted_token, scopes, expiry, certificate_fingerprint, state |
 | consents | tenant, user, manifest_hash, version_id/lote, purpose, accepted_at |
@@ -221,7 +223,7 @@ Eventos `signature.signed`, `signature.failed`, `signature.expired`, `batch.comp
 
 Estrutura de código: ver seção 25.2 (`src/signport_engine/...`).
 
-API interna autenticada (mTLS ou credencial de serviço rotacionável + rede privada):
+API interna autenticada por credencial de serviço rotacionável (bearer), obrigatória em todo perfil, em rede privada; TLS obrigatório fora da exceção EXC-01 (§10); mTLS opcional como proteção adicional de transporte, nunca em substituição à credencial (ADR-0014):
 
 Contrato canônico (ADR-0014): `packages/protocol/openapi/engine.v1.yaml`. Não há aliases nem rotas concorrentes.
 
@@ -337,7 +339,7 @@ Envelope JSON UTF-8: `{ "protocol": 1, "requestId": "uuid", "action": "signHash"
 
 | Versão | Exemplo |
 |---|---|
-| Especificação | 2.3.1 |
+| Especificação | 2.3.2 |
 | Release do software (host, extensão, Hub, Engine) | 0.1.0 |
 | API REST | v1 |
 | Native Messaging | 1 |
@@ -349,7 +351,15 @@ Erros: EXTENSION_MISSING, HOST_MISSING, VERSION_UNSUPPORTED, ORIGIN_DENIED, INVA
 
 Hub emite JWS assimétrico (ex.: ES256, algoritmo fixado e chave dedicada), com `kid`, `iss`, `aud`, `iat`, `nbf`, `exp`, `jti`, tenant, usuário, tentativa, preparação, SHA-256 da versão original, digest CMS, algoritmo, fingerprint do certificado, finalidade e hash do manifesto de consentimento. TTL inicial 2 minutos ajustável. Perfil obrigatório: `alg` exclusivamente ES256 e `typ` `signport-local-authz+jwt` (outros algoritmos rejeitados, nunca negociados pelo header); `aud` `org.signport.nativehost`; `iss` e `kid` vinculados a uma instalação previamente autorizada no armazenamento local do host; nenhuma chave aceita do JWS (`jwk`, `jku`, `x5u`, `x5c`, `crit` rejeitados). A assinatura ES256 do JWS é a concatenação R||S de 64 bytes (RFC 7518 §3.4), não ASN.1 DER — `openssl_sign` do PHP produz DER e exige conversão; .NET `ECDsa` usa IEEE P1363 por padrão. Header e payload são analisados rejeitando membros JSON duplicados, inclusive após decodificar escapes (RFC 7493). O hash do manifesto usa RFC 8785 (JCS) — ordenar propriedades alfabeticamente não basta — e toda implementação (PHP, .NET, JS) deve passar os vetores `packages/protocol/fixtures/v1/crypto/jcs.vectors.json`. O host recalcula o hash do manifesto antes de exibir o consentimento, exibe exatamente o manifesto assinado e só acessa a chave após consumo online confirmado; `AUTHORIZATION_CONSUME_FAILED` (timeout ou resposta ambígua) significa que a autorização pode já ter sido consumida: abortar sem operação criptográfica e consultar o estado antes de nova tentativa. O Desktop assina o digest dos atributos CMS com `SignHash()`, nunca `SignData()`, evitando hash duplo. Claims canônicos em `packages/protocol/schemas/v1/authorization/`; emissão, JWKS, consumo e revogação são implementados na P1.5 (ADR-0013). Host usa chave pública previamente confiável, valida todos os campos, algoritmo, audiência e origem do chamador; não aceita chaves fornecidas pela mensagem. Rotação de chaves por atualização/configuração autenticada, sem aceitar URLs de chave arbitrárias.
 
+**Perfil estrito de análise (v2.3.2, RS-01..RS-05).** O JWS compacto tem no máximo 8192 caracteres. Cada um dos três segmentos é Base64url canônico sem padding (alfabeto A-Z a-z 0-9 - _, sem espaços, sem comprimento impossível, bits não usados zerados, igualdade entre decodificar e recodificar), e a assinatura é verificada sobre a entrada de assinatura exatamente como recebida, nunca recodificada. Header e payload decodificados têm no máximo 6144 bytes de UTF-8 bem formado, sem BOM (rejeitado, nunca removido), e são analisados rejeitando membros duplicados após decodificar escapes, surrogates isolados ou fora de ordem, profundidade de contêineres acima de 64 (objeto de topo = 1) e qualquer número que não seja literal inteiro simples `-?(0|[1-9][0-9]*)` com valor inteiro seguro (sem fração, expoente ou arredondamento; valores não finitos são rejeitados). Executável de referência: `packages/protocol/tests/support/`; vetores em `fixtures/v1/crypto/authorization-jws-strict.vectors.json`.
+
+**Identidade de replay (RS-08).** O ECDSA admite outras assinaturas válidas para a mesma entrada (por exemplo `(r, n − s)`); por isso nem os bytes do JWS compacto nem os da assinatura identificam a autorização, e o perfil não impõe regra de low-S. A autorização é identificada pelo `jti` autenticado junto com o contexto persistido; `claims_sha256` é o SHA-256 dos bytes exatos do payload decodificado de Base64url, nunca do segmento codificado. Uma assinatura alternativa válida nunca cria novo `jti` nem capacidade utilizável independente.
+
+**Emissor (C-12).** `iss` é a origem HTTPS canônica da instalação em todo modo de operação, inclusive desenvolvimento: host em minúsculas, porta 1–65535 sem zeros à esquerda e a porta padrão 443 omitida. A exceção EXC-01 (§10) trata apenas do enlace Hub→Engine e não altera o emissor.
+
 Para impedir replay mesmo após reinício do host, exigir consumo online atômico do jti no Hub via HTTPS em endpoint dedicado. O endpoint aceita exclusivamente JWS válido de uso único, verifica tentativa ativa, tenant, consentimento, revogação e expiração, registra consumo antes de responder; não concede sessão web ou acesso geral. Não persistir JWS além do necessário. Se rede indisponível ou resposta ambígua, falhar fechado e solicitar nova tentativa após reconciliação. O JWS é uma capacidade sensível e não substitui autenticação da sessão web no endpoint de resultado.
+
+**Regras de consumo do host (v2.3.2, C-04 a C-06).** O host envia exatamente uma requisição de consumo por autorização e nunca a repete automaticamente, mesmo que uma resposta defeituosa indique `retryable: true` ou traga `Retry-After`; todo `HttpError` do consumo tem `retryable: false`. Somente um 200 válido contra `ConsumeAuthorizationResponse`, com `status` `consumed` e `attempt_id` e `jti` iguais aos claims verificados, recebido dentro do prazo monotônico do host, permite o passo 9: reler o certificado e comparar o fingerprint, repetir as verificações temporais finais e então um único `SignHash()`. `authorization_id` é metadado retornado, não verificação de correlação. 401, 409, 410, 413, 422 ou 429 declarados, com `HttpError` válido, são recusa definitiva que não concede autoridade a esta execução (`REPLAY` significa que uma execução anterior consumiu a autorização); todo o restante (qualquer 5xx, timeout, falha de transporte, corpo inválido, 200 divergente ou tardio) é ambíguo. Todo resultado não positivo aborta sem acesso à chave; `ATTEMPT_NOT_ACTIVE` (exclusivo do Hub) mapeia para `AUTHORIZATION_REVOKED` nativo, e recusas sem equivalente nativo e resultados ambíguos mapeiam para `AUTHORIZATION_CONSUME_FAILED`. A precedência pública dos erros do consumo e a classificação estão em `packages/protocol/openapi/hub-authorization.v1.yaml`. O consumo não recebe origem autenticada do navegador e nunca responde `ORIGIN_DENIED`; a verificação da origem permanece no host nativo e na extensão (§27).
 
 Mostrar confirmação nativa com origem, finalidade, titular, documentos e quantidade, a partir de manifesto autorizado; o usuário precisa revisar a versão exata do PDF no Hub antes de consentir. Para maior garantia, avaliar visualização independente no host via URL curta e vinculada ao hash. Não aceitar texto de finalidade arbitrário da extensão. Confirmar explicitamente cada operação ou lote delimitado; PIN permanece no middleware. Origem permitida não elimina risco de XSS ou comprometimento do Hub: CSP restrita, auditoria, revisão de dependências e consentimento local obrigatório.
 
@@ -660,7 +670,7 @@ CI de PR não recebe segredos de produção nem credenciais Bird ID; builds de r
 
 ## 21. Roadmap público e entregáveis
 
-A versão da especificação (2.3.1) é independente das versões do software (§8.4). Estado em 09/12/2026: P0 e P1 implementadas e verificadas (ROADMAP.md); a release v0.1.0 está preparada e ainda não publicada; nenhuma release posterior foi iniciada. Roadmap abaixo mapeia as fases do ROADMAP.md (seção 13) em releases; pode haver releases locais antes da integração cloud.
+A versão da especificação (2.3.2) é independente das versões do software (§8.4). Estado em 09/12/2026: P0 e P1 implementadas e verificadas (ROADMAP.md); a release v0.1.0 está preparada e ainda não publicada; nenhuma release posterior foi iniciada. Roadmap abaixo mapeia as fases do ROADMAP.md (seção 13) em releases; pode haver releases locais antes da integração cloud.
 
 | Release | Entrega | Gate |
 |---|---|---|
@@ -993,7 +1003,7 @@ A numeração segue ROADMAP.md (P0–P9, incluindo P1.5).
 - [ ] Revisar threat model, LGPD, confiança ICP-Brasil, segurança de artefatos e ausência de telemetria obrigatória.
 - [ ] Publicar somente capacidades comprovadas; não declarar homologação institucional ou compatibilidade universal sem evidências.
 
-**Estado (09/12/2026):** especificação arquitetural v2.3.1. P0 e P1 implementadas: contratos com testes de contrato em CI e Engine com suíte de runtime, verificação independente OpenSSL e amostra de interoperabilidade no VALIDAR (E8, não homologação); evidência em ROADMAP.md. Nenhum teste de hardware A3, auditoria jurídica ou homologação institucional foi executado; os itens do checklist acima seguem abertos salvo evidência registrada. O objetivo continua sendo uma plataforma aberta, sem tarifa de assinatura imposta pelo SignPort, com serviços externos opcionais sujeitos aos respectivos custos e contratos.
+**Estado (09/12/2026):** especificação arquitetural v2.3.2. P0 e P1 implementadas: contratos com testes de contrato em CI e Engine com suíte de runtime, verificação independente OpenSSL e amostra de interoperabilidade no VALIDAR (E8, não homologação); evidência em ROADMAP.md. Nenhum teste de hardware A3, auditoria jurídica ou homologação institucional foi executado; os itens do checklist acima seguem abertos salvo evidência registrada. O objetivo continua sendo uma plataforma aberta, sem tarifa de assinatura imposta pelo SignPort, com serviços externos opcionais sujeitos aos respectivos custos e contratos.
 
 
 ## 29. ADR-0012 — Identidade SignPort e governança inicial

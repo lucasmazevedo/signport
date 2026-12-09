@@ -73,7 +73,7 @@ cd packages/protocol && pnpm install --frozen-lockfile && pnpm run check
 cd apps/engine && uv sync --locked && SIGNPORT_REQUIRE_OPENSSL=1 uv run --locked pytest -ra
 ```
 
-Consulte [apps/engine/README.md](apps/engine/README.md) para a API HTTP de desenvolvimento e os pré-requisitos de produção (Linux, isolamento por processo, TLS ou proxy reverso confiável, usuários distintos para Engine e Hub, limites de recursos e supervisão na implantação). Leia [SPEC.md](SPEC.md) v2.3.1, [AGENTS.md](AGENTS.md) e [ROADMAP.md](ROADMAP.md), referência canônica da ordem de implementação. Rascunho das notas de release: [docs/releases/v0.1.0.pt-BR.md](docs/releases/v0.1.0.pt-BR.md); [CHANGELOG.md](CHANGELOG.md); [gates de release](docs/release-gates.md).
+Consulte [apps/engine/README.md](apps/engine/README.md) para a API HTTP de desenvolvimento e os pré-requisitos de produção (Linux, isolamento por processo, TLS ou proxy reverso confiável, usuários distintos para Engine e Hub, limites de recursos e supervisão na implantação). Leia [SPEC.md](SPEC.md) v2.3.2, [AGENTS.md](AGENTS.md) e [ROADMAP.md](ROADMAP.md), referência canônica da ordem de implementação. Rascunho das notas de release: [docs/releases/v0.1.0.pt-BR.md](docs/releases/v0.1.0.pt-BR.md); [CHANGELOG.md](CHANGELOG.md); [gates de release](docs/release-gates.md).
 
 ## Segurança e governança
 
