@@ -5,8 +5,11 @@ computed check digits. Nothing is a real person's number."""
 import dataclasses
 import datetime as dt
 from collections.abc import Sequence
+from typing import NamedTuple, cast
 
 import pytest
+from asn1crypto import core as asn1_core
+from asn1crypto import parser as asn1_parser
 from asn1crypto import x509 as asn1_x509
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -362,23 +365,279 @@ def test_duplicated_san_extension_is_ambiguous() -> None:
     assert result.cpf is None
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        octet(BIRTH.encode() + CPF.encode()) + b"\x00",  # trailing byte inside the [0] EXPLICIT
-        b"\x04\x20" + b"A" * 5,  # length beyond the content
-        b"\xff\xff",  # not a TLV
-    ],
-    ids=["trailing", "truncated", "garbage"],
-)
+# cryptography refuses to build invalid DER inside an otherName, so each value below is spliced over a
+# same-length valid placeholder, at the exact offset where the PF otherName value lives (never by a
+# byte search: a placeholder such as ``04 00`` also occurs by chance in keys, serials and signatures).
+MALFORMED_OTHER_NAME_VALUES = [
+    pytest.param(octet(BIRTH.encode() + CPF.encode()) + b"\x00", id="trailing"),  # byte after the value
+    pytest.param(b"\x04\x20" + b"A" * 5, id="truncated"),  # length beyond the content
+    pytest.param(b"\xff\xff", id="garbage"),  # not a TLV
+    pytest.param(octet(BASE.encode()) + b"\x00", id="trailing-full-pf"),  # a lenient parser reads a CPF
+]
+SAN_OID = "2.5.29.17"
+SKI_OID = "2.5.29.14"
+_SEQUENCE = (0, 1, 16)
+_OTHER_NAME = (2, 1, 0)
+_EXPLICIT_0 = (2, 1, 0)
+_EXTENSIONS_WRAPPER = (2, 1, 3)
+_OID_SHAPE = (0, 0, 6)
+_OCTET_SHAPE = (0, 0, 4)
+
+
+class _Node(NamedTuple):
+    start: int
+    end: int
+    class_: int
+    method: int
+    tag: int
+    content_start: int
+    content_end: int
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        return (self.class_, self.method, self.tag)
+
+
+def _tlv(der: bytes, start: int, end: int) -> tuple[int, int, int, int, int]:
+    """(class, method, tag, content_start, content_end) of the single TLV filling ``der[start:end]``."""
+    try:
+        parsed = cast(
+            tuple[int, int, int, bytes, bytes, bytes], asn1_parser.parse(der[start:end], strict=True)
+        )
+    except ValueError as exc:
+        raise LookupError(f"no single TLV in [{start}, {end})") from exc
+    class_, method, tag, header, contents, trailer = parsed
+    content_start = start + len(header)
+    content_end = content_start + len(contents)
+    if content_end + len(trailer) != end:
+        raise LookupError(f"TLV does not fill [{start}, {end})")
+    return class_, method, tag, content_start, content_end
+
+
+def _node(der: bytes, start: int, end: int) -> _Node:
+    class_, method, tag, content_start, content_end = _tlv(der, start, end)
+    return _Node(start, end, class_, method, tag, content_start, content_end)
+
+
+def _children(der: bytes, start: int, end: int) -> list[_Node]:
+    """The child TLVs of a constructed value whose contents are ``der[start:end]``; they must tile it."""
+    out: list[_Node] = []
+    position = start
+    while position < end:
+        try:
+            size = cast(int, asn1_parser.peek(der[position:end]))
+        except ValueError as exc:
+            raise LookupError(f"incomplete TLV at {position}") from exc
+        if position + size > end:
+            raise LookupError(f"child at {position} overruns [{start}, {end})")
+        out.append(_node(der, position, position + size))
+        position += size
+    if position != end:
+        raise LookupError("children do not tile their parent")
+    return out
+
+
+def _require(node: _Node, shape: tuple[int, int, int], what: str) -> None:
+    if node.shape != shape:
+        raise LookupError(f"{what}: unexpected shape {node.shape}")
+
+
+def _oid_of(der: bytes, node: _Node) -> str:
+    _require(node, _OID_SHAPE, "OBJECT IDENTIFIER")
+    return cast(str, asn1_core.ObjectIdentifier.load(der[node.start : node.end], strict=True).dotted)
+
+
+def _pf_value_span(der: bytes) -> tuple[int, int]:
+    """(start, end) of the contents of the [0] EXPLICIT wrapper of the single PF otherName inside the
+    single subjectAltName, found by walking the TLV structure (the wrapper content is not parsed)."""
+    certificate = _node(der, 0, len(der))
+    _require(certificate, _SEQUENCE, "Certificate")
+    top = _children(der, certificate.content_start, certificate.content_end)
+    if not top:
+        raise LookupError("empty Certificate")
+    tbs = top[0]
+    _require(tbs, _SEQUENCE, "TBSCertificate")
+    tbs_children = _children(der, tbs.content_start, tbs.content_end)
+    wrappers = [c for c in tbs_children if c.shape == _EXTENSIONS_WRAPPER]
+    if len(wrappers) != 1:
+        raise LookupError(f"{len(wrappers)} [3] extensions wrappers")
+    inner = _children(der, wrappers[0].content_start, wrappers[0].content_end)
+    if len(inner) != 1:
+        raise LookupError("[3] must hold exactly one Extensions")
+    _require(inner[0], _SEQUENCE, "Extensions")
+    san_values: list[_Node] = []
+    for extension in _children(der, inner[0].content_start, inner[0].content_end):
+        _require(extension, _SEQUENCE, "Extension")
+        parts = _children(der, extension.content_start, extension.content_end)
+        if parts and _oid_of(der, parts[0]) == SAN_OID:
+            if len(parts) not in (2, 3):
+                raise LookupError("malformed SAN Extension")
+            _require(parts[-1], _OCTET_SHAPE, "extnValue")
+            san_values.append(parts[-1])
+    if len(san_values) != 1:
+        raise LookupError(f"{len(san_values)} subjectAltName extensions")
+    names = _node(der, san_values[0].content_start, san_values[0].content_end)
+    _require(names, _SEQUENCE, "GeneralNames")
+    spans: list[tuple[int, int]] = []
+    for general_name in _children(der, names.content_start, names.content_end):
+        if general_name.shape != _OTHER_NAME:
+            continue
+        parts = _children(der, general_name.content_start, general_name.content_end)
+        if not parts or parts[0].shape != _OID_SHAPE or _oid_of(der, parts[0]) != PF_OID:
+            continue
+        if len(parts) != 2:
+            raise LookupError("PF otherName must hold exactly type-id and value")
+        _require(parts[1], _EXPLICIT_0, "[0] EXPLICIT")
+        spans.append((parts[1].content_start, parts[1].content_end))
+    if len(spans) != 1:
+        raise LookupError(f"{len(spans)} PF otherNames")
+    return spans[0]
+
+
+def _splice_pf_value(der: bytes, placeholder: bytes, value: bytes) -> bytes:
+    """``der`` with ``value`` written over ``placeholder`` at the PF otherName value, touching nothing
+    else, and with the outer structure still locating the same span."""
+    start, end = _pf_value_span(der)
+    assert len(value) == len(placeholder) == end - start
+    assert der[start:end] == placeholder
+    out = der[:start] + value + der[end:]
+    assert out[:start] == der[:start]
+    assert out[end:] == der[end:]
+    assert out[start:end] == value
+    assert _pf_value_span(out) == (start, end)
+    return out
+
+
+def _reparsed_pf_wrapper_contents(der: bytes) -> bytes:
+    """The contents of the PF [0] EXPLICIT wrapper through asn1crypto (independent of the TLV walker):
+    proves the outer structure still parses, so a verdict can only come from the inner value."""
+    certificate = asn1_x509.Certificate.load(der, strict=True)
+    extensions = certificate["tbs_certificate"]["extensions"]
+    san = [e for e in extensions if e["extn_id"].dotted == SAN_OID]
+    assert len(san) == 1
+    names = asn1_x509.GeneralNames.load(cast(bytes, san[0]["extn_value"].contents), strict=True)
+    others = [n.chosen for n in names if n.name == "other_name" and n.chosen["type_id"].dotted == PF_OID]
+    assert len(others) == 1
+    contents = cast(bytes, others[0].contents)
+    parsed = cast(
+        tuple[int, int, int, bytes, bytes, bytes],
+        asn1_parser.parse(contents[cast(int, asn1_parser.peek(contents)) :], strict=True),
+    )
+    assert parsed[:3] == _EXPLICIT_0
+    return parsed[4]
+
+
+def _placeholder_for(value: bytes) -> bytes:
+    """A valid OCTET STRING with the same total length as ``value``."""
+    assert 2 <= len(value) < 0x82
+    return tlv(0x04, b"Q" * (len(value) - 2))
+
+
+def _cert_with_duplicate_placeholder(placeholder: bytes) -> bytes:
+    """A certificate where the placeholder bytes also occur in an unrelated subjectKeyIdentifier (before
+    the SAN) and in two non-PF otherNames (one before and one after the PF one). Fixed serial; the key is
+    random but only contributes bytes outside every offset the tests rely on."""
+    key = new_key()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "TITULAR SINTETICO")])
+    built = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(0x5A17)
+        .not_valid_before(NOW - dt.timedelta(days=1))
+        .not_valid_after(NOW + dt.timedelta(days=1))
+        .add_extension(x509.SubjectKeyIdentifier(placeholder), critical=False)
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [_other("1.2.3.4.5", placeholder), _pf(placeholder), _other("1.2.3.4.6", placeholder)]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    return built.public_bytes(Encoding.DER)
+
+
+def _ski_extn_values(der: bytes) -> list[bytes]:
+    certificate = asn1_x509.Certificate.load(der)
+    extensions = certificate["tbs_certificate"]["extensions"]
+    return [cast(bytes, e["extn_value"].contents) for e in extensions if e["extn_id"].dotted == SKI_OID]
+
+
+@pytest.mark.parametrize("value", MALFORMED_OTHER_NAME_VALUES)
 def test_malformed_other_name_der_is_ambiguous(value: bytes) -> None:
-    # cryptography refuses to build invalid DER: splice the bytes over a same-length valid value.
-    placeholder = tlv(0x04, b"Q" * (len(value) - 2))
+    with pytest.raises(ValueError, match=r"^(Extra|Insufficient) data"):  # precondition: invalid DER
+        asn1_core.Asn1Value.load(value, strict=True)
+    placeholder = _placeholder_for(value)
     der = _cert([_pf(placeholder)]).der
-    assert der.count(placeholder) == 1
-    result = holder_identity(der.replace(placeholder, value))
+    assert holder_identity(der) == HolderIdentity(HolderStatus.MALFORMED)  # control: valid but not a CPF
+    mutated = _splice_pf_value(der, placeholder, value)
+    assert _reparsed_pf_wrapper_contents(mutated) == value
+    result = holder_identity(mutated)
     assert result == HolderIdentity(HolderStatus.AMBIGUOUS)
     assert result.cpf is None
+
+
+@pytest.mark.parametrize("value", MALFORMED_OTHER_NAME_VALUES)
+def test_malformed_other_name_splice_ignores_duplicate_placeholder_bytes(value: bytes) -> None:
+    placeholder = _placeholder_for(value)
+    der = _cert_with_duplicate_placeholder(placeholder)
+    start, end = _pf_value_span(der)
+    # fixture self-check: a count()==1 guard, or a first-, last-occurrence or global replacement, would
+    # be wrong here
+    assert der.count(placeholder) >= 4
+    assert der.index(placeholder) < start
+    assert der.rindex(placeholder) >= end
+    assert holder_identity(der) == HolderIdentity(HolderStatus.MALFORMED)
+    ski_before = _ski_extn_values(der)
+    assert len(ski_before) == 1
+    mutated = _splice_pf_value(der, placeholder, value)
+    assert mutated.count(placeholder) == der.count(placeholder) - 1
+    assert _ski_extn_values(mutated) == ski_before
+    assert _reparsed_pf_wrapper_contents(mutated) == value
+    result = holder_identity(mutated)
+    assert result == HolderIdentity(HolderStatus.AMBIGUOUS)
+    assert result.cpf is None
+
+
+def test_pf_value_splice_lands_where_holder_identity_reads() -> None:
+    value = _octet(BASE)
+    placeholder = _placeholder_for(value)
+    assert len(placeholder) == len(value)
+    for der in (_cert([_pf(placeholder)]).der, _cert_with_duplicate_placeholder(placeholder)):
+        assert holder_identity(der) == HolderIdentity(HolderStatus.MALFORMED)
+        assert holder_identity(_splice_pf_value(der, placeholder, value)) == HolderIdentity(
+            HolderStatus.PF_CPF, CPF
+        )
+
+
+def test_pf_value_span_requires_a_subject_alt_name() -> None:
+    with pytest.raises(LookupError):
+        _pf_value_span(_cert([]).der)
+
+
+def test_pf_value_span_requires_a_pf_other_name() -> None:
+    with pytest.raises(LookupError):
+        _pf_value_span(_cert([_other("1.2.3.4.5", _octet(BASE))]).der)
+
+
+def test_pf_value_span_rejects_two_pf_other_names() -> None:
+    with pytest.raises(LookupError):
+        _pf_value_span(_cert([_pf(_octet(BASE)), _pf(_octet(BASE_B))]).der)
+
+
+def test_pf_value_span_rejects_a_duplicated_san_extension() -> None:
+    issuer = _cert([])
+    leaf = _cert([_pf(_octet(BASE))])
+
+    def duplicate(extensions: list[asn1_x509.Extension]) -> list[asn1_x509.Extension]:
+        san = [e for e in extensions if str(e["extn_id"].native) == "subject_alt_name"]
+        assert len(san) == 1
+        return [*extensions, san[0]]
+
+    with pytest.raises(LookupError):
+        _pf_value_span(reissue_with_extensions(leaf, issuer, duplicate).der)
 
 
 @pytest.mark.parametrize("der", [b"", b"\x30\x00", b"not a certificate", b"\x30\x03\x02\x01"])
