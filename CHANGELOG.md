@@ -26,6 +26,7 @@ P1.5 Protocol and Specification Harmonization (plan `docs/plans/P1.5-authorizati
 ### Fixed
 
 - Reference verifier and strict JSON test support (RS-01..RS-05): canonical Base64url for all three segments with verification over the exact signing input (a non-canonical signature encoding was accepted, as by jose 6.2.18); unpaired surrogate escapes, BOM (previously stripped by the decoder), non-finite numbers (`1e400` became `Infinity`), integers reached by rounding and depth 65 (off by one) are rejected.
+- Engine tests only (no runtime change): `test_malformed_other_name_der_is_ambiguous` spliced its malformed otherName values with a whole-certificate byte search, so the two-byte placeholder `04 00` of the `garbage` case could also match random key, serial or signature bytes and fail the test (push run 48438983940). The value is now replaced at the PF otherName's `[0] EXPLICIT` contents, located by walking the certificate structure, with the outer structure re-parsed after the splice. Added a deterministic regression with the same bytes in an unrelated subjectKeyIdentifier and a non-PF otherName, a `trailing-full-pf` case, a positive splice control and fail-fast locator tests.
 
 ### Review follow-up (PR46-REV-01..04)
 
