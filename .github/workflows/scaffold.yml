@@ -105,3 +105,61 @@ jobs:
           SIGNPORT_REQUIRE_OPENSSL: '1'
           SIGNPORT_REQUIRE_LEGACY_ENGINE: '1'
         run: uv run --locked pytest
+  # Hub (P1.5, plan §21). Everything runs inside the reviewed derived image on the approved platform manifests
+  # (plan §29.7; development and pre-alpha CI only, M-A06).
+  hub:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PHP_IMAGE: signport-hub-runtime:ci
+      POSTGRES_IMAGE: postgres@sha256:32f5fdbf4d27ebe0d4552313126a593400f40b21bff207e43617b2305838bce3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # SHA-256 and release attestation, checked with an independently authenticated verifier, before
+      # Composer runs (A0S-REV-05). The token is used only to read the public attestation bundle.
+      - name: Verify Composer 2.11.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/ci/verify-composer.sh "$RUNNER_TEMP/composer"
+      - name: Build the derived runtime
+        run: docker build --platform linux/amd64 -t "$PHP_IMAGE" apps/hub/docker
+      - name: Runtime capability check (S-7b)
+        run: >
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges
+          --user "$(id -u):$(id -g)" -v "$PWD/apps/hub/tools:/tools:ro" "$PHP_IMAGE" php /tools/check-runtime.php
+      # Staged installation: dependency content is compared with the reviewed manifests before any
+      # third-party code runs; includes validate --strict, platform requirements, licences and audit.
+      - name: Staged dependency installation (S-6b)
+        run: >
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
+          -v "$PWD:/repo" -v "$RUNNER_TEMP/composer:/phar:ro" -w /repo/apps/hub
+          -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer-home -e COMPOSER_PHAR=/phar/composer.phar
+          "$PHP_IMAGE" sh tools/install-dependencies.sh
+      - name: Start PostgreSQL 18 on a network without egress
+        run: |
+          docker network create --internal hubnet
+          docker run -d --name pg --network hubnet --tmpfs /var/lib/postgresql \
+            -e POSTGRES_USER=signport_hub -e POSTGRES_DB=signport_hub -e POSTGRES_PASSWORD=ephemeral-ci-only \
+            "$POSTGRES_IMAGE"
+          for _ in $(seq 1 60); do
+            docker exec pg pg_isready -h 127.0.0.1 -U signport_hub -q && exit 0
+            sleep 1
+          done
+          docker logs pg
+          exit 1
+      - name: Pint, Larastan, Pest, boot smoke test and targeted mutation
+        run: >
+          docker run --rm --network hubnet --cap-drop ALL --security-opt no-new-privileges
+          --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo/apps/hub -e HOME=/tmp
+          -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=pg -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
+          "$PHP_IMAGE" sh -ec '
+          php artisan package:discover --ansi;
+          vendor/bin/pint --test;
+          vendor/bin/phpstan analyse --no-progress --memory-limit=1G;
+          vendor/bin/pest --colors=always;
+          php tools/smoke.php;
+          php tools/mutate.php'
