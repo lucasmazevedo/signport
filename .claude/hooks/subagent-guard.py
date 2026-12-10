@@ -27,6 +27,7 @@ never executes, evaluates or parses commands.
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import sys
@@ -91,10 +92,13 @@ def _no_constant(name: str) -> object:
     raise Denied(f"non-finite number {name} in hook input")
 
 
-def _check_depth(value: object) -> None:
+def _check_values(value: object) -> None:
+    """Bound container nesting and reject non-finite numbers (e.g. 1e400)."""
     stack = [(value, 1)]
     while stack:
         item, depth = stack.pop()
+        if isinstance(item, float) and not math.isfinite(item):
+            raise Denied("non-finite number in hook input")
         if isinstance(item, (dict, list)):
             if depth > MAX_DEPTH:
                 raise Denied("hook input is nested too deeply")
@@ -111,7 +115,7 @@ def parse_envelope(raw: bytes) -> dict[str, object]:
                            parse_constant=_no_constant)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise Denied("malformed hook input") from exc
-    _check_depth(event)
+    _check_values(event)
     if not isinstance(event, dict):
         raise Denied("hook input is not an object")
     if event.get("hook_event_name") != "PreToolUse":
@@ -185,12 +189,15 @@ def _check_under_root(project: str, root: tuple[str, ...], rest: list[str]) -> N
             raise Denied("writable root does not exist") from exc
         if not stat.S_ISDIR(st.st_mode):
             raise Denied("writable root is redirected or not a directory")
-    # Below the root: existing directories must be real directories; once a
-    # component is missing, the rest is created fresh and cannot be a link.
+    # Pass 1, lexical: every component below the root, whether or not it
+    # exists yet, is checked against the protected names.
+    for index, part in enumerate(rest):
+        if _is_protected(part, is_dir=index < len(rest) - 1):
+            raise Denied(f"{part!r} is reserved for the orchestrator")
+    # Pass 2, filesystem: existing directories must be real directories; once
+    # a component is missing, the rest is created fresh and cannot be a link.
     for index, part in enumerate(rest):
         last = index == len(rest) - 1
-        if _is_protected(part, is_dir=not last):
-            raise Denied(f"{part!r} is reserved for the orchestrator")
         current = os.path.join(current, part)
         try:
             st = os.lstat(current)

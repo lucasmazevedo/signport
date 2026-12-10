@@ -205,11 +205,21 @@ class Envelope(GuardTestCase):
         self.assert_denied(self.run_raw(raw), "incomplete subagent identity")
 
     def test_non_finite_numbers_in_an_otherwise_valid_envelope(self) -> None:
-        for constant in (b"NaN", b"Infinity", b"-Infinity"):
+        for constant in (b"NaN", b"Infinity", b"-Infinity", b"1e400", b"-1e400",
+                         b"[1e400]", b'{"y": -1E+999}'):
             raw = (b'{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Read",'
                    b'"tool_input":{"limit":' + constant + b'}}')
             with self.subTest(constant=constant):
                 self.assert_denied(self.run_raw(raw), "non-finite number")
+
+    def test_finite_numbers_are_not_restricted(self) -> None:
+        # General hook envelopes are not held to the integer-only JWS profile.
+        for number in (b"0.5", b"-0.25", b"1.5e3", b"2E-5", b"1e308", b"-1e-400",
+                       b"12345678901234567890123", b"0"):
+            raw = (b'{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Read",'
+                   b'"tool_input":{"limit":' + number + b'}}')
+            with self.subTest(number=number):
+                self.assert_allowed(self.run_raw(raw))
 
     def test_duplicate_members_are_denied(self) -> None:
         base = ('"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Read",'
@@ -429,6 +439,38 @@ class ProtectedTestInfrastructure(GuardTestCase):
                     "tests/.claude/settings.json", "tests/ConfTest.py"):
             with self.subTest(path=rel):
                 self.assert_denied(self.write(self.project / rel), "reserved for the orchestrator")
+
+
+    def test_protected_names_beyond_missing_ancestors(self) -> None:
+        """AW47-REV-06: the missing-component shortcut must not skip name checks."""
+        (self.project / "tests/existing").mkdir()
+        names = ("conftest.py", "__init__.py", "AGENTS.md", "CLAUDE.md", "support/helper.py",
+                 ".hidden/example.py", "package.json", "example.config.ts")
+        prefixes = ("tests/new_module",                      # one missing ancestor
+                    "tests/new_a/new_b/new_c",               # several missing ancestors
+                    "tests/existing/new_module",             # existing, then missing
+                    "apps/engine/tests/unit/new_pkg",        # existing, then missing
+                    "packages/protocol/tests/new_dir/deeper")
+        for prefix in prefixes:
+            for name in names:
+                path = self.project / prefix / name
+                with self.subTest(path=f"{prefix}/{name}"):
+                    self.assertFalse(path.parent.exists(), "the parent must be missing")
+                    self.assert_denied(self.write(path), "reserved for the orchestrator")
+        for rel in ("tests/new_module/support/deeper/test_x.py",
+                    "tests/new_module/.git/hooks/pre-commit"):
+            with self.subTest(path=rel):
+                self.assert_denied(self.write(self.project / rel), "reserved for the orchestrator")
+
+    def test_new_test_files_under_missing_ancestors_remain_allowed(self) -> None:
+        for rel in ("tests/new_module/test_example.py",
+                    "tests/new_module/nested/test_example.py",
+                    "apps/engine/tests/unit/new_pkg/test_y.py",
+                    "packages/protocol/tests/new_dir/x.test.mjs"):
+            with self.subTest(path=rel):
+                self.assert_allowed(self.write(self.project / rel))
+                self.assertFalse((self.project / rel).parent.exists(),
+                                 "the guard decides only; it creates nothing")
 
 
 class UnauthorizedSubagentOperations(GuardTestCase):
