@@ -245,10 +245,17 @@ class Envelope(GuardTestCase):
                                        "content": "x" * (64 * 1024)})
         self.assert_allowed(self.run_event(ev))
 
-    def test_deep_nesting_is_denied_not_crashing(self) -> None:
-        raw = b'{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Read",' \
-              b'"tool_input":{"x":' + b"[" * 100000 + b"]" * 100000 + b"}}"
-        self.assert_denied(self.run_raw(raw))
+    def test_nesting_bound_is_independent_of_the_python_version(self) -> None:
+        def envelope(levels: int) -> bytes:
+            # The envelope object is level 1 and tool_input level 2.
+            inner = b"[" * (levels - 2) + b"]" * (levels - 2)
+            return (b'{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Read",'
+                    b'"tool_input":{"x":' + inner + b"}}")
+        self.assert_allowed(self.run_raw(envelope(64)))
+        for levels in (65, 1000, 100000):
+            with self.subTest(levels=levels):
+                self.assert_denied(self.run_raw(envelope(levels)))
+        self.assert_denied(self.run_raw(envelope(65)), "nested too deeply")
 
 
 class ReadOnlyRoles(GuardTestCase):

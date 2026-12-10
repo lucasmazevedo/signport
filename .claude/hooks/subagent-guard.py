@@ -69,6 +69,9 @@ PROTECTED_DIRS = frozenset({"support"})
 PROTECTED_SUFFIXES = (".config.js", ".config.mjs", ".config.cjs", ".config.ts")
 
 MAX_INPUT_BYTES = 4 * 1024 * 1024
+# Explicit nesting bound: the json module's own recursion behaviour differs
+# between Python versions, so the decision must not depend on it.
+MAX_DEPTH = 64
 
 
 class Denied(Exception):
@@ -88,6 +91,17 @@ def _no_constant(name: str) -> object:
     raise Denied(f"non-finite number {name} in hook input")
 
 
+def _check_depth(value: object) -> None:
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_DEPTH:
+                raise Denied("hook input is nested too deeply")
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in children)
+
+
 def parse_envelope(raw: bytes) -> dict[str, object]:
     if len(raw) > MAX_INPUT_BYTES:
         raise Denied("hook input too large")
@@ -97,6 +111,7 @@ def parse_envelope(raw: bytes) -> dict[str, object]:
                            parse_constant=_no_constant)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise Denied("malformed hook input") from exc
+    _check_depth(event)
     if not isinstance(event, dict):
         raise Denied("hook input is not an object")
     if event.get("hook_event_name") != "PreToolUse":
