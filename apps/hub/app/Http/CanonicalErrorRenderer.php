@@ -1,0 +1,69 @@
+<?php
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Lucas Azevedo
+
+declare(strict_types=1);
+
+namespace App\Http;
+
+use App\Domain\Installation\ActionRefused;
+use App\Http\Middleware\CorrelationId;
+use Illuminate\Auth\AuthenticationException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Throwable;
+
+/**
+ * Renders every failure as the canonical HttpError. The message is fixed per code, so exception text,
+ * stack traces and request data never reach a response.
+ */
+final class CanonicalErrorRenderer
+{
+    public static function render(Throwable $e, Request $request): JsonResponse
+    {
+        $code = self::code($e);
+        $correlationId = CorrelationId::of($request);
+        $headers = [CorrelationId::HEADER => $correlationId, 'Cache-Control' => 'no-store'];
+
+        if ($code === ErrorCode::RateLimited) {
+            $retryAfter = $e instanceof HttpExceptionInterface ? ($e->getHeaders()['Retry-After'] ?? null) : null;
+            $headers['Retry-After'] = (string) max(1, is_numeric($retryAfter) ? (int) $retryAfter : 1);
+        }
+
+        return new JsonResponse([
+            'code' => $code->value,
+            'message' => $code->message(),
+            'correlation_id' => $correlationId,
+            'retryable' => $code->retryable(),
+        ], $code->status(), $headers);
+    }
+
+    private static function code(Throwable $e): ErrorCode
+    {
+        return match (true) {
+            $e instanceof ActionRefused => ErrorCode::ServiceUnavailable,
+            $e instanceof ValidationException => ErrorCode::ValidationFailed,
+            $e instanceof AuthenticationException => ErrorCode::Unauthenticated,
+            $e instanceof HttpExceptionInterface => self::fromStatus($e->getStatusCode()),
+            default => ErrorCode::InternalError,
+        };
+    }
+
+    private static function fromStatus(int $status): ErrorCode
+    {
+        return match ($status) {
+            400, 415, 422 => ErrorCode::ValidationFailed,
+            401 => ErrorCode::Unauthenticated,
+            // 419 is the framework's CSRF status; the contract answers 403 (C-03).
+            403, 419 => ErrorCode::Forbidden,
+            404, 405 => ErrorCode::NotFound,
+            413 => ErrorCode::PayloadTooLarge,
+            429 => ErrorCode::RateLimited,
+            503 => ErrorCode::ServiceUnavailable,
+            default => ErrorCode::InternalError,
+        };
+    }
+}
