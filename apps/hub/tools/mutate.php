@@ -34,6 +34,7 @@ $mutations = [
     [$renderer, '404, 405 => ErrorCode::NotFound,', '404 => ErrorCode::NotFound,'],
     [$renderer, "'message' => \$code->message(),", "'message' => \$e->getMessage(),"],
     [$correlation, 'count($values) !== 1 || preg_match(self::CANONICAL_UUID, $value) !== 1', 'false'],
+    [$body, "str_starts_with(strtolower((string) \$request->headers->get('Content-Type')), 'multipart/')", 'false'],
     [$body, '$declared !== null && (int) $declared > $limit', 'false'],
     [$body, '$read === false || strlen($read) > $limit', 'false'],
 ];

@@ -18,6 +18,10 @@ Dentro da imagem, em `apps/hub`: `COMPOSER_PHAR=<phar autenticado> sh tools/inst
 `SIGNPORT_OPERATING_MODE` (`production`, `development`, `testing`, `prealpha`). Ausente ou desconhecido = fechado. Builds P1.5 recusam `production`; `testing` só vale com `APP_ENV=testing` (o `--env` da linha de comando não basta) e sem configuração em cache; `prealpha` não tem registro de aceite ainda, logo fica fechado. Toda ação de autorização, por HTTP (`signport.gate:<ação>`) ou console (`signport:gate:check <ação>`), passa por `OperatingMode::require`.
 
 ## Notas para etapas futuras
-- `pdo_pgsql` informa o timeout de transação (SQLSTATE `25P04`) como `HY000` com a conexão encerrada: o código de decisão deve tratá-lo como conexão perdida.
-- A validação de schemas usa Opis com o formato `uri` restrito a escapes percentuais válidos (`tests/Support/Schemas.php`); A4a deve usar a mesma configuração.
-- Guzzle 8 não aceita `CURLOPT_PROTOCOLS` em `curl`; use a opção `protocols`.
+- **A3a:** o parser de produção deve rejeitar formas léxicas não inteiras em claims inteiros (`1.0`, `1e3`): os 34 vetores de `authorization-jws-strict.vectors.json` passam pela implementação de produção (o protótipo de pesquisa aceita 3 deles) (A0S-REV-01, AC-40).
+- **A4a:** a validação de schemas usa Opis com o formato `uri` restrito a escapes percentuais válidos (`tests/Support/Schemas.php`); usar a mesma configuração (AC-42). Guzzle 8 não aceita `CURLOPT_PROTOCOLS` em `curl`; usar a opção `protocols` (A0S-REV-04).
+- **A5:** antes da primeira rota de sessão, desabilitar a troca de método (`_method`, `X-HTTP-Method-Override`) ou justificá-la no desenho de CSRF.
+- **A2a:** `DB_SSLMODE` tem padrão `prefer`, que permite rebaixamento; exigir `verify-full` fora de loopback antes de persistir identidade ou segredos.
+- **A6a:** `pdo_pgsql` informa o timeout de transação (SQLSTATE `25P04`) como `HY000` com a conexão encerrada; tratar como conexão perdida (plano §12.2).
+- **D-A15 (pendente):** proveniência dos publishers das dependências transitivas.
+- Corpos `multipart` são recusados; a etapa que precisar deles deve rever o limite de corpo.

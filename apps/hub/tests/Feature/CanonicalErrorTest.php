@@ -93,3 +93,8 @@ it('never emits debug detail even with APP_DEBUG on', function (): void {
 
     expect($content)->not->toContain('hunter2')->not->toContain('RuntimeException')->not->toContain(base_path());
 });
+
+it('refuses multipart bodies, whose size PHP would hide from the application', function (string $contentType): void {
+    $this->call('POST', '/_t/echo', server: ['CONTENT_TYPE' => $contentType])
+        ->assertStatus(422)->assertJsonPath('code', 'VALIDATION_FAILED');
+})->with(['multipart/form-data; boundary=B', 'Multipart/Form-Data; boundary=B', 'multipart/mixed']);

@@ -25,6 +25,12 @@ final class LimitRequestBody
             throw new HttpException(413);
         }
 
+        // PHP consumes multipart bodies before the application runs, so one sent without Content-Length cannot be
+        // measured here. No operation accepts multipart, so it is refused.
+        if (str_starts_with(strtolower((string) $request->headers->get('Content-Type')), 'multipart/')) {
+            throw new HttpException(422);
+        }
+
         // Read at most one byte past the limit, so an oversized body is never buffered whole.
         $read = stream_get_contents($request->getContent(true), $limit + 1);
 
