@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "g=\"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent-guard.sh\"; if [ -n \"$CLAUDE_PROJECT_DIR\" ] && [ -f \"$g\" ]; then exec sh \"$g\"; fi; i=$(cat); case \"$i\" in *\\\"agent_type\\\"*|*\\\"agent_id\\\"*) echo \"SignPort subagent guard: denied: guard unavailable\" >&2; exit 2;; esac; exit 0",
+            "command": "g=\"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent-guard.sh\"; if [ -n \"$CLAUDE_PROJECT_DIR\" ] && [ -f \"$g\" ]; then exec sh \"$g\"; fi; echo \"SignPort subagent guard: denied: guard unavailable\" >&2; exit 2",
             "timeout": 30
           }
         ]

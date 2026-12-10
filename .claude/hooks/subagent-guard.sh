@@ -4,20 +4,13 @@
 #
 # Fail-closed wrapper for subagent-guard.py (PreToolUse, every tool).
 #
-# Main-session calls carry neither "agent_type" nor "agent_id" (Claude Code hook
-# contract), so an input containing neither key is allowed here without
-# python3; this keeps the orchestrator working if python3 is unavailable. A key
-# name can only appear unescaped as "agent_type" when it is a JSON key or an
-# exact string value; both cases go to the Python guard.
-#
-# Claude Code treats any hook exit status other than 2 as a non-blocking error,
-# so every outcome for a subagent other than an explicit allow (0) becomes 2: a
-# missing python3, a missing guard file, an interpreter crash or a signal.
-input=$(cat) || { echo "SignPort subagent guard: denied: cannot read hook input" >&2; exit 2; }
-case "$input" in
-  *'"agent_type"'* | *'"agent_id"'*) ;;
-  *) exit 0 ;;
-esac
+# The wrapper does not inspect the hook input: identity is decided only by the
+# Python guard after it parses the whole JSON envelope. If the guard cannot
+# run (python3 missing, guard file missing, interpreter crash or signal), the
+# tool call is blocked for every caller, including the main session, because
+# the caller cannot be identified without parsing. Claude Code treats any hook
+# exit status other than 2 as non-blocking, so every outcome other than an
+# explicit allow (0) is mapped to 2. Recovery: docs/agent-workflow.md §4.
 dir=$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || {
   echo "SignPort subagent guard: denied: cannot locate guard directory" >&2
   exit 2
@@ -30,7 +23,7 @@ if [ ! -f "$dir/subagent-guard.py" ]; then
   echo "SignPort subagent guard: denied: guard script is missing" >&2
   exit 2
 fi
-printf '%s' "$input" | python3 -I "$dir/subagent-guard.py"
+python3 -I "$dir/subagent-guard.py"
 status=$?
 if [ "$status" -eq 0 ]; then
   exit 0
