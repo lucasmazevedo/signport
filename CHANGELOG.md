@@ -6,6 +6,8 @@ All notable changes to SignPort are recorded here. Repository releases follow th
 
 P1.5 Protocol and Specification Harmonization (plan `docs/plans/P1.5-authorization-foundation.md`, revision 4 with final errata, SHA-256 `2537cf89c3229bfa15d6f27fada0d4f9afe54fa29ab5b1300c8d11eaf74f6e59`). Contracts and specification only: no Hub implementation and no functional Engine change. P1.5 remains incomplete.
 
+Separately, one targeted Engine conformance hardening (H-01, below). It changes no contract, no API error code and no `HolderStatus` value.
+
 ### Versions
 
 | Item | Value |
@@ -25,6 +27,29 @@ P1.5 Protocol and Specification Harmonization (plan `docs/plans/P1.5-authorizati
 
 ### Fixed
 
+- Engine (H-01, targeted conformance hardening of the ICP-Brasil holder CPF extraction in `policies/icp_brasil/holder.py`):
+  - The PF otherName (2.16.76.1.3.1) yielded a CPF for encodings outside its profile:
+    - non-minimal or indefinite lengths, and the reserved `0xFF` length octet, in the value or the `[0]` wrapper;
+    - constructed strings;
+    - context, application or private `[4]` values, which asn1crypto loads as OCTET STRING;
+    - non-canonical type-id OIDs.
+  - Some indefinite fragment encodings raised `ValueError` out of `holder_identity`.
+  - Changes:
+    - DER framing (one TLV, definite minimal length, canonical identifier; X.690 (02/2021) 10.1) is now required on the `GeneralNames` header and on each otherName's `[0]`, type-id, `[0]` wrapper and value;
+    - the type-id must be the canonical OID encoding (X.690 8.19.2), and a failure is `AMBIGUOUS`;
+    - the PF value must be a UNIVERSAL primitive OCTET STRING or PrintableString (DOC-ICP-04 7.1.2.2 a); X.690 10.2), read from the wire header without decoding fragments, and anything else is `MALFORMED`.
+  - Unchanged:
+    - unrelated otherName values of any DER type (for example SEQUENCE), the unknown-tag rule, and duplicate and PJ precedence.
+  - Not included:
+    - whole-certificate DER validation;
+    - X-01 (inspect error mapping for SAN encodings cryptography refuses);
+    - X-02 (`KEY_USAGE_INVALID` diagnostic).
+  - Effect:
+    - certificate inspection no longer reports a CPF for those values;
+    - certificate and PDF validation do not use this module and are unchanged.
+  - Docstring reference corrected:
+    - the PF layout is DOC-ICP-04 7.1.2.2 and Annex I item 8.5, unchanged in v8.4;
+    - it is not 7.1.2.3.
 - Reference verifier and strict JSON test support (RS-01..RS-05): canonical Base64url for all three segments with verification over the exact signing input (a non-canonical signature encoding was accepted, as by jose 6.2.18); unpaired surrogate escapes, BOM (previously stripped by the decoder), non-finite numbers (`1e400` became `Infinity`), integers reached by rounding and depth 65 (off by one) are rejected.
 - Engine tests only (no runtime change): `test_malformed_other_name_der_is_ambiguous` spliced its malformed otherName values with a whole-certificate byte search, so the two-byte placeholder `04 00` of the `garbage` case could also match random key, serial or signature bytes and fail the test (push run 48438983940). The value is now replaced at the PF otherName's `[0] EXPLICIT` contents, located by walking the certificate structure, with the outer structure re-parsed after the splice. Added a deterministic regression with the same bytes in an unrelated subjectKeyIdentifier and a non-PF otherName, a `trailing-full-pf` case, a positive splice control and fail-fast locator tests.
 

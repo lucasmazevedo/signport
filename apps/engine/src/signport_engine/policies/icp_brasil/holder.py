@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Holder identification from ICP-Brasil otherNames (E7c.1, D-12; DOC-ICP-04 v8.3 7.1.2.2-7.1.2.3).
+"""Holder identification from ICP-Brasil otherNames (E7c.1, D-12; DOC-ICP-04 v8.3 7.1.2.2 and Annex I).
 
-[N] Layout (E7C-REV-02; DOC-ICP-04 v8.3 7.1.2.2 a)-h) and Annex I §1 item 8.5):
+[N] Layout (E7C-REV-02; DOC-ICP-04 v8.3 7.1.2.2 a)-h) and Annex I item 8.5, unchanged in v8.4):
 - every ICP-Brasil otherName value is an OCTET STRING or a PrintableString with only A-Z and 0-9
   (a, g); unavailable numbers are entirely zero-filled (b), variable-length numbers left-padded
   with zeros to their maximum (e);
@@ -30,7 +30,7 @@ it is not usable.
 
 import enum
 from dataclasses import dataclass
-from typing import cast
+from typing import NamedTuple, cast
 
 from asn1crypto import core as asn1_core
 from asn1crypto import parser as asn1_parser
@@ -49,6 +49,10 @@ _BIRTH, _CPF = 8, 11
 _NIS, _RG, _ISSUER = 11, 15, 10
 _MIN_PF_LENGTH = _BIRTH + _CPF + _NIS + _RG  # 45: RG absent (zeros), no issuer
 _MAX_PF_LENGTH = _MIN_PF_LENGTH + _ISSUER  # 55
+_UNIVERSAL, _PRIMITIVE = 0, 0
+_TEXT_TAGS = frozenset({4, 19})  # OCTET STRING, PrintableString
+_CONTEXT_0 = (2, 1, 0)  # context-specific, constructed, [0]: GeneralName otherName and its value
+_SEQUENCE = (0, 1, 16)  # UNIVERSAL constructed SEQUENCE: GeneralNames
 
 
 class HolderStatus(enum.StrEnum):
@@ -68,14 +72,24 @@ class HolderIdentity:
         return f"HolderIdentity(status={self.status.value!r})"
 
 
-def _value_text(value: asn1_core.Asn1Value) -> str | None:
-    """The otherName value as text, or None when its type or characters are not allowed."""
-    if isinstance(value, asn1_core.OctetString):
-        data = cast(bytes | None, value.native) or b""
-    elif value.class_ == 0 and value.tag == 19 and not value.method:  # primitive PrintableString
-        data = value.contents or b""
-    else:
+class _Tlv(NamedTuple):
+    class_: int
+    method: int
+    tag: int
+    contents: bytes
+
+
+def _value_text(value: _Tlv) -> str | None:
+    """The PF otherName value as text, or None when its type or characters are not allowed.
+
+    Only a UNIVERSAL primitive OCTET STRING or PrintableString (DOC-ICP-04 7.1.2.2 a); X.690 10.2:
+    DER never uses the constructed form for these types). The tag number alone is not the type
+    (asn1crypto would load a context, application or private [4] as an OctetString), so class,
+    method and tag all come from the wire header, and the contents are used as they are: no
+    constructed fragment is ever decoded."""
+    if value.class_ != _UNIVERSAL or value.method != _PRIMITIVE or value.tag not in _TEXT_TAGS:
         return None
+    data = value.contents
     if not data or any(b not in _ALLOWED for b in data):
         return None
     return data.decode("ascii")
@@ -94,24 +108,73 @@ def check_digits_valid(cpf: str) -> bool:
     return True
 
 
-def _explicit_value(sequence_contents: bytes) -> asn1_core.Asn1Value:
-    """The value of ``OtherName ::= SEQUENCE { type-id OID, value [0] EXPLICIT ANY }``, read from
-    the raw SEQUENCE contents: exactly one OID, then exactly one context [0] constructed wrapper
-    holding exactly one DER value. Raises ValueError on anything else (no trailing data)."""
-    oid_length = asn1_parser.peek(sequence_contents)
-    parsed = cast(
-        tuple[int, int, int, bytes, bytes, bytes],
-        asn1_parser.parse(sequence_contents[oid_length:], strict=True),
+def _der_tlv(encoded: bytes) -> _Tlv:
+    """The single TLV that fills ``encoded``, only when its identifier and length octets are exactly
+    the ones DER produces for it: one TLV, no trailing data, definite length in the minimum number
+    of octets (X.690 10.1), so no indefinite form and no reserved 0xFF length octet. Raises
+    ValueError otherwise. This checks this one TLV's framing; it says nothing about how the contents
+    of a constructed value are encoded."""
+    class_, method, tag, _, contents, _ = cast(
+        tuple[int, int, int, bytes, bytes, bytes], asn1_parser.parse(encoded, strict=True)
     )
-    class_, method, tag, _, wrapped, _ = parsed
-    if (class_, method, tag) != (2, 1, 0):
+    if asn1_parser.emit(class_, method, tag, contents) != encoded:
+        raise ValueError("not a DER identifier and length")
+    return _Tlv(class_, method, tag, contents)
+
+
+def _canonical_type_id(encoded: bytes) -> str:
+    """The dotted type-id of an otherName, only when ``encoded`` is the one DER encoding of that
+    OBJECT IDENTIFIER. X.690 8.19.2 (a BER rule) forbids a subidentifier with a leading 0x80 octet
+    or without a final octet; such an encoding can name a different OID to another parser, so the
+    otherName cannot be classified (PF, PJ or unrelated). Raises ValueError otherwise."""
+    dotted = cast(str, asn1_core.ObjectIdentifier.load(encoded, strict=True).dotted)
+    if asn1_core.ObjectIdentifier(dotted).dump() != encoded:
+        raise ValueError("otherName type-id is not a canonical OBJECT IDENTIFIER")
+    return dotted
+
+
+def _other_name(encoded: bytes) -> tuple[str, _Tlv]:
+    """(type-id, value) of one GeneralName ``otherName [0] IMPLICIT SEQUENCE { type-id OID, value
+    [0] EXPLICIT ANY }``, read from its raw encoding: a DER-framed [0], holding exactly one
+    canonical OID and then exactly one DER-framed context [0] constructed wrapper, holding exactly
+    one DER-framed value. Raises ValueError on anything else (no trailing data).
+
+    The value's type is not checked here: unrelated otherNames may hold any type, including
+    constructed ones such as a SEQUENCE, whose contents are not re-checked for DER; only the PF
+    value is restricted (_value_text). Every other value is still loaded strictly as before, so an
+    unrelated value asn1crypto cannot decode keeps making the certificate ambiguous."""
+    other = _der_tlv(encoded)
+    if other[:3] != _CONTEXT_0:
+        raise ValueError("otherName is not [0] IMPLICIT")
+    oid_length = cast(int, asn1_parser.peek(other.contents))
+    type_id = _canonical_type_id(other.contents[:oid_length])
+    wrapper = _der_tlv(other.contents[oid_length:])
+    if wrapper[:3] != _CONTEXT_0:
         raise ValueError("otherName value is not [0] EXPLICIT")
-    return asn1_core.Asn1Value.load(wrapped, strict=True)
+    value = _der_tlv(wrapper.contents)
+    if type_id != PF_OID:
+        asn1_core.Asn1Value.load(wrapper.contents, strict=True)
+    return type_id, value
 
 
-def _other_names(certificate_der: bytes) -> list[tuple[str, asn1_core.Asn1Value]] | None:
-    """Every otherName of the subjectAltName, parsed strictly. None: the extension or a value is
-    malformed or duplicated (ambiguous); an empty list: no otherName at all."""
+def _wire_children(contents: bytes) -> list[bytes]:
+    """The child TLVs of a SEQUENCE exactly as they are on the wire. Never taken from asn1crypto's
+    ``dump()``: it re-encodes a value whose header ends in 0x80 (for example ``A0 81 80``), which
+    would hide a non-DER encoding inside it. Raises ValueError on a truncated child."""
+    out: list[bytes] = []
+    position = 0
+    while position < len(contents):
+        size = cast(int, asn1_parser.peek(contents[position:]))
+        out.append(contents[position : position + size])
+        position += size
+    return out
+
+
+def _other_names(certificate_der: bytes) -> list[tuple[str, _Tlv]] | None:
+    """Every otherName of the subjectAltName, parsed strictly. None: the extension or an otherName
+    is malformed, not DER-framed (_other_name) or duplicated (ambiguous); an empty list: no
+    otherName at all. Only the GeneralNames header and the otherNames are checked for DER framing
+    here, not the rest of the certificate (cryptography decodes it with DER in the API paths)."""
     try:
         cert = asn1_x509.Certificate.load(certificate_der, strict=True)
         extensions = cert["tbs_certificate"]["extensions"]
@@ -120,14 +183,19 @@ def _other_names(certificate_der: bytes) -> list[tuple[str, asn1_core.Asn1Value]
             return []
         if len(found) != 1:
             return None
-        names = asn1_x509.GeneralNames.load(cast(bytes, found[0]["extn_value"].contents), strict=True)
-        out: list[tuple[str, asn1_core.Asn1Value]] = []
-        for name in names:
+        names_der = cast(bytes, found[0]["extn_value"].contents)
+        sequence = _der_tlv(names_der)
+        if sequence[:3] != _SEQUENCE:
+            raise ValueError("subjectAltName is not a SEQUENCE")
+        wire = _wire_children(sequence.contents)
+        names = asn1_x509.GeneralNames.load(names_der, strict=True)
+        if len(names) != len(wire):
+            raise ValueError("GeneralNames do not split as parsed")
+        out: list[tuple[str, _Tlv]] = []
+        for name, encoded in zip(names, wire, strict=True):
             if name.name != "other_name":
                 continue
-            other = name.chosen
-            type_id = cast(str, other["type_id"].dotted)
-            out.append((type_id, _explicit_value(cast(bytes, other.contents))))
+            out.append(_other_name(encoded))
         return out
     except (ValueError, TypeError, KeyError, AttributeError):
         return None

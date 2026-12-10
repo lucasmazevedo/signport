@@ -7,7 +7,8 @@ Plano executivo: `docs/plans/P1-E7c-normative-validation.md`, que contém a matr
 **Módulos novos** (`src/signport_engine/policies/icp_brasil/`):
 - **`evaluator.py`:** avaliador normativo AD-RB 1.3. Usa um `PolicyInput` capturado da assinatura recebida, com 14 regras e 31 códigos, e devolve uma `PolicyEvidence` que guarda todas as regras e os diagnósticos.
 - **`holder.py`:** CPF do titular PF (D-12).
-  - Vem só do otherName 2.16.76.1.3.1 único, lido com parser ASN.1 estrito (um wrapper `[0]` explícito, um valor DER, sem dados extras).
+  - Vem só do otherName 2.16.76.1.3.1 único, lido com parser ASN.1 estrito (um wrapper `[0]` explícito, um valor, sem dados extras).
+  - H-01 (10/12/2026): o enquadramento DER (forma definida, comprimento mínimo, identificador canônico) é exigido no cabeçalho de `GeneralNames` e em cada otherName: o `[0]` do otherName, o type-id, o wrapper `[0]` e o valor. O type-id precisa ser o OID canônico (X.690 8.19.2). Falha de enquadramento resulta em AMBIGUOUS. O valor PF precisa ser OCTET STRING ou PrintableString UNIVERSAL primitivo (DOC-ICP-04 7.1.2.2 a); X.690 10.2); outra classe, forma construída ou outro tipo resulta em MALFORMED. Não é validação DER do certificado inteiro: o conteúdo de valores construídos de otherNames não relacionados, os demais GeneralNames (dNSName, directoryName etc.) e as camadas fora do SAN (extnValue, extensões e o resto do certificado) não são verificados aqui. Os bytes verificados são os do certificado: nunca `dump()` do asn1crypto, que recodifica valores cujo cabeçalho termina em 0x80.
   - Identificador PJ transforma o certificado em PJ. Só dígitos ASCII são aceitos, e o `repr` não mostra o CPF.
 - **`trust_bundle.py`:** montagem do bundle `icp-brasil` pelo operador.
   - Sem rede; aceita só âncoras fixadas no build e exige o conjunto completo.

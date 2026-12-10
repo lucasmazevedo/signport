@@ -630,6 +630,58 @@ def test_certificate_inspection_emits_the_holder_cpf_only_for_natural_persons(
     assert "icp_brasil_holder_cpf" not in ctx.certificates.inspect(pki.signer.der)  # lab certificate
 
 
+def test_certificate_inspection_never_emits_a_cpf_from_a_wrong_class_other_name_value(
+    ctx: Ctx, pki: LabPki, registry: Registry
+) -> None:
+    """H-01: a valid-DER value of the wrong class or method in the PF otherName (a primitive context [4] or
+    application [4], a constructed UNIVERSAL 4) is not an OCTET STRING: no CPF, whatever its payload."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    payload = _holder("01011980", SYNTHETIC_CPF).encode()
+
+    def issue(value: bytes) -> Issued:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "TITULAR SINTETICO")]))
+            .issuer_name(pki.intermediate.cert.subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(NOW - dt.timedelta(days=10))
+            .not_valid_after(NOW + dt.timedelta(days=365))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(
+                x509.KeyUsage(True, True, False, False, False, False, False, False, False), critical=True
+            )
+            .add_extension(
+                x509.SubjectAlternativeName([x509.OtherName(x509.ObjectIdentifier("2.16.76.1.3.1"), value)]),
+                critical=False,
+            )
+            .add_extension(subject_key_id(key), critical=False)
+            .sign(pki.intermediate.key, hashes.SHA256())
+        )
+        return Issued(cert, key)
+
+    def framed(tag: int, content: bytes) -> bytes:
+        assert len(content) < 0x80
+        return bytes([tag, len(content)]) + content
+
+    canonical = framed(0x04, payload)
+    control = ctx.certificates.inspect(issue(canonical).der)
+    assert control["icp_brasil_holder_cpf"] == SYNTHETIC_CPF
+    assert_p0(registry, "CertificateInfo", control)
+    wrong = {
+        "context-4-primitive": framed(0x84, payload),
+        "application-4-primitive": framed(0x44, payload),
+        "private-4-primitive": framed(0xC4, payload),
+        "constructed-octet-string": framed(0x24, canonical),
+    }
+    for label, value in wrong.items():
+        info = ctx.certificates.inspect(issue(value).der)
+        assert "icp_brasil_holder_cpf" not in info, label
+        assert_p0(registry, "CertificateInfo", info)
+
+
 def test_the_holder_cpf_never_reaches_a_report_or_the_logs(
     ctx: Ctx, pki: LabPki, pdf: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
