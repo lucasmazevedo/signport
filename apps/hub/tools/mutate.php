@@ -15,6 +15,17 @@ $gate = 'app/Domain/Installation/StageGate.php';
 $renderer = 'app/Http/CanonicalErrorRenderer.php';
 $correlation = 'app/Http/Middleware/CorrelationId.php';
 $body = 'app/Http/Middleware/LimitRequestBody.php';
+$json = 'app/Infrastructure/Cryptography/Json/StrictJson.php';
+$profile = 'app/Infrastructure/Cryptography/Json/JsonProfile.php';
+$base64 = 'app/Infrastructure/Cryptography/Base64/StrictBase64Url.php';
+$jcs = 'app/Infrastructure/Cryptography/Jcs/Jcs.php';
+$verifier = 'app/Infrastructure/Cryptography/Jws/JwsVerifier.php';
+$publicKey = 'app/Infrastructure/Cryptography/Jws/Es256PublicKey.php';
+$signer = 'app/Infrastructure/Cryptography/Jws/JwsSigner.php';
+$schemaValidator = 'app/Infrastructure/Contracts/SchemaValidator.php';
+$sealer = 'app/Infrastructure/Cryptography/Sealing/ResponseSealer.php';
+$context = 'app/Infrastructure/Cryptography/Sealing/SealingContext.php';
+$uuid = 'app/Infrastructure/Cryptography/Sealing/Uuid.php';
 
 $mutations = [
     [$guard, "if (\$this->runtimeEnvironment === 'production' || \$this->configuredEnvironment === 'production') {", 'if (false) {'],
@@ -37,6 +48,60 @@ $mutations = [
     [$body, "str_starts_with(strtolower((string) \$request->headers->get('Content-Type')), 'multipart/')", 'false'],
     [$body, '$declared !== null && (int) $declared > $limit', 'false'],
     [$body, '$read === false || strlen($read) > $limit', 'false'],
+    [$json, 'strlen($input) > $profile->maxBytes', 'false'],
+    [$json, 'str_starts_with($input, "\xEF\xBB\xBF")', 'false'],
+    [$json, "preg_match('//u', \$input) !== 1", 'false'],
+    [$json, '$parser->offset !== $parser->length', 'false'],
+    [$json, '$depth >= $this->profile->maxDepth', 'false'],
+    [$json, '$depth >= $this->profile->maxDepth', '$depth > $this->profile->maxDepth'],
+    [$json, "if (isset(\$seen['k:'.\$name])) {", 'if (false) {'],
+    [$json, '$unit >= 0xDC00 && $unit <= 0xDFFF', 'false'],
+    [$json, '$low < 0xDC00 || $low > 0xDFFF', 'false'],
+    [$json, '! is_finite($value)', 'false'],
+    [$json, "strpbrk(\$literal, '.eE') === false", 'true'],
+    [$json, 'abs($value) <= self::MAX_SAFE_INTEGER', 'true'],
+    [$json, '$this->profile->integersOnly && ! $safe', 'false'],
+    [$profile, 'new self(6144, 64, true)', 'new self(6144, 64, false)'],
+    [$profile, 'new self(6144, 64, true)', 'new self(60000, 64, true)'],
+    [$base64, ' || self::encode($bytes) !== $text', ''],
+    [$jcs, "ini_get('serialize_precision') !== '-1'", 'false'],
+    [$jcs, '! array_is_list($value)', 'false'],
+    [$jcs, "mb_convert_encoding(\$name, 'UTF-16BE', 'UTF-8')", '$name'],
+    [$jcs, '! is_finite($value)', 'false'],
+    [$jcs, '$point <= 21) {'.PHP_EOL.'            return $sign.$digits', '$point <= 20) {'.PHP_EOL.'            return $sign.$digits'],
+    [$jcs, '$point > -6', '$point > -7'],
+    [$verifier, 'strlen($compact) > self::MAX_COMPACT_LENGTH', 'false'],
+    [$verifier, "! \$this->schemas->accepts('authorization/jws-header.schema.json', \$headerValue)", 'false'],
+    [$verifier, 'strlen($signature) !== 64', 'false'],
+    [$verifier, ' || $key->kid !== $kid', ''],
+    [$verifier, '! $this->signatureValid($signature, $segments[1].\'.\'.$segments[2], $key)', 'false'],
+    [$verifier, "! \$this->schemas->accepts('authorization/claims.schema.json', \$claims)", 'false'],
+    [$verifier, 'JsonProfile::authorization()', 'JsonProfile::generic(6144)'],
+    [$publicKey, "(\$details['ec']['curve_name'] ?? null) !== 'prime256v1'", 'false'],
+    [$publicKey, "! \$schemas->accepts('authorization/jwks.schema.json#/\$defs/EcPublicJwk', \$jwk)", 'false'],
+    [$signer, '$this->verifier->verify($compact,', '(static fn () => null)($compact,'],
+    [$schemaValidator, '! $unrepresentable && ', ''],
+    [$sealer, '$envelope[0] !== self::VERSION', 'false'],
+    [$sealer, '|| $key->id !== $id', ''],
+    [$sealer, '$nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);', '$nonce = str_repeat("\0", 24);'],
+    [$context, ".pack('N', \$this->restoreEpoch)", '."\\0\\0\\0\\x03"'],
+    [$context, '.Uuid::toBytes($this->jti)', ''],
+    [$context, '.Uuid::toBytes($this->membershipId)', ''],
+    [$context, '.Uuid::toBytes($this->installationId)', ''],
+    [$context, '.Uuid::toBytes($this->authorizationId)', ''],
+    [$context, '.Uuid::toBytes($this->tenantId)', ''],
+    [$context, '.Uuid::toBytes($this->idempotencyRecordId)', ''],
+    [$context, '.Uuid::toBytes($sealingKeyId)', ''],
+    [$context, '! Uuid::isCanonical($uuid)', 'false'],
+    [$sealer, '! Uuid::isCanonical($id)', 'false'],
+    [$uuid, '/\\A[0-9a-f]{8}', '/[0-9a-f]{8}'],
+    [$uuid, '[0-9a-f]{12}\\z/', '[0-9a-f]{12}/'],
+    [$json, "substr(\$this->input, \$this->offset, 2) !== '\\\\u'", 'false'],
+    [$json, "if (\$byte !== '\\\\') {", "if (\$byte === '') {"],
+    [$jcs, '"\x08" => \'\\\\b\',', ''],
+    [$jcs, "default => sprintf('\\\\u%04x', ord(\$match[0])),", 'default => $match[0],'],
+    [$schemaValidator, '$unrepresentable = true;', '$unrepresentable = false;'],
+    [$signer, 'throw new JwsIssuanceFailed($refused->reason);', 'throw $refused;'],
 ];
 
 $survivors = 0;

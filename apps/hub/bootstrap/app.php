@@ -10,6 +10,7 @@ use App\Http\CanonicalErrorRenderer;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\LimitRequestBody;
 use App\Http\Middleware\RequireAuthorizationAction;
+use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Providers\SignPortServiceProvider;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -32,6 +33,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias(['signport.gate' => RequireAuthorizationAction::class]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        // A refused token is an expected client outcome, not an application error, and its trace would carry
+        // request data. Auditing refusals belongs to the consume path (A6a).
+        $exceptions->dontReport(JwsRejected::class);
         // The Hub is JSON only: every error, whatever APP_DEBUG says, is a canonical HttpError.
         $exceptions->render(fn (Throwable $e, Request $request) => CanonicalErrorRenderer::render($e, $request));
     })
