@@ -20,6 +20,11 @@ jobs:
           for d in apps/{hub,engine,desktop,extension} packages/{sdk-js,sdk-php,protocol} providers/birdid; do
             test -s "$d/AGENTS.md" || exit 1
           done
+      # Agent governance guard (docs/agent-workflow.md); runner python3, standard library only.
+      - name: Agent governance guard tests
+        run: |
+          python3 --version
+          python3 -I -m unittest discover -s .claude/hooks/tests -v
   protocol:
     runs-on: ubuntu-latest
     permissions:
