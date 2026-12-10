@@ -71,26 +71,43 @@ Verified with Claude Code 2.1.341 in fresh sessions against a disposable copy of
 | Control | Mechanism | Status |
 |---|---|---|
 | Each agent's tool set | `tools` allowlist in `.claude/agents/*.md` | enforced (missing tools are not offered) |
-| No Bash, MCP, Agent or web tools outside the role table | `.claude/hooks/subagent-guard.sh` (PreToolUse, project settings) | enforced for subagents; tested |
-| `test-engineer` writes only under `apps/engine/tests/`, `packages/protocol/tests/`, `tests/` | same guard, resolved real paths | enforced; tested (including traversal and symlinks) |
+| No Bash, MCP, Agent or web tools outside the role table | `.claude/hooks/subagent-guard.sh` (PreToolUse, project settings); the whole hook input is parsed as strict JSON before the caller is identified | enforced for subagents; tested |
+| `test-engineer` writes only under `apps/engine/tests/`, `packages/protocol/tests/`, `tests/` | same guard: each root component must be a real directory; no symlink below the root; existing targets must be regular files with a single link; no `.`/`..` components | enforced at decision time; tested |
+| Test bootstrap, configuration and instructions inside test roots (`conftest.py`, `__init__.py`, `support/`, `*.config.*`, `pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `package.json`, `tsconfig.json`, `AGENTS.md`, `CLAUDE.md`, `README.md`, hidden entries) | same guard | enforced; orchestrator-only |
 | Unknown, built-in general, plugin and forked agents | `permissions.deny` `Agent(...)` rules, plus the guard's role table | enforced for the listed names |
 | At most 3 concurrent subagents | `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=3` | enforced; tested |
 | No nested delegation | no agent has `Agent`; the guard denies it; `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` | enforced by tools and guard |
 | Listed destructive Git forms (force push, push to `main`, `reset --hard`, `clean`, `rebase`, `--amend`, `worktree prune`, global config) | `permissions.deny` | enforced for the exact forms only |
 | Tags, releases, `gh pr merge/ready`, issue edits, `worktree remove`, `branch -D` | `permissions.ask` | prompts (documented behaviour; ask rules prompt even in auto mode) |
-| Bypass-permissions mode | `disableBypassPermissionsMode: "disable"` | configured; not exercised |
-| ai-memory capture | `AI_MEMORY_CAPTURE_OWNER` in project `env` | suppressed (see §7) |
+| Bypass-permissions mode | `disableBypassPermissionsMode: "disable"` | configured; not exercised (no bypass session was launched) |
+| ai-memory capture | `AI_MEMORY_CAPTURE_OWNER` in project `env` | suppressed for the verified plugin version (see §7) |
 
 Limits:
 
-- The guard is defense in depth, not a sandbox. It compares tool names and resolved paths. It does not parse shell commands, because no subagent has a shell.
-- Main-session calls are identified by the absence of `agent_type` and `agent_id` in hook input. This is the documented and observed hook contract; a session started with `--agent <name>` is guarded as that agent.
-- If `python3` is unavailable, every subagent tool call is denied (fail closed) and the orchestrator is unaffected. A hook that times out (30 s) does not block the call.
-- Bash permission patterns match the usual invocation, not every equivalent one. For example, `git -C <dir> push --force` is not matched; this was verified. GitHub branch protection and the maintainer authorization policy remain the real boundary for remote state.
-- `Agent(...)` denies cover the names listed in `.claude/settings.json`. A plugin installed later adds agents that are not listed. The guard still blocks their tool calls, but the orchestrator must not delegate to them.
-- `permissionMode` in agent frontmatter is ignored when the parent runs in `auto`, `acceptEdits` or `bypassPermissions`. It is not used.
-- `test-engineer` may write test code that the orchestrator later executes. The orchestrator reviews such code before running it.
-- Hooks and settings are workstation-independent only for the versioned files. User-level plugins, MCP servers and hooks differ between workstations.
+- The guard is defense in depth, not a sandbox. It compares tool names and paths. It does not parse shell commands, because no subagent has a shell.
+- **Caller identity.** Main-session calls are identified structurally after strict parsing: a well-formed PreToolUse envelope with neither `agent_type` nor `agent_id`. This is the documented and observed hook contract (Claude Code 2.1.341). A session started with `--agent <name>` is guarded as that agent.
+- **Guard unavailable.** If `python3` or the guard files are missing, or the guard crashes, every tool call is blocked, including the main session's, because the caller cannot be identified without parsing.
+  - Recovery without bypassing authorization: in a terminal outside Claude Code, restore `python3` on `PATH` or restore the files with `git checkout -- .claude/hooks .claude/settings.json`; then start a new session.
+  - Do not disable the hook or use bypass mode to work around it.
+- **Not fail-closed by design of Claude Code.** A hook that times out (30 s) does not block the call. A failure to load or run the hook configuration itself is outside the guard's control.
+  - Hooks in agent frontmatter are skipped in folders that are not trusted; the guard therefore lives in project settings. It was verified in a non-interactive session; workspace trust remains a prerequisite to check in interactive use.
+- **Filesystem race.** Path checks happen when the hook decides. A file or link changed between that decision and the tool's write (time-of-check to time-of-use) is not covered. Only the orchestrator and the single assigned writer act on a worktree, which limits but does not remove this window.
+- **Bash rules are partial.** Bash permission patterns match the usual invocation, not every equivalent one. For example, `git -C <dir> push --force` is not matched; this was verified. GitHub branch protection and the maintainer authorization policy remain the real boundary for remote state.
+- **Agent denies are name-based.** `Agent(...)` denies cover the names listed in `.claude/settings.json`. A plugin installed later adds agents that are not listed. The guard still blocks their tool calls, but the orchestrator must not delegate to them; update the list when plugins change.
+- **`permissionMode`** in agent frontmatter is ignored when the parent runs in `auto`, `acceptEdits` or `bypassPermissions`. It is not used.
+- **Bypass-mode disable** (`disableBypassPermissionsMode`) is configured but has not been exercised.
+- **Coverage of the integration tests.** They verified the tested configuration and invocation paths only.
+- **Workstation scope.** Only the versioned files are workstation-independent. User-level plugins, MCP servers and hooks differ between workstations.
+
+### Indirect execution through test artifacts
+
+A subagent without a shell can still cause code execution: tests, `conftest.py` files, imported modules and test configuration run arbitrary code when the orchestrator later runs the suite. Therefore:
+
+- The delegation envelope names the exact files the agent owns for the task (advisory; the guard enforces only the roots and protected names above).
+- The orchestrator reviews the agent-produced diff before running any test it touched.
+- Instruction files, configuration and test bootstrap are not edited by agents. The protected names above are enforced; anything else is advisory.
+- Tasks that need it run in an isolated worktree (see §6).
+- Delegated test environments never hold production credentials, real certificates or personal data.
 
 ## 5. Tests and execution
 
@@ -100,7 +117,7 @@ Subagents run no commands. The orchestrator runs:
 - the full gates once at stabilization:
   - `pnpm run check` in `packages/protocol`;
   - `uv run --locked pytest` in `apps/engine` with `SIGNPORT_REQUIRE_OPENSSL=1 SIGNPORT_REQUIRE_LEGACY_ENGINE=1`;
-  - the guard tests: `python3 -I -m unittest discover -s .claude/hooks/tests`;
+  - the guard tests: `python3 -I -m unittest discover -s .claude/hooks/tests -v` (also run by the `check` CI job);
 - mutations designed by `test-engineer`.
 
 Run at most 2 CPU-intensive jobs at once. Large logs go to a scratch file, and the hand-back cites the path.
@@ -113,9 +130,13 @@ Run at most 2 CPU-intensive jobs at once. Large logs go to a scratch file, and t
 
 ## 7. Workstation privacy
 
-- The project `env` sets `AI_MEMORY_CAPTURE_OWNER`. ai-memory 3.2.9 treats a non-blank value as an external capture owner and suppresses its native hook capture for the process. This was verified with a synthetic event and a temporary data directory: no event was spooled. Claude Code passes project `env` values to hook processes; this was verified with a probe hook.
-- The variable only affects sessions in this repository. Before a sensitive SignPort investigation, check that it is present in the session environment.
-- The ai-memory MCP tools stay available to the main session. Do not write SignPort details to ai-memory pages or to Claude Code auto memory.
+- **ai-memory capture suppression.** The ai-memory plugin was at version 3.2.9 when this was verified. The project `env` in `.claude/settings.json` sets `AI_MEMORY_CAPTURE_OWNER`, and that version treats a non-blank value as an external capture owner and suppresses its native hook capture for the process.
+- **How it was verified.** Two synthetic checks:
+  - A synthetic PreToolUse event was run through `ai-memory hook` with a temporary data directory and an unreachable server: one event was spooled without the variable, none with it.
+  - A probe hook showed that Claude Code passes project `env` values to hook processes.
+- **Scope.** Sessions started in this repository only. Other projects and the global configuration are unchanged. Behaviour of other plugin versions is not claimed: after any ai-memory update, repeat the synthetic check before a sensitive SignPort investigation, and check that the variable is present in the session environment.
+- **What remains.** The ai-memory MCP tools stay available to the main session (subagents cannot reach MCP). Do not write SignPort details to ai-memory pages.
+- **Native Claude Code records are separate.** Claude Code's own session transcripts and auto memory under `~/.claude/projects/` are native records, not plugin capture. The variable does not affect them; keep sensitive material out of prompts in the first place.
 - Never put credentials, private keys, real certificate material, JWS capabilities, PINs, personal data or production information in prompts, memory or hand-backs.
 
 ## 8. Context and token budget
