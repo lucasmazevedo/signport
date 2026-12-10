@@ -1,6 +1,6 @@
 # tests
 
-Leia ../../AGENTS.md quando estiver dois níveis abaixo da raiz; em qualquer caso siga o AGENTS.md raiz e SPEC.md.
+Leia ../AGENTS.md quando estiver um nível abaixo da raiz; em qualquer caso siga o AGENTS.md raiz e SPEC.md.
 
 Licença: `AGPL-3.0-or-later`.
 
