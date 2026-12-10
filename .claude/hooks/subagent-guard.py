@@ -16,7 +16,8 @@ Decision:
   allowed, so the guard never blocks the orchestrator's authorized work;
 - only one identity member present, or either malformed: denied;
 - a known role: only the tools in its row of ROLE_TOOLS and, for writes,
-  only safe paths inside its writable roots (see check_write);
+  only safe paths inside its writable roots (see check_write), plus the
+  platform lifecycle operations in LIFECYCLE_TOOLS (see check_lifecycle);
 - any other agent type: denied.
 
 Exit 0 allows the call; exit 2 blocks it and stderr is the reason. The POSIX
@@ -46,6 +47,19 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
     "test-engineer": READ | WRITE,
     # Built-in documentation fetcher used by the orchestrator (WebFetch only).
     "web-fetch": frozenset({"WebFetch"}),
+}
+
+# Platform lifecycle operations: not model-facing capabilities, so they are not
+# in the agent `tools` fields. In auto mode Claude Code (v2.1.271 or later)
+# gives every local, non-fork subagent the SubagentHandback tool, whatever its
+# `tools` field says, and the subagent delivers its final report through it;
+# the platform chooses the receiving conversation. Denying it loses the report
+# (https://code.claude.com/docs/en/hooks, observed with 2.1.341). Allowed only
+# for an approved role, after the envelope and identity checks, and only with
+# the observed input shape: exactly one string member, `message`. Any other
+# shape is denied until the contract is revalidated (docs/agent-workflow.md).
+LIFECYCLE_TOOLS: dict[str, frozenset[str]] = {
+    "SubagentHandback": frozenset({"message"}),
 }
 
 # Repository-relative roots a role may write to, as path components. Each
@@ -217,6 +231,14 @@ def _check_under_root(project: str, root: tuple[str, ...], rest: list[str]) -> N
             raise Denied("existing target has other hard links")
 
 
+def check_lifecycle(tool: str, tool_input: dict[str, object]) -> None:
+    if set(tool_input) != LIFECYCLE_TOOLS[tool]:
+        raise Denied(f"{tool} input must hold exactly: "
+                     + ", ".join(sorted(LIFECYCLE_TOOLS[tool])))
+    if not all(isinstance(value, str) for value in tool_input.values()):
+        raise Denied(f"{tool} input members must be strings")
+
+
 def decide(raw: bytes, environ: dict[str, str]) -> None:
     """Return normally to allow; raise Denied to block."""
     event = parse_envelope(raw)
@@ -232,6 +254,12 @@ def decide(raw: bytes, environ: dict[str, str]) -> None:
     if allowed is None:
         raise Denied(f"agent type {role!r} is not an approved SignPort subagent")
     tool = event["tool_name"]
+    assert isinstance(tool, str)
+    if tool in LIFECYCLE_TOOLS:
+        tool_input = event["tool_input"]
+        assert isinstance(tool_input, dict)
+        check_lifecycle(tool, tool_input)
+        return
     if tool not in allowed:
         raise Denied(f"tool {tool!r} is not permitted for {role}")
     if tool in WRITE:
