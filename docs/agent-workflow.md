@@ -81,6 +81,7 @@ Verified with Claude Code 2.1.341 in fresh sessions against a disposable copy of
 | Tags, releases, `gh pr merge/ready`, issue edits, `worktree remove`, `branch -D` | `permissions.ask` | prompts (documented behaviour; ask rules prompt even in auto mode) |
 | Bypass-permissions mode | `disableBypassPermissionsMode: "disable"` | configured; not exercised (no bypass session was launched) |
 | ai-memory capture | `AI_MEMORY_CAPTURE_OWNER` in project `env` | suppressed for the verified plugin version (see §7) |
+| Subagent report delivery (`SubagentHandback`) | guard `LIFECYCLE_TOOLS`: allowed only for an approved role, after envelope and identity checks, with input exactly `{"message": <string>}` | enforced; tested; live delivery verified (see below) |
 
 Limits:
 
@@ -98,6 +99,19 @@ Limits:
 - **Bypass-mode disable** (`disableBypassPermissionsMode`) is configured but has not been exercised.
 - **Coverage of the integration tests.** They verified the tested configuration and invocation paths only.
 - **Workstation scope.** Only the versioned files are workstation-independent. User-level plugins, MCP servers and hooks differ between workstations.
+
+### Subagent report delivery (AW-HB-01)
+
+In auto mode, Claude Code (v2.1.271 or later) gives every subagent that the Agent tool runs locally, other than forks, a `SubagentHandback` tool. The subagent delivers its final report through it, foreground or background. Sources: the tools reference, the hooks reference and the subagent reference at code.claude.com (consulted 10/12/2026), and observation with Claude Code 2.1.341.
+
+- **What it is.** A platform lifecycle operation, not a model-facing capability. Claude Code adds it whatever the agent's `tools` field says, even when the tool is listed in `disallowedTools`, so the agent definitions do not list it and frontmatter cannot control it. It does not appear in the main session's tool list.
+- **Observed contract (2.1.341).** The PreToolUse envelope has the same members as any other subagent call, including `agent_type` and `agent_id`. Its `tool_input` is exactly one string member, `message`: the report. The receiving conversation is chosen by the platform, not by the input. The documented effect is delivery of that report; the classifier reviews it, and no permission prompt appears. The tool result seen by the subagent is `{"success":true,"message":"Report delivered to your caller."}`.
+- **Why it failed.** The guard treated it like any tool outside `ROLE_TOOLS` and denied it. Claude Code then asked the subagent to retry (up to three times) and ended it without a report; the parent received "The subagent ended without delivering a report through SubagentHandback". Sessions in `acceptEdits` or `default` mode, such as the PR #47 integration runs, do not get the tool and return the report as text, which is why the defect appeared only in auto mode (PR #48 task).
+- **Rule.** `LIFECYCLE_TOOLS` in the guard holds only `SubagentHandback`, with the allowed input members (`message`). The call is allowed only after the strict envelope checks, a complete identity and an approved role (the six project agents and the built-in `web-fetch`), and only when `tool_input` has exactly the member `message` and it is a string. The message content is not interpreted. Exact name only: no prefixes, case variants or other `Subagent*` tools. The rule adds no tool to any role and changes no write restriction. An unknown, plugin or built-in general agent is still denied before any tool is considered.
+- **Not an authorization.** A delivered report is level-6 evidence (§1), like any agent output. It never grants authority or replaces the orchestrator's verification.
+- **Verification.** Guard tests in `LifecycleOperations` and `ConfigurationConsistency`. Live delivery was verified in fresh disposable `claude -p --permission-mode auto` sessions for all six project agents, `web-fetch` and one background agent: each report reached the orchestrator through the normal mechanism, and a test-engineer write outside its roots was still denied by the guard.
+- **Revalidation.** After any Claude Code update, check the observed shape again with a synthetic probe. A changed input shape is denied until the contract is revalidated, so delivery fails visibly rather than widening silently.
+- **Reading denials.** Claude Code shows a hook denial as `PreToolUse:<tool> hook error: [<configured command>]: <stderr>`. The bracketed part is the hook command from `.claude/settings.json`; it contains the fallback text "guard unavailable" even when the guard ran normally. The guard's actual reason is the text after `]: `: `SignPort subagent guard: denied: <reason>`. The guard is genuinely unavailable only when that reason is "guard unavailable", "python3 is unavailable", "guard script is missing" or "cannot locate guard directory". This presentation is controlled by Claude Code and is not changed here.
 
 ### Indirect execution through test artifacts
 
