@@ -2,6 +2,71 @@
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "env": {
     "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "3",
-    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"
+    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
+    "AI_MEMORY_CAPTURE_OWNER": "signport-capture-disabled"
+  },
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "deny": [
+      "Agent(fork)",
+      "Agent(general-purpose)",
+      "Agent(Explore)",
+      "Agent(Plan)",
+      "Agent(claude-code-guide)",
+      "Agent(statusline-setup)",
+      "Agent(claude)",
+      "Agent(agent-skills:code-reviewer)",
+      "Agent(agent-skills:security-auditor)",
+      "Agent(agent-skills:test-engineer)",
+      "Agent(agent-skills:web-performance-auditor)",
+      "Agent(laravel:laravel-simplifier)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git push --force-with-lease *)",
+      "Bash(git push --mirror *)",
+      "Bash(git push --delete *)",
+      "Bash(git push origin --delete *)",
+      "Bash(git push origin main)",
+      "Bash(git push origin main *)",
+      "Bash(git push origin HEAD:main)",
+      "Bash(git push origin HEAD:main *)",
+      "Bash(git reset --hard)",
+      "Bash(git reset --hard *)",
+      "Bash(git clean *)",
+      "Bash(git rebase *)",
+      "Bash(git commit --amend *)",
+      "Bash(git filter-branch *)",
+      "Bash(git filter-repo *)",
+      "Bash(git update-ref -d *)",
+      "Bash(git worktree prune *)",
+      "Bash(git worktree prune)",
+      "Bash(git config --global *)"
+    ],
+    "ask": [
+      "Bash(git worktree remove *)",
+      "Bash(git branch -D *)",
+      "Bash(git tag *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr ready *)",
+      "Bash(gh release *)",
+      "Bash(gh issue close *)",
+      "Bash(gh issue edit *)",
+      "Bash(gh issue delete *)",
+      "Bash(gh project *)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "g=\"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent-guard.sh\"; if [ -n \"$CLAUDE_PROJECT_DIR\" ] && [ -f \"$g\" ]; then exec sh \"$g\"; fi; i=$(cat); case \"$i\" in *\\\"agent_type\\\"*|*\\\"agent_id\\\"*) echo \"SignPort subagent guard: denied: guard unavailable\" >&2; exit 2;; esac; exit 0",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
   }
 }
