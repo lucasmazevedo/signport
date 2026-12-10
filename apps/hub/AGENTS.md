@@ -8,4 +8,4 @@ Laravel 13 / PHP 8.4 / React 19 / Inertia 2. Monólito modular, tenancy, policie
 
 Fase P1.5 (ADR-0013) é o primeiro bootstrap deste componente: somente identidade da instalação, JWS ES256/JWKS, persistência, consumo atômico de uso único, expiração, revogação, vinculação completa e auditoria mínima, com testes de concorrência e replay. JWS ES256 com assinatura R||S de 64 bytes (converter DER do `openssl_sign`); JCS RFC 8785 validado contra `fixtures/v1/crypto/jcs.vectors.json`; rejeitar JSON com membros duplicados (o `json_decode` do PHP aceita silenciosamente o último). Recusar `ENGINE_BASE_URL` `http://` em produção (SPEC §10 EXC-01). Contratos em `packages/protocol/openapi/hub-authorization.v1.yaml`; não criar microsserviço. P5 expande este Hub.
 
-Estado: scaffold. Defina comandos de build e teste após bootstrap aprovado.
+Estado: bootstrap A1 (sem ações de autorização). Build e testes somente na imagem derivada; comandos em `README.md`. Novas rotas de autorização exigem o middleware `signport.gate:<ação>`; mudança de lock exige revisão da árvore `vendor/` e dos manifestos no mesmo PR.

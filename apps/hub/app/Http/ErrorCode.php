@@ -1,0 +1,54 @@
+<?php
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Lucas Azevedo
+
+declare(strict_types=1);
+
+namespace App\Http;
+
+/** The canonical registry codes the Hub emits so far (packages/protocol/errors/registry.json). */
+enum ErrorCode: string
+{
+    case ValidationFailed = 'VALIDATION_FAILED';
+    case Unauthenticated = 'UNAUTHENTICATED';
+    case Forbidden = 'FORBIDDEN';
+    case NotFound = 'NOT_FOUND';
+    case PayloadTooLarge = 'PAYLOAD_TOO_LARGE';
+    case RateLimited = 'RATE_LIMITED';
+    case InternalError = 'INTERNAL_ERROR';
+    case ServiceUnavailable = 'SERVICE_UNAVAILABLE';
+
+    public function status(): int
+    {
+        return match ($this) {
+            self::ValidationFailed => 422,
+            self::Unauthenticated => 401,
+            self::Forbidden => 403,
+            self::NotFound => 404,
+            self::PayloadTooLarge => 413,
+            self::RateLimited => 429,
+            self::InternalError => 500,
+            self::ServiceUnavailable => 503,
+        };
+    }
+
+    public function retryable(): bool
+    {
+        return $this === self::RateLimited || $this === self::ServiceUnavailable;
+    }
+
+    public function message(): string
+    {
+        return match ($this) {
+            self::ValidationFailed => 'The request is invalid.',
+            self::Unauthenticated => 'Authentication is required.',
+            self::Forbidden => 'The request is not allowed.',
+            self::NotFound => 'The resource was not found.',
+            self::PayloadTooLarge => 'The request body is too large.',
+            self::RateLimited => 'Too many requests.',
+            self::InternalError => 'An internal error occurred.',
+            self::ServiceUnavailable => 'The service is unavailable.',
+        };
+    }
+}
