@@ -77,6 +77,18 @@ it('compares an attempt with the installation values read after its locks', func
     expect($consent->line())->toBe('refused conflict')->and(DB::table('consents')->count())->toBe(0);
 });
 
+it('waits for the row of the attempt before it judges consent', function (): void {
+    $attempt = $this->a->prepared();
+    $shown = app(Consents::class)->preview($this->a->actor(), $attempt)->sha256;
+    $this->other->exec('BEGIN');
+    $this->other->prepare("UPDATE signing_attempts SET status = 'cancelled', cancelled_at = clock_timestamp(), state_version = 2 WHERE id = ?")
+        ->execute([$attempt]);
+    $consent = $this->hub->child([], base_path('tests/Support/domain-child.php'), 'record-shown', $this->a->tenant, $this->a->user, $attempt, $shown);
+    waiting(1);
+    $this->other->exec('COMMIT');
+    expect($consent->line())->toBe('refused conflict')->and(DB::table('consents')->count())->toBe(0);
+});
+
 it('cancels an attempt that was starting while its request was cancelled', function (): void {
     $request = $this->a->request();
     $installation = DB::selectOne('SELECT restore_epoch, integrity_generation FROM installation');

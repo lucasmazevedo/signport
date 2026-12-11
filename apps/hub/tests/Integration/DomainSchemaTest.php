@@ -241,6 +241,11 @@ it('reserves one preparation per attempt, with the attempt binding and the versi
     DB::table('engine_preparations')->where('attempt_id', $attempt)->update(['request_state' => 'bound', 'preparation_id' => (string) Str::uuid()]);
     expect($at(['preparation_id' => (string) Str::uuid()]))->toBe(RESTRICTED)
         ->and($at(['request_state' => 'reserved', 'preparation_id' => null]))->toBe(RESTRICTED);
+    // Once abandoned, a reservation never becomes unresolved again.
+    $abandoned = $a->attempt($a->request());
+    $a->reserve($abandoned);
+    DB::table('engine_preparations')->where('attempt_id', $abandoned)->update(['request_state' => 'historical']);
+    expect(refusedUpdate('engine_preparations', ['request_state' => 'unresolved'], 'attempt_id', $abandoned))->toBe(RESTRICTED);
     DB::update("UPDATE signing_attempts SET status = 'failed', state_version = 1 WHERE id = ?", [$attempt]);
     DB::select('SELECT signport_cleanup_request_material(?)', [$attempt]);
     expect(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('request_material_enc'))->toBeNull()
@@ -273,6 +278,11 @@ it('records one consent per awaiting attempt, bound to its manifest', function (
     $unbound = $a->attempt($a->request());
     DB::update("UPDATE signing_attempts SET status = 'awaiting_consent', state_version = 1 WHERE id = ?", [$unbound]);
     expect(sqlRefusal($consent($unbound)))->toBe(CHECKED);
+
+    // Only an attempt that awaits consent receives it, even when everything else is in place.
+    $later = $a->prepared();
+    DB::update("UPDATE signing_attempts SET status = 'awaiting_signature', state_version = 2 WHERE id = ?", [$later]);
+    expect(sqlRefusal($consent($later)))->toBe(CHECKED);
 
     $consent($attempt)();
     $at = fn (array $values) => refusedUpdate('consents', $values, 'attempt_id', $attempt);
@@ -309,6 +319,8 @@ it('enforces the authorization record invariants', function (): void {
         ->and(sqlRefusal($insert(['manifest_sha256' => str_repeat('0', 64)])))->toBe(FOREIGN)
         ->and(sqlRefusal($insert(['expires_at' => Domain::in('301 seconds')])))->toBe(CHECKED)
         ->and(sqlRefusal($insert(['not_before' => Domain::in('-400 seconds')])))->toBe(CHECKED)
+        // Measured from issuance, not only from not_before.
+        ->and(sqlRefusal($insert(['not_before' => Domain::in('100 seconds'), 'expires_at' => Domain::in('350 seconds')])))->toBe(CHECKED)
         ->and(sqlRefusal($insert(['status' => 'consumed', 'consumed_at' => Domain::in('0 seconds'), 'consume_request_id' => (string) Str::uuid()])))->toBe(CHECKED)
         ->and(sqlRefusal($insert(['consumed_at' => Domain::in('0 seconds')])))->toBe(CHECKED);
 

@@ -195,7 +195,7 @@ $mutations = [
     [$schema, "IF OLD.status IN ('failed', 'cancelled', 'expired') THEN", 'IF false THEN', $schemaTests],
     [$schema, 'IF OLD.integrity_hold AND NOT NEW.integrity_hold THEN', 'IF false THEN', $schemaTests],
     [$schema, "('awaiting_consent', 'awaiting_signature'), ", "('awaiting_consent', 'awaiting_signature'), ('awaiting_consent', 'signing'), ", $schemaTests],
-    [$schema, "('reserved', 'bound'), ", "('reserved', 'bound'), ('bound', 'reserved'), ", $schemaTests],
+    [$schema, "('reserved', 'bound'), ", "('reserved', 'bound'), ('historical', 'unresolved'), ", $schemaTests],
     [$schema, "IS DISTINCT FROM 'awaiting_consent' THEN", 'IS NULL THEN', $schemaTests],
     [$schema, "IF (SELECT status FROM public.authorization_signing_keys WHERE id = NEW.signing_key_id FOR SHARE)\n                        IS DISTINCT FROM 'active' THEN", 'IF false THEN', $schemaTests],
     [$schema, "IF OLD.status <> 'issued' THEN", 'IF false THEN', $schemaTests],
@@ -254,6 +254,12 @@ foreach ([$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $
         fwrite(STDERR, 'the unmutated suite fails: '.implode(' ', $tests)."\n");
         exit(1);
     }
+}
+
+// SIGNPORT_MUTATE_MATCH=<regex> runs only the mutations whose file, text or replacement match it.
+$only = getenv('SIGNPORT_MUTATE_MATCH');
+if ($only !== false) {
+    $mutations = array_values(array_filter($mutations, static fn (array $m): bool => preg_match("~$only~", $m[0].' '.$m[1].' '.$m[2]) === 1));
 }
 
 $survivors = 0;

@@ -8,6 +8,7 @@ declare(strict_types=1);
 use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\Audit\AuditRetention;
 use App\Domain\Consent\Consents;
 use App\Domain\Documents\Documents;
 use App\Domain\DomainRefused;
@@ -274,6 +275,10 @@ it('audits installation and key changes without key material', function (): void
     $everything = DB::selectOne("SELECT string_agg(a::text, ' ') AS text FROM audit_events a")->text;
     expect($everything)->not->toContain('PRIVATE')->not->toContain('BEGIN')->not->toContain('"x"')
         ->and($everything)->not->toContain((string) config('app.key'));
+});
+
+it('refuses a retention shorter than the floor before it reaches the database', function (): void {
+    expect(fn () => (new AuditRetention(DB::connection()))->prune(10))->toThrow(InvalidArgumentException::class);
 });
 
 it('removes audit rows only as the retention role, only old ones, and audits the run', function (): void {

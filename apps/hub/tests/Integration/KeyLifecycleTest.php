@@ -343,6 +343,8 @@ it('revokes every issued authorization of a revoked key, in batches, once', func
     ]);
 
     Hub::must('signport:keys:revoke', ['kid' => $this->kid, '--force' => true]);
+    // One command revokes all of them, past the batch size; a second one finds nothing to do.
+    expect(DB::table('local_authorizations')->where('status', 'issued')->count())->toBe(0);
     Hub::must('signport:keys:revoke', ['kid' => $this->kid, '--force' => true]);
     expect(DB::table('local_authorizations')->where('status', 'revoked')->where('revocation_reason', 'key_revoked')
         ->whereNull('sealed_response')->count())->toBe(103)
