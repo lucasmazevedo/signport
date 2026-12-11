@@ -92,7 +92,7 @@ it('writes nothing into a damaged keyring whose database was lost', function (ar
     'turnstile' => [['keyring/.turnstile'], true],
     'keys' => [['keyring/keys'], true],
     'tombstones' => [['keyring/revoked'], true],
-    'keys and tombstones' => [['keyring/keys', 'keyring/revoked'], true],
+    'keys, tombstones and journal' => [['keyring/keys', 'keyring/revoked', 'recovery/journal.json'], true],
     'manifest' => [['keyring/manifest.json'], true],
     'generation' => [['keyring/generation'], true],
     'manifest and generation' => [['keyring/manifest.json', 'keyring/generation'], true],
