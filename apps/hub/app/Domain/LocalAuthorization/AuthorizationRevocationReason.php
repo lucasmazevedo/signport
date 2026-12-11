@@ -12,4 +12,5 @@ enum AuthorizationRevocationReason: string
 {
     case AttemptCancelled = 'attempt_cancelled';
     case KeyRevoked = 'key_revoked';
+    case IntegrityHold = 'integrity_hold';
 }

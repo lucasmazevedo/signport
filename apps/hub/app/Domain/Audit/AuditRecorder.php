@@ -20,7 +20,7 @@ use LogicException;
 final readonly class AuditRecorder
 {
     /** The subset of the database's allow-list that this build writes. */
-    private const array DETAILS = ['kid', 'reason', 'environment', 'attempt_id', 'manifest_sha256', 'count', 'cutoff'];
+    private const array DETAILS = ['kid', 'reason', 'environment', 'attempt_id', 'manifest_sha256', 'count', 'cutoff', 'kind', 'incident_key'];
 
     public function __construct(private Connection $database) {}
 
@@ -32,6 +32,8 @@ final readonly class AuditRecorder
         array $details = [],
         ?string $actorId = null,
         ?string $tenantId = null,
+        string $result = 'success',
+        ?string $errorCode = null,
     ): void {
         if ($this->database->transactionLevel() === 0) {
             throw new LogicException('an audit event is written in the transaction of its change');
@@ -41,14 +43,17 @@ final readonly class AuditRecorder
                 throw new InvalidArgumentException('audit detail not allowed');
             }
         }
+        if (! in_array($result, ['success', 'refused', 'unknown'], true) || ($errorCode !== null && preg_match('/\A[A-Z_]{1,64}\z/', $errorCode) !== 1)) {
+            throw new InvalidArgumentException('audit result not allowed');
+        }
         // No foreign key protects the tenant, so the writer does.
         if ($tenantId !== null && $this->database->selectOne('SELECT 1 FROM tenants WHERE id = ?', [$tenantId]) === null) {
             throw new InvalidArgumentException('unknown tenant');
         }
         $this->database->insert(
-            'INSERT INTO audit_events (tenant_id, actor_type, actor_id, event_type, target_type, target_id, result, correlation_id, details) '
-            ."VALUES (?, ?, ?, ?, ?, ?, 'success', ?, ?)",
-            [$tenantId, $actor->value, $actorId, $event->value, $event->target(), $targetId, (string) Str::uuid7(),
+            'INSERT INTO audit_events (tenant_id, actor_type, actor_id, event_type, target_type, target_id, result, error_code, correlation_id, details) '
+            .'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [$tenantId, $actor->value, $actorId, $event->value, $event->target(), $targetId, $result, $errorCode, (string) Str::uuid7(),
                 json_encode((object) $details, JSON_THROW_ON_ERROR)],
         );
     }

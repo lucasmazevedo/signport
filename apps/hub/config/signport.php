@@ -39,6 +39,8 @@ return [
         // equal the Engine's ENGINE_OPERATION_DEADLINE_SECONDS and ENGINE_IDEMPOTENCY_RETENTION_SECONDS.
         'operation_deadline_assumed_seconds' => env('ENGINE_OPERATION_DEADLINE_ASSUMED_SECONDS', 120),
         'idempotency_retention_assumed_seconds' => env('ENGINE_IDEMPOTENCY_RETENTION_ASSUMED_SECONDS', 86400),
+        // P: the lifetime requested for a preparation (and so for the attempt), at most 900 s.
+        'preparation_lifetime_seconds' => env('SIGNPORT_PREPARATION_LIFETIME_SECONDS', 600),
     ],
 
     // Addresses of reverse proxies whose X-Forwarded-For is believed, for the client address only.

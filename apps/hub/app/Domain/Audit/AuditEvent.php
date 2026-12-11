@@ -22,6 +22,11 @@ enum AuditEvent: string
     case KeyQuarantined = 'key.quarantined';
     case AuthorizationRevoked = 'authorization.revoked';
     case AttemptCancelled = 'attempt.cancelled';
+    case AttemptFailed = 'attempt.failed';
+    case AttemptExpired = 'attempt.expired';
+    case AttemptReconciliationRequired = 'attempt.reconciliation_required';
+    case EngineIntegrityIncident = 'engine.integrity_incident';
+    case EngineDispatchUnknown = 'engine.dispatch_unknown';
     case ConsentRecorded = 'consent.recorded';
     case ConsentWithdrawn = 'consent.withdrawn';
     case AuditRetentionRun = 'audit.retention_run';

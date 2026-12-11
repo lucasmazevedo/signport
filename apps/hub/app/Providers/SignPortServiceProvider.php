@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Domain\Engine\EngineTiming;
 use App\Domain\Installation\IdentityConfiguration;
 use App\Domain\Installation\IdentityUnavailable;
 use App\Domain\Installation\InstallationGate;
@@ -91,6 +92,7 @@ final class SignPortServiceProvider extends ServiceProvider
             $this->app->make(SchemaValidator::class),
             $this->app->make(EngineSettings::class),
         ));
+        $this->app->singleton(EngineTiming::class, fn (): EngineTiming => EngineTiming::fromConfig());
         $this->registerInstallation();
     }
 
