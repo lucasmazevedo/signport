@@ -38,11 +38,6 @@ afterEach(function (): void {
     $this->hub->destroy();
 });
 
-function dsCreate(array $responses): void
-{
-    TransportFixture::get()->script('POST', '/v1/pdf/preparations', $responses);
-}
-
 it('writes the attempt and its reservation in one transaction and sends nothing', function (): void {
     [$attempt, $request] = Dispatch::start($this->a, $this->engine);
 
@@ -121,7 +116,7 @@ it('is a stage-gated action: only the testing mode lets this build start an atte
 it('creates, binds and awaits consent with one stable key and the canonical body', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
     $preparation = Dispatch::newId();
-    dsCreate([['status' => 201, 'body' => Dispatch::created($attempt, $preparation)]]);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $preparation)]]);
 
     $end = Dispatch::dispatcher()->create($this->a->tenant, $attempt);
 
@@ -183,7 +178,7 @@ function dsOutcomes(): array
 it('decides each answer by the outcome table', function (string $case): void {
     [$script, $end, $dispatches, $state, $status, $sleeps] = dsOutcomes()[$case];
     [$attempt] = Dispatch::start($this->a, $this->engine);
-    dsCreate($script($attempt, Dispatch::newId()));
+    Dispatch::script($script($attempt, Dispatch::newId()));
     $waited = [];
 
     $result = Dispatch::dispatcher(function (float $seconds) use (&$waited): void {
@@ -207,7 +202,7 @@ it('decides each answer by the outcome table', function (string $case): void {
 
 it('audits what happened without any certificate material', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
-    dsCreate([['status' => 201, 'reset' => true], ['status' => 422, 'body' => Dispatch::error('CERTIFICATE_INVALID')]]);
+    Dispatch::script([['status' => 201, 'reset' => true], ['status' => 422, 'body' => Dispatch::error('CERTIFICATE_INVALID')]]);
 
     Dispatch::dispatcher(fn (float $s) => null)->create($this->a->tenant, $attempt);
 
@@ -218,7 +213,7 @@ it('audits what happened without any certificate material', function (): void {
 
 it('opens an attempt incident for a conflict and for an answer that does not match', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
-    dsCreate([['status' => 409, 'body' => Dispatch::error('IDEMPOTENCY_CONFLICT')]]);
+    Dispatch::script([['status' => 409, 'body' => Dispatch::error('IDEMPOTENCY_CONFLICT')]]);
     Dispatch::dispatcher()->create($this->a->tenant, $attempt);
 
     expect(DB::table('engine_integrity_incidents')->pluck('kind')->all())->toBe(['idempotency_conflict'])
@@ -247,7 +242,7 @@ function dsFakeTime(): array
 
 it('retries within the horizon with the documented backoff and then leaves the attempt unresolved', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
-    dsCreate([['status' => 503, 'body' => Dispatch::error('SERVICE_UNAVAILABLE', true), 'repeat' => true]]);
+    Dispatch::script([['status' => 503, 'body' => Dispatch::error('SERVICE_UNAVAILABLE', true), 'repeat' => true]]);
     [$clock, $sleep, $recorded] = dsFakeTime();
 
     $end = Dispatch::dispatcher($sleep, $clock)->create($this->a->tenant, $attempt);
@@ -269,9 +264,24 @@ it('retries within the horizon with the documented backoff and then leaves the a
         ->and(count(Dispatch::creates($this->engine)))->toBe(count($waits) + 1);
 });
 
+it('closes a claim as unknown, and sends nothing, when the monotonic deadline is already spent after the claim', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    Dispatch::script([['status' => 201, 'body' => '{}']]);
+    $reads = 0;
+    $clock = function () use (&$reads): int {
+        return $reads++ === 0 ? 0 : 10_000_000_000_000; // the deadline is created at 0 and is spent by the next read
+    };
+
+    $end = Dispatch::dispatcher(null, $clock)->create($this->a->tenant, $attempt);
+
+    expect($end)->toBe(CreateEnd::Expired)->and(Dispatch::dispatches($attempt))->toBe(['1 create unknown'])
+        ->and(Dispatch::creates($this->engine))->toBe([])
+        ->and(Dispatch::requestState($attempt))->toBe('unresolved');
+});
+
 it('does not sleep past the horizon for a Retry-After that would end beyond it', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
-    dsCreate([['status' => 429, 'headers' => ['Retry-After' => '100000'], 'body' => Dispatch::error('RATE_LIMITED', true)]]);
+    Dispatch::script([['status' => 429, 'headers' => ['Retry-After' => '100000'], 'body' => Dispatch::error('RATE_LIMITED', true)]]);
     [$clock, $sleep, $recorded] = dsFakeTime();
 
     $end = Dispatch::dispatcher($sleep, $clock)->create($this->a->tenant, $attempt);
@@ -304,7 +314,7 @@ it('does not send when the Engine would no longer hold the key for the whole req
 
 it('is not moved by the application clock', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
-    dsCreate([['status' => 201, 'body' => Dispatch::created($attempt, Dispatch::newId())]]);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, Dispatch::newId())]]);
     Carbon::setTestNow(now()->addYears(10));
 
     try {
@@ -336,7 +346,7 @@ it('learns the id of a preparation created during cancellation, binds it for cle
     [$attempt] = Dispatch::start($this->a, $this->engine);
     app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
     $preparation = Dispatch::newId();
-    dsCreate([['status' => 201, 'body' => Dispatch::created($attempt, $preparation)]]);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $preparation)]]);
 
     expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::CleanupOnly)
         ->and(Dispatch::attemptStatus($attempt))->toBe('cancelled')
@@ -395,7 +405,7 @@ it('only records a late success for cleanup and never reactivates the attempt', 
 it('binds a preparation once: the same id again is a no-op, another one is an incident', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
     $first = Dispatch::newId();
-    dsCreate([['status' => 201, 'body' => Dispatch::created($attempt, $first)]]);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $first)]]);
     Dispatch::dispatcher()->create($this->a->tenant, $attempt);
     $answer = fn (string $id) => new Preparation($id, 'prepared', ...array_values(array_diff_key(json_decode(Dispatch::created($attempt, $id), true), ['preparation_id' => 1, 'status' => 1])));
     $binding = app(PreparationBinding::class);
@@ -437,7 +447,7 @@ it('classifies each answer to a delete', function (string $case): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
     app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
     $id = Dispatch::newId();
-    dsCreate([['status' => 201, 'body' => Dispatch::created($attempt, $id)]]);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $id)]]);
     Dispatch::dispatcher()->create($this->a->tenant, $attempt);
     [$answer, $end, $outcome] = dsDeletes()[$case];
     $this->engine->script('DELETE', "/v1/pdf/preparations/$id", [$answer]);
@@ -450,7 +460,7 @@ it('classifies each answer to a delete', function (string $case): void {
 it('retries a delete after a 503 and never sends one nobody asked for', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
     $id = Dispatch::newId();
-    dsCreate([['status' => 201, 'body' => Dispatch::created($attempt, $id)]]);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $id)]]);
     Dispatch::dispatcher()->create($this->a->tenant, $attempt);
     expect(Dispatch::dispatcher()->delete($this->a->tenant, $attempt))->toBe(DeleteEnd::NotDispatched);
 

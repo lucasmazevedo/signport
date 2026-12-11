@@ -109,6 +109,12 @@ final class Dispatch
         return (string) DB::selectOne('SELECT status FROM signing_attempts WHERE id = ?', [$attempt])->status;
     }
 
+    /** @param list<array<string, mixed>> $responses the answers to the next creates */
+    public static function script(array $responses): void
+    {
+        TransportFixture::get()->script('POST', '/v1/pdf/preparations', $responses);
+    }
+
     /** @return list<array<string, mixed>> the POST /v1/pdf/preparations requests the fixture saw */
     public static function creates(TransportFixture $fixture): array
     {

@@ -88,7 +88,8 @@ final readonly class EngineDispatcher
             }
             $deadline ??= new MonotonicDeadline($claim->secondsLeft, $this->nanoseconds);
             $this->checkpoints->reached('engine.after_claim');
-            if ($deadline->expired() || ! $this->recheck($tenantId, $attemptId, $claim, 'create', $deadline)) {
+            // The recheck always runs: it closes the just-made claim as unknown when the deadline is already spent.
+            if (! $this->recheck($tenantId, $attemptId, $claim, 'create', $deadline)) {
                 return $deadline->expired() ? $this->horizon($tenantId, $attemptId) : CreateEnd::Superseded;
             }
             $this->checkpoints->reached('engine.before_send');
@@ -347,7 +348,7 @@ final readonly class EngineDispatcher
             }
             $deadline ??= new MonotonicDeadline($claim->secondsLeft, $this->nanoseconds);
             $this->checkpoints->reached('engine.delete_after_claim');
-            if ($deadline->expired() || ! $this->recheck($tenantId, $attemptId, $claim, 'delete', $deadline)) {
+            if (! $this->recheck($tenantId, $attemptId, $claim, 'delete', $deadline)) {
                 return DeleteEnd::Superseded;
             }
             $reply = null;
