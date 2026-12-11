@@ -84,6 +84,7 @@ final class SignPortServiceProvider extends ServiceProvider
                 self::text($engine['ca_bundle'] ?? null),
                 self::text($engine['client_certificate'] ?? null),
                 self::text($engine['client_key'] ?? null),
+                createTimeout: (float) $this->app->make(EngineTiming::class)->tau(), // the POST is bounded by tau = D + 10 (plan §15.3)
             );
         });
         $this->app->bind(EngineTransport::class, fn (): EngineTransport => new EngineTransport($this->app->make(EngineSettings::class)));

@@ -26,6 +26,7 @@ use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use LogicException;
 use RuntimeException;
 
 /**
@@ -79,6 +80,7 @@ final readonly class EngineDispatcher
     /** Dispatches creates for one attempt until the outcome is decided, the horizon is reached or the run must stop. */
     public function create(string $tenantId, string $attemptId): CreateEnd
     {
+        $this->assertNoTransaction();
         $deadline = null;
         $sent = 0;
         while (true) {
@@ -121,6 +123,14 @@ final readonly class EngineDispatcher
         }
     }
 
+    /** The claim must commit before the send and no lock may be held across the network call (plan §15.3). */
+    private function assertNoTransaction(): void
+    {
+        if ($this->database->transactionLevel() !== 0) {
+            throw new LogicException('the Engine dispatcher must not run inside a transaction');
+        }
+    }
+
     private function claimCreate(string $tenantId, string $attemptId): DispatchClaim|CreateEnd
     {
         if ($this->operatingMode->refusalReason(AuthorizationAction::StartAttempt) !== null) {
@@ -149,6 +159,7 @@ final readonly class EngineDispatcher
                 );
             } catch (RuntimeException) {
                 $this->outcomes->openIncident($tenantId, $attemptId, 'request_material_unusable');
+                $this->outcomes->requireReconciliation($tenantId, $attemptId, 'request_material_unusable');
 
                 return CreateEnd::Incident;
             }
@@ -170,8 +181,22 @@ final readonly class EngineDispatcher
         }
         $status = $attempt->string('status');
         if ($status === 'cancelled') {
-            // Only to learn the preparation id, so that it can be deleted (plan §15.3, cancellation during creation).
-            return $prep->nullableString('cancel_requested_at') !== null ? null : 'the attempt is cancelled without a cleanup request';
+            // Only to learn the id of a creation that may already exist, so that it can be deleted (plan §15.3, cancellation
+            // during creation): a first create is never sent for a cancelled attempt, and no hold, incident, generation or
+            // tenant state is waived.
+            if ($prep->nullableString('cancel_requested_at') === null) {
+                return 'the attempt is cancelled without a cleanup request';
+            }
+            if ($attempt->bool('integrity_hold') || $tenant->string('status') !== 'active'
+                || $attempt->int('integrity_generation') !== $installation->int('integrity_generation')
+                || $this->outcomes->hasUnclearedIncident($attempt->string('tenant_id'), $attempt->string('id'))) {
+                return 'the attempt is not eligible';
+            }
+
+            return $this->database->selectOne(
+                "SELECT 1 FROM engine_dispatches WHERE attempt_id = ? AND operation = 'create' AND outcome IN ('pending', 'unknown', 'created') LIMIT 1",
+                [$attempt->string('id')],
+            ) !== null ? null : 'no creation can be in progress';
         }
         if ($status !== 'preparing' || $attempt->bool('integrity_hold') || $tenant->string('status') !== 'active'
             || $attempt->int('integrity_generation') !== $installation->int('integrity_generation')
@@ -247,6 +272,7 @@ final readonly class EngineDispatcher
                 if (! $this->binding->echoes($reply->value, $prep, $attempt)) {
                     $this->classify($claim->dispatchId, 'unknown', $status, null, $tenantId, $attemptId);
                     $this->outcomes->openIncident($tenantId, $attemptId, 'binding_mismatch');
+                    $this->outcomes->requireReconciliation($tenantId, $attemptId, 'binding_mismatch');
 
                     return DispatchVerdict::stop(CreateEnd::Incident);
                 }
@@ -260,6 +286,7 @@ final readonly class EngineDispatcher
                 $this->classify($claim->dispatchId, 'unknown', $status, null, $tenantId, $attemptId);
                 if ($reply !== null && $reply->kind === ReplyKind::Invalid && $status === 201) {
                     $this->outcomes->openIncident($tenantId, $attemptId, 'invalid_engine_response');
+                    $this->outcomes->requireReconciliation($tenantId, $attemptId, 'invalid_engine_response');
 
                     return DispatchVerdict::stop(CreateEnd::Incident);
                 }
@@ -340,6 +367,7 @@ final readonly class EngineDispatcher
     /** Dispatches DELETE for a preparation that must not stay (cancelled attempt, late or historical result). */
     public function delete(string $tenantId, string $attemptId): DeleteEnd
     {
+        $this->assertNoTransaction();
         $deadline = null;
         for ($sent = 1; $sent <= self::DELETE_SENDS; $sent++) {
             $claim = $this->claimDelete($tenantId, $attemptId);

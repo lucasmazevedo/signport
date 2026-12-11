@@ -279,6 +279,12 @@ $mutations = [
     [$binding, '|| $attempt->int(\'state_version\') !== $expectedStateVersion', '', $dispatch],
     [$binding, "\$this->outcomes->openIncident(\$tenantId, \$attemptId, 'second_preparation');", '', $dispatch],
     [$binding, '! hash_equals((string) $attempt->nullableString(\'certificate_sha256\'), $answer->certificateSha256)', 'false', $dispatch],
+    [$dispatcher, "? null : 'no creation can be in progress';", '? null : null;', $dispatch],
+    [$dispatcher, "if (\$attempt->bool('integrity_hold') || \$tenant", 'if (false || $tenant', $dispatch],
+    [$dispatcher, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'invalid_engine_response');", '', $dispatch],
+    [$dispatcher, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'request_material_unusable');", '', $dispatch],
+    [$dispatcher, 'if ($this->database->transactionLevel() !== 0) {', 'if (false) {', $dispatch],
+    [$binding, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'binding_mismatch');", '', $dispatch],
 ];
 
 $run = static function (string ...$tests) use ($root): int {

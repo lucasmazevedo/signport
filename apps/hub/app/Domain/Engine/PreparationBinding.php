@@ -87,6 +87,7 @@ final readonly class PreparationBinding
             }
             if (! $this->echoes($answer, $prep, $attempt)) {
                 $this->outcomes->openIncident($tenantId, $attemptId, 'binding_mismatch');
+                $this->outcomes->requireReconciliation($tenantId, $attemptId, 'binding_mismatch');
 
                 return CreateEnd::Incident;
             }

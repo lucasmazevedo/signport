@@ -6,6 +6,7 @@
 declare(strict_types=1);
 
 use App\Domain\DomainRefused;
+use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Engine\CreateEnd;
 use App\Domain\Engine\DeleteEnd;
 use App\Domain\Engine\EngineTiming;
@@ -153,13 +154,13 @@ function dsOutcomes(): array
         'an undeclared 200 is not a creation' => [fn ($a, $p) => [['status' => 200, 'body' => Dispatch::created($a, $p)], $created($a, $p)], CreateEnd::Bound,
             ['1 create unknown', '2 create created'], 'bound', 'awaiting_consent', 1],
         '201 with an invalid body' => [fn ($a, $p) => [['status' => 201, 'body' => '{"preparation_id":"x"}']], CreateEnd::Incident,
-            ['1 create unknown'], 'reserved', 'preparing', 0],
+            ['1 create unknown'], 'reserved', 'reconciliation_required', 0],
         '201 for another document' => [fn ($a, $p) => [$created($a, $p, ['document_sha256' => str_repeat('f', 64)])], CreateEnd::Incident,
-            ['1 create unknown'], 'reserved', 'preparing', 0],
+            ['1 create unknown'], 'reserved', 'reconciliation_required', 0],
         '201 for another certificate' => [fn ($a, $p) => [$created($a, $p, ['certificate_sha256' => str_repeat('f', 64)])], CreateEnd::Incident,
-            ['1 create unknown'], 'reserved', 'preparing', 0],
+            ['1 create unknown'], 'reserved', 'reconciliation_required', 0],
         '201 with another expiry' => [fn ($a, $p) => [$created($a, $p, ['expires_at' => '2099-01-01T00:00:00Z'])], CreateEnd::Incident,
-            ['1 create unknown'], 'reserved', 'preparing', 0],
+            ['1 create unknown'], 'reserved', 'reconciliation_required', 0],
         '201 that is not prepared is cleanup only' => [fn ($a, $p) => [$created($a, $p, ['status' => 'completed'])], CreateEnd::CleanupOnly,
             ['1 create created'], 'bound_for_cleanup', 'preparing', 0],
         '422 with nothing earlier fails the attempt' => [fn ($a, $p) => [$error(422, 'DOCUMENT_HASH_MISMATCH')], CreateEnd::Refused,
@@ -342,13 +343,24 @@ it('validates the assumed Engine timing at construction', function (int $lifetim
 
 // ------------------------------------------------------------------ cancellation, late results, cleanup
 
+/** A creation that is in progress when the user cancels: the first send is uncertain, the cancel lands during the wait, the next answer is the 201. */
+function dsCancelMidCreate(string $attempt, string $preparation): CreateEnd
+{
+    Dispatch::script([
+        ['status' => 503, 'body' => Dispatch::error('SERVICE_UNAVAILABLE', true)],
+        ['status' => 201, 'body' => Dispatch::created($attempt, $preparation)],
+    ]);
+
+    return Dispatch::dispatcher(function (float $seconds) use ($attempt): void {
+        app(SigningWorkflow::class)->cancelAttempt(test()->a->actor(), $attempt);
+    })->create(test()->a->tenant, $attempt);
+}
+
 it('learns the id of a preparation created during cancellation, binds it for cleanup only and deletes it', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
-    app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
     $preparation = Dispatch::newId();
-    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $preparation)]]);
 
-    expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::CleanupOnly)
+    expect(dsCancelMidCreate($attempt, $preparation))->toBe(CreateEnd::CleanupOnly)
         ->and(Dispatch::attemptStatus($attempt))->toBe('cancelled')
         ->and(Dispatch::requestState($attempt))->toBe('bound_for_cleanup');
 
@@ -356,10 +368,70 @@ it('learns the id of a preparation created during cancellation, binds it for cle
     expect(Dispatch::dispatcher()->delete($this->a->tenant, $attempt))->toBe(DeleteEnd::Deleted)
         ->and(Dispatch::dispatcher()->delete($this->a->tenant, $attempt))->toBe(DeleteEnd::NotNeeded)
         ->and(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('engine_cancel_confirmed_at'))->not->toBeNull()
-        ->and(Dispatch::dispatches($attempt))->toBe(['1 create created', '2 delete deleted'])
+        ->and(Dispatch::dispatches($attempt))->toBe(['1 create unknown', '2 create created', '3 delete deleted'])
         ->and(Dispatch::attemptStatus($attempt))->toBe('cancelled');
     $deletes = array_filter($this->engine->log(), fn (array $r): bool => $r['method'] === 'DELETE');
     expect($deletes)->toHaveCount(1);
+});
+
+it('sends no first create for an attempt cancelled before any send, even with a cleanup request', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, Dispatch::newId())]]);
+
+    expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::NotDispatched)
+        ->and(Dispatch::creates($this->engine))->toBe([])->and(Dispatch::dispatches($attempt))->toBe([]);
+});
+
+it('does not learn a cancelled attempt\'s preparation while it is held, has an incident or its tenant is not active', function (string $case): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    Dispatch::script([['status' => 503, 'body' => Dispatch::error('SERVICE_UNAVAILABLE', true)]]);
+    $first = Dispatch::dispatcher(function (float $seconds) use ($attempt, $case): void {
+        app(SigningWorkflow::class)->cancelAttempt(test()->a->actor(), $attempt);
+        if ($case === 'held') {
+            DB::unprepared("ALTER TABLE signing_attempts DISABLE TRIGGER USER; UPDATE signing_attempts SET integrity_hold = true WHERE id = '$attempt'; ALTER TABLE signing_attempts ENABLE TRIGGER USER");
+        } elseif ($case === 'incident') {
+            DB::transaction(fn () => app(AttemptOutcomes::class)->openIncident(test()->a->tenant, $attempt, 'x'));
+        } else {
+            DB::update("UPDATE tenants SET status = 'suspended' WHERE id = ?", [test()->a->tenant]);
+        }
+    })->create($this->a->tenant, $attempt);
+    $sent = count(Dispatch::creates($this->engine));
+
+    expect($first)->toBe(CreateEnd::NotDispatched)->and(Dispatch::dispatches($attempt))->toBe(['1 create unknown'])
+        ->and(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::NotDispatched)
+        ->and(count(Dispatch::creates($this->engine)))->toBe($sent);
+})->with(['held', 'incident', 'tenant suspended']);
+
+it('does not bind a preparation after its incident is cleared, because the attempt is held', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    $id = Dispatch::newId();
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $id, ['document_sha256' => str_repeat('f', 64)])]]);
+    expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::Incident)
+        ->and(Dispatch::attemptStatus($attempt))->toBe('reconciliation_required');
+    DB::unprepared("UPDATE engine_integrity_incidents SET status = 'cleared', cleared_at = clock_timestamp(), cleared_by = 'test'");
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $id)]]);
+
+    expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->not->toBe(CreateEnd::Bound)
+        ->and(Dispatch::attemptStatus($attempt))->toBe('reconciliation_required');
+});
+
+it('holds the attempt when an answer handed to the binding does not echo the request', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    $version = DB::selectOne('SELECT state_version FROM signing_attempts WHERE id = ?', [$attempt])->state_version;
+    $answer = new Preparation($id = Dispatch::newId(), 'prepared', ...array_values(array_diff_key(
+        json_decode(Dispatch::created($attempt, $id, ['document_sha256' => str_repeat('f', 64)]), true), ['preparation_id' => 1, 'status' => 1],
+    )));
+
+    expect(app(PreparationBinding::class)->bind($this->a->tenant, $attempt, $answer, $version))->toBe(CreateEnd::Incident)
+        ->and(Dispatch::attemptStatus($attempt))->toBe('reconciliation_required')->and(Dispatch::requestState($attempt))->toBe('reserved');
+});
+
+it('refuses to run inside a transaction', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+
+    expect(fn () => DB::transaction(fn () => Dispatch::dispatcher()->create($this->a->tenant, $attempt)))->toThrow(LogicException::class)
+        ->and(Dispatch::creates($this->engine))->toBe([]);
 });
 
 it('sends no create for a cancelled attempt nobody wants cleaned', function (): void {
@@ -456,15 +528,13 @@ function dsDeletes(): array
 
 it('classifies each answer to a delete', function (string $case): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
-    app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
     $id = Dispatch::newId();
-    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, $id)]]);
-    Dispatch::dispatcher()->create($this->a->tenant, $attempt);
+    dsCancelMidCreate($attempt, $id);
     [$answer, $end, $outcome] = dsDeletes()[$case];
     $this->engine->script('DELETE', "/v1/pdf/preparations/$id", [$answer]);
 
     expect(Dispatch::dispatcher()->delete($this->a->tenant, $attempt))->toBe($end)
-        ->and(Dispatch::dispatches($attempt))->toBe(['1 create created', "2 delete $outcome"])
+        ->and(Dispatch::dispatches($attempt))->toBe(['1 create unknown', '2 create created', "3 delete $outcome"])
         ->and(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('engine_cancel_confirmed_at'))->toBeNull();
 })->with(array_keys(dsDeletes()));
 
@@ -501,7 +571,8 @@ it('does not send material that was damaged or removed', function (string $how):
     }
 
     expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::Incident)
-        ->and(DB::table('engine_dispatches')->count())->toBe(0)->and(Dispatch::creates($this->engine))->toBe([]);
+        ->and(DB::table('engine_dispatches')->count())->toBe(0)->and(Dispatch::creates($this->engine))->toBe([])
+        ->and(Dispatch::attemptStatus($attempt))->toBe('reconciliation_required');
 })->with(['damaged', 'removed']);
 
 it('does not send a request whose stored hash no longer matches the sealed material', function (): void {
