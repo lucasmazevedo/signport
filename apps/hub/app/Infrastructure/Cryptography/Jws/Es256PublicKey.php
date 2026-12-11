@@ -9,6 +9,7 @@ namespace App\Infrastructure\Cryptography\Jws;
 
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Base64\StrictBase64Url;
+use App\Infrastructure\Cryptography\Jcs\Jcs;
 use App\Infrastructure\Cryptography\Json\JsonObject;
 use InvalidArgumentException;
 
@@ -50,5 +51,32 @@ final readonly class Es256PublicKey
         }
 
         return new self($kid, $details['key']);
+    }
+
+    /** The public JWK members that identify the key (RFC 7517), with fixed-width coordinates. */
+    public function toJwk(): JsonObject
+    {
+        $key = openssl_pkey_get_public($this->pem);
+        $details = $key === false ? false : openssl_pkey_get_details($key);
+        $ec = $details === false ? null : ($details['ec'] ?? null);
+        if (! is_array($ec) || ! is_string($ec['x'] ?? null) || ! is_string($ec['y'] ?? null)) {
+            throw new InvalidArgumentException('not a P-256 public key');
+        }
+        // OpenSSL returns the coordinates as integers, without leading zeros.
+        $coordinate = static fn (string $bytes): string => StrictBase64Url::encode(str_pad($bytes, 32, "\0", STR_PAD_LEFT));
+
+        return JsonObject::fromMap([
+            'kty' => 'EC', 'crv' => 'P-256', 'x' => $coordinate($ec['x']), 'y' => $coordinate($ec['y']),
+            'kid' => $this->kid, 'use' => 'sig', 'alg' => 'ES256',
+        ]);
+    }
+
+    /** RFC 7638. */
+    public function thumbprint(): string
+    {
+        $jwk = $this->toJwk();
+        $required = JsonObject::fromMap(['crv' => 'P-256', 'kty' => 'EC', 'x' => $jwk->get('x'), 'y' => $jwk->get('y')]);
+
+        return StrictBase64Url::encode(hash('sha256', Jcs::canonicalize($required), true));
     }
 }
