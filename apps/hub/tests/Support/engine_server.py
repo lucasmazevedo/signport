@@ -34,6 +34,7 @@ def main() -> int:
     parser.add_argument("--lease", default="300")
     parser.add_argument("--retention", default="86400")
     parser.add_argument("--sample-pdf", default=None)
+    parser.add_argument("--crash-at", default=None, help="exit the process at this Engine fault point (test only)")
     args = parser.parse_args()
 
     root = Path(os.environ["SIGNPORT_ENGINE_ROOT"]).resolve()
@@ -101,6 +102,24 @@ def main() -> int:
     )
     if args.sample_pdf:
         Path(args.sample_pdf).write_bytes(synthetic_pdf())  # synthetic, generated, never a clinical document
+    if args.crash_at:
+        # A crash of the whole Engine process at a named fault point, as the Engine's own recovery tests do.
+        from signport_engine import service as engine_service
+        from signport_engine.faults import FAULT_POINTS
+
+        assert args.crash_at in FAULT_POINTS, args.crash_at
+        original_init = engine_service.PreparationService.__init__
+
+        class CrashAt:
+            def hit(self, name: str) -> None:
+                if name == args.crash_at:
+                    os._exit(137)
+
+        def crashing_init(self: object, *a: object, **k: object) -> None:
+            k["faults"] = CrashAt()
+            original_init(self, *a, **k)  # type: ignore[arg-type]
+
+        engine_service.PreparationService.__init__ = crashing_init  # type: ignore[method-assign]
     service(env)  # operator maintenance: migrate and accept the synthetic LPA, as the Engine's own tests do
 
     import uvicorn
