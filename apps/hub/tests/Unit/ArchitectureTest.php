@@ -15,7 +15,17 @@ arch('no debugging helpers reach the code')->expect(['dd', 'dump', 'var_dump', '
 
 arch('infrastructure does not depend on HTTP or the console')
     ->expect('App\Infrastructure')
-    ->not->toUse(['App\Http', 'App\Console', 'Illuminate\Http', 'Symfony\Component\HttpFoundation']);
+    ->not->toUse(['App\Http', 'App\Console', 'Illuminate\Http\Request', 'Illuminate\Http\Response',
+        'Illuminate\Http\JsonResponse', 'Illuminate\Http\RedirectResponse', 'Symfony\Component\HttpFoundation']);
+
+// A4a: one outbound HTTP path, the bounded Engine transport; no other code reaches the HTTP client or Guzzle.
+arch('only the Engine transport reaches the HTTP client')
+    ->expect(['Illuminate\Http\Client', 'GuzzleHttp'])
+    ->toOnlyBeUsedIn(['App\Infrastructure\Engine\EngineTransport', 'App\Infrastructure\Engine\BoundedSink']);
+
+arch('the Engine client reaches the network only through its transport')
+    ->expect('App\Infrastructure\Engine\EngineClient')
+    ->not->toUse(['Illuminate\Http\Client', 'GuzzleHttp', 'Illuminate\Support\Facades\Http']);
 
 // D-A02: the library's parser keeps the last duplicate member, so only its signer may be reached.
 arch('the JWT library token parser and validator are never used')
