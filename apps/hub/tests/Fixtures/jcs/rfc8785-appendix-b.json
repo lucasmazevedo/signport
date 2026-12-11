@@ -1,0 +1,132 @@
+[
+ {
+  "hex": "0000000000000000",
+  "expected": "0",
+  "note": "Zero"
+ },
+ {
+  "hex": "8000000000000000",
+  "expected": "0",
+  "note": "Minus zero"
+ },
+ {
+  "hex": "0000000000000001",
+  "expected": "5e-324",
+  "note": "Min pos number"
+ },
+ {
+  "hex": "8000000000000001",
+  "expected": "-5e-324",
+  "note": "Min neg number"
+ },
+ {
+  "hex": "7fefffffffffffff",
+  "expected": "1.7976931348623157e+308",
+  "note": "Max pos number"
+ },
+ {
+  "hex": "ffefffffffffffff",
+  "expected": "-1.7976931348623157e+308",
+  "note": "Max neg number"
+ },
+ {
+  "hex": "4340000000000000",
+  "expected": "9007199254740992",
+  "note": "Max pos int    (1)"
+ },
+ {
+  "hex": "c340000000000000",
+  "expected": "-9007199254740992",
+  "note": "Max neg int    (1)"
+ },
+ {
+  "hex": "4430000000000000",
+  "expected": "295147905179352830000",
+  "note": "~2**68         (2)"
+ },
+ {
+  "hex": "44b52d02c7e14af5",
+  "expected": "9.999999999999997e+22",
+  "note": ""
+ },
+ {
+  "hex": "44b52d02c7e14af6",
+  "expected": "1e+23",
+  "note": ""
+ },
+ {
+  "hex": "44b52d02c7e14af7",
+  "expected": "1.0000000000000001e+23",
+  "note": ""
+ },
+ {
+  "hex": "444b1ae4d6e2ef4e",
+  "expected": "999999999999999700000",
+  "note": ""
+ },
+ {
+  "hex": "444b1ae4d6e2ef4f",
+  "expected": "999999999999999900000",
+  "note": ""
+ },
+ {
+  "hex": "444b1ae4d6e2ef50",
+  "expected": "1e+21",
+  "note": ""
+ },
+ {
+  "hex": "3eb0c6f7a0b5ed8c",
+  "expected": "9.999999999999997e-7",
+  "note": ""
+ },
+ {
+  "hex": "3eb0c6f7a0b5ed8d",
+  "expected": "0.000001",
+  "note": ""
+ },
+ {
+  "hex": "41b3de4355555553",
+  "expected": "333333333.3333332",
+  "note": ""
+ },
+ {
+  "hex": "41b3de4355555554",
+  "expected": "333333333.33333325",
+  "note": ""
+ },
+ {
+  "hex": "41b3de4355555555",
+  "expected": "333333333.3333333",
+  "note": ""
+ },
+ {
+  "hex": "41b3de4355555556",
+  "expected": "333333333.3333334",
+  "note": ""
+ },
+ {
+  "hex": "41b3de4355555557",
+  "expected": "333333333.33333343",
+  "note": ""
+ },
+ {
+  "hex": "becbf647612f3696",
+  "expected": "-0.0000033333333333333333",
+  "note": ""
+ },
+ {
+  "hex": "43143ff3c1cb0959",
+  "expected": "1424953923781206.2",
+  "note": "Round to even  (4)"
+ },
+ {
+  "hex": "7fffffffffffffff",
+  "expected": null,
+  "note": "NaN (3) must error"
+ },
+ {
+  "hex": "7ff0000000000000",
+  "expected": null,
+  "note": "Infinity (3) must error"
+ }
+]

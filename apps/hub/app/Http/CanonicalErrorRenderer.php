@@ -9,6 +9,7 @@ namespace App\Http;
 
 use App\Domain\Installation\ActionRefused;
 use App\Http\Middleware\CorrelationId;
+use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -46,6 +47,8 @@ final class CanonicalErrorRenderer
         return match (true) {
             $e instanceof ActionRefused => ErrorCode::ServiceUnavailable,
             $e instanceof ValidationException => ErrorCode::ValidationFailed,
+            // Uniform: the reason never reaches the response (plan §12.1).
+            $e instanceof JwsRejected => ErrorCode::AuthorizationInvalid,
             $e instanceof AuthenticationException => ErrorCode::Unauthenticated,
             $e instanceof HttpExceptionInterface => self::fromStatus($e->getStatusCode()),
             default => ErrorCode::InternalError,

@@ -139,6 +139,16 @@ jobs:
           -v "$PWD:/repo" -v "$RUNNER_TEMP/composer:/phar:ro" -w /repo/apps/hub
           -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer-home -e COMPOSER_PHAR=/phar/composer.phar
           "$PHP_IMAGE" sh tools/install-dependencies.sh
+      # The cross-language tests run the Protocol reference verifier and canonicalize 5.1.0 inside the
+      # runtime image, with the same verified Node.js and frozen lockfile as the protocol job.
+      - name: Node.js from the official distribution (verified)
+        run: bash tools/ci/install-node.sh "$RUNNER_TEMP/node-v22.19.0"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: packages/protocol/package.json
+      - name: Protocol dependencies for the cross-language tests
+        working-directory: packages/protocol
+        run: pnpm install --frozen-lockfile
       - name: Start PostgreSQL 18 on a network without egress
         run: |
           docker network create --internal hubnet
@@ -154,7 +164,8 @@ jobs:
       - name: Pint, Larastan, Pest, boot smoke test and targeted mutation
         run: >
           docker run --rm --network hubnet --cap-drop ALL --security-opt no-new-privileges
-          --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo/apps/hub -e HOME=/tmp
+          --user "$(id -u):$(id -g)" -v "$PWD:/repo" -v "$RUNNER_TEMP/node-v22.19.0:/node:ro" -w /repo/apps/hub -e HOME=/tmp
+          -e SIGNPORT_NODE=/node/bin/node
           -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=pg -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
           "$PHP_IMAGE" sh -ec '
           php artisan package:discover --ansi;

@@ -9,6 +9,7 @@ namespace App\Providers;
 
 use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\StageGate;
+use App\Infrastructure\Contracts\SchemaValidator;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
 
@@ -16,6 +17,11 @@ final class SignPortServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        // One canonical schema set, from the repository; the path is not configurable, so it cannot be redirected.
+        $this->app->singleton(SchemaValidator::class, fn (): SchemaValidator => new SchemaValidator(
+            $this->app->basePath('../../packages/protocol/schemas'),
+        ));
+
         $this->app->bind(StageGate::class, fn (): StageGate => StageGate::ofThisBuild());
 
         $this->app->bind(OperatingMode::class, function (): OperatingMode {

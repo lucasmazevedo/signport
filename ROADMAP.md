@@ -26,7 +26,7 @@ Canonical implementation order (ADR-0013). SPEC.md §§13, 21 and 28 detail gate
 
 ## Release status
 - v0.1.0 (P0 + P1): the E10 implementation evidence is tied to `main` at `2c0ed13`. Release preparation (documentation, licensing and version metadata) is on `chore/prepare-v0.1.0` (PR #45) and will have its own merge commit; the release commit is the one tagged at publication, which is not necessarily `2c0ed13`. Draft notes are in `docs/releases/v0.1.0.md`; gates are in `docs/release-gates.md`. Source-publication gates resolved with maintainer decisions D-R08–D-R13 (verified Node.js in CI, licensing matrix and REUSE.toml, final ADR-0001, Git-history secret scan, accepted dependency-provenance residual risk); still open before publication: the brand decision (L09, a materially similar name is in use), external review of PR #45 and separate tag/release authorization. Professional legal review is deferred (D-R10). **Not published:** no tag, GitHub release or package exists until a separate publication authorization. It is a pre-alpha development milestone, not a production-ready platform.
-- Next: v0.2.0 (P1.5–P4). P1.5 is planned and not started.
+- Next: v0.2.0 (P1.5–P4). P1.5 is in progress: the research stages, the Protocol/SPEC corrections and the Hub bootstrap (A1) are merged; later stages are not complete and no authorization action is usable yet.
 
 ## Release mapping (SPEC §21)
 | Release | Phases |

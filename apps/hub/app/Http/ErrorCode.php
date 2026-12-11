@@ -12,6 +12,7 @@ enum ErrorCode: string
 {
     case ValidationFailed = 'VALIDATION_FAILED';
     case Unauthenticated = 'UNAUTHENTICATED';
+    case AuthorizationInvalid = 'AUTHORIZATION_INVALID';
     case Forbidden = 'FORBIDDEN';
     case NotFound = 'NOT_FOUND';
     case PayloadTooLarge = 'PAYLOAD_TOO_LARGE';
@@ -23,7 +24,7 @@ enum ErrorCode: string
     {
         return match ($this) {
             self::ValidationFailed => 422,
-            self::Unauthenticated => 401,
+            self::Unauthenticated, self::AuthorizationInvalid => 401,
             self::Forbidden => 403,
             self::NotFound => 404,
             self::PayloadTooLarge => 413,
@@ -43,6 +44,7 @@ enum ErrorCode: string
         return match ($this) {
             self::ValidationFailed => 'The request is invalid.',
             self::Unauthenticated => 'Authentication is required.',
+            self::AuthorizationInvalid => 'The authorization is not valid.',
             self::Forbidden => 'The request is not allowed.',
             self::NotFound => 'The resource was not found.',
             self::PayloadTooLarge => 'The request body is too large.',
