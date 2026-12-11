@@ -7,12 +7,14 @@ declare(strict_types=1);
 
 namespace App\Domain\Installation;
 
+use App\Domain\Audit\ActorType;
+use App\Domain\Audit\AuditEvent;
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\Installation\Keys\KeyCommandRefused;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
 use App\Infrastructure\Database\Locks;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
-use Psr\Log\LoggerInterface;
 
 /**
  * Creates the installation once (plan §13.1). Files come first and the database row last, so an interrupted run can
@@ -27,7 +29,7 @@ final readonly class InitializeInstallation
         private Keyring $keyring,
         private RecoveryJournal $journal,
         private Connection $database,
-        private LoggerInterface $log,
+        private AuditRecorder $audit,
     ) {}
 
     /** @return string the instance id */
@@ -52,8 +54,9 @@ final readonly class InitializeInstallation
             Locks::exclusive($this->database, function () use ($instanceId, $configured): void {
                 $this->assertNotInitialized();
                 $this->installations->insert($instanceId, $configured);
+                $this->audit->record(AuditEvent::InstallationProvisioned, ActorType::Operator, $instanceId,
+                    ['environment' => $configured->environment->value]);
             });
-            $this->log->notice('installation.provisioned', ['instance_id' => $instanceId, 'environment' => $configured->environment->value]);
 
             return $instanceId;
         });

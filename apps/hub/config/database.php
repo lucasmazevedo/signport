@@ -5,20 +5,28 @@
 
 declare(strict_types=1);
 
+$pgsql = [
+    'driver' => 'pgsql',
+    'host' => env('DB_HOST', '127.0.0.1'),
+    'port' => env('DB_PORT', '5432'),
+    'database' => env('DB_DATABASE', 'signport_hub'),
+    'username' => env('DB_USERNAME', 'signport_hub'),
+    'password' => env('DB_PASSWORD', ''),
+    'charset' => 'utf8',
+    'prefix' => '',
+    'search_path' => 'public',
+    'sslmode' => env('DB_SSLMODE', 'prefer'),
+];
+
 return [
     'default' => 'pgsql',
     'connections' => [
-        'pgsql' => [
-            'driver' => 'pgsql',
-            'host' => env('DB_HOST', '127.0.0.1'),
-            'port' => env('DB_PORT', '5432'),
-            'database' => env('DB_DATABASE', 'signport_hub'),
-            'username' => env('DB_USERNAME', 'signport_hub'),
-            'password' => env('DB_PASSWORD', ''),
-            'charset' => 'utf8',
-            'prefix' => '',
-            'search_path' => 'public',
-            'sslmode' => env('DB_SSLMODE', 'prefer'),
+        'pgsql' => $pgsql,
+        // Used only by signport:audit:prune; the role is provisioned by the operator (README).
+        'audit_retention' => [
+            ...$pgsql,
+            'username' => env('DB_AUDIT_RETENTION_USERNAME'),
+            'password' => env('DB_AUDIT_RETENTION_PASSWORD', ''),
         ],
     ],
     'migrations' => ['table' => 'migrations', 'update_date_on_publish' => true],

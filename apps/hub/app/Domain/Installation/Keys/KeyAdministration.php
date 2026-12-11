@@ -7,9 +7,13 @@ declare(strict_types=1);
 
 namespace App\Domain\Installation\Keys;
 
+use App\Domain\Audit\ActorType;
+use App\Domain\Audit\AuditEvent;
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\Installation\Installation;
 use App\Domain\Installation\InstallationStore;
 use App\Domain\Installation\OperatingMode;
+use App\Domain\LocalAuthorization\AuthorizationRevocation;
 use App\Infrastructure\Cryptography\Jws\Es256PrivateKey;
 use App\Infrastructure\Cryptography\Keyring\KeyEntry;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
@@ -18,7 +22,6 @@ use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Files\Checkpoints;
 use Closure;
 use Illuminate\Database\Connection;
-use Psr\Log\LoggerInterface;
 
 /**
  * Key lifecycle (plan §14.3). Every operation holds F0 exclusively from its first file effect to its last, and the
@@ -37,7 +40,8 @@ final readonly class KeyAdministration
         private SigningKeyStore $keys,
         private OperatingMode $operatingMode,
         private Checkpoints $checkpoints,
-        private LoggerInterface $log,
+        private AuditRecorder $audit,
+        private AuthorizationRevocation $authorizations,
     ) {}
 
     /** @return string the new kid */
@@ -107,17 +111,18 @@ final readonly class KeyAdministration
             $this->transaction(function () use ($kid, $reason): void {
                 if (! ($this->keys->lockAll()[$kid] ?? null)?->status->isTerminal()) {
                     $this->keys->revoke($kid, $reason->value);
+                    $this->record(AuditEvent::KeyRevoked, $kid, ['reason' => $reason->value]);
                 }
                 $this->checkpoints->reached('revoke:before-commit');
             });
             $this->checkpoints->reached('revoke:committed');
+            $this->revokeAuthorizations($kid);
             $this->keyring->removePrivateKey($kid);
-            $this->log->notice('key.revoked', ['kid' => $kid, 'reason' => $reason->value]);
         });
     }
 
     /**
-     * Retires every superseded key whose verification window has ended.
+     * Retires every superseded key whose verification window has ended and that no issued authorization depends on.
      *
      * @return list<string> the kids retired
      */
@@ -126,20 +131,20 @@ final readonly class KeyAdministration
         return $this->keyring->fence->exclusive(function (): array {
             $this->keyring->manifest();
             $this->keyring->generation();
-            if (array_filter($this->keys->all(), self::isExpired(...)) === []) {
+            if (array_filter($this->keys->all(), $this->isRetirable(...)) === []) {
                 return [];
             }
             $retired = $this->transaction(function (): array {
-                $expired = array_filter($this->keys->lockAll(), self::isExpired(...));
-                foreach ($expired as $key) {
+                $retirable = array_filter($this->keys->lockAll(), $this->isRetirable(...));
+                foreach ($retirable as $key) {
                     $this->keys->retire($key->kid);
+                    $this->record(AuditEvent::KeyRetired, $key->kid);
                 }
 
-                return array_keys($expired);
+                return array_keys($retirable);
             });
             $this->checkpoints->reached('retire:committed');
             $this->keyring->advanceGeneration();
-            $this->log->notice('key.retired', ['kids' => $retired]);
 
             return $retired;
         });
@@ -160,9 +165,8 @@ final readonly class KeyAdministration
             $this->keyring->writeTombstone($kid, ($manifest[$kid] ?? null)?->thumbprint, RevocationReason::Quarantine->value);
             $this->checkpoints->reached('quarantine:tombstone');
             $this->keyring->advanceGeneration();
-            $this->transaction(static fn (): null => null);
+            $this->transaction(fn () => $this->record(AuditEvent::KeyQuarantined, $kid));
             $this->keyring->removePrivateKey($kid);
-            $this->log->notice('key.quarantined', ['kid' => $kid]);
         });
     }
 
@@ -216,12 +220,19 @@ final readonly class KeyAdministration
             $this->transaction(function () use ($tombstones, $reasons): void {
                 foreach ($this->keys->lockAll() as $key) {
                     if (in_array($key->kid, $tombstones, true) && ! $key->status->isTerminal()) {
-                        $this->keys->revoke($key->kid, $reasons[$key->kid] ?? RevocationReason::Unreadable->value);
+                        $reason = $reasons[$key->kid] ?? RevocationReason::Unreadable->value;
+                        $this->keys->revoke($key->kid, $reason);
+                        $this->record(AuditEvent::KeyRevoked, $key->kid, ['reason' => $reason]);
                     }
                 }
             });
+            // A revocation that was interrupted between the key and its authorizations is finished here.
+            foreach ($this->keys->all() as $key) {
+                if ($key->status === KeyStatus::Revoked) {
+                    $this->revokeAuthorizations($key->kid);
+                }
+            }
             $this->removeLeftovers();
-            $this->log->notice('keyring.reconciled');
 
             return $this->unregistered();
         });
@@ -262,6 +273,7 @@ final readonly class KeyAdministration
                     $this->keys->supersede($active);
                 }
                 $this->keys->activate($kid);
+                $this->record($replacing ? AuditEvent::KeyRotated : AuditEvent::KeyActivated, $kid);
                 $this->checkpoints->reached('promote:before-commit');
 
                 return $active;
@@ -272,7 +284,6 @@ final readonly class KeyAdministration
             if ($superseded !== null) {
                 $this->keyring->removePrivateKey($superseded);
             }
-            $this->log->notice($replacing ? 'key.rotated' : 'key.activated', ['kid' => $kid]);
         });
     }
 
@@ -291,10 +302,10 @@ final readonly class KeyAdministration
         $this->transaction(function () use ($key, $installation): void {
             $this->assertRoomForOneMore();
             $this->keys->insertPending($key->publicKey, $installation->environment);
+            $this->record(AuditEvent::KeyGenerated, $key->kid);
             $this->checkpoints->reached('generate:before-commit');
         });
         $this->checkpoints->reached('generate:committed');
-        $this->log->notice('key.generated', ['kid' => $key->kid]);
     }
 
     private function removeLeftovers(): int
@@ -332,9 +343,30 @@ final readonly class KeyAdministration
         }
     }
 
-    private static function isExpired(SigningKey $key): bool
+    private function isRetirable(SigningKey $key): bool
     {
-        return $key->status === KeyStatus::VerifyOnly && ! $key->verificationOpen;
+        return $key->status === KeyStatus::VerifyOnly && ! $key->verificationOpen && ! $this->authorizations->keyHasIssued($key->kid);
+    }
+
+    /**
+     * Plan §14.3 step 5: in batches, each one transaction, repeatable until none is left. No key changes here, so the
+     * key generation does not advance and stays equal to the keyring's.
+     */
+    private function revokeAuthorizations(string $kid): void
+    {
+        while ($this->authorizations->keyHasIssued($kid)) {
+            Locks::exclusive($this->database, function () use ($kid): void {
+                $this->installations->lockForChange() ?? throw new KeyCommandRefused('the installation is not initialized');
+                $this->authorizations->batchOfKey($kid);
+            });
+            $this->checkpoints->reached('revoke:authorizations');
+        }
+    }
+
+    /** @param array<string, string> $details */
+    private function record(AuditEvent $event, string $kid, array $details = []): void
+    {
+        $this->audit->record($event, ActorType::Operator, $kid, ['kid' => $kid, ...$details]);
     }
 
     private function assertNotTombstoned(string $kid): void

@@ -25,6 +25,7 @@ use App\Infrastructure\Files\FileProblem;
 use App\Infrastructure\Files\NoCheckpoints;
 use App\Infrastructure\Files\PrivateFiles;
 use App\Infrastructure\Files\PrivateLocation;
+use App\Infrastructure\Storage\OriginalStorage;
 use Closure;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Connection;
@@ -60,6 +61,12 @@ final class SignPortServiceProvider extends ServiceProvider
                 fn (): ServiceGate => $this->app->make(ServiceGate::class),
             );
         });
+
+        $this->app->bind(OriginalStorage::class, fn (): OriginalStorage => new OriginalStorage(
+            $this->path('document_storage_dir'),
+            $this->repository(),
+            config()->integer('signport.max_document_bytes'),
+        ));
 
         $this->registerInstallation();
     }

@@ -86,7 +86,7 @@ it('answers 503 when the database is unreachable', function (): void {
 });
 
 it('answers 503 when the keys cannot be read', function (): void {
-    DB::statement('DROP TABLE authorization_signing_keys');
+    DB::statement('DROP TABLE authorization_signing_keys CASCADE');
     $this->get(JWKS)->assertStatus(503)->assertJsonPath('code', 'SERVICE_UNAVAILABLE');
 });
 

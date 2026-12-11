@@ -10,7 +10,7 @@ use App\Domain\Installation\Keys\SigningKeyring;
 use App\Infrastructure\Cryptography\Jws\Es256PublicKey;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
+use Tests\Support\Domain;
 use Tests\Support\Hub;
 
 beforeEach(function (): void {
@@ -306,14 +306,64 @@ it('never prints or stores private key material outside its file', function (): 
     expect($child->output())->not->toContain('PRIVATE');
 });
 
-// Retiring and revoking do not look at issued authorizations because none can exist. When this fails (A2b), plan
-// §14.3 requires: retire only without issued rows of the key; revoke also revokes those rows.
-it('has no authorizations yet', function (): void {
-    expect(Schema::hasTable('local_authorizations'))->toBeFalse();
-});
-
 it('knows every state', function (): void {
     expect(array_column(KeyStatus::cases(), 'value'))->toBe(['pending', 'active', 'verify_only', 'retired', 'revoked'])
         ->and(app(SigningKeyring::class)->decide(fn ($keys) => $keys->verificationKey($this->kid)))->toBeInstanceOf(Es256PublicKey::class)
         ->and(app(SigningKeyring::class)->decide(fn ($keys) => $keys->verificationKey('..')))->toBeNull();
 });
+
+// Issued authorizations, inserted synthetically: nothing in this build issues one (plan §14.3).
+
+it('does not retire a key while an authorization of it is still issued', function (): void {
+    $domain = Domain::tenant();
+    $authorization = $domain->authorize($domain->consented());
+    Hub::must('signport:keys:rotate', ['kid' => Hub::generate()]);
+    Hub::endVerification($this->kid);
+
+    Hub::must('signport:keys:retire');
+    expect($this->hub->status($this->kid))->toBe('verify_only')->and(Domain::events($this->kid))->not->toContain('key.retired');
+
+    DB::table('local_authorizations')->where('id', $authorization)->update(['status' => 'expired', 'expired_at' => Domain::in('0 seconds')]);
+    Hub::must('signport:keys:retire');
+    expect($this->hub->status($this->kid))->toBe('retired')->and(Domain::events($this->kid))->toContain('key.retired');
+});
+
+it('revokes every issued authorization of a revoked key, in batches, once', function (): void {
+    $domain = Domain::tenant();
+    $version = $domain->version();
+    $sealing = Domain::insert('response_sealing_keys', ['status' => 'active']);
+    $authorizations = [];
+    foreach (range(1, 103) as $i) {
+        $authorizations[] = $domain->authorize($domain->consented($domain->request($version)),
+            ['sealed_response' => 'sealed', 'sealed_response_key_id' => $sealing]);
+    }
+    $consumed = $domain->authorize($domain->consented($domain->request($version)));
+    DB::table('local_authorizations')->where('id', $consumed)->update([
+        'status' => 'consumed', 'consumed_at' => Domain::in('0 seconds'), 'consume_request_id' => $consumed,
+    ]);
+
+    Hub::must('signport:keys:revoke', ['kid' => $this->kid, '--force' => true]);
+    Hub::must('signport:keys:revoke', ['kid' => $this->kid, '--force' => true]);
+    expect(DB::table('local_authorizations')->where('status', 'revoked')->where('revocation_reason', 'key_revoked')
+        ->whereNull('sealed_response')->count())->toBe(103)
+        ->and(Domain::status('local_authorizations', $consumed))->toBe('consumed')
+        ->and(DB::table('audit_events')->where('event_type', 'authorization.revoked')->count())->toBe(103)
+        ->and(Domain::events($this->kid))->toBe(['key.generated', 'key.activated', 'key.revoked'])
+        ->and(Domain::events($authorizations[0]))->toBe(['authorization.revoked']);
+});
+
+it('finishes a revocation that stopped before its authorizations', function (string $command): void {
+    $domain = Domain::tenant();
+    $authorization = $domain->authorize($domain->consented());
+    $revoke = $this->hub->killedAt('revoke:committed', 'signport:keys:revoke', $this->kid, '--force');
+    expect($revoke->wait())->toBe(137)
+        ->and($this->hub->status($this->kid))->toBe('revoked')
+        ->and(Domain::status('local_authorizations', $authorization))->toBe('issued');
+
+    Hub::must($command, $command === 'signport:keys:reconcile' ? [] : ['kid' => $this->kid, '--force' => true]);
+    expect(Domain::status('local_authorizations', $authorization))->toBe('revoked')
+        ->and(Domain::events($this->kid))->toBe(['key.generated', 'key.activated', 'key.revoked']);
+    // The keyring and the database still agree on the generation: a new key works.
+    Hub::must('signport:keys:activate', ['kid' => $new = Hub::generate()]);
+    expect(trust($new))->toBe([true, true, true]);
+})->with(['signport:keys:reconcile', 'signport:keys:revoke']);

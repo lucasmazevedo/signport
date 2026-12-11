@@ -16,6 +16,7 @@ use App\Console\Commands\Keys\ReconcileKeys;
 use App\Console\Commands\Keys\RetireKeys;
 use App\Console\Commands\Keys\RevokeKey;
 use App\Console\Commands\Keys\RotateKey;
+use App\Console\Commands\PruneAudit;
 use App\Http\CanonicalErrorRenderer;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\LimitRequestBody;
@@ -45,6 +46,7 @@ return Application::configure(basePath: dirname(__DIR__))
         QuarantineKey::class,
         ReconcileKeys::class,
         CleanupKeys::class,
+        PruneAudit::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         // Explicit global stack. No input trimming or null conversion (signed bytes must not be altered),
