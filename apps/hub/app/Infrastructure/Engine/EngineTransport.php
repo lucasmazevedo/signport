@@ -71,7 +71,6 @@ final class EngineTransport
         $options = [
             'timeout' => $total,
             'connect_timeout' => min(EngineSettings::CONNECT_TIMEOUT, $total),
-            'allow_redirects' => false,
             'decode_content' => false,
             'protocols' => [$this->settings->scheme],
             'proxy' => ['http' => null, 'https' => null, 'no' => ['*']],

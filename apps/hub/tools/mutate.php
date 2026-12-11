@@ -53,6 +53,12 @@ $originals = 'app/Infrastructure/Storage/OriginalStorage.php';
 $workflow = 'app/Domain/Signatures/SigningWorkflow.php';
 $consent = 'app/Domain/Consent/Consents.php';
 $locks = 'app/Infrastructure/Database/Locks.php';
+$timing = 'app/Domain/Engine/EngineTiming.php';
+$dispatcher = 'app/Domain/Engine/EngineDispatcher.php';
+$binding = 'app/Domain/Engine/PreparationBinding.php';
+$material = 'app/Domain/Engine/RequestMaterial.php';
+$engineTransport = 'app/Infrastructure/Engine/EngineTransport.php';
+$engineClient = 'app/Infrastructure/Engine/EngineClient.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
 $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
@@ -62,6 +68,8 @@ $public = ['tests/Integration/PublicIdentityTest.php'];
 $schemaTests = ['tests/Integration/DomainSchemaTest.php'];
 $actions = ['tests/Integration/DomainActionsTest.php'];
 $concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
+$dispatch = ['tests/Integration/EngineDispatchTest.php'];
+$dispatchCrash = ['tests/Integration/EngineDispatchCrashTest.php'];
 
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 $mutations = [
@@ -240,16 +248,47 @@ $mutations = [
     [$schema, 'FOREIGN KEY (tenant_id, attempt_id, manifest_sha256) REFERENCES consents (tenant_id, attempt_id, manifest_sha256),', '', $schemaTests],
     [$schema, "'manifest'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired')))", "'manifest')", $schemaTests],
     [$schema, "'request_material'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired')))", "'request_material')", $schemaTests],
+    // A4a/A4b: the bounded Engine channel. Not listed, because no test can reach them: the boot check `P + tau + 300 < R`
+    // (its largest left side, 2110, is below the smallest R, 3600) and `|| $deadline->expired()` in the recheck, which the
+    // client's own monotonic deadline repeats before any write.
+    // The bounded Engine channel, the durable dispatch protocol and the binding CAS.
+    [$engineTransport, "'decode_content' => false,", "'decode_content' => true,"],
+    [$engineTransport, "'proxy' => ['http' => null, 'https' => null, 'no' => ['*']],", ''],
+    [$engineTransport, '->withoutRedirecting()', ''],
+    [$engineTransport, "'verify' => \$this->settings->scheme === 'https' ? (\$this->settings->caBundle ?? true) : false,", "'verify' => false,"],
+    [$engineTransport, 'strlen($body) > EngineSettings::MAX_REQUEST_BYTES', 'false'],
+    [$engineClient, "['Idempotency-Key' => \$idempotencyKey]", '[]'],
+    [$engineClient, '|| $attempt >= self::SAFE_RETRIES', ''],
+    [$timing, 'return $this->operationDeadline + self::HTTP_MARGIN;', 'return $this->operationDeadline;', $dispatch],
+    [$timing, 'return $this->retention - self::RETENTION_MARGIN;', 'return $this->retention;', $dispatch],
+    [$timing, 'random_int(0, 200) / 1000.0', 'random_int(0, 400) / 1000.0', $dispatch],
+    [$material, 'if (! hash_equals($expectedBodySha256, $request->bodySha256())) {', 'if (false) {', $dispatch],
+    [$dispatcher, "if (\$dispatch->string('outcome') !== 'pending') {", 'if (false) {', $dispatchCrash],
+    [$dispatcher, "|| ! \$window->bool('retained'))) {", ')) {', $dispatch],
+    [$dispatcher, "\$window->bool('before_horizon') && \$window->bool('retained') && \$this->createRefusal", "\$window->bool('retained') && \$this->createRefusal", $dispatchCrash],
+    [$dispatcher, "if (! \$this->recheck(\$tenantId, \$attemptId, \$claim, 'create', \$deadline)) {", "if (\$deadline->expired() || ! \$this->recheck(\$tenantId, \$attemptId, \$claim, 'create', \$deadline)) {", $dispatch],
+    [$dispatcher, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'idempotency_conflict');", '', $dispatch],
+    [$dispatcher, "if (\$status === 429) {\n                \$this->classify(\$claim->dispatchId, 'retry_later', 429, \$code, \$tenantId, \$attemptId);\n\n                return DispatchVerdict::retry(\$reply->retryAfterSeconds);\n            }\n            if (\$status === 409)", 'if ($status === 409)', $dispatch],
+    [$dispatcher, "AND id <> ? AND outcome IN ('pending', 'unknown') LIMIT 1", "AND id <> ? AND outcome IN ('pending') LIMIT 1", $dispatch],
+    [$dispatcher, 'if ($other) {', 'if (false) {', $dispatch],
+    [$dispatcher, 'if ($wait >= $deadline->remaining()) {', 'if (false) {', $dispatch],
+    [$dispatcher, '|| ($reply->kind === ReplyKind::Invalid && ($status === null || $status < 400))) {', ') {', $dispatch],
+    [$binding, 'private const int MIN_ENGINE_LIFE = 60;', 'private const int MIN_ENGINE_LIFE = 0;', $dispatch],
+    [$binding, "|| \$answer->status !== 'prepared') {", ') {', $dispatch],
+    [$binding, "|| \$attempt->bool('integrity_hold')", '', $dispatch],
+    [$binding, '|| $attempt->int(\'state_version\') !== $expectedStateVersion', '', $dispatch],
+    [$binding, "\$this->outcomes->openIncident(\$tenantId, \$attemptId, 'second_preparation');", '', $dispatch],
+    [$binding, '! hash_equals((string) $attempt->nullableString(\'certificate_sha256\'), $answer->certificateSha256)', 'false', $dispatch],
 ];
 
 $run = static function (string ...$tests) use ($root): int {
-    exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
+    exec(escapeshellarg(PHP_BINARY).' -d memory_limit=1G '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
         .'--test-directory=tests --stop-on-failure '.implode(' ', $tests).' 2>&1', $output, $status);
 
     return $status;
 };
 // A suite that already fails would report every mutation as killed.
-foreach ([$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency] as $tests) {
+foreach ([$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash] as $tests) {
     if ($run(...$tests) !== 0) {
         fwrite(STDERR, 'the unmutated suite fails: '.implode(' ', $tests)."\n");
         exit(1);

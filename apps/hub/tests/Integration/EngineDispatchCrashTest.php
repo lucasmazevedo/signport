@@ -187,3 +187,32 @@ it('never binds two preparations when an overlapping send answers with another i
         ->and(Dispatch::attemptStatus($attempt))->toBe('reconciliation_required')
         ->and(DB::table('engine_integrity_incidents')->pluck('kind')->all())->toBe(['second_preparation']);
 });
+
+it('refuses the send of a worker whose claim was reclassified while the attempt is still eligible', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    $first = ecChild('create', $attempt, 'pause', 'engine.after_claim');
+    expect($first->line())->toBe('reached');
+    Dispatch::age((string) DB::table('engine_dispatches')->value('id'));
+    $second = ecChild('create', $attempt, 'pause', 'engine.before_send'); // claims anew and waits: nothing is bound yet
+    expect($second->line())->toBe('reached');
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, Dispatch::newId())]]);
+
+    $first->send('go');
+
+    expect($first->line())->toBe('end superseded')->and(Dispatch::creates($this->engine))->toBe([])
+        ->and(Dispatch::dispatches($attempt))->toBe(['1 create unknown', '2 create pending']);
+    $second->send('go');
+    expect($second->line())->toBe('end bound')->and(Dispatch::creates($this->engine))->toHaveCount(1);
+});
+
+it('does not send when the horizon passes between the claim and the send', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    $paused = ecChild('create', $attempt, 'pause', 'engine.after_claim');
+    expect($paused->line())->toBe('reached');
+    DB::unprepared("ALTER TABLE engine_preparations DISABLE TRIGGER USER; UPDATE engine_preparations SET requested_expires_at = clock_timestamp() + interval '30 seconds'; ALTER TABLE engine_preparations ENABLE TRIGGER USER");
+
+    $paused->send('go');
+
+    expect($paused->line())->toBe('end superseded')->and(Dispatch::creates($this->engine))->toBe([])
+        ->and(Dispatch::dispatches($attempt))->toBe(['1 create unknown']);
+});

@@ -418,8 +418,8 @@ it('binds a preparation once: the same id again is a no-op, another one is an in
         ->and(DB::table('engine_integrity_incidents')->pluck('kind')->all())->toBe(['second_preparation']);
 });
 
-it('keeps a binding that is too short on life for cleanup only', function (): void {
-    $attempt = $this->a->attempt(null, ['expires_at' => DB::selectOne("SELECT date_trunc('second', clock_timestamp() + interval '30 seconds') AS t")->t]);
+it('keeps a binding that is too short on life for cleanup only', function (int $seconds): void {
+    $attempt = $this->a->attempt(null, ['expires_at' => DB::selectOne("SELECT date_trunc('second', clock_timestamp() + make_interval(secs => ?)) AS t", [$seconds])->t]);
     $this->a->reserve($attempt);
     DB::update('UPDATE signing_attempts SET certificate_sha256 = ? WHERE id = ?', [str_repeat('c', 64), $attempt]);
     $expires = DB::selectOne("SELECT to_char(requested_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS e FROM engine_preparations WHERE attempt_id = ?", [$attempt])->e;
@@ -429,6 +429,17 @@ it('keeps a binding that is too short on life for cleanup only', function (): vo
 
     expect(app(PreparationBinding::class)->bind($this->a->tenant, $attempt, $answer, 0))->toBe(CreateEnd::CleanupOnly)
         ->and(Dispatch::attemptStatus($attempt))->toBe('preparing');
+})->with([30, 50]); // 50 s is long enough for the attempt (40 s) and not for the Engine's preparation (60 s)
+
+it('binds only for the attempt version the dispatch started from', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    $version = DB::selectOne('SELECT state_version FROM signing_attempts WHERE id = ?', [$attempt])->state_version;
+    $answer = new Preparation($id = Dispatch::newId(), 'prepared', ...array_values(array_diff_key(
+        json_decode(Dispatch::created($attempt, $id), true), ['preparation_id' => 1, 'status' => 1],
+    )));
+
+    expect(app(PreparationBinding::class)->bind($this->a->tenant, $attempt, $answer, $version + 1))->toBe(CreateEnd::CleanupOnly)
+        ->and(Dispatch::attemptStatus($attempt))->toBe('preparing')->and(Dispatch::requestState($attempt))->toBe('bound_for_cleanup');
 });
 
 // ------------------------------------------------------------------ delete outcomes
@@ -492,6 +503,14 @@ it('does not send material that was damaged or removed', function (string $how):
     expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::Incident)
         ->and(DB::table('engine_dispatches')->count())->toBe(0)->and(Dispatch::creates($this->engine))->toBe([]);
 })->with(['damaged', 'removed']);
+
+it('does not send a request whose stored hash no longer matches the sealed material', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    DB::unprepared("ALTER TABLE engine_preparations DISABLE TRIGGER USER; UPDATE engine_preparations SET request_body_sha256 = repeat('0', 64); ALTER TABLE engine_preparations ENABLE TRIGGER USER");
+
+    expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::Incident)
+        ->and(DB::table('engine_dispatches')->count())->toBe(0)->and(Dispatch::creates($this->engine))->toBe([]);
+});
 
 it('refuses to dispatch while the operating mode forbids it', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);
