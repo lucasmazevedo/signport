@@ -6,10 +6,22 @@
 declare(strict_types=1);
 
 use App\Console\Commands\CheckAuthorizationGate;
+use App\Console\Commands\CheckReadiness;
+use App\Console\Commands\InitializeInstallation;
+use App\Console\Commands\Keys\ActivateKey;
+use App\Console\Commands\Keys\CleanupKeys;
+use App\Console\Commands\Keys\GenerateKey;
+use App\Console\Commands\Keys\QuarantineKey;
+use App\Console\Commands\Keys\ReconcileKeys;
+use App\Console\Commands\Keys\RetireKeys;
+use App\Console\Commands\Keys\RevokeKey;
+use App\Console\Commands\Keys\RotateKey;
 use App\Http\CanonicalErrorRenderer;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\LimitRequestBody;
 use App\Http\Middleware\RequireAuthorizationAction;
+use App\Http\Middleware\RequireIssuerHost;
+use App\Http\Middleware\TrustedProxies;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Providers\SignPortServiceProvider;
 use Illuminate\Foundation\Application;
@@ -21,16 +33,30 @@ use Illuminate\Http\Request;
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(api: __DIR__.'/../routes/api.php', apiPrefix: '')
     ->withProviders([SignPortServiceProvider::class], withBootstrapProviders: false)
-    ->withCommands([CheckAuthorizationGate::class])
+    ->withCommands([
+        CheckAuthorizationGate::class,
+        InitializeInstallation::class,
+        CheckReadiness::class,
+        GenerateKey::class,
+        ActivateKey::class,
+        RotateKey::class,
+        RevokeKey::class,
+        RetireKeys::class,
+        QuarantineKey::class,
+        ReconcileKeys::class,
+        CleanupKeys::class,
+    ])
     ->withMiddleware(function (Middleware $middleware): void {
         // Explicit global stack. No input trimming or null conversion (signed bytes must not be altered),
         // no CORS (no cross-origin consumer exists), no session group yet.
         $middleware->use([
+            TrustedProxies::class,
             CorrelationId::class,
             ValidatePostSize::class,
             LimitRequestBody::class,
         ]);
-        $middleware->alias(['signport.gate' => RequireAuthorizationAction::class]);
+        $middleware->alias([
+            'signport.host' => RequireIssuerHost::class, 'signport.gate' => RequireAuthorizationAction::class]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // A refused token is an expected client outcome, not an application error, and its trace would carry

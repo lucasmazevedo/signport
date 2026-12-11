@@ -1,0 +1,137 @@
+<?php
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Lucas Azevedo
+
+declare(strict_types=1);
+
+namespace App\Domain\Installation\Keys;
+
+use App\Domain\Installation\InstallationIdentity;
+use App\Infrastructure\Contracts\SchemaValidator;
+use App\Infrastructure\Cryptography\Json\JsonObject;
+use App\Infrastructure\Cryptography\Json\JsonProfile;
+use App\Infrastructure\Cryptography\Json\StrictJson;
+use App\Infrastructure\Cryptography\Json\StrictJsonException;
+use App\Infrastructure\Cryptography\Jws\Es256PrivateKey;
+use App\Infrastructure\Cryptography\Jws\Es256PublicKey;
+use App\Infrastructure\Cryptography\Keyring\KeyEntry;
+use App\Infrastructure\Cryptography\Keyring\Keyring;
+use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
+use Closure;
+use InvalidArgumentException;
+
+/**
+ * The keys as a running worker sees them (plan §14.2). A decision runs inside decide(), which holds F0 shared until
+ * the decision returns, so the caller must not return before its database outcome is known. Tombstones and the two
+ * change counters are read afresh every time; only the private key is cached, and only while neither counter moved.
+ */
+final class SigningKeyring
+{
+    private ?Es256PrivateKey $loaded = null;
+
+    /** @var array{int, int}|null file generation and database key_generation at the last load */
+    private ?array $loadedAt = null;
+
+    public function __construct(
+        private readonly Keyring $keyring,
+        private readonly InstallationIdentity $identity,
+        private readonly SigningKeyStore $keys,
+        private readonly SchemaValidator $schemas,
+    ) {}
+
+    /**
+     * @template T
+     *
+     * @param  Closure(self): T  $decision
+     * @return T
+     */
+    public function decide(Closure $decision): mixed
+    {
+        return $this->keyring->fence->shared(function () use ($decision): mixed {
+            // Unreadable change signals refuse every decision, whatever keys it needs.
+            $this->keyring->generation();
+
+            return $decision($this);
+        });
+    }
+
+    /** Inside decide(): the one key that may sign. */
+    public function signingKey(): Es256PrivateKey
+    {
+        $installation = $this->identity->current();
+        $counters = [$this->keyring->generation(), $installation->keyGeneration];
+        $active = array_filter($this->keys->all(), fn (SigningKey $key): bool => $key->status === KeyStatus::Active);
+        $row = array_shift($active) ?? throw new KeyringUnavailable('there is no active signing key');
+        if (KeyEntry::isKid($row->kid) === false || $this->keyring->isTombstoned($row->kid)) {
+            throw new KeyringUnavailable('the active signing key is revoked');
+        }
+        $entry = $this->keyring->manifest()[$row->kid] ?? null;
+        if ($entry?->thumbprint !== $row->thumbprint || $row->environment !== $installation->environment
+            || in_array($row->thumbprint, Keyring::SYNTHETIC_THUMBPRINTS, true)) {
+            throw new KeyringUnavailable('the active signing key does not match the keyring');
+        }
+        if ($this->loaded?->kid !== $row->kid || $this->loadedAt !== $counters) {
+            $this->loaded = null;
+            $key = $this->keyring->privateKey($row->kid);
+            if ($key->publicKey->thumbprint() !== $row->thumbprint) {
+                throw new KeyringUnavailable('the active private key is not the registered one');
+            }
+            $this->loaded = $key;
+            $this->loadedAt = $counters;
+        }
+
+        return $this->loaded;
+    }
+
+    /** Inside decide(): the key a token names, or null when it is not trusted. Suits JwsVerifier. */
+    public function verificationKey(string $kid): ?Es256PublicKey
+    {
+        $row = $this->keys->all()[$kid] ?? null;
+        // A kid from a token reaches the file system only in the keyring's own form.
+        if ($row === null || ! KeyEntry::isKid($kid) || $this->keyring->isTombstoned($kid) || ! $row->isTrusted()) {
+            return null;
+        }
+
+        return $this->publicKey($row);
+    }
+
+    /**
+     * The JWKS members (plan §14.5). Takes F0 itself.
+     *
+     * @return list<JsonObject> 1 to 10
+     */
+    public function published(): array
+    {
+        return $this->decide(fn (): array => $this->keys->bounded(function (): array {
+            $this->identity->current();
+            $published = [];
+            foreach ($this->keys->all() as $row) {
+                if ($row->isPublishable() && ! $this->keyring->isTombstoned($row->kid)) {
+                    $published[] = $this->publicKey($row)->toJwk();
+                }
+            }
+            if ($published === [] || count($published) > KeyAdministration::MAX_PUBLISHABLE) {
+                throw new KeyringUnavailable('no publishable key set');
+            }
+
+            return $published;
+        }));
+    }
+
+    /** The stored public key, only if it is still the key its thumbprint names. */
+    private function publicKey(SigningKey $row): Es256PublicKey
+    {
+        try {
+            $jwk = StrictJson::decode($row->publicJwk, JsonProfile::generic(4096));
+            $key = $jwk instanceof JsonObject ? Es256PublicKey::fromJwk($jwk, $this->schemas) : null;
+        } catch (StrictJsonException|InvalidArgumentException) {
+            $key = null;
+        }
+        if ($key === null || $key->kid !== $row->kid || $key->thumbprint() !== $row->thumbprint) {
+            throw new KeyringUnavailable('a stored public key is not the registered one');
+        }
+
+        return $key;
+    }
+}

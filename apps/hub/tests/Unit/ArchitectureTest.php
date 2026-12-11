@@ -27,7 +27,13 @@ arch('cryptographic code uses only the strict decoders')
     ->expect(['json_decode', 'openssl_sign', 'openssl_verify'])
     ->not->toBeUsedIn(['App\Infrastructure', 'App\Domain']);
 
-it('exposes no API route yet', function (): void {
+it('exposes only the public identity routes, and no authorization route yet', function (): void {
     $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/api.php');
-    expect(preg_match('/Route::|->(get|post|put|patch|delete)\(/', $source))->toBe(0);
+    preg_match_all("/Route::(\w+)\('([^']+)'/", $source, $routes);
+    expect($routes[1])->toBe(['get', 'get', 'options'])->and($routes[2])->toBe(['/.well-known/jwks.json', '/api/v1/instance', '/{path}']);
 });
+
+// Only the installation domain writes identity and key rows (plan §5.1), and keys are read through SigningKeyring.
+arch('key administration stays out of the HTTP layer')
+    ->expect(['App\Domain\Installation\Keys\KeyAdministration', 'App\Domain\Installation\InitializeInstallation', 'App\Infrastructure\Cryptography\Keyring\Keyring'])
+    ->not->toBeUsedIn('App\Http');

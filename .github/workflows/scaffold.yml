@@ -161,12 +161,14 @@ jobs:
           done
           docker logs pg
           exit 1
+      # The Hub shares the database's network namespace: it refuses a database that is neither local nor behind
+      # verified TLS (A2a), and the tests run under that rule instead of an exemption from it.
       - name: Pint, Larastan, Pest, boot smoke test and targeted mutation
         run: >
-          docker run --rm --network hubnet --cap-drop ALL --security-opt no-new-privileges
+          docker run --rm --network container:pg --cap-drop ALL --security-opt no-new-privileges
           --user "$(id -u):$(id -g)" -v "$PWD:/repo" -v "$RUNNER_TEMP/node-v22.19.0:/node:ro" -w /repo/apps/hub -e HOME=/tmp
           -e SIGNPORT_NODE=/node/bin/node
-          -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=pg -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
+          -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=127.0.0.1 -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
           "$PHP_IMAGE" sh -ec '
           php artisan package:discover --ansi;
           vendor/bin/pint --test;

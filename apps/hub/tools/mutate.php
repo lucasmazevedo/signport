@@ -25,8 +25,32 @@ $signer = 'app/Infrastructure/Cryptography/Jws/JwsSigner.php';
 $schemaValidator = 'app/Infrastructure/Contracts/SchemaValidator.php';
 $sealer = 'app/Infrastructure/Cryptography/Sealing/ResponseSealer.php';
 $context = 'app/Infrastructure/Cryptography/Sealing/SealingContext.php';
+$files = 'app/Infrastructure/Files/PrivateFiles.php';
+$fence = 'app/Infrastructure/Cryptography/Keyring/KeyringFence.php';
+$keyring = 'app/Infrastructure/Cryptography/Keyring/Keyring.php';
+$signing = 'app/Domain/Installation/Keys/SigningKeyring.php';
+$signingKey = 'app/Domain/Installation/Keys/SigningKey.php';
+$keyStore = 'app/Domain/Installation/Keys/SigningKeyStore.php';
+$administration = 'app/Domain/Installation/Keys/KeyAdministration.php';
+$identity = 'app/Domain/Installation/InstallationIdentity.php';
+$identityConfiguration = 'app/Domain/Installation/IdentityConfiguration.php';
+$initialize = 'app/Domain/Installation/InitializeInstallation.php';
+$installationGate = 'app/Domain/Installation/InstallationGate.php';
+$journal = 'app/Domain/Installation/RecoveryJournal.php';
+$transport = 'app/Infrastructure/Database/DatabaseTransport.php';
+$host = 'app/Http/Middleware/RequireIssuerHost.php';
+$proxies = 'app/Http/Middleware/TrustedProxies.php';
+$jwks = 'app/Http/Controllers/WellKnown/JwksController.php';
+$provider = 'app/Providers/SignPortServiceProvider.php';
 $uuid = 'app/Infrastructure/Cryptography/Sealing/Uuid.php';
 
+$isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
+$lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
+$crash = ['tests/Integration/KeyCrashTest.php'];
+$installation = ['tests/Integration/InstallationTest.php'];
+$public = ['tests/Integration/PublicIdentityTest.php'];
+
+// File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 $mutations = [
     [$guard, "if (\$this->runtimeEnvironment === 'production' || \$this->configuredEnvironment === 'production') {", 'if (false) {'],
     [$guard, " || \$this->configuredEnvironment === 'production') {", ') {'],
@@ -36,7 +60,8 @@ $mutations = [
     [$guard, "Mode::Production => 'production mode',", 'Mode::Production => null,'],
     [$guard, "Mode::Prealpha => 'no recorded pre-alpha risk acceptance',", 'Mode::Prealpha => null,'],
     [$guard, "\$this->isTestingEnvironment() ? null : 'testing mode outside a testing environment'", 'null'],
-    [$guard, "\$this->stageGate->satisfies(\$action) ? null : 'stage dependencies incomplete'", 'null'],
+    [$guard, '$this->stageGate->satisfies($action) ? null', 'true ? null'],
+    [$guard, '?? ($this->serviceGate)()->refusalReason()', ''],
     [$guard, 'if ($reason !== null) {', "if (\$reason === 'x') {"],
     [$gate, "return false;\n            }", "return true;\n            }"],
     [$gate, 'private const array BUILD_COMPLETED = [];', 'private const array BUILD_COMPLETED = [StageDependency::ObservationAndIncidentGating, StageDependency::RestoreEnforcement, StageDependency::Issuance];'],
@@ -102,10 +127,74 @@ $mutations = [
     [$jcs, "default => sprintf('\\\\u%04x', ord(\$match[0])),", 'default => $match[0],'],
     [$schemaValidator, '$unrepresentable = true;', '$unrepresentable = false;'],
     [$signer, 'throw new JwsIssuanceFailed($refused->reason);', 'throw $refused;'],
+    [$publicKey, 'str_pad($bytes, 32, "\0", STR_PAD_LEFT)', '$bytes'],
+    [$files, ' && posix_get_last_error() === self::ENOENT', ''],
+    [$files, "(\$stat['mode'] & 0o077) !== 0 || ", ''],
+    [$files, '($stat[\'mode\'] & self::TYPE_MASK) !== $type', 'false'],
+    [$fence, "fopen(\$path, 'rbe')", "fopen(\$path, 'rb')"],
+    [$fence, "\$turn = \$this->acquire(\$this->directory.'/'.self::TURNSTILE, \$mode, \$deadline);", '$turn = tmpfile();', $crash],
+    [$fence, '$mode | LOCK_NB', 'LOCK_SH | LOCK_NB', $crash],
+    [$fence, '! PrivateFiles::sameFile(fstat($handle), $named)', 'false', $crash],
+    [$fence, 'hrtime(true) >= $deadline', 'false', $crash],
+    [$keyring, '$this->files->assertDirectory("$this->directory/revoked");', '', $lifecycle],
+    [$keyring, "(\$tombstone['kid'] ?? null) !== \$kid || ! is_string(\$reason)", 'false'],
+    [$keyring, ' && $names !== []', ' && false'],
+    [$keyring, '$missing !== array_slice(self::PARTS, count(self::PARTS) - count($missing))', 'false', $installation],
+    [$signing, "// Unreadable change signals refuse every decision, whatever keys it needs.\n            \$this->keyring->generation();", '', $lifecycle],
+    [$signing, '|| $this->keyring->isTombstoned($row->kid)) {', ') {', $crash],
+    [$signing, ' || $this->keyring->isTombstoned($kid)', '', $crash],
+    [$signing, ' && ! $this->keyring->isTombstoned($row->kid)', '', $crash],
+    [$signing, ' || ! $row->isTrusted()', '', $lifecycle],
+    [$signing, ' || $this->loadedAt !== $counters', '', $lifecycle],
+    [$signing, '$key->publicKey->thumbprint() !== $row->thumbprint', 'false', $lifecycle],
+    [$signing, ' || $key->thumbprint() !== $row->thumbprint', '', $public],
+    [$signing, '$published === [] || ', '', $public],
+    [$signingKey, ' && $this->verificationOpen', '', $lifecycle],
+    [$keyStore, "'360 seconds'", "'300 seconds'", $lifecycle],
+    [$administration, '>= self::MAX_PUBLISHABLE', '> self::MAX_PUBLISHABLE', $lifecycle],
+    [$administration, '$this->keyring->writeTombstone($kid, $key->thumbprint, $reason->value);', '', $crash],
+    [$administration, "if (\$refusal !== null) {\n            throw new KeyCommandRefused(\$refusal);", "if (false) {\n            throw new KeyCommandRefused('');", $lifecycle],
+    [$administration, "\$this->checkpoints->reached('promote:committed');\n            \$this->keyring->advanceGeneration();", '', $lifecycle],
+    [$administration, '$this->installations->advanceKeyGeneration();', '', $lifecycle],
+    [$administration, '$key->status === KeyStatus::Revoked && ! in_array($key->kid, $tombstones, true)', 'false', $lifecycle],
+    [$administration, 'in_array($key->kid, $tombstones, true) && ! $key->status->isTerminal()', 'false', $lifecycle],
+    [$administration, '$key->status === KeyStatus::VerifyOnly && ! $key->verificationOpen', '$key->status === KeyStatus::VerifyOnly', $lifecycle],
+    [$identity, '$configured->displayName !== $installation->displayName', 'false', $installation],
+    [$identityConfiguration, '$local && $environment', 'false && $environment'],
+    [$initialize, '! $this->keyring->isComplete() && $this->journal->exists()', 'false', $installation],
+    [$installationGate, '$installation->serviceState !== ServiceState::Serving', 'false', $installation],
+    [$journal, '$instanceId !== $installation->instanceId', 'false', $installation],
+    [$journal, 'self::open($entries) !== null =>', 'false =>', $installation],
+    [$journal, '!== $installation->restoreEpoch', '=== -1', $installation],
+    [$journal, ' && $entry->restoreEpoch > $epoch', ''],
+    [$journal, ' && ! isset($used[$entry->recoveryId])', ''],
+    [$provider, 'if ($refusal !== null) {', 'if (false) {', $lifecycle],
+    [$transport, "\$local || \$sslMode === 'verify-full'", 'true'],
+    [$host, "strtolower((string) \$request->headers->get('Host')) !== \$host", 'false', $public],
+    [$proxies, 'array_values($addresses)', 'array_values($listed)', $public],
+    [$jwks, "throw new KeyringUnavailable('the signing keys cannot be read');", "throw new \\RuntimeException('x');", $public],
+    [$renderer, ', $e instanceof KeyringUnavailable', '', $public],
+    [$renderer, ', $e instanceof IdentityUnavailable', '', $public],
 ];
 
+$run = static function (string ...$tests) use ($root): int {
+    exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
+        .'--test-directory=tests --stop-on-failure '.implode(' ', $tests).' 2>&1', $output, $status);
+
+    return $status;
+};
+// A suite that already fails would report every mutation as killed.
+foreach ([$isolated, $lifecycle, $crash, $installation, $public] as $tests) {
+    if ($run(...$tests) !== 0) {
+        fwrite(STDERR, 'the unmutated suite fails: '.implode(' ', $tests)."\n");
+        exit(1);
+    }
+}
+
 $survivors = 0;
-foreach ($mutations as [$file, $from, $to]) {
+foreach ($mutations as $mutation) {
+    [$file, $from, $to] = $mutation;
+    $tests = $mutation[3] ?? $isolated;
     $path = "$root/$file";
     $original = (string) file_get_contents($path);
     if (substr_count($original, $from) !== 1) {
@@ -114,8 +203,7 @@ foreach ($mutations as [$file, $from, $to]) {
     }
     try {
         file_put_contents($path, str_replace($from, $to, $original));
-        exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
-            .'--test-directory=tests tests/Unit tests/Feature tests/Contract 2>&1', $output, $status);
+        $status = $run(...$tests);
     } finally {
         file_put_contents($path, $original);
     }

@@ -30,10 +30,11 @@ it('connects the framework to PostgreSQL 18 with uuidv7() and transaction_timeou
 });
 
 it('runs the migration repository against PostgreSQL', function (): void {
+    $this->artisan('db:wipe', ['--force' => true])->assertExitCode(0);
     $this->artisan('migrate:status')->assertExitCode(1);
     $this->artisan('migrate', ['--force' => true])->assertExitCode(0);
     $this->artisan('migrate:status')->assertExitCode(0);
-    DB::statement('DROP TABLE migrations');
+    $this->artisan('migrate', ['--force' => true])->assertExitCode(0);
 });
 
 it('reports the SQLSTATEs the lock order relies on', function (): void {
