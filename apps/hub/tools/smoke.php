@@ -20,12 +20,12 @@ if ($server === false) {
     exit(1);
 }
 /** @return array{string, string}|null headers and body */
-function httpExchange(string $method, string $content): ?array
+function httpExchange(string $method, string $content, string $path = '/nope'): ?array
 {
     $context = stream_context_create(['http' => [
         'method' => $method, 'header' => "Content-Type: application/json\r\n", 'content' => $content, 'ignore_errors' => true, 'timeout' => 5,
     ]]);
-    $body = @file_get_contents('http://127.0.0.1:8089/nope', false, $context);
+    $body = @file_get_contents('http://127.0.0.1:8089'.$path, false, $context);
     $headers = array_filter(http_get_last_response_headers() ?? [], 'is_string');
 
     return $body === false ? null : [implode("\n", $headers), $body];
@@ -47,12 +47,15 @@ for ($i = 0; $i < 100 && httpExchange('GET', '') === null; $i++) {
 $cases = [
     'unknown route' => ['GET', '', '404', 'NOT_FOUND'],
     'body above the application limit' => ['POST', str_repeat('a', 70_000), '413', 'PAYLOAD_TOO_LARGE'],
+    'key set of a closed installation' => ['GET', '', '503', 'SERVICE_UNAVAILABLE', '/.well-known/jwks.json'],
+    'identity of a closed installation' => ['GET', '', '503', 'SERVICE_UNAVAILABLE', '/api/v1/instance'],
     // Above PHP's post_max_size: PHP's startup warning must not reach the response.
     'body above post_max_size' => ['POST', str_repeat('a', 200_000), '413', 'PAYLOAD_TOO_LARGE'],
 ];
 $status = 0;
-foreach ($cases as $name => [$method, $content, $statusCode, $code]) {
-    $response = httpExchange($method, $content);
+foreach ($cases as $name => $case) {
+    [$method, $content, $statusCode, $code] = $case;
+    $response = httpExchange($method, $content, $case[4] ?? '/nope');
     if ($response === null || ! isCanonicalError($response, $statusCode, $code)) {
         echo "smoke FAILED: $name\n".implode("\n", $response === null ? [] : $response)."\n";
         $status = 1;

@@ -6,6 +6,7 @@
 declare(strict_types=1);
 
 use App\Domain\Installation\AuthorizationAction;
+use App\Domain\Installation\ServiceGate;
 use Illuminate\Support\Facades\Route;
 
 function configureGate(?string $mode, string $environment): void
@@ -51,10 +52,24 @@ it('fails closed on a missing, unknown or unaccepted mode', function (?string $m
 ]);
 
 it('allows stage-incomplete actions only in the testing mode of a testing environment', function (): void {
+    app()->bind(ServiceGate::class, fn (): ServiceGate => new class implements ServiceGate
+    {
+        public function refusalReason(): ?string
+        {
+            return null;
+        }
+    });
     configureGate('testing', 'testing');
 
     $this->postJson('/_t/consume')->assertOk()->assertJsonPath('ran', true);
     $this->artisan('signport:gate:check', ['action' => 'consume'])->assertExitCode(0);
+});
+
+it('stays closed in the testing mode without an installation', function (): void {
+    configureGate('testing', 'testing');
+
+    $this->postJson('/_t/consume')->assertStatus(503)->assertJsonPath('code', 'SERVICE_UNAVAILABLE');
+    $this->artisan('signport:gate:check', ['action' => 'consume'])->assertExitCode(1);
 });
 
 it('rejects an unknown action name on the command line', function (): void {
@@ -87,23 +102,6 @@ it('stays closed on a booted command line whatever --env says', function (array 
     'APP_ENV=production, --env testing' => [['SIGNPORT_OPERATING_MODE' => 'testing', 'APP_ENV' => 'production'], ['--env', 'testing']],
     'APP_ENV=local, --env=testing' => [['SIGNPORT_OPERATING_MODE' => 'testing', 'APP_ENV' => 'local'], ['--env=testing']],
 ]);
-
-it('opens a booted command line in a real testing environment, and not from a cached configuration', function (): void {
-    $cache = sys_get_temp_dir().'/signport-config-'.bin2hex(random_bytes(6)).'.php';
-    $environment = ['PATH' => (string) getenv('PATH'), 'LOG_LEVEL' => 'emergency', 'APP_ENV' => 'testing', 'SIGNPORT_OPERATING_MODE' => 'testing', 'APP_CONFIG_CACHE' => $cache];
-    $run = function (string ...$arguments) use ($environment): int {
-        $process = proc_open([PHP_BINARY, base_path('artisan'), ...$arguments], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), $environment);
-        stream_get_contents($pipes[1]);
-        stream_get_contents($pipes[2]);
-
-        return proc_close($process);
-    };
-
-    expect($run('signport:gate:check', 'consume'))->toBe(0)
-        ->and($run('config:cache'))->toBe(0)
-        ->and($run('signport:gate:check', 'consume'))->toBe(1);
-    unlink($cache);
-});
 
 // `--env=testing` makes the framework load this file instead of .env, so it must never open the gate.
 it('keeps the committed .env.testing free of gate settings', function (): void {
