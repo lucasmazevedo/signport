@@ -52,6 +52,17 @@ GRANT SELECT, INSERT, DELETE ON audit_events TO signport_audit_retention;
 ```
 Depois, `DB_AUDIT_RETENTION_USERNAME`/`_PASSWORD` e `php artisan signport:audit:prune [--days=90]`; cada execução é auditada. Isso não protege contra o dono do banco ou um superusuário, que podem desabilitar triggers; hoje o usuário de runtime do Hub **é** o dono (é quem roda as migrations), então o `REVOKE` não é uma fronteira: separar os dois papéis fica pendente com D-A14. Não há encadeamento de hashes. O prazo de retenção (D-A14) segue pendente.
 
+### Aceite condicional do A2b e gates adiados
+Decisões do mantenedor ao aceitar o A2b (PR #54). **Aceite condicional, só para desenvolvimento e pré-alpha; não é aceite de produção, que segue proibida.**
+
+- **Sequenciamento autorizado:** a página HTTP de consentimento, a autenticação e a sessão ficam para A5. O A2b entrega a base de domínio (`Documents::forAttempt`, `Consents`). **AC-39 e os requisitos do §18.1 não estão satisfeitos ponta a ponta** (o plano descreve a "consent view" na linha A2b, mas não a liga a um gate HTTP). Gate futuro, em A5: consentimento autenticado, PDF exato (SHA-256 relido, escopo de tenant, `Content-Disposition` controlado, `no-store`), vínculo ao manifesto e à identidade, segurança de sessão e fronteira de requisição.
+- **D-A05 (modelo de contexto):** aceito o modelo interno de tenant, usuário e membership. Todo ponto de entrada HTTP deve derivar o ator de uma identidade autenticada e de uma membership validada no servidor; identificador de usuário ou tenant vindo do cliente nunca é prova.
+- **F6 (permissões):** hoje qualquer membro ativo cria versões e solicitações, e essas ações não são auditadas. Limitação interna de desenvolvimento/pré-alpha, **não** a política final. Gate: antes de expor essas ações a usuários, definir e impor a política de papel ou capacidade e adicionar os eventos de auditoria; sem RBAC especulativo.
+- **F7 e D-A14 (papéis de banco):** o papel de runtime do Hub é o dono do esquema; aceito só em desenvolvimento/pré-alpha. `REVOKE` e triggers **não** protegem contra o dono nem contra superusuário. Gate antes de autorizar produção: separar dono do esquema, migrations, runtime da aplicação e retenção de auditoria, de modo que o runtime não consiga desabilitar nem contornar as proteções de integridade e auditoria. A política de retenção de produção depende de requisitos operacionais e legais; o mínimo de 90 dias vale só para desenvolvimento/pré-alpha.
+- **`document_type_labels`:** esclarecimento de esquema aprovado: complemento relacional por tenant exigido por `documents.type_label_id` e pelo §18.2.1 (não listado na tabela do §8.3).
+- **Riscos residuais aceitos nos limites atuais:** original órfão após falha entre arquivo e linha, ausência de RLS (arquitetura aprovada) e a limitação dos testes de perda de energia. D-A15 segue pendente.
+- Seguem valendo os adiamentos de A1, A2a e A3a descritos acima e nas notas abaixo.
+
 ## Núcleo criptográfico (A3a)
 
 - `Json/StrictJson`: única leitura permitida de JSON de autorização (duplicatas após unescape, UTF-8/surrogates, BOM, números, limites). Perfil `authorization` (6144 bytes, profundidade 64, só inteiros literais seguros) ou `generic` com limite explícito. Objetos viram `JsonObject`, que preserva nomes (`"1"`, `""`).
