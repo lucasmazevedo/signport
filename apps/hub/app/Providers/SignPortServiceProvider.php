@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Domain\Installation\IdentityConfiguration;
+use App\Domain\Installation\IdentityUnavailable;
 use App\Domain\Installation\InstallationGate;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\InstallationStore;
@@ -18,16 +19,21 @@ use App\Domain\Installation\StageGate;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
+use App\Infrastructure\Database\DatabaseTransport;
 use App\Infrastructure\Files\Checkpoints;
 use App\Infrastructure\Files\FileProblem;
 use App\Infrastructure\Files\NoCheckpoints;
 use App\Infrastructure\Files\PrivateFiles;
 use App\Infrastructure\Files\PrivateLocation;
+use Closure;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Database\Connection;
+use Illuminate\Database\PostgresConnection;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use PDO;
 
 final class SignPortServiceProvider extends ServiceProvider
 {
@@ -60,6 +66,16 @@ final class SignPortServiceProvider extends ServiceProvider
 
     private function registerInstallation(): void
     {
+        // Every connection, of any command or request, passes here before it is opened.
+        Connection::resolverFor('pgsql', static function (PDO|Closure $pdo, string $database, string $prefix, array $config): PostgresConnection {
+            $refusal = DatabaseTransport::refusalReason($config['host'] ?? null, $config['sslmode'] ?? null);
+            if ($refusal !== null) {
+                throw new IdentityUnavailable($refusal);
+            }
+
+            return new PostgresConnection($pdo, $database, $prefix, $config);
+        });
+
         $this->app->bind(Checkpoints::class, NoCheckpoints::class);
 
         $this->app->bind(InstallationIdentity::class, fn (): InstallationIdentity => new InstallationIdentity(
@@ -100,7 +116,15 @@ final class SignPortServiceProvider extends ServiceProvider
     {
         RateLimiter::for('signport.public', static fn (Request $request): Limit => Limit::perMinute(
             config()->integer('signport.public_requests_per_minute'),
-        )->by((string) $request->ip()));
+        )->by(self::network((string) $request->ip())));
+    }
+
+    /** An IPv6 client controls at least a /64, so that is what gets one allowance. */
+    private static function network(string $address): string
+    {
+        $bytes = inet_pton($address);
+
+        return $bytes !== false && strlen($bytes) === 16 ? bin2hex(substr($bytes, 0, 8)) : $address;
     }
 
     private function path(string $setting): ?string

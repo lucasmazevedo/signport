@@ -61,7 +61,9 @@ final readonly class InstallationReadiness
             if ($key->status === KeyStatus::Revoked && ! in_array($kid, $tombstones, true)) {
                 $problems[] = "key $kid is revoked in the database but has no tombstone";
             }
-            if (($manifest[$kid] ?? null)?->thumbprint !== $key->thumbprint) {
+            // A key that can never be trusted again may have left the manifest with an old keyring (plan §14.6).
+            $entry = $manifest[$kid] ?? null;
+            if ($entry === null ? ! $key->status->isTerminal() : $entry->thumbprint !== $key->thumbprint) {
                 $problems[] = "key $kid is missing from the keyring manifest: the keyring may be an old copy";
             }
             if (! $key->status->mayHoldPrivateKey() && in_array($kid, $this->keyring->privateKeys(), true)) {

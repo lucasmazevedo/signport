@@ -30,7 +30,7 @@ arch('cryptographic code uses only the strict decoders')
 it('exposes only the public identity routes, and no authorization route yet', function (): void {
     $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/api.php');
     preg_match_all("/Route::(\w+)\('([^']+)'/", $source, $routes);
-    expect($routes[1])->toBe(['get', 'get'])->and($routes[2])->toBe(['/.well-known/jwks.json', '/api/v1/instance']);
+    expect($routes[1])->toBe(['get', 'get', 'options'])->and($routes[2])->toBe(['/.well-known/jwks.json', '/api/v1/instance', '/{path}']);
 });
 
 // Only the installation domain writes identity and key rows (plan §5.1), and keys are read through SigningKeyring.

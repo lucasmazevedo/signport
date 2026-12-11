@@ -118,10 +118,16 @@ it('ignores forwarding headers except the client address from a listed proxy', f
     $ask('192.0.2.3')->assertStatus(429);
     config()->set('signport.trusted_proxies', '10.0.0.1, 127.0.0.1');
     $ask('192.0.2.4')->assertOk();
+    $ask('2001:db8::1')->assertOk();
+    $ask('2001:db8::2')->assertStatus(429);
+    $ask('2001:db8:0:1::1')->assertOk();
     $ask('192.0.2.4')->assertStatus(429);
 });
 
 it('has no other method', function (): void {
     $this->postJson(JWKS)->assertNotFound();
     $this->deleteJson(INSTANCE)->assertNotFound();
+    foreach ([JWKS, INSTANCE, Hub::ORIGIN.'/nope'] as $url) {
+        $this->optionsJson($url)->assertNotFound()->assertJsonPath('code', 'NOT_FOUND');
+    }
 });

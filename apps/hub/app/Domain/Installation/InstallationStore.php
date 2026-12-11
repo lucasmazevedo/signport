@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace App\Domain\Installation;
 
-use App\Infrastructure\Database\DatabaseTransport;
 use App\Infrastructure\Database\Row;
 use Illuminate\Database\Connection;
 
@@ -42,10 +41,6 @@ final readonly class InstallationStore
 
     private function select(string $lock): ?Installation
     {
-        $refusal = DatabaseTransport::refusalReason($this->database->getConfig('host'), $this->database->getConfig('sslmode'));
-        if ($refusal !== null) {
-            throw new IdentityUnavailable($refusal);
-        }
         $found = $this->database->selectOne(
             'SELECT instance_id, issuer_origin, display_name, source_code_url, environment, service_state, restore_epoch, recovery_id, key_generation, integrity_generation FROM installation '.$lock,
         );

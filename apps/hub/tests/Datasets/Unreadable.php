@@ -19,6 +19,9 @@ dataset('unreadable', [
     'revoked/ a link' => [fn (Hub $hub) => [rename($hub->keyring('revoked'), $hub->path('elsewhere')), symlink($hub->path('elsewhere'), $hub->keyring('revoked'))]],
     'tombstone empty' => [fn (Hub $hub, string $kid) => [touch($hub->keyring("revoked/$kid")), chmod($hub->keyring("revoked/$kid"), 0o600)]],
     'tombstone a dangling link' => [fn (Hub $hub, string $kid) => symlink('/nonexistent', $hub->keyring("revoked/$kid"))],
+    'keyring a link' => [fn (Hub $hub) => [rename($hub->path('keyring'), $hub->path('elsewhere')), symlink($hub->path('elsewhere'), $hub->path('keyring'))]],
+    'keyring open to others' => [fn (Hub $hub) => chmod($hub->path('keyring'), 0o777)],
+    'turnstile missing' => [fn (Hub $hub) => unlink($hub->keyring('.turnstile'))],
     'lock missing' => [fn (Hub $hub) => unlink($hub->keyring('.lock'))],
     'keyring missing' => [fn (Hub $hub) => rename($hub->path('keyring'), $hub->path('elsewhere'))],
 ]);

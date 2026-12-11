@@ -11,6 +11,7 @@ use App\Domain\Installation\Mode;
 use App\Infrastructure\Cryptography\Jcs\Jcs;
 use App\Infrastructure\Cryptography\Jws\Es256PublicKey;
 use App\Infrastructure\Database\Row;
+use Closure;
 use Illuminate\Database\Connection;
 
 final readonly class SigningKeyStore
@@ -19,6 +20,23 @@ final readonly class SigningKeyStore
     private const string VERIFICATION_WINDOW = '360 seconds';
 
     public function __construct(private Connection $database) {}
+
+    /**
+     * Reads that hold F0 shared are bounded by the server too (plan §12.3), so they cannot keep a revocation waiting.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $reads
+     * @return T
+     */
+    public function bounded(Closure $reads): mixed
+    {
+        return $this->database->transaction(function () use ($reads): mixed {
+            $this->database->unprepared("SET LOCAL statement_timeout = '5s'");
+
+            return $reads();
+        });
+    }
 
     /** @return array<string, SigningKey> by kid, oldest first */
     public function all(): array

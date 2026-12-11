@@ -30,6 +30,11 @@ final readonly class RecoveryJournal
         }
     }
 
+    public function exists(): bool
+    {
+        return $this->files->stat($this->path()) !== null;
+    }
+
     /** Creates the empty journal, or returns the instance a half-finished initialization already chose. */
     public function create(string $instanceId): string
     {

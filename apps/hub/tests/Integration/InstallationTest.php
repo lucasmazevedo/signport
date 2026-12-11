@@ -72,6 +72,33 @@ it('refuses to adopt the files of an earlier installation whose database was los
     expect($this->hub->snapshot())->toBe($before)->and(DB::select('SELECT 1 FROM installation'))->toBe([]);
 });
 
+it('writes nothing into a damaged keyring whose database was lost', function (array $lost, bool $withKey): void {
+    Hub::must('signport:installation:init');
+    if ($withKey) {
+        Hub::must('signport:keys:revoke', ['kid' => Hub::generate(), '--force' => true]);
+        Hub::generate();
+    }
+    Hub::must('db:wipe', ['--force' => true]);
+    Hub::must('migrate', ['--force' => true]);
+    foreach ($lost as $name) {
+        exec('rm -rf '.escapeshellarg($this->hub->path($name)));
+    }
+    $before = $this->hub->snapshot();
+
+    $this->artisan('signport:installation:init')->assertExitCode(1);
+    expect($this->hub->snapshot())->toBe($before)->and(DB::select('SELECT 1 FROM installation'))->toBe([]);
+})->with([
+    'lock' => [['keyring/.lock'], true],
+    'turnstile' => [['keyring/.turnstile'], true],
+    'keys' => [['keyring/keys'], true],
+    'tombstones' => [['keyring/revoked'], true],
+    'manifest' => [['keyring/manifest.json'], true],
+    'generation' => [['keyring/generation'], true],
+    'manifest and generation' => [['keyring/manifest.json', 'keyring/generation'], true],
+    'journal' => [['recovery/journal.json'], true],
+    'the whole keyring' => [['keyring'], false],
+]);
+
 it('never replaces or invents the lock file', function (): void {
     Hub::must('signport:installation:init');
     unlink($this->hub->keyring('.lock'));
@@ -162,6 +189,7 @@ it('protects the identity inside the database', function (string $statement): vo
     'second row' => "INSERT INTO installation (instance_id, issuer_origin, display_name, source_code_url, environment, service_state) VALUES (uuidv7(), 'x', 'x', 'x', 'testing', 'serving')",
     'instance id' => 'UPDATE installation SET instance_id = uuidv7()',
     'lower key generation' => 'UPDATE installation SET key_generation = -1',
+    'environment' => "UPDATE installation SET environment = 'development'",
     'lower epoch' => 'UPDATE installation SET restore_epoch = restore_epoch - 1',
     'production' => "UPDATE installation SET environment = 'production'",
     'recovering without id' => "UPDATE installation SET service_state = 'recovering'",

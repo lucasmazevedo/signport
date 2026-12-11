@@ -102,6 +102,27 @@ it('has not revoked anything when killed before the tombstone', function (): voi
     Hub::must('signport:readiness');
 });
 
+it('never trusts a key whose quarantine was killed', function (): void {
+    expect($this->hub->killedAt('generate:manifest', 'signport:keys:generate')->wait())->toBe(137);
+    [$orphan] = array_values(array_diff(Hub::files()->privateKeys(), [$this->kid]));
+    expect($this->hub->killedAt('quarantine:tombstone', 'signport:keys:quarantine', $orphan, '--force')->wait())->toBe(137);
+    $this->artisan('signport:keys:generate', ['--resume' => $orphan])->assertExitCode(1);
+    Hub::must('signport:keys:reconcile');
+    Hub::must('signport:readiness');
+    expect(Hub::files()->privateKeys())->toBe([$this->kid])->and($this->worker->ask('sign'))->toBe($this->kid);
+});
+
+it('lets nobody have an active key while the first activation is killed before its commit', function (): void {
+    Hub::must('signport:keys:revoke', ['kid' => $this->kid, '--force' => true]);
+    $new = Hub::generate();
+    expect($this->hub->killedAt('promote:before-commit', 'signport:keys:activate', $new)->wait())->toBe(137)
+        ->and($this->worker->ask('sign'))->toStartWith('unavailable');
+    expect($this->hub->killedAt('promote:committed', 'signport:keys:activate', $new)->wait())->toBe(137)
+        ->and($this->worker->ask('sign'))->toBe($new);
+    Hub::must('signport:keys:reconcile');
+    Hub::must('signport:readiness');
+});
+
 it('survives reconciliation being killed', function (): void {
     unlink($this->hub->keyring('manifest.json'));
     expect($this->hub->killedAt('reconcile:files', 'signport:keys:reconcile')->wait())->toBe(137);
@@ -161,6 +182,8 @@ it('waits for a decision in progress, so nothing uses a key after its revocation
     usleep(1_500_000);
     expect($admin->isRunning())->toBeTrue()
         ->and(file_exists($this->hub->keyring("revoked/$this->kid")))->toBeFalse();
+    // New decisions queue behind the waiting command, so a stream of them cannot postpone it.
+    expect($second->ask('sign'))->toBe('unavailable: keyring lock not acquired in time');
 
     expect($this->worker->ask('release'))->toBe($this->kid);
     expect($admin->wait())->toBe(0);

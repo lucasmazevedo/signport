@@ -37,7 +37,7 @@ return new class extends Migration
                 IF TG_OP <> 'UPDATE' THEN
                     RAISE EXCEPTION 'the installation row is never removed';
                 END IF;
-                IF NEW.id <> OLD.id OR NEW.instance_id <> OLD.instance_id OR NEW.created_at <> OLD.created_at THEN
+                IF NEW.id <> OLD.id OR NEW.instance_id <> OLD.instance_id OR NEW.environment <> OLD.environment OR NEW.created_at <> OLD.created_at THEN
                     RAISE EXCEPTION 'the installation identity is immutable';
                 END IF;
                 IF NEW.restore_epoch < OLD.restore_epoch OR NEW.key_generation < OLD.key_generation

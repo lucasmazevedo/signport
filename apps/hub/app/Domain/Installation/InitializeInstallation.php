@@ -35,12 +35,19 @@ final readonly class InitializeInstallation
     {
         $configured = $this->identity->configured();
         $this->assertNotInitialized();
+        // An interrupted run finishes the keyring before it starts the journal.
+        if (! $this->keyring->isComplete() && $this->journal->exists()) {
+            throw new KeyCommandRefused('the recovery journal belongs to an earlier installation');
+        }
         $this->keyring->create();
 
         return $this->keyring->fence->exclusive(function () use ($configured): string {
+            if (! $this->keyring->isPristine()) {
+                throw new KeyCommandRefused('the keyring belongs to an earlier installation');
+            }
             $instanceId = $this->journal->create((string) Str::uuid7());
-            if (! $this->keyring->isPristine() || $this->journal->entries() !== []) {
-                throw new KeyCommandRefused('the keyring or the recovery journal belongs to an earlier installation');
+            if ($this->journal->entries() !== []) {
+                throw new KeyCommandRefused('the recovery journal belongs to an earlier installation');
             }
             Locks::exclusive($this->database, function () use ($instanceId, $configured): void {
                 $this->assertNotInitialized();

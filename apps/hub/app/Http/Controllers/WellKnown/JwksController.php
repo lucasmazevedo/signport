@@ -11,9 +11,9 @@ use App\Domain\Installation\Keys\SigningKeyring;
 use App\Infrastructure\Cryptography\Jcs\Jcs;
 use App\Infrastructure\Cryptography\Json\JsonObject;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
-use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use PDOException;
 
 final class JwksController
 {
@@ -21,7 +21,7 @@ final class JwksController
     {
         try {
             $body = Jcs::canonicalize(JsonObject::fromMap(['keys' => $keyring->published()]));
-        } catch (QueryException) {
+        } catch (PDOException) {
             throw new KeyringUnavailable('the signing keys cannot be read');
         }
         $response = new Response($body, 200, [

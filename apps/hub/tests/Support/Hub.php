@@ -99,8 +99,8 @@ final class Hub
     public function snapshot(): array
     {
         $files = [];
-        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($this->directory, \FilesystemIterator::SKIP_DOTS)) as $file) {
-            $files[(string) $file] = (string) file_get_contents((string) $file);
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($this->directory, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::SELF_FIRST) as $file) {
+            $files[(string) $file] = is_dir((string) $file) ? 'directory' : (string) file_get_contents((string) $file);
         }
         ksort($files);
 

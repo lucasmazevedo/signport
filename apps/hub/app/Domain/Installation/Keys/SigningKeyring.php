@@ -103,7 +103,7 @@ final class SigningKeyring
      */
     public function published(): array
     {
-        return $this->decide(function (): array {
+        return $this->decide(fn (): array => $this->keys->bounded(function (): array {
             $this->identity->current();
             $published = [];
             foreach ($this->keys->all() as $row) {
@@ -116,7 +116,7 @@ final class SigningKeyring
             }
 
             return $published;
-        });
+        }));
     }
 
     /** The stored public key, only if it is still the key its thumbprint names. */

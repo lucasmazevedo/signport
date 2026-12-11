@@ -244,6 +244,32 @@ it('reports an unregistered key and leaves the choice to the operator', function
     $this->artisan('signport:keys:generate', ['--resume' => $kid])->assertExitCode(1);
 });
 
+it('becomes ready again with a fresh key after an old copy of the keyring', function (): void {
+    exec('cp -Rp '.escapeshellarg($this->hub->path('keyring')).' '.escapeshellarg($this->hub->path('copy')));
+    $lost = Hub::generate();
+    rename($this->hub->path('keyring'), $this->hub->path('current'));
+    rename($this->hub->path('copy'), $this->hub->path('keyring'));
+    $this->artisan('signport:readiness')->assertExitCode(1);
+
+    Hub::must('signport:keys:revoke', ['kid' => $lost, '--force' => true]);
+    Hub::must('signport:keys:reconcile');
+    Hub::must('signport:keys:rotate', ['kid' => Hub::generate()]);
+    $this->artisan('signport:readiness')->assertExitCode(0);
+});
+
+it('never reads keys over an unprotected connection to a remote database', function (string $command): void {
+    $before = $this->hub->snapshot();
+    config()->set('database.connections.pgsql.host', 'db.example.test');
+    DB::purge();
+    try {
+        $this->artisan($command)->expectsOutputToContain('verify-full')->assertExitCode(1);
+    } finally {
+        config()->set('database.connections.pgsql.host', getenv('DB_HOST'));
+        DB::purge();
+    }
+    expect($this->hub->snapshot())->toBe($before);
+})->with(['signport:keys:cleanup', 'signport:keys:retire', 'signport:keys:reconcile', 'signport:readiness']);
+
 it('detects an old copy of the keyring', function (): void {
     $copy = $this->hub->path('copy');
     exec('cp -Rp '.escapeshellarg($this->hub->path('keyring')).' '.escapeshellarg($copy));
@@ -274,8 +300,8 @@ it('encrypts private keys under the passphrase file', function (): void {
 
 it('never prints or stores private key material outside its file', function (): void {
     $pem = implode('', array_slice(explode("\n", (string) file_get_contents($this->hub->keyring("keys/$this->kid.pem"))), 1, 1));
-    $row = json_encode(DB::select('SELECT * FROM authorization_signing_keys'));
-    expect($row)->not->toContain('"d"')->not->toContain($pem);
+    $row = DB::selectOne('SELECT public_jwk::text AS jwk, k::text AS everything FROM authorization_signing_keys k');
+    expect(array_keys(json_decode($row->jwk, true)))->not->toContain('d')->and($row->everything)->not->toContain($pem);
     $child = $this->hub->artisan('signport:keys:generate', '-vvv');
     expect($child->output())->not->toContain('PRIVATE');
 });

@@ -15,6 +15,9 @@ final class DatabaseTransport
         $local = is_string($host)
             && ($host === 'localhost' || $host === '::1' || preg_match('/\A127(\.[0-9]{1,3}){3}\z/', $host) === 1 || preg_match('#\A/[^,;]*\z#', $host) === 1);
 
+        // libpq takes these from the environment and they would override the configured host.
+        $local = $local && getenv('PGHOSTADDR') === false && getenv('PGSERVICE') === false && getenv('PGSERVICEFILE') === false;
+
         return $local || $sslMode === 'verify-full' ? null : 'DB_SSLMODE must be verify-full for a database that is not local';
     }
 }

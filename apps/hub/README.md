@@ -27,6 +27,8 @@ Configuração em `.env.example`. `SIGNPORT_AUTHZ_KEYRING_DIR` e `SIGNPORT_RECOV
 
 Comandos que aumentam confiança exigem modo operacional utilizável; os que reduzem funcionam sempre. Depois de qualquer falha no meio de um comando, `signport:keys:reconcile`. Nada regenera chave perdida, reutiliza `kid` ou restabelece identidade automaticamente: perder o banco, o keyring ou o `.lock` exige recuperação (A6b), e `init` recusa arquivos de instalação anterior.
 
+`generate --resume` aceita um arquivo sem entrada no manifesto, estado legítimo de uma geração morta logo após gravar o PEM (§14.3): quem executa o comando atesta a origem do arquivo, e a chave entra só como `pending`. `signport:readiness` acusa `generation` atrás do banco; nenhuma decisão é recusada só por isso, porque o mesmo estado segue uma rotação interrompida (a detecção não repara nada). `.lock` (F0) e `.turnstile` (dá passagem a um comando que espera, para que o tráfego público não adie uma revogação) são criados uma vez e nunca substituídos.
+
 Quem decide sobre uma autorização (A5, A6a) trabalha dentro de `SigningKeyring::decide()`, que segura F0 compartilhado, **e só retorna dele depois de conhecido o resultado do banco** (§12.3). Um worker morto libera F0; o keyring precisa estar em filesystem local com `flock` confiável (um único host).
 
 Limites conhecidos: o checksum dos arquivos detecta corrupção, não adulteração por quem já escreve no diretório; remover o PEM não é apagamento seguro; os testes matam processos e backends, o que **não** prova durabilidade contra perda de energia.

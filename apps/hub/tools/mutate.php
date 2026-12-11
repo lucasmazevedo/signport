@@ -41,6 +41,7 @@ $transport = 'app/Infrastructure/Database/DatabaseTransport.php';
 $host = 'app/Http/Middleware/RequireIssuerHost.php';
 $proxies = 'app/Http/Middleware/TrustedProxies.php';
 $jwks = 'app/Http/Controllers/WellKnown/JwksController.php';
+$provider = 'app/Providers/SignPortServiceProvider.php';
 $uuid = 'app/Infrastructure/Cryptography/Sealing/Uuid.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
@@ -130,13 +131,15 @@ $mutations = [
     [$files, ' && posix_get_last_error() === self::ENOENT', ''],
     [$files, "(\$stat['mode'] & 0o077) !== 0 || ", ''],
     [$files, '($stat[\'mode\'] & self::TYPE_MASK) !== $type', 'false'],
-    [$fence, "fopen(\$this->path, 'rbe')", "fopen(\$this->path, 'rb')"],
+    [$fence, "fopen(\$path, 'rbe')", "fopen(\$path, 'rb')"],
+    [$fence, "\$turn = \$this->acquire(\$this->directory.'/'.self::TURNSTILE, \$mode, \$deadline);", '$turn = tmpfile();', $crash],
     [$fence, '$mode | LOCK_NB', 'LOCK_SH | LOCK_NB', $crash],
     [$fence, '! PrivateFiles::sameFile(fstat($handle), $named)', 'false', $crash],
     [$fence, 'hrtime(true) >= $deadline', 'false', $crash],
     [$keyring, '$this->files->assertDirectory("$this->directory/revoked");', '', $lifecycle],
     [$keyring, "(\$tombstone['kid'] ?? null) !== \$kid || ! is_string(\$reason)", 'false'],
-    [$keyring, 'if ($names !== []) {', 'if (false) {'],
+    [$keyring, ' && $names !== []', ' && false'],
+    [$keyring, '$missing !== array_slice(self::PARTS, count(self::PARTS) - count($missing))', 'false', $installation],
     [$signing, "// Unreadable change signals refuse every decision, whatever keys it needs.\n            \$this->keyring->generation();", '', $lifecycle],
     [$signing, '|| $this->keyring->isTombstoned($row->kid)) {', ') {', $crash],
     [$signing, ' || $this->keyring->isTombstoned($kid)', '', $crash],
@@ -158,13 +161,14 @@ $mutations = [
     [$administration, '$key->status === KeyStatus::VerifyOnly && ! $key->verificationOpen', '$key->status === KeyStatus::VerifyOnly', $lifecycle],
     [$identity, '$configured->displayName !== $installation->displayName', 'false', $installation],
     [$identityConfiguration, '$local && $environment', 'false && $environment'],
-    [$initialize, '! $this->keyring->isPristine() || ', '', $installation],
+    [$initialize, '! $this->keyring->isComplete() && $this->journal->exists()', 'false', $installation],
     [$installationGate, '$installation->serviceState !== ServiceState::Serving', 'false', $installation],
     [$journal, '$instanceId !== $installation->instanceId', 'false', $installation],
     [$journal, 'self::open($entries) !== null =>', 'false =>', $installation],
     [$journal, '!== $installation->restoreEpoch', '=== -1', $installation],
     [$journal, ' && $entry->restoreEpoch > $epoch', ''],
     [$journal, ' && ! isset($used[$entry->recoveryId])', ''],
+    [$provider, 'if ($refusal !== null) {', 'if (false) {', $lifecycle],
     [$transport, "\$local || \$sslMode === 'verify-full'", 'true'],
     [$host, "strtolower((string) \$request->headers->get('Host')) !== \$host", 'false', $public],
     [$proxies, 'array_values($addresses)', 'array_values($listed)', $public],
@@ -173,11 +177,24 @@ $mutations = [
     [$renderer, ', $e instanceof IdentityUnavailable', '', $public],
 ];
 
+$run = static function (string ...$tests) use ($root): int {
+    exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
+        .'--test-directory=tests --stop-on-failure '.implode(' ', $tests).' 2>&1', $output, $status);
+
+    return $status;
+};
+// A suite that already fails would report every mutation as killed.
+foreach ([$isolated, $lifecycle, $crash, $installation, $public] as $tests) {
+    if ($run(...$tests) !== 0) {
+        fwrite(STDERR, 'the unmutated suite fails: '.implode(' ', $tests)."\n");
+        exit(1);
+    }
+}
+
 $survivors = 0;
 foreach ($mutations as $mutation) {
     [$file, $from, $to] = $mutation;
     $tests = $mutation[3] ?? $isolated;
-    $output = [];
     $path = "$root/$file";
     $original = (string) file_get_contents($path);
     if (substr_count($original, $from) !== 1) {
@@ -186,8 +203,7 @@ foreach ($mutations as $mutation) {
     }
     try {
         file_put_contents($path, str_replace($from, $to, $original));
-        exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
-            .'--test-directory=tests --stop-on-failure '.implode(' ', $tests).' 2>&1', $output, $status);
+        $status = $run(...$tests);
     } finally {
         file_put_contents($path, $original);
     }

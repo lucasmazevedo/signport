@@ -17,7 +17,7 @@ use Closure;
 use InvalidArgumentException;
 
 /**
- * The keyring directory (plan §14.2): keys/<kid>.pem, revoked/<kid>, manifest.json, generation and .lock.
+ * The keyring directory (plan §14.2): keys/<kid>.pem, revoked/<kid>, manifest.json, generation and the F0 files.
  *
  * Callers hold F0: shared to read for a decision, exclusive to write. Every read opens by path, so nothing
  * observed here is older than the call. Any unreadable or malformed state is KeyringUnavailable.
@@ -25,6 +25,9 @@ use InvalidArgumentException;
 final readonly class Keyring
 {
     private const int MAX_BYTES = 1 << 20;
+
+    /** In creation order. */
+    private const array PARTS = [KeyringFence::LOCK, KeyringFence::TURNSTILE, 'keys', 'revoked', 'manifest.json', 'generation'];
 
     /** RFC 7638 thumbprints of the public test vectors, whose private keys are not secret. */
     public const array SYNTHETIC_THUMBPRINTS = [
@@ -40,12 +43,19 @@ final readonly class Keyring
         if ($refusal !== null) {
             throw new KeyringUnavailable('keyring directory '.$refusal);
         }
-        $this->fence = new KeyringFence("$directory/.lock", $files);
+        $this->fence = new KeyringFence($directory, $files);
+    }
+
+    /** Whether every part exists. A creation that was interrupted leaves a prefix of PARTS. */
+    public function isComplete(): bool
+    {
+        return $this->guard(fn (): bool => $this->files->stat($this->directory) !== null && $this->missingParts() === []);
     }
 
     /**
-     * Creates the empty keyring, or completes a creation that stopped half way. An existing lock file is never
-     * replaced, and one is never created in a directory that already holds anything else.
+     * Creates the empty keyring, or completes a creation that stopped half way. Parts are always created in the same
+     * order, so a later part without an earlier one is damage, and so is any key: nothing is written in those cases,
+     * because an empty part in place of a lost one would read as "nothing was ever revoked".
      */
     public function create(): void
     {
@@ -54,24 +64,28 @@ final readonly class Keyring
                 $this->files->createDirectory($this->directory);
             }
             $names = $this->files->names($this->directory);
-            if (! in_array('.lock', $names, true)) {
-                if ($names !== []) {
-                    throw new FileProblem('the keyring directory is not empty and has no lock file');
+            $missing = $this->missingParts();
+            if ($missing !== array_slice(self::PARTS, count(self::PARTS) - count($missing))
+                || ($missing === self::PARTS && $names !== [])) {
+                throw new FileProblem('the keyring directory is damaged or holds something else');
+            }
+            foreach (['keys', 'revoked'] as $name) {
+                if (! in_array($name, $missing, true) && $this->files->names("$this->directory/$name") !== []) {
+                    throw new FileProblem('the keyring already holds keys');
                 }
-                $this->files->create("$this->directory/.lock");
+            }
+            foreach (array_intersect([KeyringFence::LOCK, KeyringFence::TURNSTILE], $missing) as $name) {
+                $this->files->create("$this->directory/$name");
             }
         });
         $this->fence->exclusive(fn () => $this->guard(function (): void {
-            foreach (['keys', 'revoked'] as $name) {
-                if ($this->files->stat("$this->directory/$name") === null) {
-                    $this->files->createDirectory("$this->directory/$name");
-                }
-            }
-            if ($this->files->stat("$this->directory/manifest.json") === null) {
-                $this->writeManifest([]);
-            }
-            if ($this->files->stat("$this->directory/generation") === null) {
-                $this->writeGeneration(0);
+            foreach ($this->missingParts() as $name) {
+                match ($name) {
+                    'keys', 'revoked' => $this->files->createDirectory("$this->directory/$name"),
+                    'manifest.json' => $this->writeManifest([]),
+                    'generation' => $this->writeGeneration(0),
+                    default => throw new FileProblem('the keyring lost its lock'),
+                };
             }
         }));
     }
@@ -243,6 +257,12 @@ final readonly class Keyring
 
             return $removed;
         });
+    }
+
+    /** @return list<string> in creation order */
+    private function missingParts(): array
+    {
+        return array_values(array_filter(self::PARTS, fn (string $name): bool => $this->files->stat("$this->directory/$name") === null));
     }
 
     private function writeGeneration(int $generation): void
