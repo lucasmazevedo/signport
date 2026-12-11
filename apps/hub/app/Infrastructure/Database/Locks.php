@@ -9,6 +9,7 @@ namespace App\Infrastructure\Database;
 
 use Closure;
 use Illuminate\Database\Connection;
+use RuntimeException;
 
 /** Database lock order helpers (plan §12.3). F0 is taken before any of these; L0 is always the first inside. */
 final class Locks
@@ -29,6 +30,29 @@ final class Locks
         return $database->transaction(function () use ($database, $work): mixed {
             $database->unprepared("SET LOCAL lock_timeout = '30s'; SET LOCAL statement_timeout = '35s'; SET LOCAL transaction_timeout = '60s'");
             $database->select('SELECT pg_advisory_xact_lock(?)', [self::L0]);
+
+            return $work();
+        });
+    }
+
+    /**
+     * One decision transaction of the signing context (plan §12.3): L0 shared, then L1 shared, with the
+     * server-side bounds. The caller takes its row locks in ascending level after these.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $work
+     * @return T
+     */
+    public static function decision(Connection $database, Closure $work): mixed
+    {
+        return $database->transaction(function () use ($database, $work): mixed {
+            $database->unprepared("SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '5s'; "
+                ."SET LOCAL transaction_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '15s'");
+            $database->select('SELECT pg_advisory_xact_lock_shared(?)', [self::L0]);
+            if ($database->selectOne('SELECT 1 FROM installation FOR SHARE') === null) {
+                throw new RuntimeException('the installation is not initialized');
+            }
 
             return $work();
         });

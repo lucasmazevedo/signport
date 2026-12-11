@@ -1,0 +1,139 @@
+<?php
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Lucas Azevedo
+
+declare(strict_types=1);
+
+namespace App\Domain\Signatures;
+
+use App\Domain\Audit\ActorType;
+use App\Domain\Audit\AuditEvent;
+use App\Domain\Audit\AuditRecorder;
+use App\Domain\DomainRefused;
+use App\Domain\Installation\OperatingMode;
+use App\Domain\LocalAuthorization\AuthorizationRevocation;
+use App\Domain\LocalAuthorization\AuthorizationRevocationReason;
+use App\Domain\Tenancy\Actor;
+use App\Domain\Tenancy\TenantContext;
+use App\Infrastructure\Database\Locks;
+use App\Infrastructure\Database\Row;
+use Illuminate\Database\Connection;
+use Illuminate\Support\Str;
+
+/**
+ * Signing requests and the cancellation of attempts. Attempts are created by StartAttempt (A4b). Cancelling reduces
+ * trust and works in any operating mode; creating a request needs a usable one.
+ */
+final readonly class SigningWorkflow
+{
+    public function __construct(
+        private Connection $database,
+        private TenantContext $tenancy,
+        private AuthorizationRevocation $revocation,
+        private AuditRecorder $audit,
+        private OperatingMode $operatingMode,
+    ) {}
+
+    /** @return string the request id */
+    public function createRequest(Actor $actor, string $versionId, string $signerMembershipId, Purpose $purpose): string
+    {
+        $refusal = $this->operatingMode->modeRefusalReason();
+        if ($refusal !== null) {
+            throw DomainRefused::unavailable($refusal);
+        }
+
+        return Locks::decision($this->database, function () use ($actor, $versionId, $signerMembershipId, $purpose): string {
+            $this->tenancy->requireActiveMembership($actor);
+            $signer = $this->database->selectOne(
+                'SELECT 1 FROM tenant_memberships m JOIN users u ON u.id = m.user_id '
+                ."WHERE m.tenant_id = ? AND m.id = ? AND m.status = 'active' AND u.status = 'active' FOR SHARE OF m, u",
+                [$actor->tenantId, $signerMembershipId],
+            );
+            $version = $this->database->selectOne(
+                'SELECT 1 FROM document_versions WHERE tenant_id = ? AND id = ? AND immutable_at IS NOT NULL',
+                [$actor->tenantId, $versionId],
+            );
+            if ($signer === null || $version === null) {
+                throw DomainRefused::notFound();
+            }
+            $id = (string) Str::uuid7();
+            $this->database->insert(
+                'INSERT INTO signing_requests (id, tenant_id, document_version_id, signer_membership_id, purpose_code, policy, status) '
+                ."VALUES (?, ?, ?, ?, ?, 'icpbr-pades-rb', 'open')",
+                [$id, $actor->tenantId, $versionId, $signerMembershipId, $purpose->value],
+            );
+
+            return $id;
+        });
+    }
+
+    /** By the bound signer. Cancels every attempt that is not already terminal. */
+    public function cancelRequest(Actor $actor, string $requestId): void
+    {
+        Locks::decision($this->database, function () use ($actor, $requestId): void {
+            $membership = $this->tenancy->requireActiveMembership($actor);
+            $request = Row::of($this->database->selectOne(
+                'SELECT status FROM signing_requests WHERE tenant_id = ? AND id = ? AND signer_membership_id = ? FOR NO KEY UPDATE',
+                [$actor->tenantId, $requestId, $membership->id],
+            ) ?? throw DomainRefused::notFound());
+            if ($request->string('status') !== 'open') {
+                throw DomainRefused::conflict('the signing request is not open');
+            }
+            $attempts = $this->database->select(
+                'SELECT id FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? '
+                ."AND status NOT IN ('failed', 'cancelled', 'expired') ORDER BY id FOR NO KEY UPDATE",
+                [$actor->tenantId, $requestId],
+            );
+            foreach ($attempts as $attempt) {
+                $this->cancelLocked($actor, Row::of($attempt)->string('id'), null);
+            }
+            $this->database->update("UPDATE signing_requests SET status = 'cancelled' WHERE tenant_id = ? AND id = ?", [$actor->tenantId, $requestId]);
+        });
+    }
+
+    /** By the bound signer. A consumed attempt may be cancelled too; refusing its signature is a P5 obligation. */
+    public function cancelAttempt(Actor $actor, string $attemptId): void
+    {
+        Locks::decision($this->database, function () use ($actor, $attemptId): void {
+            $membership = $this->tenancy->requireActiveMembership($actor);
+            $request = $this->database->selectOne(
+                'SELECT r.id FROM signing_requests r JOIN signing_attempts a ON a.tenant_id = r.tenant_id AND a.signing_request_id = r.id '
+                .'WHERE a.tenant_id = ? AND a.id = ? AND r.signer_membership_id = ? FOR SHARE OF r',
+                [$actor->tenantId, $attemptId, $membership->id],
+            ) ?? throw DomainRefused::notFound();
+            $attempt = Row::of($this->database->selectOne(
+                'SELECT status FROM signing_attempts WHERE tenant_id = ? AND id = ? AND signing_request_id = ? FOR NO KEY UPDATE',
+                [$actor->tenantId, $attemptId, Row::of($request)->string('id')],
+            ));
+            if (in_array($attempt->string('status'), ['failed', 'cancelled', 'expired'], true)) {
+                throw DomainRefused::conflict('the attempt is already terminal');
+            }
+            $this->cancelLocked($actor, $attemptId, null);
+        });
+    }
+
+    /** Inside a decision transaction that holds the attempt row (L8): L10, then L11, then the audit event. */
+    public function cancelLocked(Actor $actor, string $attemptId, ?string $failureCode): void
+    {
+        $scope = [$actor->tenantId, $attemptId];
+        $this->database->select('SELECT 1 FROM engine_preparations WHERE tenant_id = ? AND attempt_id = ? FOR NO KEY UPDATE', $scope);
+        $this->revocation->ofAttempt($actor->tenantId, $attemptId, AuthorizationRevocationReason::AttemptCancelled, ActorType::User, $actor->userId);
+        $cancelled = $this->database->update(
+            "UPDATE signing_attempts SET status = 'cancelled', cancelled_at = clock_timestamp(), failure_code = ?, "
+            .'state_version = state_version + 1 WHERE tenant_id = ? AND id = ?',
+            [$failureCode, ...$scope],
+        );
+        if ($cancelled !== 1) {
+            throw DomainRefused::notFound();
+        }
+        // The Engine DELETE is sent through the dispatch protocol (A4b); this records that it is wanted.
+        $this->database->update(
+            'UPDATE engine_preparations SET cancel_requested_at = clock_timestamp() '
+            .'WHERE tenant_id = ? AND attempt_id = ? AND cancel_requested_at IS NULL',
+            $scope,
+        );
+        $this->audit->record(AuditEvent::AttemptCancelled, ActorType::User, $attemptId,
+            $failureCode === null ? [] : ['reason' => $failureCode], $actor->userId, $actor->tenantId);
+    }
+}

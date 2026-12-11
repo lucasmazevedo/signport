@@ -43,12 +43,25 @@ $proxies = 'app/Http/Middleware/TrustedProxies.php';
 $jwks = 'app/Http/Controllers/WellKnown/JwksController.php';
 $provider = 'app/Providers/SignPortServiceProvider.php';
 $uuid = 'app/Infrastructure/Cryptography/Sealing/Uuid.php';
+$schema = 'database/migrations/2026_12_11_000002_create_domain_tables.php';
+$recorder = 'app/Domain/Audit/AuditRecorder.php';
+$retention = 'app/Domain/Audit/AuditRetention.php';
+$revocation = 'app/Domain/LocalAuthorization/AuthorizationRevocation.php';
+$tenancy = 'app/Domain/Tenancy/TenantContext.php';
+$documents = 'app/Domain/Documents/Documents.php';
+$originals = 'app/Infrastructure/Storage/OriginalStorage.php';
+$workflow = 'app/Domain/Signatures/SigningWorkflow.php';
+$consent = 'app/Domain/Consent/Consents.php';
+$locks = 'app/Infrastructure/Database/Locks.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
 $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
 $crash = ['tests/Integration/KeyCrashTest.php'];
 $installation = ['tests/Integration/InstallationTest.php'];
 $public = ['tests/Integration/PublicIdentityTest.php'];
+$schemaTests = ['tests/Integration/DomainSchemaTest.php'];
+$actions = ['tests/Integration/DomainActionsTest.php'];
+$concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
 
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 $mutations = [
@@ -175,6 +188,58 @@ $mutations = [
     [$jwks, "throw new KeyringUnavailable('the signing keys cannot be read');", "throw new \\RuntimeException('x');", $public],
     [$renderer, ', $e instanceof KeyringUnavailable', '', $public],
     [$renderer, ', $e instanceof IdentityUnavailable', '', $public],
+    // Domain tables (A2b): the constraints and triggers.
+    [$schema, 'FOREIGN KEY (tenant_id, signer_membership_id) REFERENCES tenant_memberships (tenant_id, id)', 'FOREIGN KEY (signer_membership_id) REFERENCES tenant_memberships (id)', $schemaTests],
+    [$schema, "'id', 'tenant_id', 'user_id'", "'id'", $schemaTests],
+    [$schema, 'IF OLD.immutable_at IS NOT NULL THEN', 'IF false THEN', $schemaTests],
+    [$schema, "IF OLD.status IN ('failed', 'cancelled', 'expired') THEN", 'IF false THEN', $schemaTests],
+    [$schema, 'IF OLD.integrity_hold AND NOT NEW.integrity_hold THEN', 'IF false THEN', $schemaTests],
+    [$schema, "('awaiting_consent', 'awaiting_signature'), ", "('awaiting_consent', 'awaiting_signature'), ('awaiting_consent', 'signing'), ", $schemaTests],
+    [$schema, "('reserved', 'bound'), ", "('reserved', 'bound'), ('historical', 'unresolved'), ", $schemaTests],
+    [$schema, "IS DISTINCT FROM 'awaiting_consent' THEN", 'IS NULL THEN', $schemaTests],
+    [$schema, "IF (SELECT status FROM public.authorization_signing_keys WHERE id = NEW.signing_key_id FOR SHARE)\n                        IS DISTINCT FROM 'active' THEN", 'IF false THEN', $schemaTests],
+    [$schema, "IF OLD.status <> 'issued' THEN", 'IF false THEN', $schemaTests],
+    [$schema, "CHECK (expires_at > issued_at AND expires_at - issued_at <= interval '300 seconds'),", 'CHECK (expires_at > issued_at),', $schemaTests],
+    [$schema, "IF EXISTS (SELECT 1 FROM public.local_authorizations WHERE signing_key_id = NEW.id AND status = 'issued') THEN", 'IF false THEN', $schemaTests],
+    [$schema, "ELSIF OLD.outcome <> 'pending' THEN", 'ELSIF false THEN', $schemaTests],
+    [$schema, "AND i.scope = 'attempt' AND o.attempt_id <> i.attempt_id", 'AND false', $schemaTests],
+    [$schema, "AND OLD.occurred_at < clock_timestamp() - interval '90 days' THEN", 'THEN', $actions],
+    [$schema, 'NEW.occurred_at := clock_timestamp();', '', $schemaTests],
+    // Audit, revocation and the key lifecycle.
+    [$recorder, 'if ($this->database->transactionLevel() === 0) {', 'if (false) {', $actions],
+    [$recorder, '! in_array($name, self::DETAILS, true) || ', '', $actions],
+    [$retention, 'if ($days < self::MINIMUM_DAYS) {', 'if (false) {', ['tests/Integration/DomainActionsTest.php']],
+    [$revocation, "'sealed_response = NULL, sealed_response_key_id = NULL WHERE id = ?',", "'id = id WHERE id = ?',", $actions],
+    [$administration, "            \$this->revokeAuthorizations(\$kid);\n            \$this->keyring->removePrivateKey(\$kid);", '            $this->keyring->removePrivateKey($kid);', $lifecycle],
+    [$administration, 'while ($this->authorizations->keyHasIssued($kid)) {', 'if ($this->authorizations->keyHasIssued($kid)) {', $lifecycle],
+    [$administration, "                    \$this->revokeAuthorizations(\$key->kid);\n", '', $lifecycle],
+    [$administration, ' && ! $this->authorizations->keyHasIssued($key->kid);', ';', $lifecycle],
+    [$administration, '$this->record(AuditEvent::KeyRetired, $key->kid);', '', $lifecycle],
+    // Tenancy, documents, signing and consent.
+    [$tenancy, "SELECT 1 FROM tenants WHERE id = ? AND status = 'active' FOR SHARE", 'SELECT 1 FROM tenants WHERE id = ? FOR SHARE', $actions],
+    [$tenancy, "SELECT 1 FROM users WHERE id = ? AND status = 'active' FOR SHARE", 'SELECT 1 FROM users WHERE id = ? FOR SHARE', $actions],
+    [$tenancy, "AND user_id = ? AND status = 'active' FOR SHARE", 'AND user_id = ? FOR SHARE', $actions],
+    [$documents, "'WHERE a.tenant_id = ? AND a.id = ? AND r.signer_membership_id = ?',\n                [\$actor->tenantId, \$attemptId, \$membership->id],", "'WHERE a.tenant_id = ? AND a.id = ?',\n                [\$actor->tenantId, \$attemptId],", $actions],
+    [$originals, '|| ! hash_equals($sha256, hash(\'sha256\', $bytes))', '', $actions],
+    [$originals, '! @link($temporary, $path)', '! @rename($temporary, $path)', $actions],
+    [$workflow, "if (\$request->string('status') !== 'open') {", 'if (false) {', $actions],
+    [$workflow, '$this->revocation->ofAttempt($actor->tenantId, $attemptId, AuthorizationRevocationReason::AttemptCancelled, ActorType::User, $actor->userId);', '', $actions],
+    [$consent, 'if (! hash_equals($manifest->sha256, $shownSha256)) {', 'if (false) {', $actions],
+    [$consent, "\$row->bool('integrity_hold') || ", '', $actions],
+    [$consent, "\n            || \$row->int('restore_epoch') !== \$installation->restoreEpoch", '', $actions],
+    [$consent, "\n            || \$row->int('integrity_generation') !== \$installation->integrityGeneration", '', $actions],
+    [$consent, "! \$row->bool('preparation_usable')\n", "false\n", $actions],
+    [$consent, "'SELECT status FROM signing_attempts WHERE tenant_id = ? AND id = ? AND signing_request_id = ? FOR NO KEY UPDATE',", "'SELECT status FROM signing_attempts WHERE tenant_id = ? AND id = ? AND signing_request_id = ?',", $concurrency],
+    [$locks, "\$database->select('SELECT pg_advisory_xact_lock_shared(?)', [self::L0]);", '', $concurrency],
+    // Review findings: values read after the locks, copied bindings, the hold and the cleanup guards.
+    [$consent, "Locks::decision(\$this->database, function () use (\$actor, \$attemptId, \$shownSha256): void {\n            \$installation = \$this->servingInstallation();", "\$installation = \$this->servingInstallation();\n        Locks::decision(\$this->database, function () use (\$actor, \$attemptId, \$shownSha256, \$installation): void {", $concurrency],
+    [$schema, 'WHERE attempt_id = NEW.id AND certificate_sha256 <> NEW.certificate_sha256) THEN', 'WHERE false) THEN', $schemaTests],
+    [$schema, 'IF NEW.integrity_hold AND NEW.status <> OLD.status', 'IF false AND NEW.status <> OLD.status', $schemaTests],
+    [$schema, 'WHERE id = NEW.attempt_id AND certificate_sha256 <> NEW.certificate_sha256) THEN', 'WHERE false) THEN', $schemaTests],
+    [$schema, "AND p.request_state = 'bound' AND p.certificate_sha256 = a.certificate_sha256) THEN", ') THEN', $schemaTests],
+    [$schema, 'FOREIGN KEY (tenant_id, attempt_id, manifest_sha256) REFERENCES consents (tenant_id, attempt_id, manifest_sha256),', '', $schemaTests],
+    [$schema, "'manifest'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired')))", "'manifest')", $schemaTests],
+    [$schema, "'request_material'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired')))", "'request_material')", $schemaTests],
 ];
 
 $run = static function (string ...$tests) use ($root): int {
@@ -184,11 +249,17 @@ $run = static function (string ...$tests) use ($root): int {
     return $status;
 };
 // A suite that already fails would report every mutation as killed.
-foreach ([$isolated, $lifecycle, $crash, $installation, $public] as $tests) {
+foreach ([$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency] as $tests) {
     if ($run(...$tests) !== 0) {
         fwrite(STDERR, 'the unmutated suite fails: '.implode(' ', $tests)."\n");
         exit(1);
     }
+}
+
+// SIGNPORT_MUTATE_MATCH=<regex> runs only the mutations whose file, text or replacement match it.
+$only = getenv('SIGNPORT_MUTATE_MATCH');
+if ($only !== false) {
+    $mutations = array_values(array_filter($mutations, static fn (array $m): bool => preg_match("~$only~", $m[0].' '.$m[1].' '.$m[2]) === 1));
 }
 
 $survivors = 0;

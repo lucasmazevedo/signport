@@ -37,3 +37,27 @@ it('exposes only the public identity routes, and no authorization route yet', fu
 arch('key administration stays out of the HTTP layer')
     ->expect(['App\Domain\Installation\Keys\KeyAdministration', 'App\Domain\Installation\InitializeInstallation', 'App\Infrastructure\Cryptography\Keyring\Keyring'])
     ->not->toBeUsedIn('App\Http');
+
+// Plan §5.1: one module writes authorizations, one writes the audit log, and neither is reached over HTTP yet.
+it('has one writer for authorizations and one for the audit log', function (): void {
+    $app = dirname(__DIR__, 2).'/app';
+    $writers = ['local_authorizations' => [], 'audit_events' => []];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($app, FilesystemIterator::SKIP_DOTS)) as $file) {
+        $source = (string) file_get_contents((string) $file);
+        foreach ($writers as $table => $found) {
+            if (preg_match("/(INSERT INTO|UPDATE|DELETE FROM) $table\b/", $source) === 1) {
+                $writers[$table][] = substr((string) $file, strlen($app) + 1);
+            }
+        }
+    }
+    sort($writers['audit_events']);
+
+    expect($writers)->toBe([
+        'local_authorizations' => ['Domain/LocalAuthorization/AuthorizationRevocation.php'],
+        'audit_events' => ['Domain/Audit/AuditRecorder.php', 'Domain/Audit/AuditRetention.php'],
+    ]);
+});
+
+arch('the domain actions of A2b stay out of the HTTP layer')
+    ->expect(['App\Domain\Consent', 'App\Domain\Documents', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
+    ->not->toBeUsedIn('App\Http');

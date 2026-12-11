@@ -1,6 +1,6 @@
 # apps/hub
 
-Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a) e identidade da instalação com keyring (A2a) do plano `docs/plans/P1.5-authorization-foundation.md`. Rotas públicas: `GET /.well-known/jwks.json` e `GET /api/v1/instance`. **Não há emissão, consumo nem qualquer endpoint de autorização.** Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
+Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a), identidade da instalação com keyring (A2a) e persistência de domínio (A2b) do plano `docs/plans/P1.5-authorization-foundation.md`. Rotas públicas: `GET /.well-known/jwks.json` e `GET /api/v1/instance`. **Não há emissão, consumo nem qualquer endpoint de autorização.** Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
 
 ## Runtime
 Tudo roda na imagem derivada revisada (`docker/Dockerfile`: PHP 8.4.28, OpenSSL 3.5.9, `linux/amd64`, por digest de plataforma), com PostgreSQL 18.7. O PHP do host não é usado. A aceitação das imagens base (sem assinatura do publisher) vale somente para desenvolvimento e CI pré-alpha (M-A06).
@@ -33,6 +33,36 @@ Quem decide sobre uma autorização (A5, A6a) trabalha dentro de `SigningKeyring
 
 Limites conhecidos: o checksum dos arquivos detecta corrupção, não adulteração por quem já escreve no diretório; remover o PEM não é apagamento seguro; os testes matam processos e backends, o que **não** prova durabilidade contra perda de energia.
 
+## Domínio e auditoria (A2b)
+Uma migration cria identidade e tenancy, documentos e versões, solicitações, tentativas, consentimentos, auditoria e **apenas os esquemas** de autorização, idempotência, despacho/observação do Engine e incidentes. As invariantes valem no banco (FKs compostas por tenant, unicidades, checks e triggers); a migration não é reversível. Não há rota HTTP, sessão, login, emissão, consumo, `StartAttempt` nem chamada ao Engine. As ações de domínio (`Documents`, `SigningWorkflow`, `Consents`) recebem um `Actor` já autenticado por quem as chamar, o que ainda não existe.
+
+- Originais: `SIGNPORT_DOCUMENT_STORAGE_DIR`, absoluto e fora do repositório, `originals/<tenant>/<versão>.pdf`, publicados com `link(2)` (nunca substituídos), `0640` para o grupo do Engine, relidos com verificação de SHA-256. Uma falha entre o arquivo e a linha deixa um arquivo sem uso.
+- Consentimento: o manifesto é montado só a partir de linhas persistidas, validado pelo schema, canonicalizado (RFC 8785), cifrado com `APP_KEY` (rotação por `APP_PREVIOUS_KEYS`) e auditado apenas pelo hash. Retirá-lo cancela a tentativa e revoga a autorização emitida na mesma transação.
+- Limpeza: `signport_cleanup_manifest(attempt)` e `signport_cleanup_request_material(attempt)` só agem em tentativa terminal; o agendamento (30 dias) é de etapa posterior.
+- Chaves: `keys:retire` ignora chave com autorização `issued` (e o banco recusa); `keys:revoke` e `keys:reconcile` revogam essas autorizações em lotes repetíveis. `audit_events` substituiu as linhas de log `key.*` e `installation.provisioned`, na mesma transação da mudança.
+
+### Retenção de auditoria
+`audit_events` é somente inserção. Só o papel `signport_audit_retention` remove linhas, e só com mais de 90 dias (piso no banco). O operador cria o papel, preferencialmente antes das migrations:
+
+```sql
+CREATE ROLE signport_audit_retention LOGIN PASSWORD '<segredo>';
+-- Só se as migrations já tiverem rodado:
+GRANT USAGE ON SCHEMA public TO signport_audit_retention;
+GRANT SELECT, INSERT, DELETE ON audit_events TO signport_audit_retention;
+```
+Depois, `DB_AUDIT_RETENTION_USERNAME`/`_PASSWORD` e `php artisan signport:audit:prune [--days=90]`; cada execução é auditada. Isso não protege contra o dono do banco ou um superusuário, que podem desabilitar triggers; hoje o usuário de runtime do Hub **é** o dono (é quem roda as migrations), então o `REVOKE` não é uma fronteira: separar os dois papéis fica pendente com D-A14. Não há encadeamento de hashes. O prazo de retenção (D-A14) segue pendente.
+
+### Aceite condicional do A2b e gates adiados
+Decisões do mantenedor ao aceitar o A2b (PR #54). **Aceite condicional, só para desenvolvimento e pré-alpha; não é aceite de produção, que segue proibida.**
+
+- **Sequenciamento autorizado:** a página HTTP de consentimento, a autenticação e a sessão ficam para A5. O A2b entrega a base de domínio (`Documents::forAttempt`, `Consents`). **AC-39 e os requisitos do §18.1 não estão satisfeitos ponta a ponta** (o plano descreve a "consent view" na linha A2b, mas não a liga a um gate HTTP). Gate futuro, em A5: consentimento autenticado, PDF exato (SHA-256 relido, escopo de tenant, `Content-Disposition` controlado, `no-store`), vínculo ao manifesto e à identidade, segurança de sessão e fronteira de requisição.
+- **D-A05 (modelo de contexto):** aceito o modelo interno de tenant, usuário e membership. Todo ponto de entrada HTTP deve derivar o ator de uma identidade autenticada e de uma membership validada no servidor; identificador de usuário ou tenant vindo do cliente nunca é prova.
+- **F6 (permissões):** hoje qualquer membro ativo cria versões e solicitações, e essas ações não são auditadas. Limitação interna de desenvolvimento/pré-alpha, **não** a política final. Gate: antes de expor essas ações a usuários, definir e impor a política de papel ou capacidade e adicionar os eventos de auditoria; sem RBAC especulativo.
+- **F7 e D-A14 (papéis de banco):** o papel de runtime do Hub é o dono do esquema; aceito só em desenvolvimento/pré-alpha. `REVOKE` e triggers **não** protegem contra o dono nem contra superusuário. Gate antes de autorizar produção: separar dono do esquema, migrations, runtime da aplicação e retenção de auditoria, de modo que o runtime não consiga desabilitar nem contornar as proteções de integridade e auditoria. A política de retenção de produção depende de requisitos operacionais e legais; o mínimo de 90 dias vale só para desenvolvimento/pré-alpha.
+- **`document_type_labels`:** esclarecimento de esquema aprovado: complemento relacional por tenant exigido por `documents.type_label_id` e pelo §18.2.1 (não listado na tabela do §8.3).
+- **Riscos residuais aceitos nos limites atuais:** original órfão após falha entre arquivo e linha, ausência de RLS (arquitetura aprovada) e a limitação dos testes de perda de energia. D-A15 segue pendente.
+- Seguem valendo os adiamentos de A1, A2a e A3a descritos acima e nas notas abaixo.
+
 ## Núcleo criptográfico (A3a)
 
 - `Json/StrictJson`: única leitura permitida de JSON de autorização (duplicatas após unescape, UTF-8/surrogates, BOM, números, limites). Perfil `authorization` (6144 bytes, profundidade 64, só inteiros literais seguros) ou `generic` com limite explícito. Objetos viram `JsonObject`, que preserva nomes (`"1"`, `""`).
@@ -52,7 +82,8 @@ Limites conhecidos: o checksum dos arquivos detecta corrupção, não adulteraç
 - **A4a/A5/A6a:** `StrictJsonException` não tem mapeamento HTTP global (também lê dados armazenados e do Engine). A fronteira que lê o corpo da requisição converte para `ValidationException` (422); a reabertura de resposta selada responde 409 e revoga (§15.1); resposta inválida do Engine, 503. `zend.exception_ignore_args` não está ligado na imagem: argumentos sensíveis usam `#[SensitiveParameter]`.
 - **A4a:** a validação de schemas usa Opis com o formato `uri` restrito a escapes percentuais válidos (`app/Infrastructure/Contracts/SchemaValidator.php`); usar essa classe (AC-42). Guzzle 8 não aceita `CURLOPT_PROTOCOLS` em `curl`; usar a opção `protocols` (A0S-REV-04).
 - **A5:** antes da primeira rota de sessão, desabilitar a troca de método (`_method`, `X-HTTP-Method-Override`) ou justificá-la no desenho de CSRF.
-- **A2b:** com `local_authorizations`, `retire` passa a exigir ausência de linhas `issued` da chave e `revoke` a revogá-las (§14.3; o teste "has no authorizations yet" falha até lá); `audit_events` substitui as linhas de log `key.*`/`installation.*`.
+- **A4b:** o cancelamento só grava `cancel_requested_at`; o `DELETE` no Engine segue o protocolo de despacho. A sequência `engine_observation_seq` pertence a A7a e não existe ainda.
+- **A5:** a tela de consentimento (HTML, sessão, login, CSRF e rate limit) não foi entregue em A2b; usar `Documents::forAttempt` para os bytes exatos e `Consents::preview`/`record` com o hash exibido. Falta a suspensão de autoridade (§13.1) com revogação das autorizações do membro. Antes de expor criação de versões e solicitações, decidir papel/política (hoje qualquer membro ativo pode, e essas duas ações não são auditadas).
 - **A5:** chaves de selagem e HMAC no keyring dependem de D-A06.
 - **A6b:** comandos de recuperação, uso de `RecoveryJournal::append` e mudança de `service_state`; A2a só guarda o journal e fecha o gate se ele contradisser o banco. Também é A6b que garante "nunca confiar automaticamente" num keyring restaurado (§14.4, §14.6): hoje `generation` atrás do banco só aparece em `signport:readiness`. `installation:fork` conflita com o `instance_id` imutável e precisa de decisão própria.
 - **A7a:** `OperatingMode` ainda não consulta o gate global de integridade.
