@@ -1,6 +1,6 @@
 # apps/hub
 
-Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1) e núcleo criptográfico (A3a) do plano `docs/plans/P1.5-authorization-foundation.md`: aplicação Laravel mínima, contrato de erros JSON, correlation id, guard de modo operacional e de etapa, e as classes de `app/Infrastructure` descritas abaixo. **Não há emissão, consumo nem qualquer endpoint de autorização.** Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
+Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a) e identidade da instalação com keyring (A2a) do plano `docs/plans/P1.5-authorization-foundation.md`. Rotas públicas: `GET /.well-known/jwks.json` e `GET /api/v1/instance`. **Não há emissão, consumo nem qualquer endpoint de autorização.** Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
 
 ## Runtime
 Tudo roda na imagem derivada revisada (`docker/Dockerfile`: PHP 8.4.28, OpenSSL 3.5.9, `linux/amd64`, por digest de plataforma), com PostgreSQL 18.7. O PHP do host não é usado. A aceitação das imagens base (sem assinatura do publisher) vale somente para desenvolvimento e CI pré-alpha (M-A06).
@@ -13,14 +13,31 @@ Dentro da imagem, em `apps/hub`: `COMPOSER_PHAR=<phar autenticado> sh tools/inst
 
 Os testes entre linguagens (`tests/CrossLanguage`) exigem o Node 22.19.0 (`SIGNPORT_NODE`) e `pnpm install --frozen-lockfile` em `packages/protocol`; sem eles a suíte falha (não pula). `SIGNPORT_DIFF_SCALE=<n>` amplia os corpora (usar `php -d memory_limit=4G`).
 
+## Instalação e chaves (A2a)
+Configuração em `.env.example`. `SIGNPORT_AUTHZ_KEYRING_DIR` e `SIGNPORT_RECOVERY_STATE_DIR` são caminhos absolutos, separados, fora do repositório e **fora dos backups do banco**, do usuário do Hub (`0700`/`0600`, sem links). Fora de loopback, `DB_SSLMODE=verify-full` é obrigatório.
+
+| Comando | Efeito |
+|---|---|
+| `signport:installation:init` | cria identidade, keyring e journal uma única vez; repetível se interrompido |
+| `signport:readiness` | verificações de partida (§14.2) |
+| `signport:keys:generate [--resume=<kid>]` | chave `pending`; `--resume` registra o arquivo de uma geração interrompida |
+| `signport:keys:activate <kid>` / `rotate <kid>` | primeira chave ativa / troca, com `verify_only` por 360 s |
+| `signport:keys:revoke <kid>` / `quarantine <kid>` | irreversíveis: pedem confirmação ou `--force` |
+| `signport:keys:retire`, `reconcile`, `cleanup` | fim da janela, conciliação e limpeza, sempre no sentido de menos confiança |
+
+Comandos que aumentam confiança exigem modo operacional utilizável; os que reduzem funcionam sempre. Depois de qualquer falha no meio de um comando, `signport:keys:reconcile`. Nada regenera chave perdida, reutiliza `kid` ou restabelece identidade automaticamente: perder o banco, o keyring ou o `.lock` exige recuperação (A6b), e `init` recusa arquivos de instalação anterior.
+
+Quem decide sobre uma autorização (A5, A6a) trabalha dentro de `SigningKeyring::decide()`, que segura F0 compartilhado, **e só retorna dele depois de conhecido o resultado do banco** (§12.3). Um worker morto libera F0; o keyring precisa estar em filesystem local com `flock` confiável (um único host).
+
+Limites conhecidos: o checksum dos arquivos detecta corrupção, não adulteração por quem já escreve no diretório; remover o PEM não é apagamento seguro; os testes matam processos e backends, o que **não** prova durabilidade contra perda de energia.
+
 ## Núcleo criptográfico (A3a)
-Nenhuma rota usa estas classes ainda.
 
 - `Json/StrictJson`: única leitura permitida de JSON de autorização (duplicatas após unescape, UTF-8/surrogates, BOM, números, limites). Perfil `authorization` (6144 bytes, profundidade 64, só inteiros literais seguros) ou `generic` com limite explícito. Objetos viram `JsonObject`, que preserva nomes (`"1"`, `""`).
 - `Base64/StrictBase64Url`: uma única grafia aceita por sequência de bytes.
 - `Jcs/Jcs`: RFC 8785 geral. Depende da conversão de ponto flutuante do PHP (`zend_dtoa`) com `serialize_precision=-1`; recusa qualquer outro valor e é verificada por `tools/check-runtime.php` (A0S-REV-02).
 - `Jws/JwsSigner` e `Jws/JwsVerifier`: ES256 com R||S de 64 bytes; do `lcobucci/jwt` só o signer. `VerifiedJws` garante forma, assinatura e schema, **não** autorização: emissor, tempo, estado persistido e comparações de eco são do consumo (A6a).
-- `Sealing/ResponseSealer`: envelope v1 (§15.1). Chaves, rotação e tombstones são de A2a/A5; abrir o envelope não revalida o conteúdo (A5).
+- `Sealing/ResponseSealer`: envelope v1 (§15.1). Chaves de selagem são de A5; abrir o envelope não revalida o conteúdo (A5).
 - `Contracts/SchemaValidator`: Opis sobre os schemas canônicos de `packages/protocol` (formato `uri` restrito a escapes percentuais válidos).
 
 ## Dependências
@@ -33,7 +50,10 @@ Nenhuma rota usa estas classes ainda.
 - **A4a/A5/A6a:** `StrictJsonException` não tem mapeamento HTTP global (também lê dados armazenados e do Engine). A fronteira que lê o corpo da requisição converte para `ValidationException` (422); a reabertura de resposta selada responde 409 e revoga (§15.1); resposta inválida do Engine, 503. `zend.exception_ignore_args` não está ligado na imagem: argumentos sensíveis usam `#[SensitiveParameter]`.
 - **A4a:** a validação de schemas usa Opis com o formato `uri` restrito a escapes percentuais válidos (`app/Infrastructure/Contracts/SchemaValidator.php`); usar essa classe (AC-42). Guzzle 8 não aceita `CURLOPT_PROTOCOLS` em `curl`; usar a opção `protocols` (A0S-REV-04).
 - **A5:** antes da primeira rota de sessão, desabilitar a troca de método (`_method`, `X-HTTP-Method-Override`) ou justificá-la no desenho de CSRF.
-- **A2a:** `DB_SSLMODE` tem padrão `prefer`, que permite rebaixamento; exigir `verify-full` fora de loopback antes de persistir identidade ou segredos.
+- **A2b:** com `local_authorizations`, `retire` passa a exigir ausência de linhas `issued` da chave e `revoke` a revogá-las (§14.3; o teste "has no authorizations yet" falha até lá); `audit_events` substitui as linhas de log `key.*`/`installation.*`.
+- **A5:** chaves de selagem e HMAC no keyring dependem de D-A06.
+- **A6b:** comandos de recuperação, uso de `RecoveryJournal::append` e mudança de `service_state`; A2a só guarda o journal e fecha o gate se ele contradisser o banco. `installation:fork` conflita com o `instance_id` imutável e precisa de decisão própria.
+- **A7a:** `OperatingMode` ainda não consulta o gate global de integridade.
 - **A6a:** `pdo_pgsql` informa o timeout de transação (SQLSTATE `25P04`) como `HY000` com a conexão encerrada; tratar como conexão perdida (plano §12.2).
 - **D-A15 (pendente):** proveniência dos publishers das dependências transitivas.
 - Corpos `multipart` são recusados; a etapa que precisar deles deve rever o limite de corpo.
