@@ -7,19 +7,23 @@ declare(strict_types=1);
 
 namespace App\Domain\Installation;
 
+use Closure;
+
 /**
  * The single guard for every entry point (HTTP, console, internal) that could issue, replay, consume,
- * revoke or start an attempt. Fails closed (plan §13.1). Installation service state and the global
- * integrity gate join this guard in the stages that create them (A2a, A7a).
+ * revoke or start an attempt. Fails closed (plan §13.1). The service gate adds the installation's own state; the
+ * global integrity gate joins it in A7a.
  */
 final readonly class OperatingMode
 {
+    /** @param Closure(): ServiceGate $serviceGate resolved only when everything else allows the action */
     public function __construct(
         private ?string $configured,
         private string $runtimeEnvironment,
         private string $configuredEnvironment,
         private bool $configurationCached,
         private StageGate $stageGate,
+        private Closure $serviceGate,
     ) {}
 
     public function require(AuthorizationAction $action): void
@@ -33,8 +37,19 @@ final readonly class OperatingMode
 
     public function refusalReason(AuthorizationAction $action): ?string
     {
-        $mode = $this->configured === null ? null : Mode::tryFrom($this->configured);
+        return $this->modeRefusalReason()
+            ?? $this->stageRefusalReason($action)
+            ?? ($this->serviceGate)()->refusalReason();
+    }
 
+    public function mode(): ?Mode
+    {
+        return $this->configured === null ? null : Mode::tryFrom($this->configured);
+    }
+
+    /** Why this process has no usable operating mode at all, whatever the action: identity and key commands too. */
+    public function modeRefusalReason(): ?string
+    {
         // P1.5 builds never run authorization actions in production, however the rest is configured. The
         // framework's runtime environment can be overridden with `--env` on the command line, so the
         // configured environment (APP_ENV, default production) is checked as well and either one refuses.
@@ -42,14 +57,19 @@ final readonly class OperatingMode
             return 'production environment';
         }
 
-        return match ($mode) {
+        return match ($this->mode()) {
             null => 'operating mode missing or unknown',
             Mode::Production => 'production mode',
             Mode::Prealpha => 'no recorded pre-alpha risk acceptance',
             // Testing relaxes the stage gate: both environments must say testing, and never from a cache.
             Mode::Testing => $this->isTestingEnvironment() ? null : 'testing mode outside a testing environment',
-            Mode::Development => $this->stageGate->satisfies($action) ? null : 'stage dependencies incomplete',
+            Mode::Development => null,
         };
+    }
+
+    private function stageRefusalReason(AuthorizationAction $action): ?string
+    {
+        return $this->mode() === Mode::Testing || $this->stageGate->satisfies($action) ? null : 'stage dependencies incomplete';
     }
 
     private function isTestingEnvironment(): bool

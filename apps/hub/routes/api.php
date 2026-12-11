@@ -5,6 +5,13 @@
 
 declare(strict_types=1);
 
-// A1 declares no endpoint: instance metadata and JWKS need the installation identity (A2a), and the
-// authorization routes arrive with their implementations (A5, A6a). Unknown routes answer 404 NOT_FOUND.
-// Authorization routes must carry the 'signport.gate:<action>' middleware.
+use App\Http\Controllers\Api\V1\InstanceController;
+use App\Http\Controllers\WellKnown\JwksController;
+use Illuminate\Support\Facades\Route;
+
+// The public identity routes (A2a). The authorization routes arrive with their implementations (A5, A6a) and must
+// carry the 'signport.gate:<action>' middleware. Unknown routes answer 404 NOT_FOUND.
+Route::middleware(['signport.host', 'throttle:signport.public'])->group(function (): void {
+    Route::get('/.well-known/jwks.json', JwksController::class);
+    Route::get('/api/v1/instance', InstanceController::class);
+});

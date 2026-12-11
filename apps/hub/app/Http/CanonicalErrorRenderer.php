@@ -8,8 +8,10 @@ declare(strict_types=1);
 namespace App\Http;
 
 use App\Domain\Installation\ActionRefused;
+use App\Domain\Installation\IdentityUnavailable;
 use App\Http\Middleware\CorrelationId;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
+use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -45,7 +47,7 @@ final class CanonicalErrorRenderer
     private static function code(Throwable $e): ErrorCode
     {
         return match (true) {
-            $e instanceof ActionRefused => ErrorCode::ServiceUnavailable,
+            $e instanceof ActionRefused, $e instanceof IdentityUnavailable, $e instanceof KeyringUnavailable => ErrorCode::ServiceUnavailable,
             $e instanceof ValidationException => ErrorCode::ValidationFailed,
             // Uniform: the reason never reaches the response (plan §12.1).
             $e instanceof JwsRejected => ErrorCode::AuthorizationInvalid,

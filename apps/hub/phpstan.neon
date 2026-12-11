@@ -9,6 +9,7 @@ parameters:
         - app
         - bootstrap/app.php
         - config
+        - database
         - public
         - routes
         - tools
