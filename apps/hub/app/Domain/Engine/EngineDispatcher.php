@@ -170,7 +170,7 @@ final readonly class EngineDispatcher
         });
     }
 
-    private function createRefusal(Row $attempt, Row $prep, Row $installation, Row $tenant): ?string
+    private function createRefusal(Row $attempt, Row $prep, Row $installation, Row $tenant, ?string $ownClaim = null): ?string
     {
         $epoch = $installation->int('restore_epoch');
         if ($prep->string('request_state') !== 'reserved') {
@@ -194,8 +194,8 @@ final readonly class EngineDispatcher
             }
 
             return $this->database->selectOne(
-                "SELECT 1 FROM engine_dispatches WHERE attempt_id = ? AND operation = 'create' AND outcome IN ('pending', 'unknown', 'created') LIMIT 1",
-                [$attempt->string('id')],
+                "SELECT 1 FROM engine_dispatches WHERE attempt_id = ? AND operation = 'create' AND outcome IN ('pending', 'unknown', 'created') AND id::text <> coalesce(?, '') LIMIT 1",
+                [$attempt->string('id'), $ownClaim],
             ) !== null ? null : 'no creation can be in progress';
         }
         if ($status !== 'preparing' || $attempt->bool('integrity_hold') || $tenant->string('status') !== 'active'
@@ -226,7 +226,7 @@ final readonly class EngineDispatcher
             $t = $this->instant();
             if ($operation === 'create') {
                 $window = $this->window($attemptId, $t, $this->timing->tau());
-                $allowed = $window->bool('before_horizon') && $window->bool('retained') && $this->createRefusal($attempt, $prep, $installation, $tenant) === null;
+                $allowed = $window->bool('before_horizon') && $window->bool('retained') && $this->createRefusal($attempt, $prep, $installation, $tenant, $claim->dispatchId) === null;
             } else {
                 $allowed = $this->deleteRefusal($prep, $t) === null;
             }

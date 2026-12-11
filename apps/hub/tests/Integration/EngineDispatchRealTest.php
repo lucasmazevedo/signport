@@ -188,6 +188,11 @@ it('cancels a bound preparation at the Engine and is idempotent afterwards', fun
 it('deletes the preparation of a cancelled attempt whose create is learned late', function (): void {
     $engine = realStartEngine();
     [$attempt] = realAttempt($engine);
+    // The worker dies right after the Engine created the preparation; the user cancels before anyone learned its id.
+    $child = $this->hub->child(['ENGINE_BASE_URL' => $engine->url(), 'ENGINE_SERVICE_TOKEN' => $engine->token()],
+        base_path('tests/Support/engine-child.php'), 'create', $this->a->tenant, $attempt, 'kill', 'engine.after_send');
+    expect($child->wait())->toBe(137);
+    Dispatch::age((string) DB::table('engine_dispatches')->value('id'));
     app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
 
     expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::CleanupOnly)

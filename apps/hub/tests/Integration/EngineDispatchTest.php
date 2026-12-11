@@ -17,6 +17,7 @@ use App\Domain\Signatures\SigningWorkflow;
 use App\Domain\Tenancy\Actor;
 use App\Infrastructure\Engine\CertificateRefused;
 use App\Infrastructure\Engine\Dto\Preparation;
+use App\Infrastructure\Files\Checkpoints;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\Dispatch;
@@ -402,6 +403,44 @@ it('does not learn a cancelled attempt\'s preparation while it is held, has an i
         ->and(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::NotDispatched)
         ->and(count(Dispatch::creates($this->engine)))->toBe($sent);
 })->with(['held', 'incident', 'tenant suspended']);
+
+it('does not learn from a cancelled attempt without a cleanup request, or in another integrity generation', function (string $case): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    Dispatch::script([['status' => 503, 'body' => Dispatch::error('SERVICE_UNAVAILABLE', true)]]);
+    Dispatch::dispatcher(function (float $seconds) use ($attempt, $case): void {
+        app(SigningWorkflow::class)->cancelAttempt(test()->a->actor(), $attempt);
+        if ($case === 'no cleanup request') {
+            DB::unprepared('ALTER TABLE engine_preparations DISABLE TRIGGER USER; UPDATE engine_preparations SET cancel_requested_at = NULL; ALTER TABLE engine_preparations ENABLE TRIGGER USER');
+        } else {
+            DB::unprepared('ALTER TABLE installation DISABLE TRIGGER USER; UPDATE installation SET integrity_generation = integrity_generation + 1; ALTER TABLE installation ENABLE TRIGGER USER');
+        }
+    })->create($this->a->tenant, $attempt);
+    $sent = count(Dispatch::creates($this->engine));
+
+    expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::NotDispatched)
+        ->and(count(Dispatch::creates($this->engine)))->toBe($sent);
+})->with(['no cleanup request', 'another generation']);
+
+it('does not send a first create that was claimed before the attempt was cancelled', function (): void {
+    [$attempt] = Dispatch::start($this->a, $this->engine);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($attempt, Dispatch::newId())]]);
+    $checkpoints = new class($this->a, $attempt) implements Checkpoints
+    {
+        public function __construct(private object $domain, private string $attempt) {}
+
+        public function reached(string $point): void
+        {
+            if ($point === 'engine.after_claim') {
+                app(SigningWorkflow::class)->cancelAttempt($this->domain->actor(), $this->attempt);
+            }
+        }
+    };
+
+    $end = Dispatch::dispatcher(null, null, $checkpoints)->create($this->a->tenant, $attempt);
+
+    expect($end)->toBe(CreateEnd::Superseded)->and(Dispatch::creates($this->engine))->toBe([])
+        ->and(Dispatch::dispatches($attempt))->toBe(['1 create unknown']);
+});
 
 it('does not bind a preparation after its incident is cleared, because the attempt is held', function (): void {
     [$attempt] = Dispatch::start($this->a, $this->engine);

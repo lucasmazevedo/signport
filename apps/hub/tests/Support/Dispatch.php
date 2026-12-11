@@ -10,6 +10,7 @@ namespace Tests\Support;
 use App\Domain\Engine\EngineDispatcher;
 use App\Domain\Engine\EngineTiming;
 use App\Domain\Engine\StartAttempt;
+use App\Infrastructure\Files\Checkpoints;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -32,9 +33,9 @@ final class Dispatch
         app()->instance(EngineTiming::class, new EngineTiming($lifetime, $deadline, 86400));
     }
 
-    public static function dispatcher(?Closure $sleep = null, ?Closure $nanoseconds = null): EngineDispatcher
+    public static function dispatcher(?Closure $sleep = null, ?Closure $nanoseconds = null, ?Checkpoints $checkpoints = null): EngineDispatcher
     {
-        return app()->make(EngineDispatcher::class, ['sleep' => $sleep, 'nanoseconds' => $nanoseconds]);
+        return app()->make(EngineDispatcher::class, array_filter(['sleep' => $sleep, 'nanoseconds' => $nanoseconds, 'checkpoints' => $checkpoints], static fn ($v) => $v !== null) + ['sleep' => null, 'nanoseconds' => null]);
     }
 
     public static function inspectAnswer(?string $sha = null, string $der = "\x30\x03\x02\x01\x01"): string

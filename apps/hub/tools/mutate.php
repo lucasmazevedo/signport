@@ -285,6 +285,9 @@ $mutations = [
     [$dispatcher, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'request_material_unusable');", '', $dispatch],
     [$dispatcher, 'if ($this->database->transactionLevel() !== 0) {', 'if (false) {', $dispatch],
     [$binding, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'binding_mismatch');", '', $dispatch],
+    [$dispatcher, " AND id::text <> coalesce(?, '') LIMIT 1", ' LIMIT 1', $dispatch],
+    [$dispatcher, "if (\$prep->nullableString('cancel_requested_at') === null) {", 'if (false) {', $dispatch],
+    [$dispatcher, "!== 'active'\n                || \$attempt->int('integrity_generation')", "!== 'active'\n                || false", $dispatch],
 ];
 
 $run = static function (string ...$tests) use ($root): int {
