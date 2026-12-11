@@ -14,7 +14,7 @@ Dentro da imagem, em `apps/hub`: `COMPOSER_PHAR=<phar autenticado> sh tools/inst
 Os testes entre linguagens (`tests/CrossLanguage`) exigem o Node 22.19.0 (`SIGNPORT_NODE`) e `pnpm install --frozen-lockfile` em `packages/protocol`; sem eles a suíte falha (não pula). `SIGNPORT_DIFF_SCALE=<n>` amplia os corpora (usar `php -d memory_limit=4G`).
 
 ## Instalação e chaves (A2a)
-Configuração em `.env.example`. `SIGNPORT_AUTHZ_KEYRING_DIR` e `SIGNPORT_RECOVERY_STATE_DIR` são caminhos absolutos, separados, fora do repositório e **fora dos backups do banco**, do usuário do Hub (`0700`/`0600`, sem links). Fora de loopback, `DB_SSLMODE=verify-full` é obrigatório.
+Configuração em `.env.example`. `SIGNPORT_AUTHZ_KEYRING_DIR` e `SIGNPORT_RECOVERY_STATE_DIR` são caminhos absolutos, separados, fora do repositório e **fora dos backups do banco**, do usuário do Hub (`0700`/`0600`, sem links; os diretórios acima deles também não devem ser links que mudem de destino com o Hub em execução). Fora de loopback, `DB_SSLMODE=verify-full` é obrigatório.
 
 | Comando | Efeito |
 |---|---|
@@ -27,7 +27,7 @@ Configuração em `.env.example`. `SIGNPORT_AUTHZ_KEYRING_DIR` e `SIGNPORT_RECOV
 
 Comandos que aumentam confiança exigem modo operacional utilizável; os que reduzem funcionam sempre. Depois de qualquer falha no meio de um comando, `signport:keys:reconcile`. Nada regenera chave perdida, reutiliza `kid` ou restabelece identidade automaticamente: perder o banco, o keyring ou o `.lock` exige recuperação (A6b), e `init` recusa arquivos de instalação anterior.
 
-`generate --resume` aceita um arquivo sem entrada no manifesto, estado legítimo de uma geração morta logo após gravar o PEM (§14.3): quem executa o comando atesta a origem do arquivo, e a chave entra só como `pending`. `signport:readiness` acusa `generation` atrás do banco; nenhuma decisão é recusada só por isso, porque o mesmo estado segue uma rotação interrompida (a detecção não repara nada). `.lock` (F0) e `.turnstile` (dá passagem a um comando que espera, para que o tráfego público não adie uma revogação) são criados uma vez e nunca substituídos.
+`generate --resume` aceita um arquivo sem entrada no manifesto, estado de uma geração morta logo após gravar o PEM (§14.3) ou de um órfão depois que `reconcile` reconstruiu o manifesto a partir do banco: quem executa o comando atesta a origem do arquivo, e a chave entra só como `pending`. `signport:readiness` acusa `generation` atrás do banco; nenhuma decisão é recusada só por isso, porque o mesmo estado segue uma rotação interrompida (a detecção não repara nada). `.lock` (F0) e `.turnstile` (dá passagem a um comando que espera, para que o tráfego público não adie uma revogação) são criados uma vez e nunca substituídos.
 
 Quem decide sobre uma autorização (A5, A6a) trabalha dentro de `SigningKeyring::decide()`, que segura F0 compartilhado, **e só retorna dele depois de conhecido o resultado do banco** (§12.3). Um worker morto libera F0; o keyring precisa estar em filesystem local com `flock` confiável (um único host).
 
@@ -54,7 +54,7 @@ Limites conhecidos: o checksum dos arquivos detecta corrupção, não adulteraç
 - **A5:** antes da primeira rota de sessão, desabilitar a troca de método (`_method`, `X-HTTP-Method-Override`) ou justificá-la no desenho de CSRF.
 - **A2b:** com `local_authorizations`, `retire` passa a exigir ausência de linhas `issued` da chave e `revoke` a revogá-las (§14.3; o teste "has no authorizations yet" falha até lá); `audit_events` substitui as linhas de log `key.*`/`installation.*`.
 - **A5:** chaves de selagem e HMAC no keyring dependem de D-A06.
-- **A6b:** comandos de recuperação, uso de `RecoveryJournal::append` e mudança de `service_state`; A2a só guarda o journal e fecha o gate se ele contradisser o banco. `installation:fork` conflita com o `instance_id` imutável e precisa de decisão própria.
+- **A6b:** comandos de recuperação, uso de `RecoveryJournal::append` e mudança de `service_state`; A2a só guarda o journal e fecha o gate se ele contradisser o banco. Também é A6b que garante "nunca confiar automaticamente" num keyring restaurado (§14.4, §14.6): hoje `generation` atrás do banco só aparece em `signport:readiness`. `installation:fork` conflita com o `instance_id` imutável e precisa de decisão própria.
 - **A7a:** `OperatingMode` ainda não consulta o gate global de integridade.
 - **A6a:** `pdo_pgsql` informa o timeout de transação (SQLSTATE `25P04`) como `HY000` com a conexão encerrada; tratar como conexão perdida (plano §12.2).
 - **D-A15 (pendente):** proveniência dos publishers das dependências transitivas.

@@ -121,6 +121,9 @@ it('ignores forwarding headers except the client address from a listed proxy', f
     $ask('2001:db8::1')->assertOk();
     $ask('2001:db8::2')->assertStatus(429);
     $ask('2001:db8:0:1::1')->assertOk();
+    $ask('::ffff:192.0.2.11')->assertOk();
+    $ask('::ffff:192.0.2.12')->assertOk();
+    $ask('::ffff:192.0.2.12')->assertStatus(429);
     $ask('192.0.2.4')->assertStatus(429);
 });
 

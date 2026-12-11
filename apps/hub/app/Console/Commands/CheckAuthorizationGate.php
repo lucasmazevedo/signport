@@ -9,6 +9,7 @@ namespace App\Console\Commands;
 
 use App\Domain\Installation\ActionRefused;
 use App\Domain\Installation\AuthorizationAction;
+use App\Domain\Installation\IdentityUnavailable;
 use App\Domain\Installation\OperatingMode;
 use Illuminate\Console\Command;
 
@@ -31,7 +32,7 @@ final class CheckAuthorizationGate extends Command
 
         try {
             $operatingMode->require($action);
-        } catch (ActionRefused $refused) {
+        } catch (ActionRefused|IdentityUnavailable $refused) {
             $this->error($refused->getMessage());
 
             return self::FAILURE;

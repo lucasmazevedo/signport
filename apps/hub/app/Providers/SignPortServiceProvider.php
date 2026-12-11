@@ -122,9 +122,10 @@ final class SignPortServiceProvider extends ServiceProvider
     /** An IPv6 client controls at least a /64, so that is what gets one allowance. */
     private static function network(string $address): string
     {
-        $bytes = inet_pton($address);
+        $bytes = @inet_pton($address);
+        $isIpv6 = $bytes !== false && strlen($bytes) === 16 && ! str_starts_with($bytes, str_repeat("\0", 10)."\xFF\xFF");
 
-        return $bytes !== false && strlen($bytes) === 16 ? bin2hex(substr($bytes, 0, 8)) : $address;
+        return $isIpv6 ? bin2hex(substr($bytes, 0, 8)) : $address;
     }
 
     private function path(string $setting): ?string
