@@ -10,6 +10,8 @@ namespace App\Domain\Installation;
 enum RecoveryEvent: string
 {
     case Opened = 'opened';
+    case Invocation = 'invocation';
+    case Abandoned = 'abandoned';
     case StepCompleted = 'step_completed';
     case Finished = 'finished';
     case Closed = 'closed';

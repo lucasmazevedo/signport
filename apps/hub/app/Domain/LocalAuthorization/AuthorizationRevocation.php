@@ -37,6 +37,14 @@ final readonly class AuthorizationRevocation
         $this->revoke('kid = ?', [$kid], AuthorizationRevocationReason::KeyRevoked, ActorType::Operator, null);
     }
 
+    /** Executed only after the admission fence is closed and recovery holds L0 and L1. */
+    public function afterRestore(): void
+    {
+        while ($this->database->selectOne("SELECT 1 FROM local_authorizations WHERE status = 'issued' LIMIT 1") !== null) {
+            $this->revoke('true', [], AuthorizationRevocationReason::RestoreRecovery, ActorType::Operator, null);
+        }
+    }
+
     public function keyHasIssued(string $kid): bool
     {
         return $this->database->selectOne("SELECT 1 FROM local_authorizations WHERE kid = ? AND status = 'issued' LIMIT 1", [$kid]) !== null;

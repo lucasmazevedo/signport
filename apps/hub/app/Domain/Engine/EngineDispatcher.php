@@ -76,6 +76,17 @@ final readonly class EngineDispatcher
         };
     }
 
+    /** Recovery holds L0 exclusively with admission closed. Keep every dispatch, including uncertainty. */
+    public static function markStaleDispatchesUnknown(Connection $database, int $epoch): void
+    {
+        $database->update(
+            "UPDATE engine_dispatches d SET outcome = 'unknown', classified_at = clock_timestamp()
+             FROM engine_preparations p WHERE d.tenant_id = p.tenant_id AND d.attempt_id = p.attempt_id
+                AND p.restore_epoch < ? AND d.outcome = 'pending'",
+            [$epoch],
+        );
+    }
+
     // ------------------------------------------------------------------ create
 
     /** Dispatches creates for one attempt until the outcome is decided, the horizon is reached or the run must stop. */
@@ -222,8 +233,11 @@ final readonly class EngineDispatcher
         }
         $ok = Locks::decision($this->database, function () use ($tenantId, $attemptId, $claim, $operation, $deadline): bool {
             [$attempt, $prep, $installation, $tenant] = $this->read($tenantId, $attemptId);
-            $dispatch = Row::of($this->database->selectOne('SELECT outcome FROM engine_dispatches WHERE id = ?', [$claim->dispatchId]));
-            if ($dispatch->string('outcome') !== 'pending') {
+            $dispatch = $this->database->selectOne(
+                'SELECT outcome FROM engine_dispatches WHERE id = ? AND tenant_id = ? AND attempt_id = ?',
+                [$claim->dispatchId, $tenantId, $attemptId],
+            );
+            if ($dispatch === null || Row::of($dispatch)->string('outcome') !== 'pending') {
                 return false; // reclassified by another worker: this send must not happen
             }
             $t = $this->instant();
@@ -231,7 +245,7 @@ final readonly class EngineDispatcher
                 $window = $this->window($attemptId, $t, $this->timing->tau());
                 $allowed = $window->bool('before_horizon') && $window->bool('retained') && $this->createRefusal($attempt, $prep, $installation, $tenant, $claim->dispatchId) === null;
             } else {
-                $allowed = $this->deleteRefusal($prep, $t) === null;
+                $allowed = $installation->string('service_state') === 'serving' && $this->deleteRefusal($prep, $t) === null;
             }
             if (! $allowed || $deadline->expired()) {
                 $this->classify($claim->dispatchId, 'unknown', null, null, $tenantId, $attemptId);
@@ -421,7 +435,10 @@ final readonly class EngineDispatcher
         }
 
         return Locks::decision($this->database, function () use ($tenantId, $attemptId): DispatchClaim|DeleteEnd {
-            [, $prep] = $this->read($tenantId, $attemptId);
+            [, $prep, $installation] = $this->read($tenantId, $attemptId);
+            if ($installation->string('service_state') !== 'serving') {
+                return DeleteEnd::NotDispatched;
+            }
             $t = $this->instant();
             $this->reclassifyExpired($tenantId, $attemptId, 'delete', $t);
             $refusal = $this->deleteRefusal($prep, $t);

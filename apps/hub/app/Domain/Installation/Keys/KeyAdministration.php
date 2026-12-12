@@ -238,6 +238,96 @@ final readonly class KeyAdministration
         });
     }
 
+    /** The recovery transaction holds F0 X, L0 X and L1 NKU across every file and database effect. */
+    public function recoverUnderFence(Installation $installation, bool $restoredKeyring): ?string
+    {
+        $keys = $this->keys->lockAll();
+        $manifest = $this->keyring->manifest();
+        $private = $this->keyring->privateKeys();
+        if (! $restoredKeyring && $this->keyring->generation() < $installation->keyGeneration) {
+            throw new KeyCommandRefused('the preserved keyring is behind the database; declare a new restore under the fresh-key policy');
+        }
+        foreach ($keys as $kid => $key) {
+            $entry = $manifest[$kid] ?? null;
+            if ($entry !== null && ($entry->thumbprint !== $key->thumbprint || $entry->environment !== $key->environment->value)) {
+                throw new KeyCommandRefused('a restored kid disagrees with its manifest binding');
+            }
+            if (! $restoredKeyring && ! $key->status->isTerminal() && $entry === null) {
+                throw new KeyCommandRefused('the preserved keyring is missing a binding; declare a new restore under the fresh-key policy');
+            }
+            $manifest[$kid] ??= new KeyEntry($kid, $key->thumbprint, $key->environment->value);
+        }
+
+        foreach (array_unique([...array_keys($manifest), ...$private]) as $kid) {
+            $key = $keys[$kid] ?? null;
+            $existing = $this->keyring->tombstoneReason($kid);
+            $missing = $key !== null && $key->status->mayHoldPrivateKey() && ! in_array($kid, $private, true);
+            if ($restoredKeyring || $key === null || $key->status === KeyStatus::Revoked || $existing !== null || $missing) {
+                $reason = $existing ?? ($key === null ? 'quarantine' : 'restore_recovery');
+                if ($existing === null) {
+                    $this->keyring->writeTombstone($kid, ($manifest[$kid] ?? null)?->thumbprint, $reason);
+                }
+                if ($key !== null && ! $key->status->isTerminal()) {
+                    $this->keys->revoke($kid, $reason);
+                    $this->record(AuditEvent::KeyRevoked, $kid, ['reason' => $reason]);
+                } elseif ($key === null && $existing === null) {
+                    $this->record(AuditEvent::KeyQuarantined, $kid, ['reason' => $reason]);
+                }
+                if (in_array($kid, $private, true)) {
+                    $this->keyring->removePrivateKey($kid);
+                }
+            }
+        }
+
+        $new = null;
+        if ($restoredKeyring) {
+            $new = KeyEntry::newKid();
+            $key = $this->keyring->createPrivateKey($new);
+            $manifest[$new] = new KeyEntry($new, $key->publicKey->thumbprint(), $installation->environment->value);
+            $this->keys->insertPending($key->publicKey, $installation->environment);
+            $this->keys->activate($new);
+            $this->record(AuditEvent::KeyGenerated, $new);
+            $this->record(AuditEvent::KeyActivated, $new);
+        }
+        $this->keyring->writeManifest($manifest);
+        $this->keyring->advanceGeneration($installation->keyGeneration);
+        $this->installations->advanceKeyGeneration();
+
+        return $new;
+    }
+
+    public function verifyRecoveryUnderFence(Installation $installation, ?string $freshKid): void
+    {
+        if ($this->keyring->generation() < $installation->keyGeneration) {
+            throw new KeyCommandRefused('the recovery keyring counter is stale');
+        }
+        $keys = $this->keys->all();
+        $manifest = $this->keyring->manifest();
+        foreach (array_unique([...array_keys($keys), ...array_keys($manifest), ...$this->keyring->privateKeys(), ...$this->keyring->tombstones()]) as $kid) {
+            $key = $keys[$kid] ?? null;
+            $entry = $manifest[$kid] ?? null;
+            $tombstone = $this->keyring->tombstoneReason($kid);
+            if ($key === null && $tombstone === null) {
+                throw new KeyCommandRefused('an unknown key was not quarantined');
+            }
+            if ($key === null) {
+                continue;
+            }
+            if ($entry === null || $entry->thumbprint !== $key->thumbprint || $entry->environment !== $key->environment->value
+                || ($tombstone !== null && ! $key->status->isTerminal())
+                || ($key->status === KeyStatus::Revoked && $tombstone === null)
+                || ($freshKid !== null && ! $key->status->isTerminal() && $kid !== $freshKid)) {
+                throw new KeyCommandRefused('recovery key state and manifest disagree');
+            }
+            if ($key->status->mayHoldPrivateKey() && $this->keyring->privateKey($kid)->publicKey->thumbprint() !== $key->thumbprint) {
+                throw new KeyCommandRefused('the recovered private key does not match its recorded binding');
+            }
+        }
+        if ($freshKid !== null && ($keys[$freshKid] ?? null)?->status !== KeyStatus::Active) {
+            throw new KeyCommandRefused('the new recovery key is not active');
+        }
+    }
+
     /** Removes interrupted writes and private keys that no state may load. */
     public function cleanup(): int
     {

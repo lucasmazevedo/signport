@@ -64,6 +64,8 @@ $observations = 'app/Domain/Engine/EngineObservations.php';
 $incidents = 'app/Domain/Engine/IntegrityIncidents.php';
 $incidentLifecycle = 'app/Domain/Engine/IncidentLifecycle.php';
 $observationOrder = 'app/Domain/Engine/ObservationOrder.php';
+$recovery = 'app/Domain/Installation/RestoreRecovery.php';
+$recoveryAdmission = 'app/Infrastructure/Database/RestoreAdmission.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
 $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
@@ -76,6 +78,7 @@ $concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
 $dispatch = ['tests/Integration/EngineDispatchTest.php'];
 $dispatchCrash = ['tests/Integration/EngineDispatchCrashTest.php'];
 $observationTests = ['tests/Integration/EngineObservationTest.php'];
+$recoveryTests = ['tests/Integration/RestoreRecoveryTest.php'];
 
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 $mutations = [
@@ -310,6 +313,11 @@ $mutations = [
     [$observationOrder, "in_array(\$later, ['completed', 'failed'], true)", "in_array(\$later, ['completed', 'failed', 'cancelled'], true)", $observationTests],
     [$incidents, "'UPDATE installation SET integrity_generation = integrity_generation + 1'", "'UPDATE installation SET integrity_generation = integrity_generation'", $observationTests],
     [$incidentLifecycle, '&& ! $remediated', '&& false', $observationTests],
+    // A6b admission, epoch, recovery history and finish checks.
+    [$recoveryAdmission, "OR has_database_privilege(r.oid, current_database(), 'CONNECT')", '', $recoveryTests],
+    [$recovery, '$this->journal->nextEpoch($installation->restoreEpoch)', '$installation->restoreEpoch + 1', $recoveryTests],
+    [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
+    [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
 ];
 
 $run = static function (string ...$tests) use ($root): int {
@@ -319,7 +327,7 @@ $run = static function (string ...$tests) use ($root): int {
     return $status;
 };
 // A suite that already fails would report every mutation as killed.
-$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests];
+$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {

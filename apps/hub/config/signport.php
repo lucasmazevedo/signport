@@ -19,6 +19,8 @@ return [
     // Private state outside the database, its backups and the repository: absolute paths on a local file system.
     'keyring_dir' => env('SIGNPORT_AUTHZ_KEYRING_DIR'),
     'keyring_passphrase_file' => env('SIGNPORT_AUTHZ_KEYRING_PASSPHRASE_FILE'),
+    'response_sealing_keyring_dir' => env('SIGNPORT_RESPONSE_SEALING_KEYRING_DIR'),
+    'idempotency_hmac_keyring_dir' => env('SIGNPORT_IDEMPOTENCY_HMAC_KEYRING_DIR'),
     'recovery_state_dir' => env('SIGNPORT_RECOVERY_STATE_DIR'),
 
     // Write-once originals shared with the Engine: an absolute directory outside the repository.

@@ -14,6 +14,10 @@ namespace App\Domain\Audit;
 enum AuditEvent: string
 {
     case InstallationProvisioned = 'installation.provisioned';
+    case RestoreStarted = 'hub.restore_recovery_started';
+    case RestoreStep = 'hub.restore_recovery_step_completed';
+    case RestoreFinished = 'hub.restore_recovery_finished';
+    case RestoreReopened = 'hub.restore_recovery_reopened';
     case KeyGenerated = 'key.generated';
     case KeyActivated = 'key.activated';
     case KeyRotated = 'key.rotated';
@@ -39,7 +43,7 @@ enum AuditEvent: string
     public function target(): string
     {
         return match (true) {
-            $this === self::InstallationProvisioned => 'installation',
+            $this === self::InstallationProvisioned, str_starts_with($this->value, 'hub.restore_') => 'installation',
             $this === self::AuthorizationRevoked => 'authorization',
             $this === self::AuditRetentionRun => 'audit',
             str_starts_with($this->value, 'engine.incident_') => 'incident',

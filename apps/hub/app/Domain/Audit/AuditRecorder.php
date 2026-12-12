@@ -20,7 +20,7 @@ use LogicException;
 final readonly class AuditRecorder
 {
     /** The subset of the database's allow-list that this build writes. */
-    private const array DETAILS = ['kid', 'reason', 'environment', 'attempt_id', 'manifest_sha256', 'count', 'cutoff', 'kind', 'incident_key'];
+    private const array DETAILS = ['kid', 'reason', 'environment', 'attempt_id', 'manifest_sha256', 'count', 'cutoff', 'kind', 'incident_key', 'restore_epoch', 'recovery_id', 'phase'];
 
     public function __construct(private Connection $database) {}
 

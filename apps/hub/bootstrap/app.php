@@ -22,6 +22,7 @@ use App\Console\Commands\Keys\RetireKeys;
 use App\Console\Commands\Keys\RevokeKey;
 use App\Console\Commands\Keys\RotateKey;
 use App\Console\Commands\PruneAudit;
+use App\Console\Commands\RecoverAfterRestore;
 use App\Http\CanonicalErrorRenderer;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\LimitRequestBody;
@@ -57,6 +58,7 @@ return Application::configure(basePath: dirname(__DIR__))
         Resolve::class,
         Clear::class,
         PruneAudit::class,
+        RecoverAfterRestore::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         // Explicit global stack. No input trimming or null conversion (signed bytes must not be altered),
