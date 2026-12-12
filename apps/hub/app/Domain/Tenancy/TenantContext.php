@@ -25,13 +25,26 @@ final readonly class TenantContext
         $tenant = $this->database->selectOne("SELECT 1 FROM tenants WHERE id = ? AND status = 'active' FOR SHARE", [$actor->tenantId]);
         $user = $this->database->selectOne("SELECT 1 FROM users WHERE id = ? AND status = 'active' FOR SHARE", [$actor->userId]);
         $membership = $this->database->selectOne(
-            "SELECT id FROM tenant_memberships WHERE tenant_id = ? AND user_id = ? AND status = 'active' FOR SHARE",
+            "SELECT id, role FROM tenant_memberships WHERE tenant_id = ? AND user_id = ? AND status = 'active' FOR SHARE",
             [$actor->tenantId, $actor->userId],
         );
         if ($tenant === null || $user === null || $membership === null) {
             throw DomainRefused::notFound();
         }
 
-        return new Membership(Row::of($membership)->string('id'), $actor->tenantId, $actor->userId);
+        $row = Row::of($membership);
+
+        return new Membership($row->string('id'), $actor->tenantId, $actor->userId, $row->string('role'));
+    }
+
+    /**
+     * The minimal permission policy (plan D-A05, F6): only a tenant administrator publishes document versions and
+     * creates signing requests. Signing itself is bound to the request's signer, whatever the role.
+     */
+    public function requireAdministrator(Actor $actor): Membership
+    {
+        $membership = $this->requireActiveMembership($actor);
+
+        return $membership->role === 'admin' ? $membership : throw DomainRefused::forbidden();
     }
 }

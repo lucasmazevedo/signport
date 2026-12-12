@@ -20,12 +20,11 @@ enum TransportFailureKind: string
     case SizeExceeded = 'size_exceeded';
     case ContentEncoding = 'content_encoding';
     case RequestTooLarge = 'request_too_large';
-    case Refused = 'refused';
     case Other = 'other';
 
     /** True only when the request provably never left this process; everything else leaves the remote outcome unknown. */
     public function neverSent(): bool
     {
-        return $this === self::BudgetExhausted || $this === self::RequestTooLarge || $this === self::Refused;
+        return $this === self::BudgetExhausted || $this === self::RequestTooLarge;
     }
 }

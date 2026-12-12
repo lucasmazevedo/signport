@@ -10,12 +10,13 @@ namespace App\Domain\Installation;
 final readonly class StageGate
 {
     /**
-     * Capabilities this build declares complete. A1 declares none: no authorization action is usable
-     * outside isolated tests. A later stage adds an entry only together with the code that provides it.
+     * Capabilities this build declares complete. A stage adds an entry only together with the code that provides
+     * it. A7a and A6b make issuance, replay and StartAttempt usable outside isolated tests. Issuance is declared by
+     * A6a together with consumption and revocation, so those two stay closed until then.
      *
      * @var list<StageDependency>
      */
-    private const array BUILD_COMPLETED = [];
+    private const array BUILD_COMPLETED = [StageDependency::ObservationAndIncidentGating, StageDependency::RestoreEnforcement];
 
     /** @param list<StageDependency> $completed */
     public function __construct(private array $completed) {}

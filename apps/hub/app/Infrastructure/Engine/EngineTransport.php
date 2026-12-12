@@ -170,8 +170,8 @@ final class EngineTransport
         // Guzzle 8 reports the curl error number only in its message; only the number is read, nothing is kept.
         $errno = preg_match('/^cURL error ([0-9]{1,3}):/', $guzzle->getMessage(), $match) === 1 ? (int) $match[1] : null;
         if ($errno === null) {
-            // Guzzle refused before curl was involved (a scheme or URL it does not allow): nothing was sent.
-            return new TransportFailure(TransportFailureKind::Refused);
+            // No curl number is no proof of anything: some such failures happen after the request left (A4R-04).
+            return new TransportFailure(TransportFailureKind::Other);
         }
         $kind = match (true) {
             $guzzle instanceof ConnectTimeoutException => TransportFailureKind::ConnectTimeout,

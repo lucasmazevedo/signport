@@ -72,8 +72,14 @@ $incidentLifecycle = 'app/Domain/Engine/IncidentLifecycle.php';
 $observationOrder = 'app/Domain/Engine/ObservationOrder.php';
 $recovery = 'app/Domain/Installation/RestoreRecovery.php';
 $recoveryAdmission = 'app/Infrastructure/Database/RestoreAdmission.php';
+$issuance = 'app/Domain/LocalAuthorization/IssueAuthorization.php';
+$issueController = 'app/Http/Controllers/Api/V1/IssueAuthorizationController.php';
+$csrf = 'app/Http/Middleware/RequireCsrfToken.php';
+$session = 'app/Http/Middleware/RequireSession.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
+$issuanceTests = ['tests/Integration/IssuanceTest.php'];
+$issuanceHttp = ['tests/Integration/IssuanceHttpTest.php'];
 $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
 $crash = ['tests/Integration/KeyCrashTest.php'];
 $installation = ['tests/Integration/InstallationTest.php'];
@@ -100,7 +106,7 @@ $mutations = [
     [$guard, '?? ($this->serviceGate)()->refusalReason()', ''],
     [$guard, 'if ($reason !== null) {', "if (\$reason === 'x') {"],
     [$gate, "return false;\n            }", "return true;\n            }"],
-    [$gate, 'private const array BUILD_COMPLETED = [];', 'private const array BUILD_COMPLETED = [StageDependency::ObservationAndIncidentGating, StageDependency::RestoreEnforcement, StageDependency::Issuance];'],
+    [$gate, 'BUILD_COMPLETED = [StageDependency::ObservationAndIncidentGating, StageDependency::RestoreEnforcement];', 'BUILD_COMPLETED = [StageDependency::ObservationAndIncidentGating, StageDependency::RestoreEnforcement, StageDependency::Issuance];'],
     [$gate, 'AuthorizationAction::Consume, AuthorizationAction::Revoke => [...$base, StageDependency::Issuance],', 'AuthorizationAction::Consume, AuthorizationAction::Revoke => $base,'],
     [$renderer, '403, 419 => ErrorCode::Forbidden,', '403 => ErrorCode::Forbidden,'],
     [$renderer, '404, 405 => ErrorCode::NotFound,', '404 => ErrorCode::NotFound,'],
@@ -232,7 +238,7 @@ $mutations = [
     [$recorder, 'if ($this->database->transactionLevel() === 0) {', 'if (false) {', $actions],
     [$recorder, '! in_array($name, self::DETAILS, true) || ', '', $actions],
     [$retention, 'if ($days < self::MINIMUM_DAYS) {', 'if (false) {', ['tests/Integration/DomainActionsTest.php']],
-    [$revocation, "'sealed_response = NULL, sealed_response_key_id = NULL WHERE id = ?',", "'id = id WHERE id = ?',", $actions],
+    [$revocation, "revocation_reason = ?, \"\n                .'sealed_response = NULL, sealed_response_key_id = NULL WHERE id = ?", "revocation_reason = ?, \"\n                .'id = id WHERE id = ?", $actions],
     [$administration, "            \$this->revokeAuthorizations(\$kid);\n            \$this->keyring->removePrivateKey(\$kid);", '            $this->keyring->removePrivateKey($kid);', $lifecycle],
     [$administration, 'while ($this->authorizations->keyHasIssued($kid)) {', 'if ($this->authorizations->keyHasIssued($kid)) {', $lifecycle],
     [$administration, "                    \$this->revokeAuthorizations(\$key->kid);\n", '', $lifecycle],
@@ -313,6 +319,33 @@ $mutations = [
     [$dispatcher, " AND id::text <> coalesce(?, '') LIMIT 1", ' LIMIT 1', $dispatch],
     [$dispatcher, "if (\$prep->nullableString('cancel_requested_at') === null) {", 'if (false) {', $dispatch],
     [$dispatcher, "!== 'active'\n                || \$attempt->int('integrity_generation')", "!== 'active'\n                || false", $dispatch],
+    // A5 issuance, replay, session and the transport classification it relies on.
+    [$issuance, "return hash_equals(\$row->string('request_fingerprint'), \$request->fingerprint) ? \$row", 'return true ? $row', $issuanceTests],
+    [$issuance, "if (\$row->string('request_status') !== 'open') {", 'if (false) {', $issuanceTests],
+    [$issuance, "|| in_array('consumed', \$context->authorizationStatuses, true)", '', $issuanceTests],
+    [$issuance, "\$this->requireFreshObservation(\$request, \$observation, IssuanceRefusal::PreparationExpired);\n        \$instant", '$instant', $issuanceTests],
+    [$issuance, "\$this->requireFreshObservation(\$request, \$observation, IssuanceRefusal::Conflict);\n        if (\$authorization->string('status')", "if (\$authorization->string('status')", $issuanceTests],
+    [$issuance, '$this->consent($context, IssuanceRefusal::Conflict);', '', $issuanceTests],
+    [$issuance, "hash('sha256', \$canonical) === \$sha256", 'true', $issuanceTests],
+    [$issuance, 'if ($instant < $context->newestIssuedMicros || $this->clock->regressed($instant)) {', 'if (false) {', $issuanceTests],
+    [$issuance, "\$byPreparation = \$row->int('preparation_end') - 30;", "\$byPreparation = \$row->int('preparation_end');", $issuanceTests],
+    [$issuance, "\$byAttempt = \$row->int('attempt_end') - 10;", "\$byAttempt = \$row->int('attempt_end');", $issuanceTests],
+    [$issuance, 'if ($expiresAt - $issuedAt < 30) {', 'if ($expiresAt - $issuedAt < 0) {', $issuanceTests],
+    [$issuance, '$ttl > 300', '$ttl > 3000', $issuanceTests],
+    [$issuance, '$this->authorizations->supersede($request->tenantId, $request->attemptId, $request->userId, $decision->string(\'instant\'));', '', $issuanceTests],
+    [$issuance, "if (! \$authorization->bool('running')) {", 'if (false) {', $issuanceTests],
+    [$issuance, "\$this->authorizations->ofAuthorization(\$request->tenantId, \$authorizationId, AuthorizationRevocationReason::Security,\n                \$row->string('instant'));", '', $issuanceTests],
+    [$issueController, '{16,128}', '{1,128}', $issuanceHttp],
+    [$csrf, '! hash_equals($token, $sent)', 'false', $issuanceHttp],
+    [$session, '|| ! $this->accounts->isActive($userId)', '', $issuanceHttp],
+    [$engineTransport, "// No curl number is no proof of anything: some such failures happen after the request left (A4R-04).\n            return new TransportFailure(TransportFailureKind::Other);", 'return new TransportFailure(TransportFailureKind::RequestTooLarge);'],
+    // A5 acceptance: claim integrity failures and the single decision instant.
+    [$issuance, "throw new IssuanceIntegrityFailure('consent_inconsistent');", "throw new IssuanceRefused(IssuanceRefusal::Conflict, 'consent_inconsistent');", $issuanceTests],
+    [$issuance, "throw new IssuanceIntegrityFailure('claims_rejected');", "throw new LogicException('claims');", $issuanceTests],
+    [$issuance, "\$this->auditRefusal(\$request, AuditEvent::AuthorizationIntegrityFailed, 'INTERNAL_ERROR', \$failure->reason);", '', $issuanceTests],
+    [$issuance, "\$request->userId, \$decision->string('instant'));", "\$request->userId, \$row->string('instant'));", $issuanceTests],
+    [$revocation, "[\$decidedAt, \$reason->value, \$row->string('id'), \$decidedAt],", "[\$this->sample(), \$reason->value, \$row->string('id'), \$decidedAt],", $issuanceTests],
+    [$issuance, "throw new IssuanceIntegrityFailure('origin_inconsistent');", '', $issuanceTests],
     // A7a observation witnesses, incident lifecycle and generation gate.
     [$observations, 'AND earliest_response_seq < ?', 'AND earliest_response_seq > ?', $observationTests],
     [$observations, 'AND latest_request_seq > ?', 'AND latest_request_seq < ?', $observationTests],
@@ -333,7 +366,7 @@ $run = static function (string ...$tests) use ($root): int {
     return $status;
 };
 // A suite that already fails would report every mutation as killed.
-$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests];
+$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {

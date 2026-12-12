@@ -35,7 +35,8 @@ final class Domain
     {
         $tenant = self::insert('tenants', ['name' => "Tenant $name", 'status' => 'active']);
         $user = self::user("signer-$name@example.test");
-        $membership = self::member($tenant, $user);
+        // The one synthetic person publishes documents and requests (administrator) and signs them.
+        $membership = self::member($tenant, $user, 'admin');
         $label = self::insert('document_type_labels', ['tenant_id' => $tenant, 'label' => 'Laudo']);
         $document = self::insert('documents', ['tenant_id' => $tenant, 'type_label_id' => $label, 'display_label' => 'Laudo']);
 
@@ -47,9 +48,9 @@ final class Domain
         return self::insert('users', ['email' => $email, 'password' => 'not-a-real-hash', 'display_name' => 'Synthetic Signer', 'status' => 'active']);
     }
 
-    public static function member(string $tenant, string $user): string
+    public static function member(string $tenant, string $user, string $role = 'signer'): string
     {
-        return self::insert('tenant_memberships', ['tenant_id' => $tenant, 'user_id' => $user, 'role' => 'signer', 'status' => 'active']);
+        return self::insert('tenant_memberships', ['tenant_id' => $tenant, 'user_id' => $user, 'role' => $role, 'status' => 'active']);
     }
 
     public function actor(): Actor

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Domain\Engine\EngineObservations;
 use App\Domain\Engine\EngineTiming;
 use App\Domain\Installation\IdentityConfiguration;
 use App\Domain\Installation\IdentityUnavailable;
@@ -17,6 +18,11 @@ use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\RecoveryJournal;
 use App\Domain\Installation\ServiceGate;
 use App\Domain\Installation\StageGate;
+use App\Domain\LocalAuthorization\DecisionClock;
+use App\Domain\LocalAuthorization\IssueAuthorization;
+use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Domain\LocalAuthorization\Secrets\SecretStore;
+use App\Http\Session\MinimalSessionHandler;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
@@ -37,6 +43,7 @@ use Illuminate\Database\PostgresConnection;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Session;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use PDO;
@@ -97,6 +104,26 @@ final class SignPortServiceProvider extends ServiceProvider
         ));
         $this->app->singleton(EngineTiming::class, fn (): EngineTiming => EngineTiming::fromConfig());
         $this->registerInstallation();
+        $this->registerIssuance();
+    }
+
+    private function registerIssuance(): void
+    {
+        $this->app->bind(SecretStore::class, fn (): SecretStore => new SecretStore(
+            $this->app->make(Connection::class),
+            $this->app->make(PrivateFiles::class),
+            fn (SecretKind $kind): ?string => $this->path($kind->directorySetting()),
+            $this->repository(),
+        ));
+        // The high-water mark of decision instants lives as long as the worker (plan §9.3).
+        $this->app->singleton(DecisionClock::class, fn (): DecisionClock => new DecisionClock($this->app->make(Connection::class)));
+        $this->app->when(IssueAuthorization::class)->needs(Closure::class)
+            ->give(fn (): Closure => fn (): EngineObservations => $this->app->make(EngineObservations::class));
+        $this->app->when(IssueAuthorization::class)->needs('$ttl')->give(function (): int {
+            $ttl = config('signport.authorization_ttl_seconds', IssueAuthorization::DEFAULT_TTL);
+
+            return is_numeric($ttl) ? (int) $ttl : throw new InvalidArgumentException('SIGNPORT_AUTHORIZATION_TTL_SECONDS is not a number');
+        });
     }
 
     private static function text(mixed $value): ?string
@@ -154,6 +181,10 @@ final class SignPortServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        Session::extend('signport', fn (Application $app): MinimalSessionHandler => new MinimalSessionHandler(
+            $app->make(Connection::class), config()->string('session.table'), config()->integer('session.lifetime'), $app,
+        ));
+
         RateLimiter::for('signport.public', static fn (Request $request): Limit => Limit::perMinute(
             config()->integer('signport.public_requests_per_minute'),
         )->by(self::network((string) $request->ip())));

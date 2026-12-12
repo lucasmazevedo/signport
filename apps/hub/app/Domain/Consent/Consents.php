@@ -59,6 +59,17 @@ final readonly class Consents
         private AttemptOutcomes $engineOutcomes,
     ) {}
 
+    /** The attempt's status, for its bound signer only: which page to show. */
+    public function status(Actor $actor, string $attemptId): string
+    {
+        return Locks::decision($this->database, function () use ($actor, $attemptId): string {
+            $membership = $this->tenancy->requireActiveMembership($actor);
+
+            return Row::of($this->database->selectOne(self::CONTEXT, [$actor->tenantId, $attemptId, $membership->id])
+                ?? throw DomainRefused::notFound())->string('status');
+        });
+    }
+
     /** What the signer is asked to accept. */
     public function preview(Actor $actor, string $attemptId): ConsentManifest
     {
@@ -82,7 +93,7 @@ final readonly class Consents
             $membership = $this->tenancy->requireActiveMembership($actor);
             $this->lock($actor, $attemptId, $membership->id);
             // L10, so that the preparation cannot change between the check and the consent.
-            $this->database->select('SELECT 1 FROM engine_preparations WHERE attempt_id = ? FOR SHARE', [$attemptId]);
+            $this->database->select('SELECT 1 FROM engine_preparations WHERE tenant_id = ? AND attempt_id = ? FOR SHARE', [$actor->tenantId, $attemptId]);
             $row = $this->eligible($actor, $attemptId, $membership->id, $installation);
             $manifest = $this->manifests->build($installation, $row);
             if (! hash_equals($manifest->sha256, $shownSha256)) {

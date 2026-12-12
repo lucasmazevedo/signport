@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 use App\Console\Commands\CheckAuthorizationGate;
 use App\Console\Commands\CheckReadiness;
+use App\Console\Commands\DestroySecret;
+use App\Console\Commands\ExpireAuthorizationsCommand;
 use App\Console\Commands\Incidents\Acknowledge;
 use App\Console\Commands\Incidents\Clear;
 use App\Console\Commands\Incidents\Investigate;
@@ -22,15 +24,27 @@ use App\Console\Commands\Keys\RetireKeys;
 use App\Console\Commands\Keys\RevokeKey;
 use App\Console\Commands\Keys\RotateKey;
 use App\Console\Commands\PruneAudit;
+use App\Console\Commands\PurgeCompromisedSecrets;
 use App\Console\Commands\RecoverAfterRestore;
+use App\Console\Commands\RotateSecret;
+use App\Console\Commands\SuspendAuthority;
+use App\Domain\DomainRefused;
+use App\Domain\LocalAuthorization\IssuanceRefused;
 use App\Http\CanonicalErrorRenderer;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\LimitRequestBody;
+use App\Http\Middleware\PageSecurity;
+use App\Http\Middleware\RefuseMethodOverride;
 use App\Http\Middleware\RequireAuthorizationAction;
+use App\Http\Middleware\RequireCsrfToken;
 use App\Http\Middleware\RequireIssuerHost;
+use App\Http\Middleware\RequireSession;
 use App\Http\Middleware\TrustedProxies;
+use App\Http\Session\StartMinimalSession;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Providers\SignPortServiceProvider;
+use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -59,23 +73,34 @@ return Application::configure(basePath: dirname(__DIR__))
         Clear::class,
         PruneAudit::class,
         RecoverAfterRestore::class,
+        RotateSecret::class,
+        DestroySecret::class,
+        PurgeCompromisedSecrets::class,
+        ExpireAuthorizationsCommand::class,
+        SuspendAuthority::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         // Explicit global stack. No input trimming or null conversion (signed bytes must not be altered),
-        // no CORS (no cross-origin consumer exists), no session group yet.
+        // no CORS (no cross-origin consumer exists). Only the routes that need one start a session.
         $middleware->use([
             TrustedProxies::class,
             CorrelationId::class,
             ValidatePostSize::class,
             LimitRequestBody::class,
+            RefuseMethodOverride::class,
         ]);
+        $middleware->group('signport.session', [EncryptCookies::class, AddQueuedCookiesToResponse::class, StartMinimalSession::class]);
+        $middleware->encryptCookies(except: ['XSRF-TOKEN']);
         $middleware->alias([
-            'signport.host' => RequireIssuerHost::class, 'signport.gate' => RequireAuthorizationAction::class]);
+            'signport.host' => RequireIssuerHost::class, 'signport.gate' => RequireAuthorizationAction::class,
+            'signport.user' => RequireSession::class, 'signport.csrf' => RequireCsrfToken::class,
+            'signport.page' => PageSecurity::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // A refused token is an expected client outcome, not an application error, and its trace would carry
         // request data. Auditing refusals belongs to the consume path (A6a).
-        $exceptions->dontReport(JwsRejected::class);
+        $exceptions->dontReport([JwsRejected::class, IssuanceRefused::class, DomainRefused::class]);
         // The Hub is JSON only: every error, whatever APP_DEBUG says, is a canonical HttpError.
         $exceptions->render(fn (Throwable $e, Request $request) => CanonicalErrorRenderer::render($e, $request));
     })

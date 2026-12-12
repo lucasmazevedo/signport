@@ -44,7 +44,7 @@ final readonly class SigningWorkflow
         }
 
         return Locks::decision($this->database, function () use ($actor, $versionId, $signerMembershipId, $purpose): string {
-            $this->tenancy->requireActiveMembership($actor);
+            $this->tenancy->requireAdministrator($actor);
             $signer = $this->database->selectOne(
                 'SELECT 1 FROM tenant_memberships m JOIN users u ON u.id = m.user_id '
                 ."WHERE m.tenant_id = ? AND m.id = ? AND m.status = 'active' AND u.status = 'active' FOR SHARE OF m, u",
@@ -63,6 +63,7 @@ final readonly class SigningWorkflow
                 ."VALUES (?, ?, ?, ?, ?, 'icpbr-pades-rb', 'open')",
                 [$id, $actor->tenantId, $versionId, $signerMembershipId, $purpose->value],
             );
+            $this->audit->record(AuditEvent::SigningRequestCreated, ActorType::User, $id, [], $actor->userId, $actor->tenantId);
 
             return $id;
         });

@@ -119,6 +119,7 @@ final class Hub
             'SIGNPORT_ISSUER_ORIGIN' => self::ORIGIN, 'SIGNPORT_DISPLAY_NAME' => 'Test Hub', 'SIGNPORT_SOURCE_CODE_URL' => 'https://code.example.test/hub',
             'SIGNPORT_AUTHZ_KEYRING_DIR' => $this->path('keyring'), 'SIGNPORT_RECOVERY_STATE_DIR' => $this->path('recovery'),
             'SIGNPORT_DOCUMENT_STORAGE_DIR' => $this->path('documents'), 'APP_KEY' => (string) config('app.key'),
+            'SIGNPORT_RESPONSE_SEALING_KEYRING_DIR' => $this->path('sealing'), 'SIGNPORT_IDEMPOTENCY_HMAC_KEYRING_DIR' => $this->path('hmac'),
         ];
         foreach (['DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD'] as $name) {
             if (getenv($name) !== false) {
@@ -176,6 +177,7 @@ final class Hub
             'issuer_origin' => self::ORIGIN, 'display_name' => 'Test Hub', 'source_code_url' => 'https://code.example.test/hub',
             'keyring_dir' => $this->path('keyring'), 'recovery_state_dir' => $this->path('recovery'),
             'document_storage_dir' => $this->path('documents'),
+            'response_sealing_keyring_dir' => $this->path('sealing'), 'idempotency_hmac_keyring_dir' => $this->path('hmac'),
         ];
     }
 }

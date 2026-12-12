@@ -15,6 +15,11 @@ enum ErrorCode: string
     case AuthorizationInvalid = 'AUTHORIZATION_INVALID';
     case Forbidden = 'FORBIDDEN';
     case NotFound = 'NOT_FOUND';
+    case Conflict = 'CONFLICT';
+    case IdempotencyConflict = 'IDEMPOTENCY_CONFLICT';
+    case AttemptNotActive = 'ATTEMPT_NOT_ACTIVE';
+    case ConsentRequired = 'CONSENT_REQUIRED';
+    case PreparationExpired = 'PREPARATION_EXPIRED';
     case PayloadTooLarge = 'PAYLOAD_TOO_LARGE';
     case RateLimited = 'RATE_LIMITED';
     case InternalError = 'INTERNAL_ERROR';
@@ -27,6 +32,8 @@ enum ErrorCode: string
             self::Unauthenticated, self::AuthorizationInvalid => 401,
             self::Forbidden => 403,
             self::NotFound => 404,
+            self::Conflict, self::IdempotencyConflict, self::AttemptNotActive, self::ConsentRequired => 409,
+            self::PreparationExpired => 410,
             self::PayloadTooLarge => 413,
             self::RateLimited => 429,
             self::InternalError => 500,
@@ -47,6 +54,11 @@ enum ErrorCode: string
             self::AuthorizationInvalid => 'The authorization is not valid.',
             self::Forbidden => 'The request is not allowed.',
             self::NotFound => 'The resource was not found.',
+            self::Conflict => 'The resource state does not allow this.',
+            self::IdempotencyConflict => 'The idempotency key was used for a different request.',
+            self::AttemptNotActive => 'The signing attempt is no longer usable.',
+            self::ConsentRequired => 'Consent is required.',
+            self::PreparationExpired => 'The preparation has expired.',
             self::PayloadTooLarge => 'The request body is too large.',
             self::RateLimited => 'Too many requests.',
             self::InternalError => 'An internal error occurred.',

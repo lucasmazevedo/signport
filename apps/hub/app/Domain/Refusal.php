@@ -12,4 +12,5 @@ enum Refusal: string
     case NotFound = 'not_found';
     case Conflict = 'conflict';
     case Unavailable = 'unavailable';
+    case Forbidden = 'forbidden';
 }
