@@ -6,6 +6,7 @@
 declare(strict_types=1);
 
 use App\Domain\Installation\Mode;
+use App\Infrastructure\Engine\BoundedSink;
 use App\Infrastructure\Engine\EngineSettings;
 use App\Infrastructure\Engine\EngineTransport;
 use App\Infrastructure\Engine\MonotonicDeadline;
@@ -362,4 +363,12 @@ it('wires the retransmission guard into every request', function (): void {
     $kind = txFails(fn () => (new EngineTransport(txSettings(), $factory))->send('POST', '/t', '{}', new MonotonicDeadline(20.0), 5.0));
 
     expect($kind)->toBe(TransportFailureKind::Other)->and($calls)->toBe(1);
+});
+
+it('never classifies a failure without a curl error number as unsent (A4R-04)', function (): void {
+    $classify = new ReflectionMethod(EngineTransport::class, 'classify');
+
+    $failure = $classify->invoke(new EngineTransport(txSettings()), new TransferException('no number', new Request('GET', 'http://127.0.0.1/t')), null, new BoundedSink(10));
+
+    expect($failure->kind)->toBe(TransportFailureKind::Other)->and($failure->kind->neverSent())->toBeFalse();
 });
