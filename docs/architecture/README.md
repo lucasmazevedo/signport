@@ -8,3 +8,4 @@ Canonical initial ADRs 0002–0011 are in SPEC.md §26; ADR-0012 in §29. ADR-00
 | [0014](ADR-0014-canonical-engine-api-contracts.md) | Canonical Engine API contracts | Accepted |
 | [0015](ADR-0015-icp-brasil-policy-registry.md) | ICP-Brasil policy registry and pinned normative artifacts | Accepted (amended 06/12/2026, E7B2-R02) |
 | [0016](ADR-0016-durable-publication-authorization.md) | Durable publication authorization and crash reconciliation | Accepted |
+| [0017](ADR-0017-engine-continuity-checkpoint.md) | Engine-exported monotonic checkpoint and Hub continuity protocol | **Proposed** (not approved) |
