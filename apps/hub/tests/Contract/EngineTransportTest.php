@@ -11,9 +11,12 @@ use App\Infrastructure\Engine\EngineTransport;
 use App\Infrastructure\Engine\MonotonicDeadline;
 use App\Infrastructure\Engine\TransportFailure;
 use App\Infrastructure\Engine\TransportFailureKind;
+use GuzzleHttp\Exception\TransferException;
+use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\TransferStats;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Carbon;
 use Tests\Support\PythonProcess;
 use Tests\Support\TransportFixture;
@@ -279,14 +282,17 @@ it('validates the channel configuration', function (): void {
         expect(fn () => new EngineSettings('http://127.0.0.1:8080', $token, $mode))->toThrow(InvalidArgumentException::class);
     }
     foreach (['http://engine.example', 'http://8.8.8.8', 'http://[2001:db8::1]', 'https://u:p@engine.example', 'https://engine.example/x',
-        'https://engine.example/?q=1', 'https://engine.example/#f', 'ftp://127.0.0.1', 'engine.example', 'https:///'] as $url) {
+        'https://engine.example/?q=1', 'https://engine.example/#f', 'ftp://127.0.0.1', 'engine.example', 'https:///',
+        // Reserved but not private: an IPv4-mapped public address, unspecified, link-local and class E (A4R-01).
+        'http://[::ffff:8.8.8.8]', 'http://0.0.0.0', 'http://[::]', 'http://169.254.169.254', 'http://[fe80::1]', 'http://240.0.0.1',
+        'http://172.32.0.1'] as $url) {
         expect(fn () => new EngineSettings($url, $token, Mode::Testing))->toThrow(InvalidArgumentException::class);
     }
     foreach (['', 'short', str_repeat('a b', 20), str_repeat("a\n", 20)] as $bad) {
         expect(fn () => new EngineSettings('https://engine.example', $bad, Mode::Production))->toThrow(InvalidArgumentException::class);
     }
     expect(fn () => new EngineSettings('https://engine.example', $token, Mode::Production, null, '/c.pem'))->toThrow(InvalidArgumentException::class);
-    foreach (['http://127.0.0.1:8080', 'http://localhost', 'http://10.1.2.3', 'http://192.168.1.1', 'http://[::1]:8080'] as $url) {
+    foreach (['http://127.0.0.1:8080', 'http://localhost', 'http://10.1.2.3', 'http://192.168.1.1', 'http://[::1]:8080', 'http://172.16.0.1', 'http://[fd00::1]'] as $url) {
         expect((new EngineSettings($url, $token, Mode::Development))->scheme)->toBe('http');
     }
     $production = new EngineSettings('https://engine.internal.example:8443', $token, Mode::Production);
@@ -338,4 +344,22 @@ it('refuses plain HTTP to the Engine in a production environment, whatever the o
     } finally {
         config()->set('app.env', 'testing');
     }
+});
+
+it('wires the retransmission guard into every request', function (): void {
+    // A handler stand-in that ends the transfer the way curl does before Guzzle's failed-rewind retry: statistics
+    // without a response and without a curl error number. With the guard wired, the failure is not "never sent".
+    $calls = 0;
+    $factory = (new Factory)->globalMiddleware(function (callable $handler) use (&$calls) {
+        return function ($request, array $options) use (&$calls) {
+            $calls++;
+            ($options['on_stats'])(new TransferStats($request, null, 0.1, null));
+
+            return Create::rejectionFor(new TransferException('no response', $request));
+        };
+    });
+
+    $kind = txFails(fn () => (new EngineTransport(txSettings(), $factory))->send('POST', '/t', '{}', new MonotonicDeadline(20.0), 5.0));
+
+    expect($kind)->toBe(TransportFailureKind::Other)->and($calls)->toBe(1);
 });

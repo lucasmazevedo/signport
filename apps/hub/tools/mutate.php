@@ -58,6 +58,7 @@ $dispatcher = 'app/Domain/Engine/EngineDispatcher.php';
 $binding = 'app/Domain/Engine/PreparationBinding.php';
 $material = 'app/Domain/Engine/RequestMaterial.php';
 $engineTransport = 'app/Infrastructure/Engine/EngineTransport.php';
+$engineSettings = 'app/Infrastructure/Engine/EngineSettings.php';
 $engineClient = 'app/Infrastructure/Engine/EngineClient.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
@@ -260,6 +261,10 @@ $mutations = [
     // Reconciliation with the alternative A4 implementation: no hidden re-send, EXC-01 in a production environment.
     [$engineTransport, '$errno === 0 || $errno === 65', '$errno === 65'],
     [$engineTransport, '! $stats->hasResponse() && ', 'false && '],
+    [$engineTransport, "            'on_stats' => self::refuseRetransmission(...),\n", ''],
+    [$engineSettings, '$a === 127 || $a === 10 || ($a === 172 && $b >= 16 && $b <= 31) || ($a === 192 && $b === 168)', 'true'],
+    // (The curl FRESH_CONNECT/FORBID_REUSE options are defence in depth: each send builds a new client and handler, so
+    // no idle connection exists to reuse today and deleting them is an equivalent mutant.)
     // ('expect' => false is not mutated: requests are capped at 256 KiB and Guzzle adds Expect only above 1 MiB, so the
     // mutant is equivalent; the option is defence in depth.)
     [$provider, '$this->app->make(OperatingMode::class)->modeRefusalReason() === null ? $this->app->make(OperatingMode::class)->mode() : null,', '$this->app->make(OperatingMode::class)->mode(),'],

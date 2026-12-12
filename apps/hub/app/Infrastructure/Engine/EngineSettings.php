@@ -101,6 +101,11 @@ final readonly class EngineSettings
         return ($this->authorizationHeader)();
     }
 
+    /**
+     * EXC-01: an explicit allow-list of loopback and private ranges (127/8, 10/8, 172.16/12, 192.168/16, ::1, fc00::/7)
+     * or "localhost". PHP's reserved-range flag would also admit 0.0.0.0/8, 169.254/16, 240/4, ::, fe80::/10 and
+     * IPv4-mapped addresses such as ::ffff:8.8.8.8, which reach a public host over IPv4 (review A4R-01).
+     */
     public static function isLoopbackOrPrivate(string $host): bool
     {
         if ($host === 'localhost') {
@@ -109,8 +114,14 @@ final readonly class EngineSettings
         if (filter_var($host, FILTER_VALIDATE_IP) === false) {
             return false;
         }
+        $bytes = (string) inet_pton($host);
+        if (strlen($bytes) === 4) {
+            [$a, $b] = [ord($bytes[0]), ord($bytes[1])];
 
-        return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+            return $a === 127 || $a === 10 || ($a === 172 && $b >= 16 && $b <= 31) || ($a === 192 && $b === 168);
+        }
+
+        return $bytes === str_repeat("\0", 15)."\1" || (ord($bytes[0]) & 0xFE) === 0xFC;
     }
 
     public function __serialize(): never
