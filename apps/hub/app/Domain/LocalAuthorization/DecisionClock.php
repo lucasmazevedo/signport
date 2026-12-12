@@ -26,9 +26,12 @@ final class DecisionClock
         return $instant < $this->newest();
     }
 
+    /** Never reads: it runs after a commit, and the first read will include what that commit stored. */
     public function advance(int $instant): void
     {
-        $this->newest = max($instant, $this->newest());
+        if ($this->newest !== null) {
+            $this->newest = max($instant, $this->newest);
+        }
     }
 
     private function newest(): int

@@ -10,6 +10,7 @@ namespace App\Domain\LocalAuthorization;
 /** The internal revocation reasons that an action of this build sets (plan §8.3). */
 enum AuthorizationRevocationReason: string
 {
+    case UserCancelled = 'user_cancelled';
     case AttemptCancelled = 'attempt_cancelled';
     case KeyRevoked = 'key_revoked';
     case RestoreRecovery = 'restore_recovery';

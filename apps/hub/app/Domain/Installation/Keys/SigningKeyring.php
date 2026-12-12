@@ -56,6 +56,12 @@ final class SigningKeyring
         });
     }
 
+    /** Unreadable change signals refuse before anything else is looked at. */
+    public function requireReadableMetadata(): void
+    {
+        $this->keyring->generation();
+    }
+
     /** Inside decide(): the one key that may sign. */
     public function signingKey(): Es256PrivateKey
     {
