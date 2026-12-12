@@ -86,6 +86,7 @@ $records = 'app/Domain/LocalAuthorization/IdempotencyRecords.php';
 $continuity = 'app/Domain/LocalAuthorization/DatabaseContinuity.php';
 $consumeTests = ['tests/Integration/ConsumeTest.php'];
 $consumeRaces = ['tests/Integration/ConsumeConcurrencyTest.php'];
+$consumeHttp = ['tests/Integration/ConsumeHttpTest.php'];
 $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
 $crash = ['tests/Integration/KeyCrashTest.php'];
 $installation = ['tests/Integration/InstallationTest.php'];
@@ -400,6 +401,8 @@ $mutations = array_merge($mutations, [
     [$consume, 'return $deadline->expired()
 ', 'return false
 ', $consumeRaces],
+    [$consume, '} catch (PDOException) {', '} catch (\\LogicException) {', $consumeHttp],
+    [$locks, "SET LOCAL lock_timeout = '2s';", "SET LOCAL lock_timeout = '9s';", $consumeHttp],
     [$continuity, '$row->string(\'recovery_id\'), $row->int(\'restore_epoch\'), $row->string(\'cluster\'),', '$row->string(\'cluster\'),', $consumeRaces],
     [$revoke, '\'WHERE l.id = ? AND m.user_id = ?\',', '\'WHERE l.id = ? AND ? IS NOT NULL\',', $consumeTests],
     [$revoke, 'if ($row->string(\'status\') === \'consumed\') {', 'if (false) {', $consumeTests],

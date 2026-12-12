@@ -229,6 +229,27 @@ it('answers 503 and changes nothing when a row lock or the keyring fence cannot 
     expect(outcome())->toBe(['issued', 0]);
 });
 
+it('rolls a revocation back as a deadlock victim or on a lock timeout, and answers unavailable', function (bool $deadlock): void {
+    DB::beginTransaction();
+    $deadlock
+        ? DB::select('SELECT 1 FROM local_authorizations WHERE id = ? FOR UPDATE', [$this->issued->authorization])
+        : DB::select('SELECT 1 FROM signing_attempts WHERE id = ? FOR UPDATE', [$this->issued->attempt]);
+    $revocation = revoker(null);
+    untilBlocked();
+    if ($deadlock) {
+        // Each waiter checks for a deadlock once, 1 s into its own wait: keep the two checks well apart.
+        usleep(500_000);
+        DB::select('SELECT 1 FROM signing_attempts WHERE id = ? FOR UPDATE', [$this->issued->attempt]);
+        DB::rollBack();
+    }
+
+    expect($revocation->line())->toBe('refused unavailable');
+    if (! $deadlock) {
+        DB::rollBack();
+    }
+    expect(outcome())->toBe(['issued', 0])->and(DB::table('audit_events')->where('event_type', 'authorization.revoked')->count())->toBe(0);
+})->with(['deadlock' => [true], 'lock timeout' => [false]]);
+
 it('commits nothing when the worker dies or fails before the commit', function (): void {
     expect(consumer(['consume:decided' => 'abort'])->line())->toBe('error RuntimeException')->and(outcome())->toBe(['issued', 0]);
 
