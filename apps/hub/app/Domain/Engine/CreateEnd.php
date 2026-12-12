@@ -28,6 +28,9 @@ enum CreateEnd: string
     /** The horizon was reached while unresolved: the reservation is unresolved and the attempt expired. */
     case Expired = 'expired';
 
+    /** The sends of this run are used up while still uncertain: the reservation stays for a later run. */
+    case Unresolved = 'unresolved';
+
     /** Nothing was dispatched: not eligible now, the mode refuses, or another dispatch is pending. */
     case NotDispatched = 'not_dispatched';
 

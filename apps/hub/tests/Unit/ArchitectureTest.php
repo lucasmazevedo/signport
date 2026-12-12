@@ -79,7 +79,7 @@ it('has one writer for authorizations and one for the audit log', function (): v
 });
 
 arch('request creation, Engine work and authorization writes stay out of the HTTP layer')
-    ->expect(['App\Domain\Engine', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
+    ->expect(['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
     ->not->toBeUsedIn('App\Http');
 
 // Only the dispatcher and the observation path use the preparation client in the domain.

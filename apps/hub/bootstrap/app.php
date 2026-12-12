@@ -25,6 +25,7 @@ use App\Console\Commands\Keys\RevokeKey;
 use App\Console\Commands\Keys\RotateKey;
 use App\Console\Commands\PruneAudit;
 use App\Console\Commands\PurgeCompromisedSecrets;
+use App\Console\Commands\Reconcile;
 use App\Console\Commands\RecoverAfterRestore;
 use App\Console\Commands\RotateSecret;
 use App\Console\Commands\SuspendAuthority;
@@ -78,6 +79,7 @@ return Application::configure(basePath: dirname(__DIR__))
         DestroySecret::class,
         PurgeCompromisedSecrets::class,
         ExpireAuthorizationsCommand::class,
+        Reconcile::class,
         SuspendAuthority::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {

@@ -33,12 +33,26 @@ Quem decide sobre uma autorização (A5, A6a) trabalha dentro de `SigningKeyring
 
 Limites conhecidos: o checksum dos arquivos detecta corrupção, não adulteração por quem já escreve no diretório; remover o PEM não é apagamento seguro; os testes matam processos e backends, o que **não** prova durabilidade contra perda de energia.
 
+## Reconciliação (A7b)
+`php artisan signport:reconcile` executa uma passagem limitada do catálogo do §15.4; agende a cada minuto. Ela só reutiliza os caminhos do domínio (mesmos locks e compare-and-set), então passagens simultâneas e workers vivos não precisam de coordenação, e nenhuma decisão depende de ela ter rodado. Exige modo operacional utilizável e a instalação em `serving`. Em ordem:
+
+1. materializa holds de gerações de integridade antigas e a expiração de autorizações;
+2. retoma criações interrompidas ou incertas, **um envio por passagem**, com a mesma chave de idempotência e dentro do horizonte; reservas históricas (restore) nunca são enviadas;
+3. expira tentativas vencidas e as que perderam a preparação antes do consumo; uma autorização consumida nunca é alterada, reassinada ou reenviada;
+4. envia os `DELETE` pendentes (tentativa cancelada ou encerrada, resultado tardio), um envio por passagem; recusa ou conflito do Engine é definitivo;
+5. observa toda preparação vinculada ainda viva (regressão, divergência e ausência viram incidentes);
+6. remove o material de requisição de tentativas terminais 30 dias após o prazo da tentativa.
+
+A saída traz contadores; `held` (tentativas em `reconciliation_required`) e `open_incidents` pedem decisão do operador, e `failed > 0` sai com código 1 (o log registra só etapa, id da tentativa e classe da exceção). `signport:reconcile --close=<attempt>` encerra como `failed` uma tentativa em `reconciliation_required`: o hold permanece, o `DELETE` no Engine é solicitado e nada volta a ser elegível. Incidentes continuam nos comandos `signport:engine:incident:*`.
+
+Limites: `consume_outcome_unknown` é registrado (best-effort) pelo próprio consumo, não pelo reconciliador, que não tem evidência durável de um resultado nunca gravado; `Retry-After` do Engine não atravessa passagens; um lote usa no máximo 60 s iniciando chamadas ao Engine e adia o restante. Ainda não há rota nem comando que chame `StartAttempt` (P5).
+
 ## Domínio e auditoria (A2b)
 Uma migration cria identidade e tenancy, documentos e versões, solicitações, tentativas, consentimentos, auditoria e **apenas os esquemas** de autorização, idempotência, despacho/observação do Engine e incidentes. As invariantes valem no banco (FKs compostas por tenant, unicidades, checks e triggers); a migration não é reversível. Não há rota HTTP, sessão, login, emissão, consumo, `StartAttempt` nem chamada ao Engine. As ações de domínio (`Documents`, `SigningWorkflow`, `Consents`) recebem um `Actor` já autenticado por quem as chamar, o que ainda não existe.
 
 - Originais: `SIGNPORT_DOCUMENT_STORAGE_DIR`, absoluto e fora do repositório, `originals/<tenant>/<versão>.pdf`, publicados com `link(2)` (nunca substituídos), `0640` para o grupo do Engine, relidos com verificação de SHA-256. Uma falha entre o arquivo e a linha deixa um arquivo sem uso.
 - Consentimento: o manifesto é montado só a partir de linhas persistidas, validado pelo schema, canonicalizado (RFC 8785), cifrado com `APP_KEY` (rotação por `APP_PREVIOUS_KEYS`) e auditado apenas pelo hash. Retirá-lo cancela a tentativa e revoga a autorização emitida na mesma transação.
-- Limpeza: `signport_cleanup_manifest(attempt)` e `signport_cleanup_request_material(attempt)` só agem em tentativa terminal; o agendamento (30 dias) é de etapa posterior.
+- Limpeza: `signport_cleanup_manifest(attempt)` e `signport_cleanup_request_material(attempt)` só agem em tentativa terminal; `signport:reconcile` agenda a limpeza do material de requisição (30 dias), a do manifesto continua pendente.
 - Chaves: `keys:retire` ignora chave com autorização `issued` (e o banco recusa); `keys:revoke` e `keys:reconcile` revogam essas autorizações em lotes repetíveis. `audit_events` substituiu as linhas de log `key.*` e `installation.provisioned`, na mesma transação da mudança.
 
 ### Retenção de auditoria

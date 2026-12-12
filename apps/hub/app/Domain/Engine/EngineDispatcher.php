@@ -89,8 +89,11 @@ final readonly class EngineDispatcher
 
     // ------------------------------------------------------------------ create
 
-    /** Dispatches creates for one attempt until the outcome is decided, the horizon is reached or the run must stop. */
-    public function create(string $tenantId, string $attemptId): CreateEnd
+    /**
+     * Dispatches creates for one attempt until the outcome is decided, the horizon is reached or the run must stop.
+     * A reconciler pass bounds the sends: what stays unresolved keeps its reservation and its uncertainty for a later run.
+     */
+    public function create(string $tenantId, string $attemptId, int $maxSends = PHP_INT_MAX): CreateEnd
     {
         $this->assertNoTransaction();
         $deadline = null;
@@ -132,6 +135,9 @@ final readonly class EngineDispatcher
             if ($wait >= $deadline->remaining()) {
                 // Neither a backoff nor a Retry-After may carry the run to or past the horizon: stop without sleeping.
                 return $this->horizon($tenantId, $attemptId);
+            }
+            if ($sent >= $maxSends) {
+                return CreateEnd::Unresolved;
             }
             ($this->sleep)($wait);
         }
@@ -391,11 +397,11 @@ final readonly class EngineDispatcher
     // ------------------------------------------------------------------ delete
 
     /** Dispatches DELETE for a preparation that must not stay (cancelled attempt, late or historical result). */
-    public function delete(string $tenantId, string $attemptId): DeleteEnd
+    public function delete(string $tenantId, string $attemptId, int $maxSends = self::DELETE_SENDS): DeleteEnd
     {
         $this->assertNoTransaction();
         $deadline = null;
-        for ($sent = 1; $sent <= self::DELETE_SENDS; $sent++) {
+        for ($sent = 1; $sent <= $maxSends; $sent++) {
             $claim = $this->claimDelete($tenantId, $attemptId);
             if ($claim instanceof DeleteEnd) {
                 return $claim;
@@ -419,7 +425,7 @@ final readonly class EngineDispatcher
                 return $verdict->deleteEnd;
             }
             $wait = max(EngineTiming::backoff($sent), $verdict->retryAfter ?? 0.0);
-            if ($sent === self::DELETE_SENDS || $wait >= $deadline->remaining()) {
+            if ($sent === $maxSends || $wait >= $deadline->remaining()) {
                 return DeleteEnd::Stopped;
             }
             ($this->sleep)($wait);

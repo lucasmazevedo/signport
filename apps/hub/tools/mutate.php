@@ -418,8 +418,27 @@ $run = static function (string ...$tests) use ($root): int {
 
     return $status;
 };
+// A7b: the reconciliation catalogue.
+$reconciler = 'app/Domain/Reconciliation/Reconciler.php';
+$outcomes = 'app/Domain/Engine/AttemptOutcomes.php';
+$reconciliationTests = ['tests/Integration/ReconciliationTest.php'];
+$mutations = array_merge($mutations, [
+    [$reconciler, "if (\$state !== 'serving') {", 'if (false) {', $reconciliationTests],
+    [$reconciler, 'if ($this->operatingMode->modeRefusalReason() !== null) {', 'if (false) {', $reconciliationTests],
+    [$reconciler, '$this->dispatcher->create($tenant, $attempt, 1);', '$this->dispatcher->create($tenant, $attempt);', $reconciliationTests],
+    [$reconciler, '$this->dispatcher->delete($tenant, $attempt, 1)', '$this->dispatcher->delete($tenant, $attempt)', $reconciliationTests],
+    [$reconciler, "AND d.outcome IN ('refused', 'conflict')", "AND d.outcome IN ('refused')", $reconciliationTests],
+    [$reconciler, "'awaiting_consent', 'awaiting_signature', 'signing') AND a.expires_at > clock_timestamp()", "'awaiting_consent', 'awaiting_signature') AND a.expires_at > clock_timestamp()", $reconciliationTests],
+    [$reconciler, 'private const int MATERIAL_DAYS = 30;', 'private const int MATERIAL_DAYS = 0;', $reconciliationTests],
+    [$reconciler, '} catch (RuntimeException $failure) {', '} catch (\LogicException $failure) {', $reconciliationTests],
+    [$outcomes, "\$code = \$row->bool('past') ? 'attempt_expired' : 'preparation_expired';", "\$code = 'attempt_expired';", $reconciliationTests],
+    [$outcomes, '$this->revocation->ofAttempt($tenantId, $attemptId, AuthorizationRevocationReason::Security, ActorType::System, null);', '', $reconciliationTests],
+    [$outcomes, "'WHERE tenant_id = ? AND attempt_id = ? AND cancel_requested_at IS NULL',\n            [\$tenantId, \$attemptId],\n        );\n        \$this->audit->record(AuditEvent::AttemptFailed", "'WHERE tenant_id = ? AND attempt_id = ? AND false',\n            [\$tenantId, \$attemptId],\n        );\n        \$this->audit->record(AuditEvent::AttemptFailed", $reconciliationTests],
+    ['app/Console/Commands/Reconcile.php', "return \$report['failed'] === 0 ? self::SUCCESS : self::FAILURE;", 'return self::SUCCESS;', $reconciliationTests],
+]);
+
 // A suite that already fails would report every mutation as killed.
-$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp];
+$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {

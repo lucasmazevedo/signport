@@ -9,9 +9,11 @@ use App\Infrastructure\Files\Checkpoints;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Tests\Support\Dispatch;
 use Tests\Support\Domain;
 use Tests\Support\Hub;
 use Tests\Support\RecoveryDatabase;
+use Tests\Support\TransportFixture;
 
 beforeEach(function (): void {
     $this->recovery = new RecoveryDatabase;
@@ -111,6 +113,14 @@ it('fences a restored authorization and a previously used attempt even when its 
     DB::purge('pgsql');
     recoveryCommand(['--reopen' => $id]);
     recoveryCommand(['--reopen' => $id]);
+
+    // A7b: after the restore, a pass dispatches no historical reservation and revives nothing.
+    $engine = TransportFixture::fresh();
+    Dispatch::point($engine->url());
+    Hub::must('signport:reconcile');
+    expect(Artisan::output())->toContain('creates: 0')->toContain('deletes: 0')->toContain('observations: 0')->toContain('held: 3')
+        ->and($engine->log())->toBe([])
+        ->and(DB::table('signing_attempts')->where('status', 'reconciliation_required')->where('integrity_hold', true)->count())->toBe(3);
 
     $cluster->fence();
     $cluster->restoreSnapshot();
