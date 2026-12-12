@@ -30,6 +30,9 @@ enum AuditEvent: string
     case AuthorizationRevoked = 'authorization.revoked';
     case AuthorizationExpired = 'authorization.expired';
     case AuthorizationIntegrityFailed = 'authorization.integrity_failed';
+    case AuthorizationConsumed = 'authorization.consumed';
+    case AuthorizationConsumeRefused = 'authorization.consume_refused';
+    case AuthorizationConsumeOutcomeUnknown = 'authorization.consume_outcome_unknown';
     case SecretRotated = 'secret.rotated';
     case SecretDestroyed = 'secret.destroyed';
     case SecretCompromisePurged = 'secret.compromise_purged';

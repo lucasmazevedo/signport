@@ -30,6 +30,11 @@ final class DomainRefused extends RuntimeException
         return new self(Refusal::Conflict, $reason);
     }
 
+    public static function idempotencyConflict(): self
+    {
+        return new self(Refusal::IdempotencyConflict, 'the idempotency key was used for a different request');
+    }
+
     public static function forbidden(): self
     {
         return new self(Refusal::Forbidden, 'the role does not allow this');

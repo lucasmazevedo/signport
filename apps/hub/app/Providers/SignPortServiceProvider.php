@@ -18,6 +18,7 @@ use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\RecoveryJournal;
 use App\Domain\Installation\ServiceGate;
 use App\Domain\Installation\StageGate;
+use App\Domain\LocalAuthorization\ConsumeAuthorization;
 use App\Domain\LocalAuthorization\DecisionClock;
 use App\Domain\LocalAuthorization\IssueAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
@@ -39,6 +40,7 @@ use App\Infrastructure\Storage\OriginalStorage;
 use Closure;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\PostgresConnection;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
@@ -117,6 +119,13 @@ final class SignPortServiceProvider extends ServiceProvider
         ));
         // The high-water mark of decision instants lives as long as the worker (plan §9.3).
         $this->app->singleton(DecisionClock::class, fn (): DecisionClock => new DecisionClock($this->app->make(Connection::class)));
+        $this->app->when(ConsumeAuthorization::class)->needs(Closure::class)->give(fn (): Closure => function (): Connection {
+            // A connection of its own, to the same configured primary, with a bounded connect.
+            $config = (array) $this->app->make(Connection::class)->getConfig();
+            $config['options'] = [PDO::ATTR_TIMEOUT => 2] + (is_array($config['options'] ?? null) ? $config['options'] : []);
+
+            return $this->app->make(ConnectionFactory::class)->make($config, 'signport_resolution');
+        });
         $this->app->when(IssueAuthorization::class)->needs(Closure::class)
             ->give(fn (): Closure => fn (): EngineObservations => $this->app->make(EngineObservations::class));
         $this->app->when(IssueAuthorization::class)->needs('$ttl')->give(function (): int {

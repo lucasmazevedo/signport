@@ -5,18 +5,27 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Api\V1\ConsumeAuthorizationController;
 use App\Http\Controllers\Api\V1\InstanceController;
 use App\Http\Controllers\Api\V1\IssueAuthorizationController;
+use App\Http\Controllers\Api\V1\RevokeAuthorizationController;
 use App\Http\Controllers\Web\ConsentController;
 use App\Http\Controllers\Web\SessionController;
 use App\Http\Controllers\WellKnown\JwksController;
 use Illuminate\Support\Facades\Route;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
-// The public identity routes (A2a) and issuance (A5). Authorization routes carry the 'signport.gate:<action>'
-// middleware; consume and revoke arrive with A6a. Unknown routes answer 404 NOT_FOUND.
+// The public identity routes (A2a), issuance (A5), consumption and revocation (A6a). Authorization routes carry the
+// 'signport.gate:<action>' middleware. Unknown routes answer 404 NOT_FOUND.
 Route::middleware(['signport.host', 'signport.gate:issue', 'signport.session', 'signport.user', 'signport.csrf'])->group(function (): void {
     Route::post('/api/v1/local/authorizations', IssueAuthorizationController::class);
+});
+// The native host: no session and no cookies; the single-use token in the body is the only credential.
+Route::middleware(['signport.host', 'signport.gate:consume'])->group(function (): void {
+    Route::post('/api/v1/local/authorizations/consume', ConsumeAuthorizationController::class);
+});
+Route::middleware(['signport.host', 'signport.gate:revoke', 'signport.session', 'signport.user', 'signport.csrf'])->group(function (): void {
+    Route::post('/api/v1/local/authorizations/{authorization}/revoke', RevokeAuthorizationController::class)->where('authorization', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}');
 });
 
 // The signer's pages: login and the consent view over the exact document (plan §18.1, AC-39).

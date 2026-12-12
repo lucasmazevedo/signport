@@ -10,6 +10,7 @@ namespace App\Http;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\ActionRefused;
 use App\Domain\Installation\IdentityUnavailable;
+use App\Domain\LocalAuthorization\ConsumeRefused;
 use App\Domain\LocalAuthorization\IssuanceRefused;
 use App\Domain\Refusal;
 use App\Http\Middleware\CorrelationId;
@@ -43,7 +44,8 @@ final class CanonicalErrorRenderer
             'code' => $code->value,
             'message' => $code->message(),
             'correlation_id' => $correlationId,
-            'retryable' => $code->retryable(),
+            // The host never repeats a consume (C-04): no error of that operation is retryable, whatever produced it.
+            'retryable' => ! $request->is('api/v1/local/authorizations/consume') && $code->retryable(),
         ], $code->status(), $headers);
     }
 
@@ -55,12 +57,13 @@ final class CanonicalErrorRenderer
             // Uniform: the reason never reaches the response (plan §12.1).
             $e instanceof JwsRejected => ErrorCode::AuthorizationInvalid,
             $e instanceof AuthenticationException => ErrorCode::Unauthenticated,
-            $e instanceof IssuanceRefused => ErrorCode::from($e->refusal->value),
+            $e instanceof IssuanceRefused, $e instanceof ConsumeRefused => ErrorCode::from($e->refusal->value),
             $e instanceof DomainRefused => match ($e->refusal) {
                 Refusal::NotFound => ErrorCode::NotFound,
                 Refusal::Conflict => ErrorCode::Conflict,
                 Refusal::Forbidden => ErrorCode::Forbidden,
                 Refusal::Unavailable => ErrorCode::ServiceUnavailable,
+                Refusal::IdempotencyConflict => ErrorCode::IdempotencyConflict,
             },
             $e instanceof HttpExceptionInterface => self::fromStatus($e->getStatusCode()),
             default => ErrorCode::InternalError,

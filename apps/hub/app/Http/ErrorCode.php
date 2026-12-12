@@ -13,6 +13,9 @@ enum ErrorCode: string
     case ValidationFailed = 'VALIDATION_FAILED';
     case Unauthenticated = 'UNAUTHENTICATED';
     case AuthorizationInvalid = 'AUTHORIZATION_INVALID';
+    case AuthorizationRevoked = 'AUTHORIZATION_REVOKED';
+    case AuthorizationExpired = 'AUTHORIZATION_EXPIRED';
+    case Replay = 'REPLAY';
     case Forbidden = 'FORBIDDEN';
     case NotFound = 'NOT_FOUND';
     case Conflict = 'CONFLICT';
@@ -32,8 +35,9 @@ enum ErrorCode: string
             self::Unauthenticated, self::AuthorizationInvalid => 401,
             self::Forbidden => 403,
             self::NotFound => 404,
-            self::Conflict, self::IdempotencyConflict, self::AttemptNotActive, self::ConsentRequired => 409,
-            self::PreparationExpired => 410,
+            self::Conflict, self::IdempotencyConflict, self::AttemptNotActive, self::ConsentRequired,
+            self::AuthorizationRevoked, self::Replay => 409,
+            self::PreparationExpired, self::AuthorizationExpired => 410,
             self::PayloadTooLarge => 413,
             self::RateLimited => 429,
             self::InternalError => 500,
@@ -52,6 +56,9 @@ enum ErrorCode: string
             self::ValidationFailed => 'The request is invalid.',
             self::Unauthenticated => 'Authentication is required.',
             self::AuthorizationInvalid => 'The authorization is not valid.',
+            self::AuthorizationRevoked => 'The authorization was revoked.',
+            self::AuthorizationExpired => 'The authorization has expired.',
+            self::Replay => 'The authorization was already used.',
             self::Forbidden => 'The request is not allowed.',
             self::NotFound => 'The resource was not found.',
             self::Conflict => 'The resource state does not allow this.',

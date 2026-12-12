@@ -20,7 +20,7 @@ use LogicException;
 final readonly class AuditRecorder
 {
     /** The subset of the database's allow-list that this build writes. */
-    private const array DETAILS = ['kid', 'reason', 'environment', 'attempt_id', 'manifest_sha256', 'count', 'cutoff', 'kind', 'incident_key', 'restore_epoch', 'recovery_id', 'phase', 'jti', 'claims_sha256', 'authorization_id'];
+    private const array DETAILS = ['kid', 'reason', 'environment', 'attempt_id', 'manifest_sha256', 'count', 'cutoff', 'kind', 'incident_key', 'restore_epoch', 'recovery_id', 'phase', 'jti', 'claims_sha256', 'authorization_id', 'source_prefix'];
 
     public function __construct(private Connection $database) {}
 
@@ -41,7 +41,7 @@ final readonly class AuditRecorder
             throw new LogicException('an audit event is written in the transaction of its change');
         }
         foreach ($details as $name => $value) {
-            if (! in_array($name, self::DETAILS, true) || (is_string($value) && preg_match('/\A[A-Za-z0-9._:+-]{1,64}\z/', $value) !== 1)) {
+            if (! in_array($name, self::DETAILS, true) || (is_string($value) && preg_match($name === 'source_prefix' ? '#\A[0-9a-f.:]{1,45}/(24|48)\z#' : '/\A[A-Za-z0-9._:+-]{1,64}\z/', $value) !== 1)) {
                 throw new InvalidArgumentException('audit detail not allowed');
             }
         }

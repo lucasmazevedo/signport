@@ -12,4 +12,6 @@ enum ActorType: string
     case Operator = 'operator';
     case System = 'system';
     case User = 'user';
+    /** The holder of a single-use token: no session, no account. */
+    case Capability = 'capability';
 }

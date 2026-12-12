@@ -37,11 +37,13 @@ arch('cryptographic code uses only the strict decoders')
     ->expect(['json_decode', 'openssl_sign', 'openssl_verify'])
     ->not->toBeUsedIn(['App\Infrastructure', 'App\Domain']);
 
-it('exposes the identity routes, issuance and the signer pages, and no consume or revoke route yet', function (): void {
+it('exposes the identity routes, the three authorization routes and the signer pages, and nothing else', function (): void {
     $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/api.php');
     preg_match_all("/Route::(get|post|put|patch|delete|options|any|match)\('([^']+)'/", $source, $routes);
     expect(array_map(null, $routes[1], $routes[2]))->toBe([
         ['post', '/api/v1/local/authorizations'],
+        ['post', '/api/v1/local/authorizations/consume'],
+        ['post', '/api/v1/local/authorizations/{authorization}/revoke'],
         ['get', '/login'], ['post', '/login'], ['post', '/logout'],
         ['get', '/consent/{attempt}'], ['get', '/consent/{attempt}/document'], ['post', '/consent/{attempt}'],
         ['post', '/consent/{attempt}/withdraw'],
@@ -70,7 +72,8 @@ it('has one writer for authorizations and one for the audit log', function (): v
     sort($writers['local_authorizations']);
 
     expect($writers)->toBe([
-        'local_authorizations' => ['Domain/LocalAuthorization/AuthorizationRevocation.php', 'Domain/LocalAuthorization/IssueAuthorization.php'],
+        'local_authorizations' => ['Domain/LocalAuthorization/AuthorizationRevocation.php', 'Domain/LocalAuthorization/ConsumeAuthorization.php',
+            'Domain/LocalAuthorization/IssueAuthorization.php'],
         'audit_events' => ['Domain/Audit/AuditRecorder.php', 'Domain/Audit/AuditRetention.php'],
     ]);
 });
