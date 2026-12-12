@@ -90,7 +90,7 @@ final readonly class RecoveryJournal
         return match (true) {
             $instanceId !== $installation->instanceId => 'the recovery journal belongs to another installation',
             self::open($entries) !== null => 'a recovery is open',
-            $entries !== [] && (end($entries)->event !== RecoveryEvent::Closed || end($entries)->recoveryId !== $installation->recoveryId) => 'the database recovery identity differs from the recovery journal',
+            $entries !== [] && (end($entries)->event === RecoveryEvent::Abandoned || end($entries)->recoveryId !== $installation->recoveryId) => 'the database recovery identity differs from the recovery journal',
             ($entries === [] ? 0 : end($entries)->restoreEpoch) !== $installation->restoreEpoch => 'the database restore epoch differs from the recovery journal',
             default => null,
         };

@@ -175,11 +175,28 @@ it('closes while the recovery journal is missing, corrupt, foreign, open or ahea
         }
         DB::update("UPDATE installation SET service_state = 'recovering', recovery_id = ?, restore_epoch = 1", [$id]);
     }],
-    'ahead' => [function (Hub $hub): void {
+    'journal ahead with the same recovery id' => [function (): void {
         $id = (string) Str::uuid7();
+        DB::update("UPDATE installation SET service_state = 'recovering', recovery_id = ?, restore_epoch = 1", [$id]);
+        DB::update("UPDATE installation SET service_state = 'serving'");
         foreach (['opened', 'finished', 'closed'] as $event) {
             app(RecoveryJournal::class)->append(new RecoveryEntry(RecoveryEvent::from($event), $id, 3, ''));
         }
+    }],
+    'different recovery id at the same epoch' => [function (): void {
+        DB::update("UPDATE installation SET service_state = 'recovering', recovery_id = uuidv7(), restore_epoch = 1");
+        DB::update("UPDATE installation SET service_state = 'serving'");
+        $id = (string) Str::uuid7();
+        foreach (['opened', 'finished', 'closed'] as $event) {
+            app(RecoveryJournal::class)->append(new RecoveryEntry(RecoveryEvent::from($event), $id, 1, ''));
+        }
+    }],
+    'abandoned' => [function (): void {
+        $id = (string) Str::uuid7();
+        DB::update("UPDATE installation SET service_state = 'recovering', recovery_id = ?, restore_epoch = 1", [$id]);
+        DB::update("UPDATE installation SET service_state = 'serving'");
+        app(RecoveryJournal::class)->append(new RecoveryEntry(RecoveryEvent::Opened, $id, 1, 'backup'));
+        app(RecoveryJournal::class)->append(new RecoveryEntry(RecoveryEvent::Abandoned, $id, 1, 'new restore'));
     }],
 ]);
 
