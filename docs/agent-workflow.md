@@ -197,3 +197,24 @@ Parallel groups, at most 3 agents:
 
 - supply-chain inspection for steps 1 and 4, in parallel with the architect's A1 skeleton review and the scout's inventory;
 - S-xb revalidation tasks in separate worktrees, at most 2 CPU-heavy at once.
+
+
+## Development efficiency and CI validation
+
+The maintainer authorized milestone-based validation on 12/12/2026. Reuse successful evidence for equivalent validation inputs. Run tests and mutations relevant to the change, and repeat a review or check when new code, changed inputs or failure diagnosis requires it. Record what ran and which stage criteria it covers. See the P1.5 plan §19–§22 for acceptance and milestone boundaries.
+
+Quick CI is the automatic PR workflow for `main`. Use Targeted CI for the affected component or stage, and Full Milestone CI at the approved milestones. Both manual workflows take a full commit SHA. Select their workflow definitions on `main` after the CI-policy PR is merged.
+
+```sh
+# From a checked-out candidate with a reproducible revision.
+revision=$(git rev-parse HEAD)
+gh workflow run targeted-ci.yml --ref main -f revision="$revision" -f scope=hub \
+  -f 'hub_tests=tests/Integration/EngineObservationTest.php tests/Integration/RestoreRecoveryTest.php' \
+  -f 'mutation_match=EngineObservations|ObservationOrder|IntegrityIncidents|IncidentLifecycle|RestoreRecovery|RestoreAdmission'
+
+gh workflow run milestone-ci.yml --ref main -f revision="$revision" -f milestone=authorization-core
+```
+
+The Hub example illustrates how to pass a scope. Use the completed post-merge evidence for Integrity and Recovery. For new Hub stages, select their actual tests and mutations, including affected regressions and any expanded corpus required by the plan. Select `tests/CrossLanguage` with `expanded_corpus=true` for the expanded Hub differential run after relevant PHP runtime changes, and record the corpus evidence required by AC-41. Run `SIGNPORT_MUTATE_MATCH='<regex>' php tools/mutate.php --plan` from `apps/hub` to verify selector coverage and see the baseline suites without executing tests.
+
+Keep repository rulesets in effect. If a required check context is added or renamed later, coordinate the status-check transition before merging the workflow change. Preserve stage evidence and secure runtime requirements even where GitHub does not enforce a check name.

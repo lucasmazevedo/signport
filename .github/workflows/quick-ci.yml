@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+name: Quick CI
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: quick-ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  quick:
+    uses: ./.github/workflows/scaffold.yml
+    with:
+      mode: quick
+      revision: ${{ github.sha }}
