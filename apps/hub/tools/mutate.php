@@ -73,13 +73,19 @@ $observationOrder = 'app/Domain/Engine/ObservationOrder.php';
 $recovery = 'app/Domain/Installation/RestoreRecovery.php';
 $recoveryAdmission = 'app/Infrastructure/Database/RestoreAdmission.php';
 $issuance = 'app/Domain/LocalAuthorization/IssueAuthorization.php';
-$issueController = 'app/Http/Controllers/Api/V1/IssueAuthorizationController.php';
 $csrf = 'app/Http/Middleware/RequireCsrfToken.php';
 $session = 'app/Http/Middleware/RequireSession.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
 $issuanceTests = ['tests/Integration/IssuanceTest.php'];
 $issuanceHttp = ['tests/Integration/IssuanceHttpTest.php'];
+$jsonRequest = 'app/Http/Controllers/Api/V1/Support/JsonRequest.php';
+$consume = 'app/Domain/LocalAuthorization/ConsumeAuthorization.php';
+$revoke = 'app/Domain/LocalAuthorization/RevokeAuthorization.php';
+$records = 'app/Domain/LocalAuthorization/IdempotencyRecords.php';
+$continuity = 'app/Domain/LocalAuthorization/DatabaseContinuity.php';
+$consumeTests = ['tests/Integration/ConsumeTest.php'];
+$consumeRaces = ['tests/Integration/ConsumeConcurrencyTest.php'];
 $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
 $crash = ['tests/Integration/KeyCrashTest.php'];
 $installation = ['tests/Integration/InstallationTest.php'];
@@ -106,7 +112,7 @@ $mutations = [
     [$guard, '?? ($this->serviceGate)()->refusalReason()', ''],
     [$guard, 'if ($reason !== null) {', "if (\$reason === 'x') {"],
     [$gate, "return false;\n            }", "return true;\n            }"],
-    [$gate, 'BUILD_COMPLETED = [StageDependency::ObservationAndIncidentGating, StageDependency::RestoreEnforcement];', 'BUILD_COMPLETED = [StageDependency::ObservationAndIncidentGating, StageDependency::RestoreEnforcement, StageDependency::Issuance];'],
+    [$gate, 'StageDependency::RestoreEnforcement, StageDependency::Issuance,', 'StageDependency::RestoreEnforcement,'],
     [$gate, 'AuthorizationAction::Consume, AuthorizationAction::Revoke => [...$base, StageDependency::Issuance],', 'AuthorizationAction::Consume, AuthorizationAction::Revoke => $base,'],
     [$renderer, '403, 419 => ErrorCode::Forbidden,', '403 => ErrorCode::Forbidden,'],
     [$renderer, '404, 405 => ErrorCode::NotFound,', '404 => ErrorCode::NotFound,'],
@@ -320,7 +326,6 @@ $mutations = [
     [$dispatcher, "if (\$prep->nullableString('cancel_requested_at') === null) {", 'if (false) {', $dispatch],
     [$dispatcher, "!== 'active'\n                || \$attempt->int('integrity_generation')", "!== 'active'\n                || false", $dispatch],
     // A5 issuance, replay, session and the transport classification it relies on.
-    [$issuance, "return hash_equals(\$row->string('request_fingerprint'), \$request->fingerprint) ? \$row", 'return true ? $row', $issuanceTests],
     [$issuance, "if (\$row->string('request_status') !== 'open') {", 'if (false) {', $issuanceTests],
     [$issuance, "|| in_array('consumed', \$context->authorizationStatuses, true)", '', $issuanceTests],
     [$issuance, "\$this->requireFreshObservation(\$request, \$observation, IssuanceRefusal::PreparationExpired);\n        \$instant", '$instant', $issuanceTests],
@@ -335,7 +340,7 @@ $mutations = [
     [$issuance, '$this->authorizations->supersede($request->tenantId, $request->attemptId, $request->userId, $decision->string(\'instant\'));', '', $issuanceTests],
     [$issuance, "if (! \$authorization->bool('running')) {", 'if (false) {', $issuanceTests],
     [$issuance, "\$this->authorizations->ofAuthorization(\$request->tenantId, \$authorizationId, AuthorizationRevocationReason::Security,\n                \$row->string('instant'));", '', $issuanceTests],
-    [$issueController, '{16,128}', '{1,128}', $issuanceHttp],
+    [$jsonRequest, '{16,128}', '{1,128}', $issuanceHttp],
     [$csrf, '! hash_equals($token, $sent)', 'false', $issuanceHttp],
     [$session, '|| ! $this->accounts->isActive($userId)', '', $issuanceHttp],
     [$engineTransport, "// No curl number is no proof of anything: some such failures happen after the request left (A4R-04).\n            return new TransportFailure(TransportFailureKind::Other);", 'return new TransportFailure(TransportFailureKind::RequestTooLarge);'],
@@ -358,6 +363,51 @@ $mutations = [
     [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
 ];
+// A separate list: one literal above PHPStan's size limit loses the shape of its entries.
+$mutations = array_merge($mutations, [
+    // A6a: consumption classification, commit outcomes and revocation.
+    [$consume, '|| $claims->attemptId !== $request->attemptId', '', $consumeTests],
+    [$consume, '|| $claims->certificateSha256 !== $request->certificateSha256', '', $consumeTests],
+    [$consume, '|| $claims->signedAttributesDigestB64 !== $request->signedAttributesDigestB64', '', $consumeTests],
+    [$consume, 'if ($claims->iss !== $installation->issuerOrigin ||', 'if (', $consumeTests],
+    [$consume, 'AND l.claims_sha256 = ?\',', 'AND ? IS NOT NULL\',', $consumeTests],
+    [$consume, 'if ($row->string(\'status\') === \'consumed\') {', 'if (false) {', $consumeTests],
+    [$consume, 'if ($row->string(\'status\') === \'revoked\') {', 'if (false) {', $consumeTests],
+    [$consume, 'if ($row->bool(\'regressed\')) {', 'if (false) {', $consumeTests],
+    [$consume, 'if (! $row->bool(\'running\')) {', 'if (false) {', $consumeTests],
+    [$consume, 'if (! $row->bool(\'started\')) {', 'if (false) {', $consumeTests],
+    [$consume, 'if ($membershipId === null) {', 'if (false) {', $consumeTests],
+    [$consume, 'if ($row->int(\'restore_epoch\') !== $installation->restoreEpoch) {', 'if (false) {', $consumeTests],
+    [$consume, '$row->string(\'attempt_status\') !== \'awaiting_signature\' ||', '', $consumeTests],
+    [$consume, '! $row->bool(\'unexpired\') ||', '', $consumeTests],
+    [$consume, '|| $row->bool(\'integrity_hold\')', '', $consumeTests],
+    [$consume, '|| $row->int(\'integrity_generation\') !== $installation->integrityGeneration', '', $consumeTests],
+    [$consume, '|| $this->attempts->hasUnclearedIncident($tenant, $attempt)', '', $consumeTests],
+    [$consume, '$row->nullableString(\'request_status\') !== \'open\' ||', '', $consumeTests],
+    [$consume, '|| $row->bool(\'withdrawn\')', '', $consumeTests],
+    [$consume, 'if (! $this->consentIntact($row)) {', 'if (false) {', $consumeTests],
+    [$consume, '|| ! $row->bool(\'preparation_running\')', '', $consumeTests],
+    [$consume, '"UPDATE signing_attempts SET status = \'signing\', state_version = state_version + 1 "', '"UPDATE signing_attempts SET state_version = state_version "', $consumeTests],
+    [$consume, '"UPDATE local_authorizations SET status = \'consumed\', consumed_at = ?::timestamptz, consume_request_id = ?, "
+            .\'sealed_response = NULL, sealed_response_key_id = NULL \'', '"UPDATE local_authorizations SET status = \'consumed\', consumed_at = ?::timestamptz, consume_request_id = ?, "
+            .\'id = id \'', $consumeTests],
+    [$consume, 'SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE', 'SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND id = ?', $consumeRaces],
+    [$consume, '$outcome = $this->keys->decide(fn (): string|ConsumeRefused => $this->decide($request, $token, $marker, $deadline));', '$outcome = $this->decide($request, $token, $marker, $deadline);', $consumeRaces],
+    [$consume, 'return $this->resolve($continuity, $token->claims->jti, $marker, $outcome, $deadline);', 'return $outcome[\'body\'];', $consumeRaces],
+    [$consume, '|| ! $now->equals($original)', '', $consumeRaces],
+    [$consume, 'if ($row->nullableString(\'marker\') !== $marker) {', 'if (false) {', $consumeRaces],
+    [$consume, 'if ($row->string(\'status\') !== \'consumed\') {', 'if (false) {', $consumeRaces],
+    [$consume, 'return $deadline->expired()
+', 'return false
+', $consumeRaces],
+    [$continuity, '$row->string(\'recovery_id\'), $row->int(\'restore_epoch\'), $row->string(\'cluster\'),', '$row->string(\'cluster\'),', $consumeRaces],
+    [$revoke, '\'WHERE l.id = ? AND m.user_id = ?\',', '\'WHERE l.id = ? AND ? IS NOT NULL\',', $consumeTests],
+    [$revoke, 'if ($row->string(\'status\') === \'consumed\') {', 'if (false) {', $consumeTests],
+    [$revoke, 'if ($row->bool(\'running\')) {', 'if (true) {', $consumeTests],
+    [$revoke, 'return $clientKey === null ? $decide() : $this->keys->decide($decide);', 'return $decide();', $consumeRaces],
+    [$records, 'return hash_equals($row->string(\'request_fingerprint\'), $fingerprint) ? $row : throw DomainRefused::idempotencyConflict();', 'return $row;', $consumeTests],
+    [$renderer, '! $request->is(\'api/v1/local/authorizations/consume\') && $code->retryable()', '$code->retryable()', $issuanceHttp],
+]);
 
 $run = static function (string ...$tests) use ($root): int {
     exec(escapeshellarg(PHP_BINARY).' -d memory_limit=1G '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
