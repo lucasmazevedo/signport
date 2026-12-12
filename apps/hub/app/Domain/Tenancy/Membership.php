@@ -9,5 +9,5 @@ namespace App\Domain\Tenancy;
 
 final readonly class Membership
 {
-    public function __construct(public string $id, public string $tenantId, public string $userId) {}
+    public function __construct(public string $id, public string $tenantId, public string $userId, public string $role) {}
 }

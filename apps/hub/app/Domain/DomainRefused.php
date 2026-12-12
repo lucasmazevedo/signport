@@ -11,7 +11,7 @@ use RuntimeException;
 
 /**
  * A domain action refused. NotFound covers both a missing record and one the actor may not see, so neither can be
- * told from the other. No HTTP route reaches these actions yet.
+ * told from the other.
  */
 final class DomainRefused extends RuntimeException
 {
@@ -28,6 +28,11 @@ final class DomainRefused extends RuntimeException
     public static function conflict(string $reason): self
     {
         return new self(Refusal::Conflict, $reason);
+    }
+
+    public static function forbidden(): self
+    {
+        return new self(Refusal::Forbidden, 'the role does not allow this');
     }
 
     public static function unavailable(string $reason): self

@@ -84,6 +84,28 @@ final class SigningKeyring
         return $this->loaded;
     }
 
+    /**
+     * Inside decide() and a transaction: L3 on the active key, then the key itself. Returns the row id that the
+     * authorization records.
+     *
+     * @return array{string, Es256PrivateKey}
+     */
+    public function lockSigningKey(): array
+    {
+        $locked = $this->keys->lockActive() ?? throw new KeyringUnavailable('there is no active signing key');
+        $key = $this->signingKey();
+
+        return $key->kid === $locked[1] ? [$locked[0], $key] : throw new KeyringUnavailable('the active signing key changed');
+    }
+
+    /** Inside decide() and a transaction: L3 on the key that signed, or null when it is no longer trusted. */
+    public function lockVerificationKey(string $keyId): ?Es256PublicKey
+    {
+        $kid = $this->keys->lock($keyId);
+
+        return $kid === null ? null : $this->verificationKey($kid);
+    }
+
     /** Inside decide(): the key a token names, or null when it is not trusted. Suits JwsVerifier. */
     public function verificationKey(string $kid): ?Es256PublicKey
     {

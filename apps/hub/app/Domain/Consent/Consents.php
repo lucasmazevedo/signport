@@ -59,6 +59,17 @@ final readonly class Consents
         private AttemptOutcomes $engineOutcomes,
     ) {}
 
+    /** The attempt's status, for its bound signer only: which page to show. */
+    public function status(Actor $actor, string $attemptId): string
+    {
+        return Locks::decision($this->database, function () use ($actor, $attemptId): string {
+            $membership = $this->tenancy->requireActiveMembership($actor);
+
+            return Row::of($this->database->selectOne(self::CONTEXT, [$actor->tenantId, $attemptId, $membership->id])
+                ?? throw DomainRefused::notFound())->string('status');
+        });
+    }
+
     /** What the signer is asked to accept. */
     public function preview(Actor $actor, string $attemptId): ConsentManifest
     {

@@ -24,7 +24,18 @@ enum AuditEvent: string
     case KeyRevoked = 'key.revoked';
     case KeyRetired = 'key.retired';
     case KeyQuarantined = 'key.quarantined';
+    case AuthorizationIssued = 'authorization.issued';
+    case AuthorizationIssueRefused = 'authorization.issue_refused';
+    case AuthorizationSuperseded = 'authorization.superseded';
     case AuthorizationRevoked = 'authorization.revoked';
+    case AuthorizationExpired = 'authorization.expired';
+    case SecretRotated = 'secret.rotated';
+    case SecretDestroyed = 'secret.destroyed';
+    case SecretCompromisePurged = 'secret.compromise_purged';
+    case SecretOpenFailed = 'secret.open_failed';
+    case AuthoritySuspended = 'authority.suspended';
+    case DocumentVersionAdded = 'document.version_added';
+    case SigningRequestCreated = 'signing_request.created';
     case AttemptCancelled = 'attempt.cancelled';
     case AttemptFailed = 'attempt.failed';
     case AttemptExpired = 'attempt.expired';
@@ -40,14 +51,19 @@ enum AuditEvent: string
     case ConsentWithdrawn = 'consent.withdrawn';
     case AuditRetentionRun = 'audit.retention_run';
 
+    /** An authority suspension names its own target type when it is recorded. */
     public function target(): string
     {
         return match (true) {
             $this === self::InstallationProvisioned, str_starts_with($this->value, 'hub.restore_') => 'installation',
-            $this === self::AuthorizationRevoked => 'authorization',
+            // A refused issuance has no authorization: it names the attempt it was asked for.
+            $this === self::AuthorizationIssueRefused => 'attempt',
+            str_starts_with($this->value, 'authorization.') => 'authorization',
             $this === self::AuditRetentionRun => 'audit',
+            $this === self::DocumentVersionAdded => 'document_version',
+            $this === self::SigningRequestCreated => 'signing_request',
             str_starts_with($this->value, 'engine.incident_') => 'incident',
-            str_starts_with($this->value, 'key.') => 'key',
+            str_starts_with($this->value, 'key.'), str_starts_with($this->value, 'secret.') => 'key',
             default => 'attempt',
         };
     }

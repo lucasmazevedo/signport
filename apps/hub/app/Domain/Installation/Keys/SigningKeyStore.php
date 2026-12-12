@@ -54,6 +54,26 @@ final readonly class SigningKeyStore
         return $this->select('FOR NO KEY UPDATE');
     }
 
+    /**
+     * L3 shared.
+     *
+     * @return array{string, string}|null the id and kid of the active key
+     */
+    public function lockActive(): ?array
+    {
+        $found = $this->database->selectOne("SELECT id, kid FROM authorization_signing_keys WHERE status = 'active' FOR SHARE");
+
+        return $found === null ? null : [Row::of($found)->string('id'), Row::of($found)->string('kid')];
+    }
+
+    /** L3 shared on one key. @return string|null its kid */
+    public function lock(string $id): ?string
+    {
+        $found = $this->database->selectOne('SELECT kid FROM authorization_signing_keys WHERE id = ? FOR SHARE', [$id]);
+
+        return $found === null ? null : Row::of($found)->string('kid');
+    }
+
     public function insertPending(Es256PublicKey $key, Mode $environment): void
     {
         $this->database->insert(

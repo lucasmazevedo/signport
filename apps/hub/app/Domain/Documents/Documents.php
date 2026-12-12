@@ -7,6 +7,9 @@ declare(strict_types=1);
 
 namespace App\Domain\Documents;
 
+use App\Domain\Audit\ActorType;
+use App\Domain\Audit\AuditEvent;
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\TenantContext;
@@ -23,6 +26,7 @@ final readonly class Documents
         private Connection $database,
         private TenantContext $tenancy,
         private OriginalStorage $storage,
+        private AuditRecorder $audit,
     ) {}
 
     /** Appends an immutable version. The file is durable before the row; a failed insert leaves an unused file. */
@@ -49,6 +53,7 @@ final readonly class Documents
                 .'VALUES (?, ?, ?, ?, ?, ?, ?, clock_timestamp())',
                 [$id, $actor->tenantId, $documentId, $number, $reference, $sha256, strlen($pdf)],
             );
+            $this->audit->record(AuditEvent::DocumentVersionAdded, ActorType::User, $id, [], $actor->userId, $actor->tenantId);
 
             return new ImmutableVersion($id, $actor->tenantId, $number, $reference, $sha256, strlen($pdf), $label);
         });
@@ -85,7 +90,7 @@ final readonly class Documents
 
     private function label(Actor $actor, string $documentId, bool $forChange): string
     {
-        $this->tenancy->requireActiveMembership($actor);
+        $this->tenancy->requireAdministrator($actor);
         $row = $this->database->selectOne(
             'SELECT display_label FROM documents WHERE tenant_id = ? AND id = ?'.($forChange ? ' FOR NO KEY UPDATE' : ''),
             [$actor->tenantId, $documentId],

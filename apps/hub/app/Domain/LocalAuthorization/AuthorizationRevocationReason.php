@@ -14,4 +14,7 @@ enum AuthorizationRevocationReason: string
     case KeyRevoked = 'key_revoked';
     case RestoreRecovery = 'restore_recovery';
     case IntegrityHold = 'integrity_hold';
+    case Superseded = 'superseded';
+    case Security = 'security';
+    case AuthorityRevoked = 'authority_revoked';
 }
