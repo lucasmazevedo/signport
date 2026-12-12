@@ -92,7 +92,11 @@ php artisan signport:authorizations:expire       # a cada minuto: expira e apaga
 php artisan signport:authority:suspend user|tenant|membership <id>
 ```
 
-Apagar arquivo não é apagamento seguro; cópias históricas em WAL e backup permanecem. Consumo e revogação HTTP chegam no A6a e seus gates continuam fechados. Produção segue proibida. Pendentes de decisão do mantenedor: D-A06, D-A07, D-A09, D-A14.
+Apagar arquivo não é apagamento seguro; cópias históricas em WAL e backup permanecem. Consumo e revogação HTTP chegam no A6a e seus gates continuam fechados. Produção segue proibida. D-A05, D-A06 e D-A07, e as partes de emissão e replay de D-A08 e D-A09, foram aceitas em 12/12/2026 (plano §23); D-A14 segue pendente.
+
+Falha de consistência ou de contrato na construção dos claims responde 500 e grava `authorization.integrity_failed`. `revoked_at` e `expired_at` usam o instante amostrado da decisão.
+
+Backlog aceito, sem bloquear: limite de login por conta (hoje por e-mail e endereço); CSRF só por cabeçalho na rota de API; não há rota HTTP para criar versões e solicitações (P5); `StartAttempt` aceita qualquer origem https e a divergência só é recusada na emissão.
 
 ## Modo operacional
 `SIGNPORT_OPERATING_MODE` (`production`, `development`, `testing`, `prealpha`). Ausente ou desconhecido = fechado. Builds P1.5 recusam `production`; `testing` só vale com `APP_ENV=testing` (o `--env` da linha de comando não basta) e sem configuração em cache; `prealpha` não tem registro de aceite ainda, logo fica fechado. Toda ação de autorização, por HTTP (`signport.gate:<ação>`) ou console (`signport:gate:check <ação>`), passa por `OperatingMode::require`.
