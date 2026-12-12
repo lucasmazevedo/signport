@@ -108,6 +108,8 @@ Se o resultado do `COMMIT` for desconhecido, uma conexão nova trava a mesma lin
 
 O consumidor de referência (`tests/CrossLanguage/reference-consumer.mjs`) é só de teste: assina uma única vez, depois de um 200 pontual, válido e correspondente, da releitura do fingerprint e das checagens temporais. O HUB-13 (`tests/Integration/ConsumeHub13Test.php`) usa 32 processos e 200 rodadas; `SIGNPORT_HUB13_ITERATIONS` reduz apenas execuções de desenvolvimento.
 
+`tests/Integration/ConsumeHttpTest.php` repete a barreira sobre HTTP real, com 32 processos servidores, e cobre deadlock (`40P01`) e lock timeout durante o consumo: ROLLBACK e 503.
+
 Limite conhecido: a espera da conexão de resolução é limitada pelos timeouts do servidor e pelo prazo de conexão; uma rede muda depois da conexão depende do timeout do worker.
 
 ## Modo operacional
