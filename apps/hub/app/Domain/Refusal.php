@@ -13,4 +13,5 @@ enum Refusal: string
     case Conflict = 'conflict';
     case Unavailable = 'unavailable';
     case Forbidden = 'forbidden';
+    case IdempotencyConflict = 'idempotency_conflict';
 }

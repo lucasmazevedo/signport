@@ -19,6 +19,7 @@ use App\Domain\Installation\Keys\SigningKeyring;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\ServiceState;
 use App\Domain\LocalAuthorization\Secrets\SecretStore;
+use App\Domain\Refusal;
 use App\Domain\Signatures\Purpose;
 use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\TenantContext;
@@ -75,6 +76,7 @@ final readonly class IssueAuthorization
         private Connection $database,
         private SigningKeyring $keys,
         private SecretStore $secrets,
+        private IdempotencyRecords $records,
         private Closure $observations,
         private AttemptSigner $signers,
         private TenantContext $tenancy,
@@ -118,12 +120,18 @@ final readonly class IssueAuthorization
         try {
             $continuity = $this->identity->current();
             // A different request under a known key is refused before any state is revealed.
-            $replay = $clientKey !== null && $this->keys->decide(fn (): bool => $this->record($request) !== null);
+            $replay = $clientKey !== null && $this->keys->decide(fn (): bool => $this->records->find('issue', $tenantId, $membershipId,
+                $clientKey, $request->fingerprint) !== null);
             $observation = $this->observe($request, $replay);
             $outcome = $this->keys->decide(fn (): string|IssuanceRefused => Locks::decision(
                 $this->database,
                 fn (): string|IssuanceRefused => $this->decideLocked($request, $continuity, $observation),
             ));
+        } catch (DomainRefused $refused) {
+            // Only the idempotency records refuse here; every other refusal is already an IssuanceRefused.
+            $outcome = $refused->refusal === Refusal::IdempotencyConflict
+                ? new IssuanceRefused(IssuanceRefusal::IdempotencyConflict, 'fingerprint')
+                : new IssuanceRefused(IssuanceRefusal::Unavailable, 'idempotency');
         } catch (PDOException $failure) {
             // Includes a lock or statement timeout, a deadlock and a COMMIT whose outcome is unknown.
             $outcome = new IssuanceRefused(
@@ -158,71 +166,10 @@ final readonly class IssueAuthorization
         }
     }
 
-    /**
-     * The idempotency record of this client key, under every secret a live record may name. Refuses a different
-     * request under the same key.
-     */
-    private function record(IssuanceRequest $request, bool $lock = false): ?Row
-    {
-        $hashes = $this->secrets->hashes((string) $request->clientKey);
-        $values = [$request->tenantId, $request->membershipId];
-        foreach ($hashes as $secretId => $hash) {
-            array_push($values, $secretId, $hash);
-        }
-        $found = $this->database->selectOne(
-            "SELECT id, request_fingerprint, authorization_id FROM idempotency_records WHERE scope = 'issue' AND tenant_id = ? AND membership_id = ? AND expires_at > clock_timestamp() AND ("
-            .implode(' OR ', array_fill(0, count($hashes), '(hmac_key_id = ? AND key_hash = ?)')).') ORDER BY id LIMIT 1'
-            .($lock ? ' FOR NO KEY UPDATE' : ''),
-            $values,
-        );
-        if ($found === null) {
-            return null;
-        }
-        $row = Row::of($found);
-
-        return hash_equals($row->string('request_fingerprint'), $request->fingerprint) ? $row
-            : throw new IssuanceRefused(IssuanceRefusal::IdempotencyConflict, 'fingerprint');
-    }
-
-    /**
-     * L2. Returns the earlier record of this key, or inserts one for this request.
-     *
-     * @return array{?Row, ?string} the earlier record, or the id of the new one
-     */
-    private function claim(IssuanceRequest $request): array
-    {
-        if ($request->clientKey === null) {
-            return [null, null];
-        }
-        $record = $this->record($request, lock: true);
-        if ($record !== null) {
-            return [$record, null];
-        }
-        $hashes = $this->secrets->hashes($request->clientKey);
-        // A record past its 24 hours no longer is this key's identity; it would block the unique key.
-        foreach ($hashes as $secretId => $hash) {
-            $this->database->delete(
-                "DELETE FROM idempotency_records WHERE scope = 'issue' AND tenant_id = ? AND membership_id = ? "
-                .'AND hmac_key_id = ? AND key_hash = ? AND expires_at <= clock_timestamp()',
-                [$request->tenantId, $request->membershipId, $secretId, $hash],
-            );
-        }
-        $id = (string) Str::uuid7();
-        $inserted = $this->database->affectingStatement(
-            'INSERT INTO idempotency_records (id, scope, tenant_id, membership_id, hmac_key_id, key_hash, request_fingerprint, expires_at) '
-            ."VALUES (?, 'issue', ?, ?, ?, ?, ?, clock_timestamp() + interval '24 hours') "
-            .'ON CONFLICT (scope, membership_id, hmac_key_id, key_hash) DO NOTHING',
-            [$id, $request->tenantId, $request->membershipId, array_key_first($hashes), reset($hashes), $request->fingerprint],
-        );
-
-        // A concurrent request with the same key committed first: its record is now visible.
-        return $inserted === 1 ? [null, $id]
-            : [$this->record($request, lock: true) ?? throw new IssuanceRefused(IssuanceRefusal::Unavailable, 'idempotency'), null];
-    }
-
     private function decideLocked(IssuanceRequest $request, Installation $continuity, string $observation): string|IssuanceRefused
     {
-        [$earlier, $recordId] = $this->claim($request);
+        [$earlier, $recordId] = $request->clientKey === null ? [null, null]
+            : $this->records->claim('issue', $request->tenantId, $request->membershipId, $request->clientKey, $request->fingerprint);
 
         return $earlier === null
             ? $this->issueLocked($request, $continuity, $observation, $recordId)
@@ -317,8 +264,7 @@ final readonly class IssueAuthorization
             throw new IssuanceRefused(IssuanceRefusal::Unavailable, 'decision_window');
         }
         if ($recordId !== null) {
-            $this->database->update('UPDATE idempotency_records SET authorization_id = ?, response_status = 201 WHERE tenant_id = ? AND id = ?',
-                [$authorizationId, $request->tenantId, $recordId]);
+            $this->records->complete($request->tenantId, $recordId, $authorizationId, 201);
         }
         $this->audit->record(AuditEvent::AuthorizationIssued, ActorType::User, $authorizationId, [
             'attempt_id' => $request->attemptId, 'jti' => $jti, 'kid' => $key->kid, 'claims_sha256' => $claimsSha256,
