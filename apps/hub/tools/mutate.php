@@ -257,6 +257,12 @@ $mutations = [
     [$engineTransport, '->withoutRedirecting()', ''],
     [$engineTransport, "'verify' => \$this->settings->scheme === 'https' ? (\$this->settings->caBundle ?? true) : false,", "'verify' => false,"],
     [$engineTransport, 'strlen($body) > EngineSettings::MAX_REQUEST_BYTES', 'false'],
+    // Reconciliation with the alternative A4 implementation: no hidden re-send, EXC-01 in a production environment.
+    [$engineTransport, '$errno === 0 || $errno === 65', '$errno === 65'],
+    [$engineTransport, '! $stats->hasResponse() && ', 'false && '],
+    // ('expect' => false is not mutated: requests are capped at 256 KiB and Guzzle adds Expect only above 1 MiB, so the
+    // mutant is equivalent; the option is defence in depth.)
+    [$provider, '$this->app->make(OperatingMode::class)->modeRefusalReason() === null ? $this->app->make(OperatingMode::class)->mode() : null,', '$this->app->make(OperatingMode::class)->mode(),'],
     [$engineClient, "['Idempotency-Key' => \$idempotencyKey]", '[]'],
     [$engineClient, '|| $attempt >= self::SAFE_RETRIES', ''],
     [$timing, 'return $this->operationDeadline + self::HTTP_MARGIN;', 'return $this->operationDeadline;', $dispatch],

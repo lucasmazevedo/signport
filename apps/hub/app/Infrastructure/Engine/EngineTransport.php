@@ -12,6 +12,7 @@ use GuzzleHttp\Exception\ConnectTimeoutException;
 use GuzzleHttp\Exception\NetworkTimeoutException;
 use GuzzleHttp\Exception\ResponseTimeoutException;
 use GuzzleHttp\Exception\TransferException;
+use GuzzleHttp\TransferStats;
 use Illuminate\Http\Client\Factory;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
@@ -32,7 +33,10 @@ use Throwable;
  *  - no content decoding: Accept-Encoding: identity, and a response that declares any other Content-Encoding is refused
  *    as soon as its headers arrive;
  *  - a write-time size bound on the bytes delivered to the application, checked as the data arrives;
- *  - connect and total timeouts, both capped by what is left of the operation-wide deadline.
+ *  - connect and total timeouts, both capped by what is left of the operation-wide deadline;
+ *  - one transmission per call: no connection reuse and no "Expect: 100-continue", so libcurl has no reused connection
+ *    to replay a request on, and a transfer that ends with no response and curl error 0 or 65 is aborted from the
+ *    statistics callback before Guzzle's curl handler can re-send it by itself (its failed-rewind retry).
  */
 final class EngineTransport
 {
@@ -77,6 +81,9 @@ final class EngineTransport
             'version' => '1.1',
             'verify' => $this->settings->scheme === 'https' ? ($this->settings->caBundle ?? true) : false,
             'sink' => $sink,
+            'expect' => false,
+            'on_stats' => self::refuseRetransmission(...),
+            'curl' => [CURLOPT_FRESH_CONNECT => true, CURLOPT_FORBID_REUSE => true],
             'on_headers' => static function (ResponseInterface $response) use ($limit, &$refusal): void {
                 $encoding = strtolower(trim($response->getHeaderLine('Content-Encoding'), " \t"));
                 if ($encoding !== '' && $encoding !== 'identity') {
@@ -126,6 +133,19 @@ final class EngineTransport
         }
 
         return new TransportResponse($response->status(), $headersOut, $sink->bytes(), $elapsed);
+    }
+
+    /**
+     * Guzzle's curl handler re-sends a request by itself when a transfer ends without a response and with curl error
+     * 0 or 65 (CURLE_SEND_FAIL_REWIND), reporting the statistics just before. Throwing here turns that hidden re-send
+     * into a transport failure (unknown outcome for a mutation); any other failure keeps its own curl error.
+     */
+    public static function refuseRetransmission(TransferStats $stats): void
+    {
+        $errno = $stats->getHandlerErrorData();
+        if (! $stats->hasResponse() && (! is_int($errno) || $errno === 0 || $errno === 65)) {
+            throw new RuntimeException('the transfer ended without a response');
+        }
     }
 
     /** No message, URL, header or trace of the underlying exception is kept: only the class of failure. */

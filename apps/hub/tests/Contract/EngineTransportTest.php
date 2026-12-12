@@ -11,6 +11,9 @@ use App\Infrastructure\Engine\EngineTransport;
 use App\Infrastructure\Engine\MonotonicDeadline;
 use App\Infrastructure\Engine\TransportFailure;
 use App\Infrastructure\Engine\TransportFailureKind;
+use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\TransferStats;
 use Illuminate\Support\Carbon;
 use Tests\Support\PythonProcess;
 use Tests\Support\TransportFixture;
@@ -289,4 +292,50 @@ it('validates the channel configuration', function (): void {
     $production = new EngineSettings('https://engine.internal.example:8443', $token, Mode::Production);
     expect($production->origin())->toBe('https://engine.internal.example:8443')
         ->and(print_r($production, true).var_export($production, true).json_encode($production->__debugInfo()))->not->toContain($token);
+});
+
+it('stops the curl handler from re-sending a transfer that ended without a response', function (mixed $errno, bool $refused): void {
+    $stats = new TransferStats(new Request('POST', 'http://127.0.0.1/v1/pdf/preparations'), null, 0.1, $errno);
+    $check = fn () => EngineTransport::refuseRetransmission($stats);
+
+    $refused ? expect($check)->toThrow(RuntimeException::class) : expect($check())->toBeNull();
+})->with([
+    'curl 0 without response' => [0, true],
+    'CURLE_SEND_FAIL_REWIND' => [65, true],
+    'no error data' => [null, true],
+    'connection refused keeps its own error' => [7, false],
+    'timeout keeps its own error' => [28, false],
+]);
+
+it('lets a completed transfer through the retransmission guard', function (): void {
+    $stats = new TransferStats(new Request('GET', 'http://127.0.0.1/'), new Response(200), 0.1, 0);
+
+    expect(EngineTransport::refuseRetransmission($stats))->toBeNull();
+});
+
+it('sends each mutation on its own connection, without Expect, exactly once', function (): void {
+    $fixture = TransportFixture::fresh();
+    $fixture->script('POST', '/t', [['reset' => true], ['status' => 201, 'body' => '{}']]);
+    $fixture->script('DELETE', '/t', [['status' => 200, 'body' => '{}']]);
+
+    expect(txFails(fn () => txSend(txSettings(), '/t', 'POST', str_repeat('{"a":1}', 1), 20.0, 5.0)))->toBe(TransportFailureKind::Reset);
+    txSend(txSettings(), '/t', 'DELETE');
+    $log = $fixture->log();
+
+    expect($log)->toHaveCount(2)
+        ->and(array_map(fn (array $entry) => array_key_exists('expect', $entry['headers']), $log))->toBe([false, false]);
+});
+
+it('refuses plain HTTP to the Engine in a production environment, whatever the operating mode says (EXC-01)', function (): void {
+    config()->set('signport.engine.base_url', 'http://127.0.0.1:8080');
+    config()->set('signport.engine.service_token', TX_TOKEN);
+    config()->set('signport.operating_mode', 'development');
+    try {
+        config()->set('app.env', 'production');
+        expect(fn () => app(EngineSettings::class))->toThrow(InvalidArgumentException::class);
+        config()->set('app.env', 'testing');
+        expect(app(EngineSettings::class))->toBeInstanceOf(EngineSettings::class);
+    } finally {
+        config()->set('app.env', 'testing');
+    }
 });

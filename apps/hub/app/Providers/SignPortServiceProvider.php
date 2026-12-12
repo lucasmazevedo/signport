@@ -80,7 +80,9 @@ final class SignPortServiceProvider extends ServiceProvider
             return new EngineSettings(
                 self::text($engine['base_url'] ?? null) ?? throw new InvalidArgumentException('ENGINE_BASE_URL is not set'),
                 self::text($engine['service_token'] ?? null) ?? throw new InvalidArgumentException('ENGINE_SERVICE_TOKEN is not set'),
-                $this->app->make(OperatingMode::class)->mode(),
+                // EXC-01: plain HTTP needs a usable development or testing mode in a non-production environment, so
+                // the mode counts only when nothing (APP_ENV=production included) refuses it.
+                $this->app->make(OperatingMode::class)->modeRefusalReason() === null ? $this->app->make(OperatingMode::class)->mode() : null,
                 self::text($engine['ca_bundle'] ?? null),
                 self::text($engine['client_certificate'] ?? null),
                 self::text($engine['client_key'] ?? null),
