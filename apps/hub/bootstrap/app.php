@@ -40,6 +40,7 @@ use App\Http\Middleware\RequireCsrfToken;
 use App\Http\Middleware\RequireIssuerHost;
 use App\Http\Middleware\RequireSession;
 use App\Http\Middleware\TrustedProxies;
+use App\Http\Session\StartMinimalSession;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Providers\SignPortServiceProvider;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
@@ -49,7 +50,6 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Middleware\ValidatePostSize;
 use Illuminate\Http\Request;
-use Illuminate\Session\Middleware\StartSession;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(api: __DIR__.'/../routes/api.php', apiPrefix: '')
@@ -89,7 +89,7 @@ return Application::configure(basePath: dirname(__DIR__))
             LimitRequestBody::class,
             RefuseMethodOverride::class,
         ]);
-        $middleware->group('signport.session', [EncryptCookies::class, AddQueuedCookiesToResponse::class, StartSession::class]);
+        $middleware->group('signport.session', [EncryptCookies::class, AddQueuedCookiesToResponse::class, StartMinimalSession::class]);
         $middleware->encryptCookies(except: ['XSRF-TOKEN']);
         $middleware->alias([
             'signport.host' => RequireIssuerHost::class, 'signport.gate' => RequireAuthorizationAction::class,

@@ -119,12 +119,15 @@ it('takes a signer from login over the exact document to an authorization', func
 });
 
 it('keeps only the session id, the user and the CSRF token on the server', function (): void {
+    $attempt = Issuance::prepared($this->domain);
     signIn();
+    browse('GET', "/consent/$attempt")->assertOk();
 
     $row = DB::selectOne('SELECT ip_address, user_agent, payload FROM sessions WHERE payload <> ? ORDER BY last_activity DESC LIMIT 1', ['']);
     $data = unserialize((string) base64_decode($row->payload), ['allowed_classes' => false]);
     expect($row->ip_address)->toBeNull()->and($row->user_agent)->toBeNull()
-        ->and(array_keys($data))->not->toContain('password')->toContain('_token');
+        // Plan §18.2.1: the user and the CSRF token; `_flash` is the framework's own, empty bookkeeping.
+        ->and(array_values(array_diff(array_keys($data), ['_flash'])))->toEqualCanonicalizing(['_token', 'user_id']);
 });
 
 it('sets a secure, http-only, same-site session cookie', function (): void {
@@ -235,4 +238,20 @@ it('limits issuance per attempt', function (): void {
 
     postIssue($token, bodyFor($attempt))->assertStatus(201);
     postIssue($token, bodyFor($attempt))->assertStatus(429);
+});
+
+it('does not let another user spend the attempt limit of its signer', function (): void {
+    config()->set('signport.issuances_per_minute_per_attempt', 1);
+    $attempt = Issuance::consented($this->domain);
+    $other = Domain::tenant('limit');
+    DB::update('UPDATE users SET password = ? WHERE id = ?', [Hash::make(PASSWORD), $other->user]);
+    $own = $this->email;
+    $this->email = DB::scalar('SELECT email FROM users WHERE id = ?', [$other->user]);
+    $token = signIn();
+    postIssue($token, bodyFor($attempt))->assertStatus(404);
+    postIssue($token, bodyFor($attempt))->assertStatus(429);
+
+    $this->session = null;
+    $this->email = $own;
+    postIssue(signIn(), bodyFor($attempt))->assertStatus(201);
 });

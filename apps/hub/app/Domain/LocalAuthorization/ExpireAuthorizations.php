@@ -38,6 +38,9 @@ final readonly class ExpireAuthorizations
             });
         }
 
+        // Records past their 24 hours: deleting them also lets a superseded HMAC secret be destroyed.
+        $this->database->delete('DELETE FROM idempotency_records WHERE expires_at <= clock_timestamp()');
+
         return $expired;
     }
 }

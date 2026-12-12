@@ -234,6 +234,7 @@ it('decides on a fresh Engine reading, for issuance and for replay', function (s
         match ($answer) {
             'unavailable' => Issuance::answer($attempt, status: 503),
             'cancelled' => Issuance::answer($attempt, ['status' => 'cancelled']),
+            'expired' => Issuance::answer($attempt, ['status' => 'expired']),
             'changed' => Issuance::answer($attempt, ['signed_attributes_digest_b64' => base64_encode(hash('sha256', $attempt, true))]),
         };
     }
@@ -244,6 +245,7 @@ it('decides on a fresh Engine reading, for issuance and for replay', function (s
     ['unavailable', IssuanceRefusal::Unavailable, IssuanceRefusal::Unavailable],
     // A state the Hub did not ask for is an integrity incident of the attempt, and it is refused as such.
     ['cancelled', IssuanceRefusal::Conflict, IssuanceRefusal::Conflict],
+    ['expired', IssuanceRefusal::PreparationExpired, IssuanceRefusal::Conflict],
     // Divergence in a second attempt is a global incident, which closes the service.
     ['changed', IssuanceRefusal::Conflict, IssuanceRefusal::Unavailable],
 ]);
@@ -412,3 +414,17 @@ it('refuses while an integrity incident is open', function (bool $global, Issuan
 
     expect(refusedIssue($attempt)[0])->toBe($expected);
 })->with([[true, IssuanceRefusal::Unavailable], [false, IssuanceRefusal::Conflict]]);
+
+it('forgets an idempotency record after its 24 hours', function (): void {
+    $attempt = Issuance::consented($this->domain);
+    $first = issueFor($attempt, KEY);
+    unguarded('idempotency_records', "UPDATE idempotency_records SET created_at = created_at - interval '25 hours', expires_at = expires_at - interval '25 hours'");
+    Issuance::answer($attempt);
+
+    expect(issueFor($attempt, KEY))->not->toBe($first)->and(authorizationsOf($attempt))->toBe(['revoked', 'issued'])
+        ->and(DB::table('idempotency_records')->count())->toBe(1);
+
+    unguarded('idempotency_records', "UPDATE idempotency_records SET created_at = created_at - interval '25 hours', expires_at = expires_at - interval '25 hours'");
+    app(ExpireAuthorizations::class)->run();
+    expect(DB::table('idempotency_records')->count())->toBe(0);
+});

@@ -161,12 +161,12 @@ final readonly class IssueAuthorization
     private function record(IssuanceRequest $request, bool $lock = false): ?Row
     {
         $hashes = $this->secrets->hashes((string) $request->clientKey);
-        $values = [$request->membershipId];
+        $values = [$request->tenantId, $request->membershipId];
         foreach ($hashes as $secretId => $hash) {
             array_push($values, $secretId, $hash);
         }
         $found = $this->database->selectOne(
-            "SELECT id, request_fingerprint, authorization_id FROM idempotency_records WHERE scope = 'issue' AND membership_id = ? AND ("
+            "SELECT id, request_fingerprint, authorization_id FROM idempotency_records WHERE scope = 'issue' AND tenant_id = ? AND membership_id = ? AND expires_at > clock_timestamp() AND ("
             .implode(' OR ', array_fill(0, count($hashes), '(hmac_key_id = ? AND key_hash = ?)')).') ORDER BY id LIMIT 1'
             .($lock ? ' FOR NO KEY UPDATE' : ''),
             $values,
@@ -195,6 +195,14 @@ final readonly class IssueAuthorization
             return [$record, null];
         }
         $hashes = $this->secrets->hashes($request->clientKey);
+        // A record past its 24 hours no longer is this key's identity; it would block the unique key.
+        foreach ($hashes as $secretId => $hash) {
+            $this->database->delete(
+                "DELETE FROM idempotency_records WHERE scope = 'issue' AND tenant_id = ? AND membership_id = ? "
+                .'AND hmac_key_id = ? AND key_hash = ? AND expires_at <= clock_timestamp()',
+                [$request->tenantId, $request->membershipId, $secretId, $hash],
+            );
+        }
         $id = (string) Str::uuid7();
         $inserted = $this->database->affectingStatement(
             'INSERT INTO idempotency_records (id, scope, tenant_id, membership_id, hmac_key_id, key_hash, request_fingerprint, expires_at) '
@@ -240,7 +248,7 @@ final readonly class IssueAuthorization
         }
         $consent = $this->consent($context, IssuanceRefusal::ConsentRequired);
         $this->requirePreparation($context);
-        $this->requireFreshObservation($request, $observation, IssuanceRefusal::Conflict);
+        $this->requireFreshObservation($request, $observation, IssuanceRefusal::PreparationExpired);
         $instant = $row->int('instant_micros');
         if ($instant < $context->newestIssuedMicros || $this->clock->regressed($instant)) {
             throw new IssuanceRefused(IssuanceRefusal::Unavailable, 'clock_regression');
@@ -297,8 +305,8 @@ final readonly class IssueAuthorization
             throw new IssuanceRefused(IssuanceRefusal::Unavailable, 'decision_window');
         }
         if ($recordId !== null) {
-            $this->database->update('UPDATE idempotency_records SET authorization_id = ?, response_status = 201 WHERE id = ?',
-                [$authorizationId, $recordId]);
+            $this->database->update('UPDATE idempotency_records SET authorization_id = ?, response_status = 201 WHERE tenant_id = ? AND id = ?',
+                [$authorizationId, $request->tenantId, $recordId]);
         }
         $this->audit->record(AuditEvent::AuthorizationIssued, ActorType::User, $authorizationId, [
             'attempt_id' => $request->attemptId, 'jti' => $jti, 'kid' => $key->kid, 'claims_sha256' => $claimsSha256,
@@ -558,7 +566,7 @@ final readonly class IssueAuthorization
      * The observation of this request says `prepared`, and nothing ordered after it or overlapping it says
      * otherwise. An unavailable reading contradicts nothing.
      */
-    private function requireFreshObservation(IssuanceRequest $request, string $observation, IssuanceRefusal $refusal): void
+    private function requireFreshObservation(IssuanceRequest $request, string $observation, IssuanceRefusal $expired): void
     {
         $mine = Row::of($this->database->selectOne(
             'SELECT outcome, observed_status, request_seq FROM engine_observations WHERE id = ? AND tenant_id = ? AND attempt_id = ?',
@@ -567,8 +575,8 @@ final readonly class IssueAuthorization
         if (in_array($mine->string('outcome'), ['unavailable', 'invalid'], true)) {
             throw new IssuanceRefused(IssuanceRefusal::Unavailable, 'engine_unavailable');
         }
-        if ($mine->nullableString('observed_status') === 'expired' && $refusal === IssuanceRefusal::Conflict) {
-            throw new IssuanceRefused(IssuanceRefusal::PreparationExpired, 'engine_expired');
+        if ($mine->nullableString('observed_status') === 'expired') {
+            throw new IssuanceRefused($expired, 'engine_expired');
         }
         $contradicted = $this->database->selectOne(
             'SELECT 1 FROM engine_observations WHERE tenant_id = ? AND attempt_id = ? AND response_seq > ? '
@@ -576,7 +584,7 @@ final readonly class IssueAuthorization
             [$request->tenantId, $request->attemptId, $mine->int('request_seq')],
         );
         if ($mine->string('outcome') !== 'observed' || $mine->nullableString('observed_status') !== 'prepared' || $contradicted !== null) {
-            throw new IssuanceRefused($refusal, 'engine_not_prepared');
+            throw new IssuanceRefused(IssuanceRefusal::Conflict, 'engine_not_prepared');
         }
     }
 

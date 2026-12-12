@@ -37,7 +37,7 @@ final readonly class IssueAuthorizationController
         $userId = RequireSession::userId($request);
         $attemptId = $this->attemptId($request);
         $this->limit("issue-user|$userId", config()->integer('signport.issuances_per_minute_per_user'));
-        $this->limit("issue-attempt|$attemptId", config()->integer('signport.issuances_per_minute_per_attempt'));
+        $this->limit("issue-attempt|$userId|$attemptId", config()->integer('signport.issuances_per_minute_per_attempt'));
 
         return new Response($this->issuance->issue($userId, $attemptId, $this->idempotencyKey($request)), 201,
             ['Content-Type' => 'application/json', 'Cache-Control' => 'no-store']);
