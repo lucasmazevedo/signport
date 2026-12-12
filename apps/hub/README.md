@@ -75,16 +75,33 @@ Decisões do mantenedor ao aceitar o A2b (PR #54). **Aceite condicional, só par
 ## Dependências
 `composer.lock` é versionado. `vendor-manifest.sources.txt` e `vendor-manifest.generated.txt` registram a árvore revisada; qualquer mudança do lock exige revisar a árvore e regenerar os manifestos no mesmo PR (`php tools/vendor-manifest.php`). Um manifesto igual não prova autenticidade do publisher; a proveniência das dependências transitivas continua **pendente** (D-A15).
 
+## Emissão de autorização (A5)
+
+`POST /api/v1/local/authorizations` recebe só `{"attempt_id"}`: sessão `signport_session` (Secure, HttpOnly, SameSite=Strict; a linha guarda só id, usuário, token CSRF e dados do framework, sem IP nem user agent) e `X-XSRF-TOKEN`. Telas mínimas em `/login` e `/consent/{attempt}`; o PDF exibido são os bytes exatos da versão imutável (AC-39). Antes de decidir, cada emissão e cada replay leem o Engine de novo; a decisão corre sob F0 e a ordem de locks do plano §12.3, com um único instante do relógio do PostgreSQL.
+
+Validade: `SIGNPORT_AUTHORIZATION_TTL_SECONDS` (30–300, padrão 120), sempre limitada pela preparação (−30 s) e pela tentativa (−10 s); com menos de 30 s não há emissão. Emitir de novo substitui a autorização anterior na mesma transação.
+
+Com `Idempotency-Key`, a resposta é guardada cifrada (XChaCha20-Poly1305) e o replay devolve os mesmos bytes por até a expiração, só enquanto uma emissão nova ainda seria permitida. Segredos ficam em `SIGNPORT_RESPONSE_SEALING_KEYRING_DIR` e `SIGNPORT_IDEMPOTENCY_HMAC_KEYRING_DIR`, fora do repositório:
+
+```
+php artisan signport:secrets:rotate sealing      # cria o primeiro ou rotaciona
+php artisan signport:secrets:rotate hmac
+php artisan signport:secrets:destroy sealing|hmac <id>   # só o que nada mais referencia
+php artisan signport:secrets:compromise          # apaga registros e respostas cifradas e troca todos os segredos
+php artisan signport:authorizations:expire       # a cada minuto: expira e apaga a resposta cifrada
+php artisan signport:authority:suspend user|tenant|membership <id>
+```
+
+Apagar arquivo não é apagamento seguro; cópias históricas em WAL e backup permanecem. Consumo e revogação HTTP chegam no A6a e seus gates continuam fechados. Produção segue proibida. Pendentes de decisão do mantenedor: D-A06, D-A07, D-A09, D-A14.
+
 ## Modo operacional
 `SIGNPORT_OPERATING_MODE` (`production`, `development`, `testing`, `prealpha`). Ausente ou desconhecido = fechado. Builds P1.5 recusam `production`; `testing` só vale com `APP_ENV=testing` (o `--env` da linha de comando não basta) e sem configuração em cache; `prealpha` não tem registro de aceite ainda, logo fica fechado. Toda ação de autorização, por HTTP (`signport.gate:<ação>`) ou console (`signport:gate:check <ação>`), passa por `OperatingMode::require`.
 
 ## Notas para etapas futuras
 - **A4a/A5/A6a:** `StrictJsonException` não tem mapeamento HTTP global (também lê dados armazenados e do Engine). A fronteira que lê o corpo da requisição converte para `ValidationException` (422); a reabertura de resposta selada responde 409 e revoga (§15.1); resposta inválida do Engine, 503. `zend.exception_ignore_args` não está ligado na imagem: argumentos sensíveis usam `#[SensitiveParameter]`.
 - **A4a:** a validação de schemas usa Opis com o formato `uri` restrito a escapes percentuais válidos (`app/Infrastructure/Contracts/SchemaValidator.php`); usar essa classe (AC-42). Guzzle 8 não aceita `CURLOPT_PROTOCOLS` em `curl`; usar a opção `protocols` (A0S-REV-04).
-- **A5:** antes da primeira rota de sessão, desabilitar a troca de método (`_method`, `X-HTTP-Method-Override`) ou justificá-la no desenho de CSRF.
+- **A5:** entregue (seção acima). Troca de método é recusada; `Domain/Documents` e `Domain/Signatures` exigem papel `admin` e são auditadas; A4R-04 resolvido: falha sem número do curl nunca conta como requisição não enviada. Ainda não há rota HTTP de criação de versões e solicitações (P5).
 - **A4b:** o cancelamento só grava `cancel_requested_at`; o `DELETE` no Engine segue o protocolo de despacho. A sequência `engine_observation_seq` pertence a A7a e não existe ainda.
-- **A5:** a tela de consentimento (HTML, sessão, login, CSRF e rate limit) não foi entregue em A2b; usar `Documents::forAttempt` para os bytes exatos e `Consents::preview`/`record` com o hash exibido. Falta a suspensão de autoridade (§13.1) com revogação das autorizações do membro. Antes de expor criação de versões e solicitações, decidir papel/política (hoje qualquer membro ativo pode, e essas duas ações não são auditadas).
-- **A5:** chaves de selagem e HMAC no keyring dependem de D-A06.
 - **A6b:** comandos de recuperação, uso de `RecoveryJournal::append` e mudança de `service_state`; A2a só guarda o journal e fecha o gate se ele contradisser o banco. Também é A6b que garante "nunca confiar automaticamente" num keyring restaurado (§14.4, §14.6): hoje `generation` atrás do banco só aparece em `signport:readiness`. `installation:fork` conflita com o `instance_id` imutável e precisa de decisão própria.
 - **A7a:** `OperatingMode` ainda não consulta o gate global de integridade.
 - **A6a:** `pdo_pgsql` informa o timeout de transação (SQLSTATE `25P04`) como `HY000` com a conexão encerrada; tratar como conexão perdida (plano §12.2).
