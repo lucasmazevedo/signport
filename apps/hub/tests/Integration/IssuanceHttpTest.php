@@ -224,6 +224,17 @@ it('maps refusals to the canonical envelope', function (): void {
     expect($response->json('correlation_id'))->toBeString();
 });
 
+it('answers the canonical 500 when the rows do not make valid claims', function (): void {
+    $attempt = Issuance::consented($this->domain);
+    DB::unprepared('ALTER TABLE signing_attempts DISABLE TRIGGER USER');
+    DB::update("UPDATE signing_attempts SET origin = 'https://other.example.test' WHERE id = ?", [$attempt]);
+    DB::unprepared('ALTER TABLE signing_attempts ENABLE TRIGGER USER');
+    $token = signIn();
+
+    $response = postIssue($token, bodyFor($attempt))->assertStatus(500)->assertJsonPath('code', 'INTERNAL_ERROR');
+    expect((string) $response->getContent())->not->toContain('claims')->not->toContain('other.example');
+});
+
 it('ends the session of a suspended user', function (): void {
     $token = signIn();
     DB::update("UPDATE users SET status = 'suspended' WHERE id = ?", [$this->domain->user]);

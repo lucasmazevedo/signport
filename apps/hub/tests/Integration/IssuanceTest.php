@@ -7,17 +7,21 @@ declare(strict_types=1);
 
 use App\Domain\Engine\IntegrityIncidents;
 use App\Domain\Installation\Keys\SigningKeyring;
+use App\Domain\LocalAuthorization\AuthorizationRevocation;
 use App\Domain\LocalAuthorization\ExpireAuthorizations;
+use App\Domain\LocalAuthorization\IssuanceIntegrityFailure;
 use App\Domain\LocalAuthorization\IssuanceRefusal;
 use App\Domain\LocalAuthorization\IssuanceRefused;
 use App\Domain\LocalAuthorization\IssueAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\Tenancy\AuthoritySuspension;
+use App\Infrastructure\Cryptography\Jcs\Jcs;
 use App\Infrastructure\Cryptography\Jws\JwsVerifier;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
 use App\Infrastructure\Database\Locks;
 use Illuminate\Database\Connection;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\Dispatch;
 use Tests\Support\Domain;
@@ -64,6 +68,20 @@ function unguarded(string $table, string $sql, array $bindings = []): void
     DB::unprepared("ALTER TABLE $table DISABLE TRIGGER USER");
     DB::statement($sql, $bindings);
     DB::unprepared("ALTER TABLE $table ENABLE TRIGGER USER");
+}
+
+/**
+ * A consent that is intact (its hash matches) and outside the contract.
+ *
+ * @param  array<string, string>  $members
+ */
+function addToManifest(string $attempt, array $members): void
+{
+    $stored = DB::scalar("SELECT convert_from(manifest_enc, 'UTF8') FROM consents WHERE attempt_id = ?", [$attempt]);
+    $manifest = json_decode(Crypt::decryptString($stored), true);
+    $canonical = Jcs::canonicalizeText((string) json_encode([...$manifest, ...$members]));
+    unguarded('consents', "UPDATE consents SET manifest_sha256 = ?, manifest_enc = convert_to(?, 'UTF8') WHERE attempt_id = ?",
+        [hash('sha256', $canonical), Crypt::encryptString($canonical), $attempt]);
 }
 
 function authorizationsOf(string $attempt): array
@@ -146,6 +164,50 @@ it('supersedes the previous authorization in the same transaction, leaving one u
         ->and(authorizationsOf($attempt))->toBe(['revoked', 'issued'])
         ->and(DB::scalar('SELECT revocation_reason FROM local_authorizations WHERE id = ?', [$first['authorization_id']]))->toBe('superseded')
         ->and(DB::scalar("SELECT count(*) FROM audit_events WHERE event_type = 'authorization.superseded'"))->toBe(1);
+});
+
+it('answers an internal error and audits an integrity event when the rows do not make valid claims', function (string $damage, string $reason): void {
+    $attempt = Issuance::consented($this->domain);
+    match ($damage) {
+        // The consented certificate is no longer the one the attempt and the preparation name.
+        'inconsistent consent' => [
+            unguarded('signing_attempts', 'UPDATE signing_attempts SET certificate_sha256 = ? WHERE id = ?', [str_repeat('d', 64), $attempt]),
+            unguarded('engine_preparations', 'UPDATE engine_preparations SET certificate_sha256 = ? WHERE attempt_id = ?', [str_repeat('d', 64), $attempt]),
+        ],
+        'another origin' => unguarded('signing_attempts', "UPDATE signing_attempts SET origin = 'https://other.example.test' WHERE id = ?", [$attempt]),
+        'claims outside the schema' => addToManifest($attempt, ['unexpected' => 'member']),
+    };
+    Issuance::answer($attempt);
+
+    expect(fn () => issueFor($attempt, KEY))->toThrow(IssuanceIntegrityFailure::class)
+        ->and(authorizationsOf($attempt))->toBe([])
+        ->and(DB::table('idempotency_records')->count())->toBe(0);
+    $events = DB::select("SELECT result, error_code, target_type, target_id, details::text AS details FROM audit_events WHERE event_type = 'authorization.integrity_failed'");
+    expect($events)->toHaveCount(1)->and($events[0]->result)->toBe('refused')->and($events[0]->error_code)->toBe('INTERNAL_ERROR')
+        ->and($events[0]->target_type)->toBe('attempt')->and($events[0]->target_id)->toBe($attempt)->and($events[0]->details)->toContain($reason);
+})->with([['inconsistent consent', 'consent_inconsistent'], ['another origin', 'origin_inconsistent'],
+    ['claims outside the schema', 'claims_rejected']]);
+
+it('records one decision instant for the superseded and the new authorization', function (): void {
+    $attempt = Issuance::consented($this->domain);
+    $first = json_decode(issueFor($attempt), true);
+    Issuance::answer($attempt);
+    $second = json_decode(issueFor($attempt), true);
+
+    expect(DB::scalar('SELECT o.revoked_at = n.issued_at FROM local_authorizations o, local_authorizations n WHERE o.id = ? AND n.id = ?',
+        [$first['authorization_id'], $second['authorization_id']]))->toBeTrue();
+});
+
+it('records one decision instant for every row of one revocation statement', function (): void {
+    $attempts = [Issuance::consented($this->domain), Issuance::consented($this->domain)];
+    foreach ($attempts as $attempt) {
+        issueFor($attempt);
+    }
+
+    Locks::decision(app(Connection::class), fn () => app(AuthorizationRevocation::class)->batchOfKey($this->kid));
+
+    expect(DB::scalar('SELECT count(DISTINCT revoked_at) FROM local_authorizations'))->toBe(1)
+        ->and(DB::scalar('SELECT count(*) FROM local_authorizations WHERE revoked_at >= issued_at'))->toBe(2);
 });
 
 it('replays the original bytes for the same key and keeps one authorization', function (): void {
@@ -400,7 +462,9 @@ it('records a refusal without secrets', function (): void {
     refusedIssue($attempt, KEY);
 
     $event = DB::selectOne("SELECT result, error_code, details::text AS details FROM audit_events WHERE event_type = 'authorization.issue_refused'");
-    expect($event->result)->toBe('refused')->and($event->error_code)->toBe('CONSENT_REQUIRED')->and($event->details)->not->toContain(KEY);
+    expect($event->result)->toBe('refused')->and($event->error_code)->toBe('CONSENT_REQUIRED')->and($event->details)->not->toContain(KEY)
+        // An ordinary refusal is not an integrity failure.
+        ->and(DB::scalar("SELECT count(*) FROM audit_events WHERE event_type = 'authorization.integrity_failed'"))->toBe(0);
 });
 
 it('refuses while an integrity incident is open', function (bool $global, IssuanceRefusal $expected): void {

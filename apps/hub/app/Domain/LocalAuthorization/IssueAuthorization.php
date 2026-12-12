@@ -30,6 +30,7 @@ use App\Infrastructure\Cryptography\Json\JsonProfile;
 use App\Infrastructure\Cryptography\Json\StrictJson;
 use App\Infrastructure\Cryptography\Json\StrictJsonException;
 use App\Infrastructure\Cryptography\Jws\Es256PublicKey;
+use App\Infrastructure\Cryptography\Jws\JwsIssuanceFailed;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Infrastructure\Cryptography\Jws\JwsSigner;
 use App\Infrastructure\Cryptography\Jws\JwsVerifier;
@@ -131,9 +132,12 @@ final readonly class IssueAuthorization
             );
         } catch (IssuanceRefused $refused) {
             $outcome = $refused;
+        } catch (IssuanceIntegrityFailure $failure) {
+            $this->auditRefusal($request, AuditEvent::AuthorizationIntegrityFailed, 'INTERNAL_ERROR', $failure->reason);
+            throw $failure;
         }
         if ($outcome instanceof IssuanceRefused) {
-            $this->auditRefusal($request, $outcome);
+            $this->auditRefusal($request, AuditEvent::AuthorizationIssueRefused, $outcome->refusal->value, $outcome->reason);
             throw $outcome;
         }
 
@@ -268,14 +272,18 @@ final readonly class IssueAuthorization
         $authorizationId = (string) Str::uuid7();
         $jti = (string) Str::uuid();
         $claims = $this->claims($installation, $request, $row, $consent, $jti, $issuedAt, $expiresAt);
-        $jws = $this->signer->sign($claims, $key);
+        try {
+            $jws = $this->signer->sign($claims, $key);
+        } catch (JwsIssuanceFailed) {
+            throw new IssuanceIntegrityFailure('claims_rejected');
+        }
         $claimsSha256 = hash('sha256', StrictBase64Url::decode(explode('.', $jws)[1]));
         $body = JsonObject::fromMap([
             'authorization_id' => $authorizationId, 'attempt_id' => $request->attemptId, 'jws' => $jws, 'kid' => $key->kid,
             'expires_at' => gmdate('Y-m-d\TH:i:s\Z', $expiresAt), 'consent' => $consent,
         ]);
         if (! $this->schemas->accepts(self::RESPONSE_SCHEMA, $body)) {
-            throw new LogicException('the issuance response does not satisfy its contract');
+            throw new IssuanceIntegrityFailure('response_contract');
         }
         $response = Jcs::canonicalize($body);
 
@@ -289,17 +297,21 @@ final readonly class IssueAuthorization
             ), $sealingKey));
         }
 
-        $this->authorizations->supersede($request->tenantId, $request->attemptId, $request->userId);
-        // The guarded INSERT samples t_d: bounded signing time, and no clock step back since t_s.
+        // t_d, once, for every timestamp this decision records (plan §9.3): the superseded rows' and issued_at.
+        $decision = Row::of($this->database->selectOne(
+            'SELECT d.t::text AS instant, (extract(epoch FROM d.t) * 1000000)::bigint AS micros FROM (SELECT clock_timestamp() AS t) AS d',
+        ));
+        $this->authorizations->supersede($request->tenantId, $request->attemptId, $request->userId, $decision->string('instant'));
+        // The guarded INSERT: bounded signing time, and no clock step back since t_s or t_d.
         $inserted = $this->database->affectingStatement(
             'INSERT INTO local_authorizations (id, tenant_id, attempt_id, restore_epoch, jti, signing_key_id, kid, claims_sha256, '
             .'manifest_sha256, status, issued_at, not_before, expires_at, sealed_response, sealed_response_key_id) '
             ."SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', d.t, to_timestamp(?), to_timestamp(?), decode(?, 'base64'), ? "
-            .'FROM (SELECT clock_timestamp() AS t) AS d WHERE d.t >= ?::timestamptz '
+            .'FROM (SELECT ?::timestamptz AS t) AS d WHERE clock_timestamp() >= d.t AND d.t >= ?::timestamptz '
             ."AND d.t < ?::timestamptz + interval '5 seconds' AND d.t <= to_timestamp(?) - interval '20 seconds'",
             [$authorizationId, $request->tenantId, $request->attemptId, $row->int('restore_epoch'), $jti, $keyId, $key->kid, $claimsSha256,
                 $row->string('manifest_sha256'), $issuedAt, $expiresAt, $sealed, $sealingKeyId,
-                $row->string('instant'), $row->string('instant'), $expiresAt],
+                $decision->string('instant'), $row->string('instant'), $row->string('instant'), $expiresAt],
         );
         if ($inserted !== 1) {
             throw new IssuanceRefused(IssuanceRefusal::Unavailable, 'decision_window');
@@ -312,7 +324,7 @@ final readonly class IssueAuthorization
             'attempt_id' => $request->attemptId, 'jti' => $jti, 'kid' => $key->kid, 'claims_sha256' => $claimsSha256,
             'manifest_sha256' => $row->string('manifest_sha256'),
         ], $request->userId, $request->tenantId);
-        $this->clock->advance($instant);
+        $this->clock->advance($decision->int('micros'));
         $this->checkpoints->reached('issue:decided');
 
         return $response;
@@ -369,7 +381,7 @@ final readonly class IssueAuthorization
         }
         if (! $authorization->bool('running')) {
             // The refusal changes state, so it is returned and the change commits (plan §10).
-            $this->authorizations->expire($request->tenantId, $request->attemptId);
+            $this->authorizations->expire($request->tenantId, $request->attemptId, $row->string('instant'));
 
             return new IssuanceRefused(IssuanceRefusal::Conflict, 'expired');
         }
@@ -382,7 +394,8 @@ final readonly class IssueAuthorization
             $installation, $authorization->int('restore_epoch'), $authorizationId, $authorization->string('jti'), $request, $record->string('id'),
         ));
         if ($response === null || ! $this->isTheResponseOf($response, $authorization, $authorizationId, $request, $originalKey)) {
-            $this->authorizations->ofAuthorization($request->tenantId, $authorizationId, AuthorizationRevocationReason::Security);
+            $this->authorizations->ofAuthorization($request->tenantId, $authorizationId, AuthorizationRevocationReason::Security,
+                $row->string('instant'));
             $this->audit->record(AuditEvent::SecretOpenFailed, ActorType::System, $authorizationId,
                 ['attempt_id' => $request->attemptId], null, $request->tenantId, 'refused', null, false, 'authorization');
 
@@ -607,7 +620,12 @@ final readonly class IssueAuthorization
             || $document->get('document_sha256') !== $row->string('sha256')
             || $certificate->get('certificate_sha256') !== $row->string('certificate_sha256')
             || $consent->get('purpose') !== $purpose) {
-            throw new IssuanceRefused(IssuanceRefusal::Conflict, 'consent_inconsistent');
+            throw new IssuanceIntegrityFailure('consent_inconsistent');
+        }
+
+        // `origin` derives from the configured issuer origin (plan §13); an attempt recorded for another is inconsistent.
+        if ($row->string('origin') !== $installation->issuerOrigin) {
+            throw new IssuanceIntegrityFailure('origin_inconsistent');
         }
 
         return JsonObject::fromMap([
@@ -623,7 +641,7 @@ final readonly class IssueAuthorization
             'transaction_id' => $row->string('request_id'),
             'attempt_id' => $request->attemptId,
             'preparation_id' => $row->string('preparation_id'),
-            'origin' => $row->string('origin'),
+            'origin' => $installation->issuerOrigin,
             'document' => JsonObject::fromMap([
                 'document_id' => $row->string('document_id'),
                 'version_id' => $row->string('version_id'),
@@ -652,15 +670,15 @@ final readonly class IssueAuthorization
     }
 
     /** Best effort, after the rollback (plan §11): an unavailable database leaves only the operational log. */
-    private function auditRefusal(IssuanceRequest $request, IssuanceRefused $refused): void
+    private function auditRefusal(IssuanceRequest $request, AuditEvent $event, string $code, string $reason): void
     {
         try {
-            $this->database->transaction(function () use ($request, $refused): void {
-                $this->audit->record(AuditEvent::AuthorizationIssueRefused, ActorType::User, $request->attemptId,
-                    ['reason' => $refused->reason], $request->userId, $request->tenantId, 'refused', $refused->refusal->value);
+            $this->database->transaction(function () use ($request, $event, $code, $reason): void {
+                $this->audit->record($event, ActorType::User, $request->attemptId,
+                    ['reason' => $reason], $request->userId, $request->tenantId, 'refused', $code);
             });
         } catch (Throwable) {
-            logger()->warning('issuance refusal not audited', ['code' => $refused->refusal->value, 'reason' => $refused->reason]);
+            logger()->warning('issuance refusal not audited', ['code' => $code, 'reason' => $reason]);
         }
     }
 }

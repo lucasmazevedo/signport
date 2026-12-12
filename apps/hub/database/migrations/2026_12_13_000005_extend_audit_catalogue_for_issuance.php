@@ -32,7 +32,7 @@ return new class extends Migration
                 'consent.recorded', 'consent.withdrawn',
                 'audit.retention_run',
                 'secret.rotated', 'secret.destroyed', 'secret.compromise_purged', 'secret.open_failed',
-                'authority.suspended', 'document.version_added', 'signing_request.created'));
+                'authority.suspended', 'document.version_added', 'signing_request.created', 'authorization.integrity_failed'));
             ALTER TABLE audit_events DROP CONSTRAINT audit_events_target_type_check;
             ALTER TABLE audit_events ADD CONSTRAINT audit_events_target_type_check CHECK (target_type IN (
                 'installation', 'key', 'authorization', 'attempt', 'incident', 'audit',

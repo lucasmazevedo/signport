@@ -17,7 +17,7 @@ final class Issuance
     /** A bound preparation with every immutable field, awaiting consent. */
     public static function prepared(Domain $domain, string $preparationEnds = '10 minutes', string $attemptEnds = '15 minutes', ?string $request = null): string
     {
-        $attempt = $domain->attempt($request, ['expires_at' => Domain::in($attemptEnds)]);
+        $attempt = $domain->attempt($request, ['expires_at' => Domain::in($attemptEnds), 'origin' => Hub::ORIGIN]);
         $domain->reserve($attempt);
         $preparation = (string) Str::uuid7();
         DB::update(

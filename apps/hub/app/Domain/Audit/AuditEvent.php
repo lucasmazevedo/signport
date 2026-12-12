@@ -29,6 +29,7 @@ enum AuditEvent: string
     case AuthorizationSuperseded = 'authorization.superseded';
     case AuthorizationRevoked = 'authorization.revoked';
     case AuthorizationExpired = 'authorization.expired';
+    case AuthorizationIntegrityFailed = 'authorization.integrity_failed';
     case SecretRotated = 'secret.rotated';
     case SecretDestroyed = 'secret.destroyed';
     case SecretCompromisePurged = 'secret.compromise_purged';
@@ -56,8 +57,8 @@ enum AuditEvent: string
     {
         return match (true) {
             $this === self::InstallationProvisioned, str_starts_with($this->value, 'hub.restore_') => 'installation',
-            // A refused issuance has no authorization: it names the attempt it was asked for.
-            $this === self::AuthorizationIssueRefused => 'attempt',
+            // A refused or failed issuance has no authorization: it names the attempt it was asked for.
+            $this === self::AuthorizationIssueRefused, $this === self::AuthorizationIntegrityFailed => 'attempt',
             str_starts_with($this->value, 'authorization.') => 'authorization',
             $this === self::AuditRetentionRun => 'audit',
             $this === self::DocumentVersionAdded => 'document_version',
