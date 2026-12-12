@@ -1,6 +1,6 @@
 # apps/hub
 
-Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a), identidade da instalação com keyring (A2a) persistência de domínio (A2b) e, no PR consolidado ainda não mesclado, o cliente do Engine (A4a) e o despacho durável de `StartAttempt` (A4b) do plano `docs/plans/P1.5-authorization-foundation.md`. Rotas públicas: `GET /.well-known/jwks.json` e `GET /api/v1/instance`. **Não há emissão, consumo nem qualquer endpoint de autorização.** Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
+Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a), identidade da instalação com keyring (A2a) persistência de domínio (A2b) e o cliente do Engine (A4a) e despacho durável de `StartAttempt` (A4b), aceitos após o CI pós-merge da PR #55 do plano `docs/plans/P1.5-authorization-foundation.md`. Rotas públicas: `GET /.well-known/jwks.json` e `GET /api/v1/instance`. **Não há emissão, consumo nem qualquer endpoint de autorização.** Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
 
 ## Runtime
 Tudo roda na imagem derivada revisada (`docker/Dockerfile`: PHP 8.4.28, OpenSSL 3.5.9, `linux/amd64`, por digest de plataforma), com PostgreSQL 18.7. O PHP do host não é usado. A aceitação das imagens base (sem assinatura do publisher) vale somente para desenvolvimento e CI pré-alpha (M-A06).
@@ -101,3 +101,9 @@ Decisões do mantenedor ao aceitar o A2b (PR #54). **Aceite condicional, só par
 - **R4-08:** `engine_preparations.request_material_enc` guarda o DER do certificado e da cadeia, cifrado com `APP_KEY`; o hash do corpo canônico é reconferido antes de cada envio. Rótulo do certificado: modelo controlado, sem texto de titular nem de emissor (lista de emissores é do operador, adiada).
 - **Pendências herdadas, não resolvidas aqui:** lista de emissores do rótulo; incidentes globais e observações (A7a); enforcement de restore (A6b); consumo atômico (A6a); tela de consentimento (A5); D-A15.
 - **Testes:** o harness `tests/Support/engine_server.py` roda o `create_app` de produção do Engine (perfil de teste, PKI sintética). CI e execução local precisam de `SIGNPORT_ENGINE_PYTHON` e `SIGNPORT_ENGINE_ROOT`; ausência falha, não pula.
+
+## Observações de integridade do Engine (A7a)
+
+O Hub registra intervalos de requisição e resposta com uma sequência PostgreSQL `CACHE 1 NO CYCLE`. Uma observação precede outra somente quando termina antes do início da outra e ambas pertencem à mesma época de restore. Cada estado mantém a primeira resposta e a última requisição com suas testemunhas. Uma falha transitória fica registrada. Ausência e reaparecimento geram suspeitas na tentativa. Divergências imutáveis e regressões confirmadas seguem a classificação do plano §17.3. O gate global deriva de todos os incidentes ainda ativos, e uma geração antiga nunca recupera elegibilidade.
+
+Use `signport:engine:incident:ack`, `investigate`, `resolve --resolution=...` e `clear` com o identificador do incidente e `--operator=<identificador>`. Use uma referência de evidência sem dados pessoais na resolução. Clearance global exige `--remediated`, após a remediação do Engine. `signport:engine:incident:materialize` aplica os holds e revogações pendentes aos registros de gerações antigas. A segurança do gate independe de executar este comando.

@@ -72,10 +72,22 @@ arch('the domain actions of A2b stay out of the HTTP layer')
     ->expect(['App\Domain\Consent', 'App\Domain\Documents', 'App\Domain\Engine', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
     ->not->toBeUsedIn('App\Http');
 
-// A4b: only the dispatcher sends state-changing Engine calls, and only through the client; nothing else names them.
+// Only the dispatcher and the observation path use the preparation client in the domain.
 arch('only the dispatcher sends Engine creates and deletes')
     ->expect('App\Infrastructure\Engine\EngineClient')
-    ->toOnlyBeUsedIn(['App\Domain\Engine\EngineDispatcher', 'App\Infrastructure\Engine\CertificateInspector', 'App\Providers']);
+    ->toOnlyBeUsedIn(['App\Domain\Engine\EngineDispatcher', 'App\Domain\Engine\EngineObservations', 'App\Infrastructure\Engine\CertificateInspector', 'App\Providers']);
+
+it('only lets the dispatcher call the mutating Engine client methods', function (): void {
+    $app = dirname(__DIR__, 2).'/app';
+    $callers = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($app, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match('/->(?:createPreparation|cancelPreparation)\(/', (string) file_get_contents((string) $file)) === 1) {
+            $callers[] = substr((string) $file, strlen($app) + 1);
+        }
+    }
+
+    expect($callers)->toBe(['Domain/Engine/EngineDispatcher.php']);
+});
 
 it('writes the dispatch tables from the Engine domain only', function (): void {
     $app = dirname(__DIR__, 2).'/app';

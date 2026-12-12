@@ -40,6 +40,7 @@ final readonly class StartAttempt
         private RequestMaterial $material,
         private EngineTiming $timing,
         private Checkpoints $checkpoints,
+        private IntegrityIncidents $incidents,
     ) {}
 
     /**
@@ -95,7 +96,7 @@ final readonly class StartAttempt
         if ($installation->string('service_state') !== 'serving') {
             throw DomainRefused::unavailable('the installation is recovering');
         }
-        if ($this->database->selectOne("SELECT 1 FROM engine_integrity_incidents WHERE scope = 'global' AND status <> 'cleared' LIMIT 1") !== null) {
+        if ($this->incidents->globalGateClosed()) {
             throw DomainRefused::unavailable('an Engine integrity incident is open');
         }
         // T0 and the deadline, in whole seconds so that the body's expires_at is exactly the stored one.

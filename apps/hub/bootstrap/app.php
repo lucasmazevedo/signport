@@ -7,6 +7,11 @@ declare(strict_types=1);
 
 use App\Console\Commands\CheckAuthorizationGate;
 use App\Console\Commands\CheckReadiness;
+use App\Console\Commands\Incidents\Acknowledge;
+use App\Console\Commands\Incidents\Clear;
+use App\Console\Commands\Incidents\Investigate;
+use App\Console\Commands\Incidents\Materialize;
+use App\Console\Commands\Incidents\Resolve;
 use App\Console\Commands\InitializeInstallation;
 use App\Console\Commands\Keys\ActivateKey;
 use App\Console\Commands\Keys\CleanupKeys;
@@ -46,6 +51,11 @@ return Application::configure(basePath: dirname(__DIR__))
         QuarantineKey::class,
         ReconcileKeys::class,
         CleanupKeys::class,
+        Acknowledge::class,
+        Investigate::class,
+        Materialize::class,
+        Resolve::class,
+        Clear::class,
         PruneAudit::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {

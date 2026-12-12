@@ -1,0 +1,17 @@
+<?php
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Lucas Azevedo
+
+declare(strict_types=1);
+
+namespace App\Console\Commands\Incidents;
+
+use App\Console\Commands\EngineIncident;
+
+final class Acknowledge extends EngineIncident
+{
+    protected const string ACTION = 'ack';
+
+    protected $signature = 'signport:engine:incident:ack {incident} {--operator= : Operator identifier}';
+}

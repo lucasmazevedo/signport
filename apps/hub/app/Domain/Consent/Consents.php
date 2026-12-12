@@ -11,6 +11,7 @@ use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
+use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Installation\Installation;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\OperatingMode;
@@ -55,6 +56,7 @@ final readonly class Consents
         private AuditRecorder $audit,
         private OperatingMode $operatingMode,
         private StringEncrypter $encrypter,
+        private AttemptOutcomes $engineOutcomes,
     ) {}
 
     /** What the signer is asked to accept. */
@@ -146,6 +148,10 @@ final readonly class Consents
             || $row->int('restore_epoch') !== $installation->restoreEpoch
             || $row->int('integrity_generation') !== $installation->integrityGeneration) {
             throw DomainRefused::conflict('the attempt cannot receive consent');
+        }
+
+        if ($this->engineOutcomes->hasUnclearedIncident($actor->tenantId, $attemptId)) {
+            throw DomainRefused::unavailable('an Engine integrity incident is open');
         }
 
         return $row;
