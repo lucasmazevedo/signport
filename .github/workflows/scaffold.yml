@@ -172,7 +172,7 @@ jobs:
     needs: scope
     if: inputs.mode != 'targeted' || inputs.scope == 'hub'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
