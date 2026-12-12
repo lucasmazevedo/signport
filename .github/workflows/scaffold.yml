@@ -183,10 +183,14 @@ jobs:
           docker run -d --name pg-recovery --network none --tmpfs /var/lib/postgresql \
             --mount "type=bind,source=$RUNNER_TEMP/recovery-socket,target=/recovery-socket" \
             -e POSTGRES_USER=signport_recovery_owner -e POSTGRES_PASSWORD=ephemeral-recovery-ci-only \
-            -e POSTGRES_DB=postgres -e PGHOST=/recovery-socket \
+            -e POSTGRES_DB=postgres \
             -e 'POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256' \
-            "$POSTGRES_IMAGE" -c 'listen_addresses=' -c unix_socket_directories=/recovery-socket
+            "$POSTGRES_IMAGE" -c 'listen_addresses=' -c unix_socket_directories=/var/run/postgresql,/recovery-socket
           for _ in $(seq 1 60); do
+            if [ "$(docker inspect -f '{{.State.Running}}' pg-recovery)" != true ]; then
+              docker logs pg-recovery
+              exit 1
+            fi
             docker exec pg-recovery sh -ec 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -h /recovery-socket -U signport_recovery_owner' && exit 0
             sleep 1
           done
