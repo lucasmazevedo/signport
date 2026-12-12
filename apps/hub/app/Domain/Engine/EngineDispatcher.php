@@ -67,12 +67,24 @@ final readonly class EngineDispatcher
         private AuditRecorder $audit,
         private OperatingMode $operatingMode,
         private Checkpoints $checkpoints,
+        private EngineObservations $observations,
         ?Closure $sleep = null,
         private ?Closure $nanoseconds = null,
     ) {
         $this->sleep = $sleep ?? static function (float $seconds): void {
             usleep((int) ($seconds * 1_000_000));
         };
+    }
+
+    /** Recovery holds L0 exclusively with admission closed. Keep every dispatch, including uncertainty. */
+    public static function markStaleDispatchesUnknown(Connection $database, int $epoch): void
+    {
+        $database->update(
+            "UPDATE engine_dispatches d SET outcome = 'unknown', classified_at = clock_timestamp()
+             FROM engine_preparations p WHERE d.tenant_id = p.tenant_id AND d.attempt_id = p.attempt_id
+                AND p.restore_epoch < ? AND d.outcome = 'pending'",
+            [$epoch],
+        );
     }
 
     // ------------------------------------------------------------------ create
@@ -95,6 +107,7 @@ final readonly class EngineDispatcher
                 return $deadline->expired() ? $this->horizon($tenantId, $attemptId) : CreateEnd::Superseded;
             }
             $this->checkpoints->reached('engine.before_send');
+            $requestSequence = $this->observations->sequence();
             $reply = null;
             $local = false;
             try {
@@ -104,11 +117,12 @@ final readonly class EngineDispatcher
             } catch (InvalidArgumentException) {
                 $local = true; // refused by the client's own contract check, before any send
             }
+            $responseSequence = $this->observations->sequence();
             $this->checkpoints->reached('engine.after_send');
-            $verdict = $this->classifyCreate($tenantId, $attemptId, $claim, $reply, $local);
+            $verdict = $this->classifyCreate($tenantId, $attemptId, $claim, $reply, $local, $requestSequence, $responseSequence);
             $this->checkpoints->reached('engine.after_classify');
             if ($verdict->preparation !== null) {
-                return $this->binding->bind($tenantId, $attemptId, $verdict->preparation, $claim->stateVersion);
+                return $this->binding->bind($tenantId, $attemptId, $verdict->preparation, $claim->stateVersion, $requestSequence, $responseSequence);
             }
             if ($verdict->end !== null) {
                 return $verdict->end;
@@ -219,8 +233,11 @@ final readonly class EngineDispatcher
         }
         $ok = Locks::decision($this->database, function () use ($tenantId, $attemptId, $claim, $operation, $deadline): bool {
             [$attempt, $prep, $installation, $tenant] = $this->read($tenantId, $attemptId);
-            $dispatch = Row::of($this->database->selectOne('SELECT outcome FROM engine_dispatches WHERE id = ?', [$claim->dispatchId]));
-            if ($dispatch->string('outcome') !== 'pending') {
+            $dispatch = $this->database->selectOne(
+                'SELECT outcome FROM engine_dispatches WHERE id = ? AND tenant_id = ? AND attempt_id = ?',
+                [$claim->dispatchId, $tenantId, $attemptId],
+            );
+            if ($dispatch === null || Row::of($dispatch)->string('outcome') !== 'pending') {
                 return false; // reclassified by another worker: this send must not happen
             }
             $t = $this->instant();
@@ -228,7 +245,7 @@ final readonly class EngineDispatcher
                 $window = $this->window($attemptId, $t, $this->timing->tau());
                 $allowed = $window->bool('before_horizon') && $window->bool('retained') && $this->createRefusal($attempt, $prep, $installation, $tenant, $claim->dispatchId) === null;
             } else {
-                $allowed = $this->deleteRefusal($prep, $t) === null;
+                $allowed = $installation->string('service_state') === 'serving' && $this->deleteRefusal($prep, $t) === null;
             }
             if (! $allowed || $deadline->expired()) {
                 $this->classify($claim->dispatchId, 'unknown', null, null, $tenantId, $attemptId);
@@ -253,10 +270,12 @@ final readonly class EngineDispatcher
         return false;
     }
 
-    private function classifyCreate(string $tenantId, string $attemptId, DispatchClaim $claim, ?EngineReply $reply, bool $local): DispatchVerdict
+    private function classifyCreate(string $tenantId, string $attemptId, DispatchClaim $claim, ?EngineReply $reply, bool $local, int $requestSequence, int $responseSequence): DispatchVerdict
     {
-        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $claim, $reply, $local): DispatchVerdict {
-            [$attempt, $prep] = $this->read($tenantId, $attemptId);
+        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $claim, $reply, $local, $requestSequence, $responseSequence): DispatchVerdict {
+            [$attempt, $prep, $installation] = $this->read($tenantId, $attemptId);
+            $canObserve = $prep->int('restore_epoch') === $installation->int('restore_epoch')
+                && $installation->string('service_state') === 'serving' && $requestSequence < $responseSequence;
             $other = $this->database->selectOne(
                 "SELECT 1 FROM engine_dispatches WHERE attempt_id = ? AND operation = 'create' AND id <> ? AND outcome IN ('pending', 'unknown') LIMIT 1",
                 [$attemptId, $claim->dispatchId],
@@ -271,14 +290,21 @@ final readonly class EngineDispatcher
             if ($reply !== null && $reply->kind === ReplyKind::Success && $reply->value instanceof Preparation) {
                 if (! $this->binding->echoes($reply->value, $prep, $attempt)) {
                     $this->classify($claim->dispatchId, 'unknown', $status, null, $tenantId, $attemptId);
-                    $this->outcomes->openIncident($tenantId, $attemptId, 'binding_mismatch');
                     $this->outcomes->requireReconciliation($tenantId, $attemptId, 'binding_mismatch');
+                    if ($canObserve) {
+                        $this->observations->recordDivergentCreate($prep, $attempt, $requestSequence, $responseSequence, $reply->value);
+                    }
+                    $this->outcomes->openIncident($tenantId, $attemptId, 'binding_mismatch');
 
                     return DispatchVerdict::stop(CreateEnd::Incident);
                 }
                 $this->classify($claim->dispatchId, 'created', $status, null, $tenantId, $attemptId);
 
                 return DispatchVerdict::bind($reply->value);
+            }
+            if ($canObserve) {
+                $outcome = $reply === null || in_array($reply->status, [429, 503], true) ? 'unavailable' : 'invalid';
+                $this->observations->record($prep, $requestSequence, $responseSequence, $outcome, null);
             }
             if ($reply === null || $reply->kind === ReplyKind::Undeclared || $reply->kind === ReplyKind::NotReady
                 || ($reply->kind === ReplyKind::Invalid && ($status === null || $status < 400))) {
@@ -318,7 +344,7 @@ final readonly class EngineDispatcher
             }
 
             return $this->refuse($tenantId, $attemptId, $claim, $status, $code, $attempt, $other);
-        });
+        }, writeInstallation: true);
     }
 
     /** A definitive refusal. After an earlier uncertain request it does not prove that nothing was produced (plan §15.3). */
@@ -379,14 +405,16 @@ final readonly class EngineDispatcher
             if (! $this->recheck($tenantId, $attemptId, $claim, 'delete', $deadline)) {
                 return DeleteEnd::Superseded;
             }
+            $requestSequence = $this->observations->sequence();
             $reply = null;
             try {
                 $reply = $this->client->cancelPreparation($claim->preparationId ?? '', $deadline, $claim->correlationId);
             } catch (TransportFailure|InvalidArgumentException) {
                 // uncertain, classified as unknown below
             }
+            $responseSequence = $this->observations->sequence();
             $this->checkpoints->reached('engine.delete_after_send');
-            $verdict = $this->classifyDelete($tenantId, $attemptId, $claim, $reply);
+            $verdict = $this->classifyDelete($tenantId, $attemptId, $claim, $reply, $requestSequence, $responseSequence);
             if ($verdict->deleteEnd !== null) {
                 return $verdict->deleteEnd;
             }
@@ -407,7 +435,10 @@ final readonly class EngineDispatcher
         }
 
         return Locks::decision($this->database, function () use ($tenantId, $attemptId): DispatchClaim|DeleteEnd {
-            [, $prep] = $this->read($tenantId, $attemptId);
+            [, $prep, $installation] = $this->read($tenantId, $attemptId);
+            if ($installation->string('service_state') !== 'serving') {
+                return DeleteEnd::NotDispatched;
+            }
             $t = $this->instant();
             $this->reclassifyExpired($tenantId, $attemptId, 'delete', $t);
             $refusal = $this->deleteRefusal($prep, $t);
@@ -442,10 +473,20 @@ final readonly class EngineDispatcher
         return $alive ? null : 'nothing to delete';
     }
 
-    private function classifyDelete(string $tenantId, string $attemptId, DispatchClaim $claim, ?EngineReply $reply): DispatchVerdict
+    private function classifyDelete(string $tenantId, string $attemptId, DispatchClaim $claim, ?EngineReply $reply, int $requestSequence, int $responseSequence): DispatchVerdict
     {
-        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $claim, $reply): DispatchVerdict {
-            [, $prep] = $this->read($tenantId, $attemptId);
+        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $claim, $reply, $requestSequence, $responseSequence): DispatchVerdict {
+            [, $prep, $installation] = $this->read($tenantId, $attemptId);
+            if ($prep->string('request_state') === 'bound' && $prep->int('restore_epoch') === $installation->int('restore_epoch')
+                && $installation->string('service_state') === 'serving' && $requestSequence < $responseSequence) {
+                [$outcome, $observed] = match (true) {
+                    $reply?->value instanceof CancelPreparationResponse && $reply->value->preparationId === $prep->string('preparation_id') => ['observed', 'cancelled'],
+                    $reply?->kind === ReplyKind::Rejected && $reply->status === 404 && $reply->error?->code === 'NOT_FOUND' => ['not_found', null],
+                    $reply === null || in_array($reply->status, [429, 503], true) => ['unavailable', null],
+                    default => ['invalid', null],
+                };
+                $this->observations->record($prep, $requestSequence, $responseSequence, $outcome, $observed);
+            }
             $status = $reply?->status;
             $code = $reply?->error?->code;
             if ($reply !== null && $reply->kind === ReplyKind::Success && $reply->value instanceof CancelPreparationResponse) {
@@ -485,7 +526,7 @@ final readonly class EngineDispatcher
             $this->classify($claim->dispatchId, 'refused', $status, $code, $tenantId, $attemptId);
 
             return DispatchVerdict::stopDelete(DeleteEnd::Refused);
-        });
+        }, writeInstallation: true);
     }
 
     // ------------------------------------------------------------------ shared

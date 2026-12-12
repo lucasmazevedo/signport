@@ -75,6 +75,13 @@ final readonly class RecoveryJournal
         $this->store($instanceId, $entries);
     }
 
+    public function requireInstallation(string $instanceId): void
+    {
+        if ($this->load()[0] !== $instanceId) {
+            throw new RecoveryRefused('the recovery journal belongs to another installation');
+        }
+    }
+
     /** Why the journal and the database cannot both be right; null when they agree. */
     public function contradiction(Installation $installation): ?string
     {
@@ -83,6 +90,7 @@ final readonly class RecoveryJournal
         return match (true) {
             $instanceId !== $installation->instanceId => 'the recovery journal belongs to another installation',
             self::open($entries) !== null => 'a recovery is open',
+            $entries !== [] && (end($entries)->event === RecoveryEvent::Abandoned || end($entries)->recoveryId !== $installation->recoveryId) => 'the database recovery identity differs from the recovery journal',
             ($entries === [] ? 0 : end($entries)->restoreEpoch) !== $installation->restoreEpoch => 'the database restore epoch differs from the recovery journal',
             default => null,
         };
@@ -141,7 +149,7 @@ final readonly class RecoveryJournal
     {
         $last = end($entries);
 
-        return $last === false || $last->event === RecoveryEvent::Closed ? null : $last->recoveryId;
+        return $last === false || in_array($last->event, [RecoveryEvent::Closed, RecoveryEvent::Abandoned], true) ? null : $last->recoveryId;
     }
 
     /**
@@ -160,14 +168,18 @@ final readonly class RecoveryJournal
             $valid = $entry->event === RecoveryEvent::Opened
                 ? $open === null && Uuid::isCanonical($entry->recoveryId) && ! isset($used[$entry->recoveryId]) && $entry->restoreEpoch > $epoch
                 : $open === $entry->recoveryId && $entry->restoreEpoch === $epoch
-                    && $finished === ($entry->event === RecoveryEvent::Closed);
+                    && match ($entry->event) {
+                        RecoveryEvent::Closed => $finished,
+                        RecoveryEvent::Invocation, RecoveryEvent::Abandoned => true,
+                        default => ! $finished,
+                    };
             if (! $valid) {
                 throw new InvalidArgumentException('invalid recovery journal entry');
             }
             $used[$entry->recoveryId] = true;
             $epoch = $entry->restoreEpoch;
-            $open = $entry->event === RecoveryEvent::Closed ? null : $entry->recoveryId;
-            $finished = $entry->event === RecoveryEvent::Finished;
+            $open = in_array($entry->event, [RecoveryEvent::Closed, RecoveryEvent::Abandoned], true) ? null : $entry->recoveryId;
+            $finished = $open !== null && ($finished || $entry->event === RecoveryEvent::Finished);
         }
     }
 }

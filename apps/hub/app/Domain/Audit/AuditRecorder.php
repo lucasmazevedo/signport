@@ -20,7 +20,7 @@ use LogicException;
 final readonly class AuditRecorder
 {
     /** The subset of the database's allow-list that this build writes. */
-    private const array DETAILS = ['kid', 'reason', 'environment', 'attempt_id', 'manifest_sha256', 'count', 'cutoff', 'kind', 'incident_key'];
+    private const array DETAILS = ['kid', 'reason', 'environment', 'attempt_id', 'manifest_sha256', 'count', 'cutoff', 'kind', 'incident_key', 'restore_epoch', 'recovery_id', 'phase'];
 
     public function __construct(private Connection $database) {}
 
@@ -34,6 +34,7 @@ final readonly class AuditRecorder
         ?string $tenantId = null,
         string $result = 'success',
         ?string $errorCode = null,
+        bool $incidentTarget = false,
     ): void {
         if ($this->database->transactionLevel() === 0) {
             throw new LogicException('an audit event is written in the transaction of its change');
@@ -53,7 +54,7 @@ final readonly class AuditRecorder
         $this->database->insert(
             'INSERT INTO audit_events (tenant_id, actor_type, actor_id, event_type, target_type, target_id, result, error_code, correlation_id, details) '
             .'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            [$tenantId, $actor->value, $actorId, $event->value, $event->target(), $targetId, $result, $errorCode, (string) Str::uuid7(),
+            [$tenantId, $actor->value, $actorId, $event->value, $incidentTarget ? 'incident' : $event->target(), $targetId, $result, $errorCode, (string) Str::uuid7(),
                 json_encode((object) $details, JSON_THROW_ON_ERROR)],
         );
     }

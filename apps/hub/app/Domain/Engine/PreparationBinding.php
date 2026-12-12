@@ -40,6 +40,7 @@ final readonly class PreparationBinding
         private Connection $database,
         private AttemptOutcomes $outcomes,
         private Checkpoints $checkpoints,
+        private EngineObservations $observations,
     ) {}
 
     /**
@@ -64,9 +65,9 @@ final readonly class PreparationBinding
         ))->bool('same');
     }
 
-    public function bind(string $tenantId, string $attemptId, Preparation $answer, int $expectedStateVersion): CreateEnd
+    public function bind(string $tenantId, string $attemptId, Preparation $answer, int $expectedStateVersion, ?int $requestSequence = null, ?int $responseSequence = null): CreateEnd
     {
-        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $answer, $expectedStateVersion): CreateEnd {
+        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $answer, $expectedStateVersion, $requestSequence, $responseSequence): CreateEnd {
             $this->database->select('SELECT 1 FROM tenants WHERE id = ? FOR SHARE', [$tenantId]);
             $request = Row::of($this->database->selectOne('SELECT signing_request_id FROM signing_attempts WHERE tenant_id = ? AND id = ?', [$tenantId, $attemptId]));
             $this->database->select('SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? FOR SHARE', [$tenantId, $request->string('signing_request_id')]);
@@ -78,6 +79,11 @@ final readonly class PreparationBinding
             $known = $prep->nullableString('preparation_id');
             if ($known !== null) {
                 if (hash_equals($known, $answer->preparationId)) {
+                    if ($prep->string('request_state') === 'bound' && $prep->int('restore_epoch') === $installation->int('restore_epoch')
+                        && $requestSequence !== null && $responseSequence !== null && $requestSequence < $responseSequence) {
+                        $this->observations->record($prep, $requestSequence, $responseSequence, 'observed', $answer->status, $answer);
+                    }
+
                     return CreateEnd::AlreadyBound;
                 }
                 $this->outcomes->openIncident($tenantId, $attemptId, 'second_preparation');
@@ -111,6 +117,11 @@ final readonly class PreparationBinding
                     throw new LogicException('the attempt changed under its own lock'); // rolls the binding back
                 }
 
+                if ($requestSequence !== null && $responseSequence !== null) {
+                    $bound = Row::of($this->database->selectOne('SELECT * FROM engine_preparations WHERE tenant_id = ? AND attempt_id = ?', [$tenantId, $attemptId]));
+                    $this->observations->record($bound, $requestSequence, $responseSequence, 'observed', $answer->status, $answer);
+                }
+
                 return CreateEnd::Bound;
             }
             // Historical, unresolved, or a reservation that may not become eligible: cleanup only, attempt untouched.
@@ -122,7 +133,7 @@ final readonly class PreparationBinding
             );
 
             return CreateEnd::CleanupOnly;
-        });
+        }, writeInstallation: true);
     }
 
     private function eligible(Row $attempt, Row $prep, Row $installation, Preparation $answer, string $instant, int $expectedStateVersion): bool

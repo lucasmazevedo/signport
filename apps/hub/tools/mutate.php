@@ -60,6 +60,12 @@ $material = 'app/Domain/Engine/RequestMaterial.php';
 $engineTransport = 'app/Infrastructure/Engine/EngineTransport.php';
 $engineSettings = 'app/Infrastructure/Engine/EngineSettings.php';
 $engineClient = 'app/Infrastructure/Engine/EngineClient.php';
+$observations = 'app/Domain/Engine/EngineObservations.php';
+$incidents = 'app/Domain/Engine/IntegrityIncidents.php';
+$incidentLifecycle = 'app/Domain/Engine/IncidentLifecycle.php';
+$observationOrder = 'app/Domain/Engine/ObservationOrder.php';
+$recovery = 'app/Domain/Installation/RestoreRecovery.php';
+$recoveryAdmission = 'app/Infrastructure/Database/RestoreAdmission.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
 $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
@@ -71,6 +77,8 @@ $actions = ['tests/Integration/DomainActionsTest.php'];
 $concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
 $dispatch = ['tests/Integration/EngineDispatchTest.php'];
 $dispatchCrash = ['tests/Integration/EngineDispatchCrashTest.php'];
+$observationTests = ['tests/Integration/EngineObservationTest.php'];
+$recoveryTests = ['tests/Integration/RestoreRecoveryTest.php'];
 
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 $mutations = [
@@ -177,7 +185,7 @@ $mutations = [
     [$administration, '$this->keyring->writeTombstone($kid, $key->thumbprint, $reason->value);', '', $crash],
     [$administration, "if (\$refusal !== null) {\n            throw new KeyCommandRefused(\$refusal);", "if (false) {\n            throw new KeyCommandRefused('');", $lifecycle],
     [$administration, "\$this->checkpoints->reached('promote:committed');\n            \$this->keyring->advanceGeneration();", '', $lifecycle],
-    [$administration, '$this->installations->advanceKeyGeneration();', '', $lifecycle],
+    [$administration, "            \$this->installations->advanceKeyGeneration();\n", '', $lifecycle],
     [$administration, '$key->status === KeyStatus::Revoked && ! in_array($key->kid, $tombstones, true)', 'false', $lifecycle],
     [$administration, 'in_array($key->kid, $tombstones, true) && ! $key->status->isTerminal()', 'false', $lifecycle],
     [$administration, '$key->status === KeyStatus::VerifyOnly && ! $key->verificationOpen', '$key->status === KeyStatus::VerifyOnly', $lifecycle],
@@ -274,7 +282,7 @@ $mutations = [
     [$timing, 'return $this->retention - self::RETENTION_MARGIN;', 'return $this->retention;', $dispatch],
     [$timing, 'random_int(0, 200) / 1000.0', 'random_int(0, 400) / 1000.0', $dispatch],
     [$material, 'if (! hash_equals($expectedBodySha256, $request->bodySha256())) {', 'if (false) {', $dispatch],
-    [$dispatcher, "if (\$dispatch->string('outcome') !== 'pending') {", 'if (false) {', $dispatchCrash],
+    [$dispatcher, "if (\$dispatch === null || Row::of(\$dispatch)->string('outcome') !== 'pending') {", 'if ($dispatch === null) {', $dispatchCrash],
     [$dispatcher, "|| ! \$window->bool('retained'))) {", ')) {', $dispatch],
     [$dispatcher, "\$window->bool('before_horizon') && \$window->bool('retained') && \$this->createRefusal", "\$window->bool('retained') && \$this->createRefusal", $dispatchCrash],
     [$dispatcher, "if (! \$this->recheck(\$tenantId, \$attemptId, \$claim, 'create', \$deadline)) {", "if (\$deadline->expired() || ! \$this->recheck(\$tenantId, \$attemptId, \$claim, 'create', \$deadline)) {", $dispatch],
@@ -299,6 +307,17 @@ $mutations = [
     [$dispatcher, " AND id::text <> coalesce(?, '') LIMIT 1", ' LIMIT 1', $dispatch],
     [$dispatcher, "if (\$prep->nullableString('cancel_requested_at') === null) {", 'if (false) {', $dispatch],
     [$dispatcher, "!== 'active'\n                || \$attempt->int('integrity_generation')", "!== 'active'\n                || false", $dispatch],
+    // A7a observation witnesses, incident lifecycle and generation gate.
+    [$observations, 'AND earliest_response_seq < ?', 'AND earliest_response_seq > ?', $observationTests],
+    [$observations, 'AND latest_request_seq > ?', 'AND latest_request_seq < ?', $observationTests],
+    [$observationOrder, "in_array(\$later, ['completed', 'failed'], true)", "in_array(\$later, ['completed', 'failed', 'cancelled'], true)", $observationTests],
+    [$incidents, "'UPDATE installation SET integrity_generation = integrity_generation + 1'", "'UPDATE installation SET integrity_generation = integrity_generation'", $observationTests],
+    [$incidentLifecycle, '&& ! $remediated', '&& false', $observationTests],
+    // A6b admission, epoch, recovery history and finish checks.
+    [$recoveryAdmission, "OR has_database_privilege(r.oid, current_database(), 'CONNECT')", '', $recoveryTests],
+    [$recovery, '$this->journal->nextEpoch($installation->restoreEpoch)', '$installation->restoreEpoch + 1', $recoveryTests],
+    [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
+    [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
 ];
 
 $run = static function (string ...$tests) use ($root): int {
@@ -308,17 +327,27 @@ $run = static function (string ...$tests) use ($root): int {
     return $status;
 };
 // A suite that already fails would report every mutation as killed.
-foreach ([$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash] as $tests) {
+$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests];
+// SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
+$only = getenv('SIGNPORT_MUTATE_MATCH');
+if ($only !== false) {
+    $mutations = array_values(array_filter($mutations, static fn (array $m): bool => preg_match("~$only~", $m[0].' '.$m[1].' '.$m[2]) === 1));
+    if ($mutations === []) {
+        fwrite(STDERR, "no mutations match SIGNPORT_MUTATE_MATCH\n");
+        exit(1);
+    }
+
+    $baselineSuites = [];
+    foreach ($mutations as $mutation) {
+        $tests = $mutation[3] ?? $isolated;
+        $baselineSuites[implode(' ', $tests)] = $tests;
+    }
+}
+foreach ($baselineSuites as $tests) {
     if ($run(...$tests) !== 0) {
         fwrite(STDERR, 'the unmutated suite fails: '.implode(' ', $tests)."\n");
         exit(1);
     }
-}
-
-// SIGNPORT_MUTATE_MATCH=<regex> runs only the mutations whose file, text or replacement match it.
-$only = getenv('SIGNPORT_MUTATE_MATCH');
-if ($only !== false) {
-    $mutations = array_values(array_filter($mutations, static fn (array $m): bool => preg_match("~$only~", $m[0].' '.$m[1].' '.$m[2]) === 1));
 }
 
 $survivors = 0;

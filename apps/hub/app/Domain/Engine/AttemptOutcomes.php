@@ -50,7 +50,7 @@ final readonly class AttemptOutcomes
         $changed = $this->database->update(
             "UPDATE signing_attempts SET status = 'reconciliation_required', integrity_hold = true, failure_code = coalesce(failure_code, ?), "
             .'state_version = state_version + 1 WHERE tenant_id = ? AND id = ? '
-            ."AND status IN ('preparing', 'awaiting_consent', 'awaiting_signature', 'signing')",
+            ."AND (status IN ('preparing', 'awaiting_consent', 'awaiting_signature', 'signing') OR (status = 'reconciliation_required' AND NOT integrity_hold))",
             [$code, $tenantId, $attemptId],
         );
         if ($changed === 1) {

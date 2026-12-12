@@ -44,13 +44,14 @@ final class Locks
      * @param  Closure(): T  $work
      * @return T
      */
-    public static function decision(Connection $database, Closure $work): mixed
+    public static function decision(Connection $database, Closure $work, bool $writeInstallation = false): mixed
     {
-        return $database->transaction(function () use ($database, $work): mixed {
+        return $database->transaction(function () use ($database, $work, $writeInstallation): mixed {
             $database->unprepared("SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '5s'; "
                 ."SET LOCAL transaction_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '15s'");
             $database->select('SELECT pg_advisory_xact_lock_shared(?)', [self::L0]);
-            if ($database->selectOne('SELECT 1 FROM installation FOR SHARE') === null) {
+            $lock = $writeInstallation ? 'FOR NO KEY UPDATE' : 'FOR SHARE';
+            if ($database->selectOne('SELECT 1 FROM installation '.$lock) === null) {
                 throw new RuntimeException('the installation is not initialized');
             }
 

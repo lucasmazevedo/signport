@@ -176,6 +176,26 @@ jobs:
           done
           docker logs pg
           exit 1
+      - name: Start isolated socket-only PostgreSQL for restore acceptance
+        run: |
+          mkdir "$RUNNER_TEMP/recovery-socket"
+          chmod 0777 "$RUNNER_TEMP/recovery-socket"
+          docker run -d --name pg-recovery --network none --tmpfs /var/lib/postgresql \
+            --mount "type=bind,source=$RUNNER_TEMP/recovery-socket,target=/recovery-socket" \
+            -e POSTGRES_USER=signport_recovery_owner -e POSTGRES_PASSWORD=ephemeral-recovery-ci-only \
+            -e POSTGRES_DB=postgres \
+            -e 'POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256' \
+            "$POSTGRES_IMAGE" -c 'listen_addresses=' -c unix_socket_directories=/var/run/postgresql,/recovery-socket
+          for _ in $(seq 1 60); do
+            if [ "$(docker inspect -f '{{.State.Running}}' pg-recovery)" != true ]; then
+              docker logs pg-recovery
+              exit 1
+            fi
+            docker exec pg-recovery sh -ec 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -h /recovery-socket -U signport_recovery_owner' && exit 0
+            sleep 1
+          done
+          docker logs pg-recovery
+          exit 1
       # The Hub shares the database's network namespace: it refuses a database that is neither local nor behind
       # verified TLS (A2a), and the tests run under that rule instead of an exemption from it.
       - name: Pint, Larastan, Pest, boot smoke test and targeted mutation
@@ -183,6 +203,8 @@ jobs:
           docker run --rm --network container:pg --cap-drop ALL --security-opt no-new-privileges
           --user "$(id -u):$(id -g)" -v "$PWD:/repo" -v "$RUNNER_TEMP/node-v22.19.0:/node:ro" -v "$UV_PYTHON_DIR:$UV_PYTHON_DIR:ro" -w /repo/apps/hub -e HOME=/tmp
           -e SIGNPORT_NODE=/node/bin/node -e SIGNPORT_ENGINE_PYTHON=/repo/apps/engine/.venv/bin/python -e SIGNPORT_ENGINE_ROOT=/repo/apps/engine
+          -v "$RUNNER_TEMP/recovery-socket:/recovery-socket"
+          -e SIGNPORT_RECOVERY_TEST_SOCKET=/recovery-socket -e SIGNPORT_RECOVERY_TEST_PASSWORD=ephemeral-recovery-ci-only
           -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=127.0.0.1 -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
           "$PHP_IMAGE" sh -ec '
           php artisan package:discover --ansi;

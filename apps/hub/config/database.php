@@ -16,12 +16,19 @@ $pgsql = [
     'prefix' => '',
     'search_path' => 'public',
     'sslmode' => env('DB_SSLMODE', 'prefer'),
+    'options' => [PDO::ATTR_PERSISTENT => false, PDO::ATTR_TIMEOUT => 2],
 ];
 
 return [
     'default' => 'pgsql',
     'connections' => [
         'pgsql' => $pgsql,
+        'recovery' => [
+            ...$pgsql,
+            'host' => env('DB_RECOVERY_SOCKET'),
+            'username' => env('DB_RECOVERY_OWNER'),
+            'password' => env('DB_RECOVERY_PASSWORD', ''),
+        ],
         // Used only by signport:audit:prune; the role is provisioned by the operator (README).
         'audit_retention' => [
             ...$pgsql,
