@@ -15,7 +15,17 @@ arch('no debugging helpers reach the code')->expect(['dd', 'dump', 'var_dump', '
 
 arch('infrastructure does not depend on HTTP or the console')
     ->expect('App\Infrastructure')
-    ->not->toUse(['App\Http', 'App\Console', 'Illuminate\Http', 'Symfony\Component\HttpFoundation']);
+    ->not->toUse(['App\Http', 'App\Console', 'Illuminate\Http\Request', 'Illuminate\Http\Response',
+        'Illuminate\Http\JsonResponse', 'Illuminate\Http\RedirectResponse', 'Symfony\Component\HttpFoundation']);
+
+// A4a: one outbound HTTP path, the bounded Engine transport; no other code reaches the HTTP client or Guzzle.
+arch('only the Engine transport reaches the HTTP client')
+    ->expect(['Illuminate\Http\Client', 'GuzzleHttp'])
+    ->toOnlyBeUsedIn(['App\Infrastructure\Engine\EngineTransport', 'App\Infrastructure\Engine\BoundedSink']);
+
+arch('the Engine client reaches the network only through its transport')
+    ->expect('App\Infrastructure\Engine\EngineClient')
+    ->not->toUse(['Illuminate\Http\Client', 'GuzzleHttp', 'Illuminate\Support\Facades\Http']);
 
 // D-A02: the library's parser keeps the last duplicate member, so only its signer may be reached.
 arch('the JWT library token parser and validator are never used')
@@ -59,5 +69,22 @@ it('has one writer for authorizations and one for the audit log', function (): v
 });
 
 arch('the domain actions of A2b stay out of the HTTP layer')
-    ->expect(['App\Domain\Consent', 'App\Domain\Documents', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
+    ->expect(['App\Domain\Consent', 'App\Domain\Documents', 'App\Domain\Engine', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
     ->not->toBeUsedIn('App\Http');
+
+// A4b: only the dispatcher sends state-changing Engine calls, and only through the client; nothing else names them.
+arch('only the dispatcher sends Engine creates and deletes')
+    ->expect('App\Infrastructure\Engine\EngineClient')
+    ->toOnlyBeUsedIn(['App\Domain\Engine\EngineDispatcher', 'App\Infrastructure\Engine\CertificateInspector', 'App\Providers']);
+
+it('writes the dispatch tables from the Engine domain only', function (): void {
+    $app = dirname(__DIR__, 2).'/app';
+    $writers = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($app, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match('/(INSERT INTO|UPDATE|DELETE FROM) engine_dispatches\b/', (string) file_get_contents((string) $file)) === 1) {
+            $writers[] = substr((string) $file, strlen($app) + 1);
+        }
+    }
+
+    expect($writers)->toBe(['Domain/Engine/EngineDispatcher.php']);
+});

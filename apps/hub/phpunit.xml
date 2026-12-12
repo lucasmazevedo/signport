@@ -21,6 +21,7 @@
         <include><directory>app</directory></include>
     </source>
     <php>
+        <ini name="memory_limit" value="1G"/>
         <env name="APP_ENV" value="testing" force="true"/>
         <env name="SIGNPORT_OPERATING_MODE" value="" force="true"/>
         <env name="CACHE_STORE" value="array" force="true"/>

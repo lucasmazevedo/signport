@@ -27,6 +27,22 @@ return [
     // Audit rows older than this may be removed by signport:audit:prune; never below 90.
     'audit_retention_days' => env('SIGNPORT_AUDIT_RETENTION_DAYS', 90),
 
+    // Private Hub-to-Engine channel (plan §16.3). The base URL and the bearer token have no default: missing is closed.
+    // https is mandatory; http only in development and testing towards a loopback or private address (EXC-01).
+    'engine' => [
+        'base_url' => env('ENGINE_BASE_URL'),
+        'service_token' => env('ENGINE_SERVICE_TOKEN'),
+        'ca_bundle' => env('ENGINE_CA_BUNDLE'),
+        'client_certificate' => env('ENGINE_CLIENT_CERTIFICATE'),
+        'client_key' => env('ENGINE_CLIENT_KEY'),
+        // Assumed Engine settings, validated at boot against the reservation timing rules (plan §15.3): they must
+        // equal the Engine's ENGINE_OPERATION_DEADLINE_SECONDS and ENGINE_IDEMPOTENCY_RETENTION_SECONDS.
+        'operation_deadline_assumed_seconds' => env('ENGINE_OPERATION_DEADLINE_ASSUMED_SECONDS', 120),
+        'idempotency_retention_assumed_seconds' => env('ENGINE_IDEMPOTENCY_RETENTION_ASSUMED_SECONDS', 86400),
+        // P: the lifetime requested for a preparation (and so for the attempt), at most 900 s.
+        'preparation_lifetime_seconds' => env('SIGNPORT_PREPARATION_LIFETIME_SECONDS', 600),
+    ],
+
     // Addresses of reverse proxies whose X-Forwarded-For is believed, for the client address only.
     'trusted_proxies' => env('SIGNPORT_TRUSTED_PROXIES', ''),
     'public_requests_per_minute' => 120,

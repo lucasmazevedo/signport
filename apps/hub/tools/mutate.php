@@ -53,6 +53,13 @@ $originals = 'app/Infrastructure/Storage/OriginalStorage.php';
 $workflow = 'app/Domain/Signatures/SigningWorkflow.php';
 $consent = 'app/Domain/Consent/Consents.php';
 $locks = 'app/Infrastructure/Database/Locks.php';
+$timing = 'app/Domain/Engine/EngineTiming.php';
+$dispatcher = 'app/Domain/Engine/EngineDispatcher.php';
+$binding = 'app/Domain/Engine/PreparationBinding.php';
+$material = 'app/Domain/Engine/RequestMaterial.php';
+$engineTransport = 'app/Infrastructure/Engine/EngineTransport.php';
+$engineSettings = 'app/Infrastructure/Engine/EngineSettings.php';
+$engineClient = 'app/Infrastructure/Engine/EngineClient.php';
 
 $isolated = ['tests/Unit', 'tests/Feature', 'tests/Contract'];
 $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
@@ -62,6 +69,8 @@ $public = ['tests/Integration/PublicIdentityTest.php'];
 $schemaTests = ['tests/Integration/DomainSchemaTest.php'];
 $actions = ['tests/Integration/DomainActionsTest.php'];
 $concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
+$dispatch = ['tests/Integration/EngineDispatchTest.php'];
+$dispatchCrash = ['tests/Integration/EngineDispatchCrashTest.php'];
 
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 $mutations = [
@@ -240,16 +249,66 @@ $mutations = [
     [$schema, 'FOREIGN KEY (tenant_id, attempt_id, manifest_sha256) REFERENCES consents (tenant_id, attempt_id, manifest_sha256),', '', $schemaTests],
     [$schema, "'manifest'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired')))", "'manifest')", $schemaTests],
     [$schema, "'request_material'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired')))", "'request_material')", $schemaTests],
+    // A4a/A4b: the bounded Engine channel. Not listed, because no test can reach them: the boot check `P + tau + 300 < R`
+    // (its largest left side, 2110, is below the smallest R, 3600) and `|| $deadline->expired()` in the recheck, which the
+    // client's own monotonic deadline repeats before any write.
+    // The bounded Engine channel, the durable dispatch protocol and the binding CAS.
+    [$engineTransport, "'decode_content' => false,", "'decode_content' => true,"],
+    [$engineTransport, "'proxy' => ['http' => null, 'https' => null, 'no' => ['*']],", ''],
+    [$engineTransport, '->withoutRedirecting()', ''],
+    [$engineTransport, "'verify' => \$this->settings->scheme === 'https' ? (\$this->settings->caBundle ?? true) : false,", "'verify' => false,"],
+    [$engineTransport, 'strlen($body) > EngineSettings::MAX_REQUEST_BYTES', 'false'],
+    // Reconciliation with the alternative A4 implementation: no hidden re-send, EXC-01 in a production environment.
+    [$engineTransport, '$errno === 0 || $errno === 65', '$errno === 65'],
+    [$engineTransport, '! $stats->hasResponse() && ', 'false && '],
+    [$engineTransport, "            'on_stats' => self::refuseRetransmission(...),\n", ''],
+    [$engineSettings, '$a === 127 || $a === 10 || ($a === 172 && $b >= 16 && $b <= 31) || ($a === 192 && $b === 168)', 'true'],
+    // (The curl FRESH_CONNECT/FORBID_REUSE options are defence in depth: each send builds a new client and handler, so
+    // no idle connection exists to reuse today and deleting them is an equivalent mutant.)
+    // ('expect' => false is not mutated: requests are capped at 256 KiB and Guzzle adds Expect only above 1 MiB, so the
+    // mutant is equivalent; the option is defence in depth.)
+    [$provider, '$this->app->make(OperatingMode::class)->modeRefusalReason() === null ? $this->app->make(OperatingMode::class)->mode() : null,', '$this->app->make(OperatingMode::class)->mode(),'],
+    [$engineClient, "['Idempotency-Key' => \$idempotencyKey]", '[]'],
+    [$engineClient, '|| $attempt >= self::SAFE_RETRIES', ''],
+    [$timing, 'return $this->operationDeadline + self::HTTP_MARGIN;', 'return $this->operationDeadline;', $dispatch],
+    [$timing, 'return $this->retention - self::RETENTION_MARGIN;', 'return $this->retention;', $dispatch],
+    [$timing, 'random_int(0, 200) / 1000.0', 'random_int(0, 400) / 1000.0', $dispatch],
+    [$material, 'if (! hash_equals($expectedBodySha256, $request->bodySha256())) {', 'if (false) {', $dispatch],
+    [$dispatcher, "if (\$dispatch->string('outcome') !== 'pending') {", 'if (false) {', $dispatchCrash],
+    [$dispatcher, "|| ! \$window->bool('retained'))) {", ')) {', $dispatch],
+    [$dispatcher, "\$window->bool('before_horizon') && \$window->bool('retained') && \$this->createRefusal", "\$window->bool('retained') && \$this->createRefusal", $dispatchCrash],
+    [$dispatcher, "if (! \$this->recheck(\$tenantId, \$attemptId, \$claim, 'create', \$deadline)) {", "if (\$deadline->expired() || ! \$this->recheck(\$tenantId, \$attemptId, \$claim, 'create', \$deadline)) {", $dispatch],
+    [$dispatcher, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'idempotency_conflict');", '', $dispatch],
+    [$dispatcher, "if (\$status === 429) {\n                \$this->classify(\$claim->dispatchId, 'retry_later', 429, \$code, \$tenantId, \$attemptId);\n\n                return DispatchVerdict::retry(\$reply->retryAfterSeconds);\n            }\n            if (\$status === 409)", 'if ($status === 409)', $dispatch],
+    [$dispatcher, "AND id <> ? AND outcome IN ('pending', 'unknown') LIMIT 1", "AND id <> ? AND outcome IN ('pending') LIMIT 1", $dispatch],
+    [$dispatcher, 'if ($other) {', 'if (false) {', $dispatch],
+    [$dispatcher, 'if ($wait >= $deadline->remaining()) {', 'if (false) {', $dispatch],
+    [$dispatcher, '|| ($reply->kind === ReplyKind::Invalid && ($status === null || $status < 400))) {', ') {', $dispatch],
+    [$binding, 'private const int MIN_ENGINE_LIFE = 60;', 'private const int MIN_ENGINE_LIFE = 0;', $dispatch],
+    [$binding, "|| \$answer->status !== 'prepared') {", ') {', $dispatch],
+    [$binding, "|| \$attempt->bool('integrity_hold')", '', $dispatch],
+    [$binding, '|| $attempt->int(\'state_version\') !== $expectedStateVersion', '', $dispatch],
+    [$binding, "\$this->outcomes->openIncident(\$tenantId, \$attemptId, 'second_preparation');", '', $dispatch],
+    [$binding, '! hash_equals((string) $attempt->nullableString(\'certificate_sha256\'), $answer->certificateSha256)', 'false', $dispatch],
+    [$dispatcher, "? null : 'no creation can be in progress';", '? null : null;', $dispatch],
+    [$dispatcher, "if (\$attempt->bool('integrity_hold') || \$tenant", 'if (false || $tenant', $dispatch],
+    [$dispatcher, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'invalid_engine_response');", '', $dispatch],
+    [$dispatcher, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'request_material_unusable');", '', $dispatch],
+    [$dispatcher, 'if ($this->database->transactionLevel() !== 0) {', 'if (false) {', $dispatch],
+    [$binding, "\$this->outcomes->requireReconciliation(\$tenantId, \$attemptId, 'binding_mismatch');", '', $dispatch],
+    [$dispatcher, " AND id::text <> coalesce(?, '') LIMIT 1", ' LIMIT 1', $dispatch],
+    [$dispatcher, "if (\$prep->nullableString('cancel_requested_at') === null) {", 'if (false) {', $dispatch],
+    [$dispatcher, "!== 'active'\n                || \$attempt->int('integrity_generation')", "!== 'active'\n                || false", $dispatch],
 ];
 
 $run = static function (string ...$tests) use ($root): int {
-    exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
+    exec(escapeshellarg(PHP_BINARY).' -d memory_limit=1G '.escapeshellarg("$root/vendor/bin/pest").' --colors=never '
         .'--test-directory=tests --stop-on-failure '.implode(' ', $tests).' 2>&1', $output, $status);
 
     return $status;
 };
 // A suite that already fails would report every mutation as killed.
-foreach ([$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency] as $tests) {
+foreach ([$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash] as $tests) {
     if ($run(...$tests) !== 0) {
         fwrite(STDERR, 'the unmutated suite fails: '.implode(' ', $tests)."\n");
         exit(1);

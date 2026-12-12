@@ -109,7 +109,7 @@ jobs:
   # (plan §29.7; development and pre-alpha CI only, M-A06).
   hub:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -149,6 +149,21 @@ jobs:
       - name: Protocol dependencies for the cross-language tests
         working-directory: packages/protocol
         run: pnpm install --frozen-lockfile
+      # The A4a/A4b tests start the production Engine (development test profile, loopback, synthetic PKI) as a child
+      # process. Same uv pin as the Engine job; the interpreter directory is mounted read-only at the same path
+      # because the virtual environment links to it.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.10'
+          checksum: 'bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c'
+          enable-cache: false
+          working-directory: apps/engine
+      - name: Engine environment for the Hub integration tests
+        working-directory: apps/engine
+        run: |
+          uv python install
+          uv sync --locked
+          echo "UV_PYTHON_DIR=$(uv python dir)" >> "$GITHUB_ENV"
       - name: Start PostgreSQL 18 on a network without egress
         run: |
           docker network create --internal hubnet
@@ -166,8 +181,8 @@ jobs:
       - name: Pint, Larastan, Pest, boot smoke test and targeted mutation
         run: >
           docker run --rm --network container:pg --cap-drop ALL --security-opt no-new-privileges
-          --user "$(id -u):$(id -g)" -v "$PWD:/repo" -v "$RUNNER_TEMP/node-v22.19.0:/node:ro" -w /repo/apps/hub -e HOME=/tmp
-          -e SIGNPORT_NODE=/node/bin/node
+          --user "$(id -u):$(id -g)" -v "$PWD:/repo" -v "$RUNNER_TEMP/node-v22.19.0:/node:ro" -v "$UV_PYTHON_DIR:$UV_PYTHON_DIR:ro" -w /repo/apps/hub -e HOME=/tmp
+          -e SIGNPORT_NODE=/node/bin/node -e SIGNPORT_ENGINE_PYTHON=/repo/apps/engine/.venv/bin/python -e SIGNPORT_ENGINE_ROOT=/repo/apps/engine
           -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=127.0.0.1 -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
           "$PHP_IMAGE" sh -ec '
           php artisan package:discover --ansi;

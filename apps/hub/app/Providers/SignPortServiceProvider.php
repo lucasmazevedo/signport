@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Domain\Engine\EngineTiming;
 use App\Domain\Installation\IdentityConfiguration;
 use App\Domain\Installation\IdentityUnavailable;
 use App\Domain\Installation\InstallationGate;
@@ -20,6 +21,9 @@ use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
 use App\Infrastructure\Database\DatabaseTransport;
+use App\Infrastructure\Engine\EngineClient;
+use App\Infrastructure\Engine\EngineSettings;
+use App\Infrastructure\Engine\EngineTransport;
 use App\Infrastructure\Files\Checkpoints;
 use App\Infrastructure\Files\FileProblem;
 use App\Infrastructure\Files\NoCheckpoints;
@@ -34,6 +38,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use InvalidArgumentException;
 use PDO;
 
 final class SignPortServiceProvider extends ServiceProvider
@@ -68,7 +73,35 @@ final class SignPortServiceProvider extends ServiceProvider
             config()->integer('signport.max_document_bytes'),
         ));
 
+        $this->app->bind(EngineSettings::class, function (): EngineSettings {
+            $engine = config('signport.engine');
+            $engine = is_array($engine) ? $engine : [];
+
+            return new EngineSettings(
+                self::text($engine['base_url'] ?? null) ?? throw new InvalidArgumentException('ENGINE_BASE_URL is not set'),
+                self::text($engine['service_token'] ?? null) ?? throw new InvalidArgumentException('ENGINE_SERVICE_TOKEN is not set'),
+                // EXC-01: plain HTTP needs a usable development or testing mode in a non-production environment, so
+                // the mode counts only when nothing (APP_ENV=production included) refuses it.
+                $this->app->make(OperatingMode::class)->modeRefusalReason() === null ? $this->app->make(OperatingMode::class)->mode() : null,
+                self::text($engine['ca_bundle'] ?? null),
+                self::text($engine['client_certificate'] ?? null),
+                self::text($engine['client_key'] ?? null),
+                createTimeout: (float) $this->app->make(EngineTiming::class)->tau(), // the POST is bounded by tau = D + 10 (plan §15.3)
+            );
+        });
+        $this->app->bind(EngineTransport::class, fn (): EngineTransport => new EngineTransport($this->app->make(EngineSettings::class)));
+        $this->app->bind(EngineClient::class, fn (): EngineClient => new EngineClient(
+            $this->app->make(EngineTransport::class),
+            $this->app->make(SchemaValidator::class),
+            $this->app->make(EngineSettings::class),
+        ));
+        $this->app->singleton(EngineTiming::class, fn (): EngineTiming => EngineTiming::fromConfig());
         $this->registerInstallation();
+    }
+
+    private static function text(mixed $value): ?string
+    {
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     private function registerInstallation(): void

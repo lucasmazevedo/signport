@@ -39,6 +39,20 @@ final readonly class Row
         return is_int($value) ? $value : throw new UnexpectedValueException("column $column is not an integer");
     }
 
+    public function float(string $column): float
+    {
+        $value = $this->columns[$column] ?? null;
+
+        return is_int($value) || is_float($value) ? (float) $value : throw new UnexpectedValueException("column $column is not a number");
+    }
+
+    public function nullableInt(string $column): ?int
+    {
+        $value = $this->columns[$column] ?? null;
+
+        return $value === null ? null : $this->int($column);
+    }
+
     public function bool(string $column): bool
     {
         $value = $this->columns[$column] ?? null;

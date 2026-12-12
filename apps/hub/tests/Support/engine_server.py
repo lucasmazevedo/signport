@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+"""Disposable real Engine for the Hub's integration tests (P1.5 A4a/A4b).
+
+Runs the PRODUCTION Engine application (``signport_engine.api.app.create_app``) behind uvicorn on a loopback port,
+in the ``test`` profile (EXC-01), with the Engine's own synthetic laboratory PKI and synthetic normative basis from its
+test support package. Nothing here is a real credential, certificate or document. The Engine's application code is not
+patched: only the synthetic ICP-Brasil basis is installed, exactly as the Engine's own test-suite does.
+
+    engine_server.py --state DIR --storage DIR --port N [--host 127.0.0.1]
+
+``DIR`` keeps the Engine data, the synthetic PKI and the token across restarts, so a restart test brings the same
+Engine (same idempotency records, same preparations) back. The first line on stdout is a JSON document describing the
+instance once it is listening; everything else goes to stderr.
+"""
+
+import argparse
+import asyncio
+import base64
+import json
+import os
+import secrets
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--state", required=True)
+    parser.add_argument("--storage", required=True)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--operation-deadline", default="120")
+    parser.add_argument("--lease", default="300")
+    parser.add_argument("--retention", default="86400")
+    parser.add_argument("--sample-pdf", default=None)
+    parser.add_argument("--crash-at", default=None, help="exit the process at this Engine fault point (test only)")
+    args = parser.parse_args()
+
+    root = Path(os.environ["SIGNPORT_ENGINE_ROOT"]).resolve()
+    sys.path.insert(0, str(root / "src"))
+    sys.path.insert(0, str(root / "tests"))
+
+    from cryptography.hazmat.primitives import serialization
+    from support import normative
+    from support.engine import engine_env, service
+    from support.pdfs import synthetic_pdf
+    from support.pki import LabPki, build_lab_pki
+
+    from signport_engine.policies.icp_brasil import basis
+
+    state = Path(args.state)
+    state.mkdir(parents=True, exist_ok=True)
+    stored = state / "instance.json"
+    if stored.exists():
+        doc = json.loads(stored.read_text())
+        token = doc["token"]
+        env_extra = doc["normative_env"]
+        key_b64 = doc["state_key"]
+        pa = bytes.fromhex(json.loads(env_extra[normative.ENV_KEY])["pa"])
+        anchors = tuple(json.loads(env_extra[normative.ENV_KEY])["anchors"])
+        basis._ACTIVE = normative.synthetic_basis(pa, anchors)  # pyright: ignore[reportPrivateUsage]
+    else:
+        pki: LabPki = build_lab_pki()
+        synthetic = normative.build(pki, state)
+        basis._ACTIVE = synthetic.basis  # pyright: ignore[reportPrivateUsage]
+        normative.ACTIVE = synthetic
+        token = secrets.token_urlsafe(32)
+        key_b64 = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+        env_extra = synthetic.env
+        doc = {
+            "token": token,
+            "state_key": key_b64,
+            "normative_env": env_extra,
+            "signer_der_b64": base64.b64encode(pki.signer.der).decode(),
+            "other_signer_der_b64": base64.b64encode(pki.other_signer.der).decode(),
+            "chain_der_b64": [base64.b64encode(der).decode() for der in pki.chain_der],
+            "signer_key_pem": pki.signer.key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ).decode(),
+        }
+        stored.write_text(json.dumps(doc))
+        stored.chmod(0o600)
+    normative.ACTIVE = normative.SyntheticNormative(basis._ACTIVE, None, b"", env_extra)  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+
+    env = engine_env(state / "engine", key=key_b64)
+    env.update(env_extra)
+    env.update(
+        {
+            "ENGINE_PROFILE": "test",
+            "ENGINE_ISOLATION": "inline",
+            "ENGINE_SERVICE_TOKEN": token,
+            "ENGINE_STORAGE_DIR": args.storage,
+            "ENGINE_HTTP_HOST": args.host,
+            "ENGINE_HTTP_PORT": str(args.port),
+            "ENGINE_OPERATION_DEADLINE_SECONDS": args.operation_deadline,
+            "ENGINE_IDEMPOTENCY_LEASE_SECONDS": args.lease,
+            "ENGINE_IDEMPOTENCY_RETENTION_SECONDS": args.retention,
+        }
+    )
+    if args.sample_pdf:
+        Path(args.sample_pdf).write_bytes(synthetic_pdf())  # synthetic, generated, never a clinical document
+    if args.crash_at:
+        # A crash of the whole Engine process at a named fault point, as the Engine's own recovery tests do.
+        from signport_engine import service as engine_service
+        from signport_engine.faults import FAULT_POINTS
+
+        assert args.crash_at in FAULT_POINTS, args.crash_at
+        original_init = engine_service.PreparationService.__init__
+
+        class CrashAt:
+            def hit(self, name: str) -> None:
+                if name == args.crash_at:
+                    os._exit(137)
+
+        def crashing_init(self: object, *a: object, **k: object) -> None:
+            k["faults"] = CrashAt()
+            original_init(self, *a, **k)  # type: ignore[arg-type]
+
+        engine_service.PreparationService.__init__ = crashing_init  # type: ignore[method-assign]
+    service(env)  # operator maintenance: migrate and accept the synthetic LPA, as the Engine's own tests do
+
+    import uvicorn
+
+    from signport_engine.api.app import create_app
+
+    config = uvicorn.Config(
+        create_app(env), host=args.host, port=args.port, lifespan="on", access_log=False, log_level="warning",
+        server_header=False,
+    )
+    server = uvicorn.Server(config)
+
+    async def run() -> None:
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            if task.done():
+                await task
+            await asyncio.sleep(0.05)
+        print(json.dumps({"ready": True, "port": args.port, "token": token, "signer_der_b64": doc["signer_der_b64"],
+                          "other_signer_der_b64": doc["other_signer_der_b64"], "chain_der_b64": doc["chain_der_b64"]}),
+              flush=True)
+        await task
+
+    asyncio.run(run())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
