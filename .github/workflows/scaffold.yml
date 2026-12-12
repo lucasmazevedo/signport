@@ -1,14 +1,62 @@
-name: Scaffold checks
-on: [push, pull_request]
+name: CI validation
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+      scope:
+        type: string
+      hub_tests:
+        type: string
+      mutation_match:
+        type: string
+      corpus_scale:
+        default: 1
+        type: number
 # Least privilege; no secrets are used. Never switch to pull_request_target.
 permissions:
   contents: read
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate invocation
+        env:
+          MODE: ${{ inputs.mode }}
+          REVISION: ${{ inputs.revision }}
+          SCOPE: ${{ inputs.scope }}
+          HUB_TESTS: ${{ inputs.hub_tests }}
+          MUTATION_MATCH: ${{ inputs.mutation_match }}
+          CORPUS_SCALE: ${{ inputs.corpus_scale }}
+        run: |
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full commit SHA" >&2; exit 1; }
+          case "$MODE:$SCOPE" in
+            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub) ;;
+            *) echo "Invalid validation scope" >&2; exit 1 ;;
+          esac
+          if [[ "$SCOPE" == hub ]]; then
+            [[ -n "$HUB_TESTS" && -n "$MUTATION_MATCH" ]] || { echo "Hub tests and mutations must be selected" >&2; exit 1; }
+          else
+            [[ -z "$HUB_TESTS" && -z "$MUTATION_MATCH" ]] || { echo "Hub selectors require the Hub scope" >&2; exit 1; }
+          fi
+          case "$MODE:$SCOPE:$CORPUS_SCALE" in
+            *:1|full::10|targeted:hub:10) ;;
+            *) echo "Expanded corpus is available for Hub validation" >&2; exit 1 ;;
+          esac
+          printf 'Mode %s\nRevision %s\nScope %s\nHub tests %s\nMutation selector %s\nCorpus scale %s\n' \
+            "$MODE" "$REVISION" "$SCOPE" "$HUB_TESTS" "$MUTATION_MATCH" "$CORPUS_SCALE"
   check:
+    needs: scope
+    if: inputs.mode != 'targeted' || inputs.scope == 'governance'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
       - name: Required documentation
         run: |
@@ -26,6 +74,8 @@ jobs:
           python3 --version
           python3 -I -m unittest discover -s .claude/hooks/tests -v
   protocol:
+    needs: scope
+    if: inputs.mode != 'targeted' || inputs.scope == 'protocol'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,6 +86,7 @@ jobs:
       # Actions pinned by full commit SHA (SPEC §20); update via Dependabot/Renovate with review.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
       # Official Node.js 22.19.0 (D-R08): pinned signing key, signed SHASUMS256.txt and pinned
       # archive SHA-256, all verified before extraction; fails closed. No cache. The verified
@@ -60,9 +111,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Package scripts resolve the verified runtime
         run: test "$(pnpm exec node -p 'process.execPath')" = "$(readlink -f "$RUNNER_TEMP/node-v22.19.0/bin/node")"
-      - name: OpenAPI lint and contract tests
-        run: pnpm run check
+      - name: OpenAPI lint
+        run: pnpm run lint:openapi
+      - name: Protocol contract tests
+        if: inputs.mode != 'quick'
+        run: pnpm test
   engine:
+    needs: scope
+    if: inputs.mode != 'targeted' || inputs.scope == 'engine'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -75,6 +131,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
           # Full history: the schema v2 migration test runs the previous Engine (9dfa036) from Git.
           fetch-depth: 0
@@ -101,13 +158,19 @@ jobs:
       - name: Pyright (strict)
         run: uv run --locked pyright
       - name: Pytest (includes OpenSSL independent verification)
+        if: inputs.mode != 'quick'
         env:
           SIGNPORT_REQUIRE_OPENSSL: '1'
           SIGNPORT_REQUIRE_LEGACY_ENGINE: '1'
         run: uv run --locked pytest
+      - name: Engine Linux mutation L02
+        if: inputs.mode != 'quick'
+        run: uv run --locked python ../../tools/engine-research/mutation/linux_l02.py
   # Hub (P1.5, plan §21). Everything runs inside the reviewed derived image on the approved platform manifests
   # (plan §29.7; development and pre-alpha CI only, M-A06).
   hub:
+    needs: scope
+    if: inputs.mode != 'targeted' || inputs.scope == 'hub'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -118,6 +181,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
       # SHA-256 and release attestation, checked with an independently authenticated verifier, before
       # Composer runs (A0S-REV-05). The token is used only to read the public attestation bundle.
@@ -139,32 +203,45 @@ jobs:
           -v "$PWD:/repo" -v "$RUNNER_TEMP/composer:/phar:ro" -w /repo/apps/hub
           -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer-home -e COMPOSER_PHAR=/phar/composer.phar
           "$PHP_IMAGE" sh tools/install-dependencies.sh
+      - name: Hub Pint and Larastan
+        if: inputs.mode == 'quick'
+        run: >
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges
+          --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo/apps/hub -e HOME=/tmp
+          "$PHP_IMAGE" sh -ec 'php artisan package:discover --ansi; vendor/bin/pint --test;
+          vendor/bin/phpstan analyse --no-progress --memory-limit=1G'
       # The cross-language tests run the Protocol reference verifier and canonicalize 5.1.0 inside the
       # runtime image, with the same verified Node.js and frozen lockfile as the protocol job.
       - name: Node.js from the official distribution (verified)
+        if: inputs.mode != 'quick'
         run: bash tools/ci/install-node.sh "$RUNNER_TEMP/node-v22.19.0"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: inputs.mode != 'quick'
         with:
           package_json_file: packages/protocol/package.json
       - name: Protocol dependencies for the cross-language tests
+        if: inputs.mode != 'quick'
         working-directory: packages/protocol
         run: pnpm install --frozen-lockfile
       # The A4a/A4b tests start the production Engine (development test profile, loopback, synthetic PKI) as a child
       # process. Same uv pin as the Engine job; the interpreter directory is mounted read-only at the same path
       # because the virtual environment links to it.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: inputs.mode != 'quick'
         with:
           version: '0.13.10'
           checksum: 'bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c'
           enable-cache: false
           working-directory: apps/engine
       - name: Engine environment for the Hub integration tests
+        if: inputs.mode != 'quick'
         working-directory: apps/engine
         run: |
           uv python install
           uv sync --locked
           echo "UV_PYTHON_DIR=$(uv python dir)" >> "$GITHUB_ENV"
       - name: Start PostgreSQL 18 on a network without egress
+        if: inputs.mode != 'quick'
         run: |
           docker network create --internal hubnet
           docker run -d --name pg --network hubnet --tmpfs /var/lib/postgresql \
@@ -177,6 +254,7 @@ jobs:
           docker logs pg
           exit 1
       - name: Start isolated socket-only PostgreSQL for restore acceptance
+        if: inputs.mode != 'quick'
         run: |
           mkdir "$RUNNER_TEMP/recovery-socket"
           chmod 0777 "$RUNNER_TEMP/recovery-socket"
@@ -198,7 +276,13 @@ jobs:
           exit 1
       # The Hub shares the database's network namespace: it refuses a database that is neither local nor behind
       # verified TLS (A2a), and the tests run under that rule instead of an exemption from it.
-      - name: Pint, Larastan, Pest, boot smoke test and targeted mutation
+      - name: Hub tests and mutations
+        if: inputs.mode != 'quick'
+        env:
+          SIGNPORT_CI_MODE: ${{ inputs.mode }}
+          SIGNPORT_HUB_TESTS: ${{ inputs.hub_tests }}
+          SIGNPORT_MUTATE_MATCH: ${{ inputs.mutation_match }}
+          SIGNPORT_DIFF_SCALE: ${{ inputs.corpus_scale }}
         run: >
           docker run --rm --network container:pg --cap-drop ALL --security-opt no-new-privileges
           --user "$(id -u):$(id -g)" -v "$PWD:/repo" -v "$RUNNER_TEMP/node-v22.19.0:/node:ro" -v "$UV_PYTHON_DIR:$UV_PYTHON_DIR:ro" -w /repo/apps/hub -e HOME=/tmp
@@ -206,7 +290,10 @@ jobs:
           -v "$RUNNER_TEMP/recovery-socket:/recovery-socket"
           -e SIGNPORT_RECOVERY_TEST_SOCKET=/recovery-socket -e SIGNPORT_RECOVERY_TEST_PASSWORD=ephemeral-recovery-ci-only
           -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=127.0.0.1 -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
-          "$PHP_IMAGE" sh -ec '
+          -e SIGNPORT_CI_MODE -e SIGNPORT_HUB_TESTS -e SIGNPORT_MUTATE_MATCH -e SIGNPORT_DIFF_SCALE
+          "$PHP_IMAGE" bash -ec '
+          if [[ "$SIGNPORT_CI_MODE" == targeted ]]; then exec bash ../../tools/ci/validate-hub.sh; fi;
+          unset SIGNPORT_MUTATE_MATCH;
           php artisan package:discover --ansi;
           vendor/bin/pint --test;
           vendor/bin/phpstan analyse --no-progress --memory-limit=1G;

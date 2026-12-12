@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+name: Targeted CI
+run-name: Targeted CI · ${{ inputs.scope }} · ${{ inputs.revision }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA to validate
+        required: true
+        type: string
+      scope:
+        description: Component to validate
+        required: true
+        type: choice
+        options: [governance, protocol, engine, hub]
+      hub_tests:
+        description: Hub only. Space-separated Pest files or directories under tests/
+        type: string
+      mutation_match:
+        description: Hub only. Nonempty SIGNPORT_MUTATE_MATCH regular expression
+        type: string
+      expanded_corpus:
+        description: Hub only. Expand the differential corpus for relevant PHP runtime changes
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  targeted:
+    uses: ./.github/workflows/scaffold.yml
+    with:
+      mode: targeted
+      revision: ${{ inputs.revision }}
+      scope: ${{ inputs.scope }}
+      hub_tests: ${{ inputs.hub_tests }}
+      mutation_match: ${{ inputs.mutation_match }}
+      corpus_scale: ${{ inputs.expanded_corpus && 10 || 1 }}

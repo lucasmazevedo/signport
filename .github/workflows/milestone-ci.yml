@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+name: Full Milestone CI
+run-name: Full Milestone CI · ${{ inputs.milestone }} · ${{ inputs.revision }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA to validate
+        required: true
+        type: string
+      milestone:
+        description: P1.5 milestone
+        required: true
+        type: choice
+        options: [integrity-recovery, authorization-core, final-acceptance]
+permissions:
+  contents: read
+jobs:
+  milestone:
+    uses: ./.github/workflows/scaffold.yml
+    with:
+      mode: full
+      revision: ${{ inputs.revision }}
+      corpus_scale: ${{ inputs.milestone == 'final-acceptance' && 10 || 1 }}

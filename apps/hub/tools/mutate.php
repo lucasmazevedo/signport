@@ -9,6 +9,12 @@ declare(strict_types=1);
 // a mutation whose text no longer exists fails the run. The pinned runtime carries no coverage driver, so the
 // mutations are listed explicitly instead of generated. Files are restored byte for byte.
 
+$plan = $argc === 2 && $argv[1] === '--plan';
+if ($argc !== 1 && ! $plan) {
+    fwrite(STDERR, "usage: php tools/mutate.php [--plan]\n");
+    exit(1);
+}
+
 $root = dirname(__DIR__);
 $guard = 'app/Domain/Installation/OperatingMode.php';
 $gate = 'app/Domain/Installation/StageGate.php';
@@ -331,7 +337,12 @@ $baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schem
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {
-    $mutations = array_values(array_filter($mutations, static fn (array $m): bool => preg_match("~$only~", $m[0].' '.$m[1].' '.$m[2]) === 1));
+    $pattern = "~$only~";
+    if (trim($only) === '' || @preg_match($pattern, '') === false) {
+        fwrite(STDERR, "SIGNPORT_MUTATE_MATCH must be a nonempty valid regular expression\n");
+        exit(1);
+    }
+    $mutations = array_values(array_filter($mutations, static fn (array $m): bool => preg_match($pattern, $m[0].' '.$m[1].' '.$m[2]) === 1));
     if ($mutations === []) {
         fwrite(STDERR, "no mutations match SIGNPORT_MUTATE_MATCH\n");
         exit(1);
@@ -343,6 +354,21 @@ if ($only !== false) {
         $baselineSuites[implode(' ', $tests)] = $tests;
     }
 }
+// Validate the entire selected inventory before spending time on any baseline or mutation.
+foreach ($mutations as [$file, $from]) {
+    if (substr_count((string) file_get_contents("$root/$file"), $from) !== 1) {
+        fwrite(STDERR, "mutation text not found exactly once in $file: $from\n");
+        exit(1);
+    }
+}
+if ($plan) {
+    echo count($mutations)." selected mutation(s)\n";
+    foreach ($baselineSuites as $tests) {
+        echo 'Baseline: '.implode(' ', $tests)."\n";
+    }
+    exit(0);
+}
+
 foreach ($baselineSuites as $tests) {
     if ($run(...$tests) !== 0) {
         fwrite(STDERR, 'the unmutated suite fails: '.implode(' ', $tests)."\n");
@@ -356,10 +382,6 @@ foreach ($mutations as $mutation) {
     $tests = $mutation[3] ?? $isolated;
     $path = "$root/$file";
     $original = (string) file_get_contents($path);
-    if (substr_count($original, $from) !== 1) {
-        fwrite(STDERR, "mutation text not found exactly once in $file: $from\n");
-        exit(1);
-    }
     try {
         file_put_contents($path, str_replace($from, $to, $original));
         $status = $run(...$tests);

@@ -9,7 +9,7 @@ Tudo roda na imagem derivada revisada (`docker/Dockerfile`: PHP 8.4.28, OpenSSL 
 docker build --platform linux/amd64 -t signport-hub-runtime:a1 apps/hub/docker
 bash tools/ci/verify-composer.sh "$HOME/.cache/signport-composer"   # autentica o Composer 2.11.4 antes de usar
 ```
-Dentro da imagem, em `apps/hub`: `COMPOSER_PHAR=<phar autenticado> sh tools/install-dependencies.sh` (instalação em estágios; sem `vendor/` prévio), depois `php artisan package:discover`, `vendor/bin/pint --test`, `vendor/bin/phpstan analyse`, `vendor/bin/pest` (precisa de um PostgreSQL descartável: `DB_*` e `SIGNPORT_TEST_PG_EPHEMERAL=1`), `php tools/smoke.php`, `php tools/mutate.php`. O job `hub` em `.github/workflows/scaffold.yml` é a sequência de referência.
+Dentro da imagem, em `apps/hub`: `COMPOSER_PHAR=<phar autenticado> sh tools/install-dependencies.sh` (instalação em estágios; sem `vendor/` prévio), depois `php artisan package:discover`, `vendor/bin/pint --test`, `vendor/bin/phpstan analyse`, `vendor/bin/pest` (precisa de um PostgreSQL descartável: `DB_*` e `SIGNPORT_TEST_PG_EPHEMERAL=1`), `php tools/smoke.php`, `php tools/mutate.php`. O job reutilizável `hub` em `.github/workflows/scaffold.yml` é a sequência de referência. O [fluxo de validação por marco](../../docs/agent-workflow.md#development-efficiency-and-ci-validation) define quando usar cada nível e como selecionar testes e mutações.
 
 Os testes entre linguagens (`tests/CrossLanguage`) exigem o Node 22.19.0 (`SIGNPORT_NODE`) e `pnpm install --frozen-lockfile` em `packages/protocol`; sem eles a suíte falha (não pula). `SIGNPORT_DIFF_SCALE=<n>` amplia os corpora (usar `php -d memory_limit=4G`).
 
