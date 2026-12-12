@@ -5,11 +5,15 @@
 
 declare(strict_types=1);
 
+use App\Domain\Consent\Consents;
 use App\Domain\Documents\Documents;
 use App\Domain\Engine\CreateEnd;
 use App\Domain\Engine\DeleteEnd;
 use App\Domain\Engine\StartAttempt;
 use App\Domain\Installation\Mode;
+use App\Domain\LocalAuthorization\IssueAuthorization;
+use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
+use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\Signatures\SigningWorkflow;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Engine\EngineClient;
@@ -200,4 +204,25 @@ it('deletes the preparation of a cancelled attempt whose create is learned late'
     $id = DB::table('engine_preparations')->where('attempt_id', $attempt)->value('preparation_id');
     expect(Dispatch::dispatcher()->delete($this->a->tenant, $attempt))->toBe(DeleteEnd::Deleted)
         ->and(realClientFor($engine)->getPreparation($id, new MonotonicDeadline(20))->value->status)->toBe('cancelled');
+});
+
+it('issues and replays an authorization bound to what the real Engine prepared', function (): void {
+    app(SecretAdministration::class)->rotate(SecretKind::Sealing);
+    app(SecretAdministration::class)->rotate(SecretKind::Hmac);
+    $engine = realStartEngine();
+    [$attempt] = realAttempt($engine);
+    expect(Dispatch::dispatcher()->create($this->a->tenant, $attempt))->toBe(CreateEnd::Bound);
+    $consents = app(Consents::class);
+    $consents->record($this->a->actor(), $attempt, $consents->preview($this->a->actor(), $attempt)->sha256);
+
+    $issued = app(IssueAuthorization::class)->issue($this->a->user, $attempt, 'synthetic-real-engine-key-1');
+    $replayed = app(IssueAuthorization::class)->issue($this->a->user, $attempt, 'synthetic-real-engine-key-1');
+
+    $claims = json_decode((string) base64_decode(strtr(explode('.', json_decode($issued, true)['jws'])[1], '-_', '+/')), true);
+    $row = DB::selectOne('SELECT * FROM engine_preparations WHERE attempt_id = ?', [$attempt]);
+    expect($replayed)->toBe($issued)
+        ->and($claims['preparation_id'])->toBe($row->preparation_id)
+        ->and($claims['signed_attributes_digest_b64'])->toBe($row->signed_attributes_digest_b64)
+        ->and($claims['certificate_sha256'])->toBe($row->certificate_sha256)
+        ->and(DB::table('engine_observations')->where('attempt_id', $attempt)->where('observed_status', 'prepared')->count())->toBeGreaterThanOrEqual(2);
 });

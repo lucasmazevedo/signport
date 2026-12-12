@@ -37,10 +37,16 @@ arch('cryptographic code uses only the strict decoders')
     ->expect(['json_decode', 'openssl_sign', 'openssl_verify'])
     ->not->toBeUsedIn(['App\Infrastructure', 'App\Domain']);
 
-it('exposes only the public identity routes, and no authorization route yet', function (): void {
+it('exposes the identity routes, issuance and the signer pages, and no consume or revoke route yet', function (): void {
     $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/api.php');
-    preg_match_all("/Route::(\w+)\('([^']+)'/", $source, $routes);
-    expect($routes[1])->toBe(['get', 'get', 'options'])->and($routes[2])->toBe(['/.well-known/jwks.json', '/api/v1/instance', '/{path}']);
+    preg_match_all("/Route::(get|post|put|patch|delete|options|any|match)\('([^']+)'/", $source, $routes);
+    expect(array_map(null, $routes[1], $routes[2]))->toBe([
+        ['post', '/api/v1/local/authorizations'],
+        ['get', '/login'], ['post', '/login'], ['post', '/logout'],
+        ['get', '/consent/{attempt}'], ['get', '/consent/{attempt}/document'], ['post', '/consent/{attempt}'],
+        ['post', '/consent/{attempt}/withdraw'],
+        ['get', '/.well-known/jwks.json'], ['get', '/api/v1/instance'], ['options', '/{path}'],
+    ]);
 });
 
 // Only the installation domain writes identity and key rows (plan §5.1), and keys are read through SigningKeyring.
@@ -61,15 +67,16 @@ it('has one writer for authorizations and one for the audit log', function (): v
         }
     }
     sort($writers['audit_events']);
+    sort($writers['local_authorizations']);
 
     expect($writers)->toBe([
-        'local_authorizations' => ['Domain/LocalAuthorization/AuthorizationRevocation.php'],
+        'local_authorizations' => ['Domain/LocalAuthorization/AuthorizationRevocation.php', 'Domain/LocalAuthorization/IssueAuthorization.php'],
         'audit_events' => ['Domain/Audit/AuditRecorder.php', 'Domain/Audit/AuditRetention.php'],
     ]);
 });
 
-arch('the domain actions of A2b stay out of the HTTP layer')
-    ->expect(['App\Domain\Consent', 'App\Domain\Documents', 'App\Domain\Engine', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
+arch('request creation, Engine work and authorization writes stay out of the HTTP layer')
+    ->expect(['App\Domain\Engine', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
     ->not->toBeUsedIn('App\Http');
 
 // Only the dispatcher and the observation path use the preparation client in the domain.

@@ -37,9 +37,10 @@ it('refuses every action while the installation itself refuses', function () use
     }
 });
 
-it('declares no completed stage in this build', function (): void {
+it('opens issuance, replay and attempt start in this build, and neither consumption nor revocation', function (): void {
     foreach (AuthorizationAction::cases() as $action) {
-        expect(StageGate::ofThisBuild()->satisfies($action))->toBeFalse();
+        expect(StageGate::ofThisBuild()->satisfies($action))
+            ->toBe(! in_array($action, [AuthorizationAction::Consume, AuthorizationAction::Revoke], true));
     }
 });
 
