@@ -261,6 +261,10 @@ it('does not replay once the authorization is used up or gone', function (string
     Issuance::answer($attempt);
 
     expect(refusedIssue($attempt, KEY)[0])->toBe(IssuanceRefusal::Conflict);
+    if ($change === 'consumed') {
+        Issuance::answer($attempt);
+        expect(refusedIssue($attempt)[0])->toBe(IssuanceRefusal::AttemptNotActive)->and(authorizationsOf($attempt))->toBe(['consumed']);
+    }
     if ($change === 'ciphertext removed') {
         expect(authorizationsOf($attempt))->toBe(['issued']);
     }
