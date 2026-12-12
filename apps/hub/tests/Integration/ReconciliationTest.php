@@ -110,12 +110,12 @@ it('never dispatches a historical reservation and leaves its held attempt alone'
     rcForce('engine_preparations', "UPDATE engine_preparations SET request_state = 'historical' WHERE attempt_id = ?", [$attempt]);
     rcForce('signing_attempts', "UPDATE signing_attempts SET status = 'reconciliation_required', integrity_hold = true, expires_at = clock_timestamp() - interval '1 hour' WHERE id = ?", [$attempt]);
 
-    expect(rcPass())->toMatchArray(['creates' => 0, 'attempts_expired' => 0, 'held' => 1])
+    expect(rcPass())->toMatchArray(['creates' => 0, 'attempts_overdue' => 0, 'held' => 1])
         ->and(Dispatch::attemptStatus($attempt))->toBe('reconciliation_required')
         ->and(rcSent($this->engine))->toBe([]);
 });
 
-it('expires what is past its deadline and ends its authorization, and nothing else', function (): void {
+it('expires what is past its deadline, holds a consumed attempt, and touches nothing else', function (): void {
     $past = function (string $attempt, string $table = 'signing_attempts'): void {
         $column = $table === 'signing_attempts' ? 'id' : 'attempt_id';
         rcForce($table, "UPDATE $table SET expires_at = clock_timestamp() - interval '1 second' WHERE $column = ?", [$attempt]);
@@ -136,9 +136,10 @@ it('expires what is past its deadline and ends its authorization, and nothing el
     $past($preparationGone, 'engine_preparations');
     $past($consumedPreparationGone->attempt, 'engine_preparations');
 
-    expect(rcPass())->toMatchArray(['attempts_expired' => 4, 'failed' => 0])
+    expect(rcPass())->toMatchArray(['attempts_overdue' => 4, 'failed' => 0])
         ->and(array_map(Dispatch::attemptStatus(...), [$consent, $issued->attempt, $signing->attempt, $preparationGone]))
-        ->toBe(['expired', 'expired', 'expired', 'expired'])
+        ->toBe(['expired', 'expired', 'reconciliation_required', 'expired'])
+        ->and(DB::table('signing_attempts')->where('id', $signing->attempt)->value('failure_code'))->toBe('result_deadline')
         ->and(Dispatch::attemptStatus($consumedPreparationGone->attempt))->toBe('signing')
         ->and(Dispatch::attemptStatus($live))->toBe('awaiting_signature')
         ->and(Dispatch::attemptStatus($held))->toBe('reconciliation_required')
@@ -148,7 +149,7 @@ it('expires what is past its deadline and ends its authorization, and nothing el
         ->and(DB::table('local_authorizations')->where('id', $issued->authorization)->value('status'))->not->toBe('issued')
         ->and(DB::table('local_authorizations')->where('id', $signing->authorization)->value('status'))->toBe('consumed')
         ->and(Domain::events($consent))->toContain('attempt.expired')
-        ->and(rcPass())->toMatchArray(['attempts_expired' => 0]);
+        ->and(rcPass())->toMatchArray(['attempts_overdue' => 0]);
 });
 
 it('expires a preparing attempt whose late binding was for cleanup only', function (): void {
@@ -302,10 +303,16 @@ it('removes the request material of long-ended attempts only', function (): void
     $old = Issuance::consented($this->a);
     $recent = Issuance::consented($this->a);
     $heldOld = Issuance::consented($this->a);
+    // Held past its deadline and closed only now: it became terminal today.
+    $closedNow = Issuance::consented($this->a);
+    rcForce('signing_attempts', "UPDATE signing_attempts SET status = 'reconciliation_required', integrity_hold = true, expires_at = clock_timestamp() - interval '40 days' WHERE id = ?", [$closedNow]);
+    app(Reconciler::class)->close($closedNow);
+    rcForce('engine_preparations', "UPDATE engine_preparations SET expires_at = clock_timestamp() - interval '1 second' WHERE attempt_id = ?", [$closedNow]);
     foreach ([$old, $recent] as $attempt) {
         app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
         rcForce('engine_preparations', "UPDATE engine_preparations SET expires_at = clock_timestamp() - interval '1 second' WHERE attempt_id = ?", [$attempt]);
     }
+    rcForce('audit_events', "UPDATE audit_events SET occurred_at = clock_timestamp() - interval '31 days' WHERE target_id = ?", [$old]);
     rcForce('signing_attempts', "UPDATE signing_attempts SET expires_at = clock_timestamp() - interval '31 days' WHERE id IN (?, ?)", [$old, $heldOld]);
     rcForce('signing_attempts', "UPDATE signing_attempts SET expires_at = clock_timestamp() - interval '29 days' WHERE id = ?", [$recent]);
     rcForce('signing_attempts', "UPDATE signing_attempts SET status = 'reconciliation_required', integrity_hold = true WHERE id = ?", [$heldOld]);
@@ -325,6 +332,21 @@ it('sends one delete per pass while the Engine cannot answer', function (): void
         ->and(rcSent($this->engine))->toHaveCount(1)
         ->and(rcPass())->toMatchArray(['deletes' => 1])
         ->and(rcSent($this->engine))->toHaveCount(2);
+});
+
+it('is not starved by reservations that can never be dispatched', function (): void {
+    // More than a batch of them, all older than the one that can still be sent.
+    for ($i = 0; $i < 101; $i++) {
+        $abandoned = $this->a->attempt();
+        $this->a->reserve($abandoned);
+        app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $abandoned);
+    }
+    [$eligible] = Dispatch::start($this->a, $this->engine);
+    Dispatch::script([['status' => 201, 'body' => Dispatch::created($eligible, Dispatch::newId())]]);
+
+    expect(rcPass())->toMatchArray(['creates' => 1, 'failed' => 0])
+        ->and(Dispatch::attemptStatus($eligible))->toBe('awaiting_consent')
+        ->and(Dispatch::creates($this->engine))->toHaveCount(1);
 });
 
 it('does nothing while the installation recovers or without a usable mode', function (): void {

@@ -38,14 +38,14 @@ Limites conhecidos: o checksum dos arquivos detecta corrupção, não adulteraç
 
 1. materializa holds de gerações de integridade antigas e a expiração de autorizações;
 2. retoma criações interrompidas ou incertas, **um envio por passagem**, com a mesma chave de idempotência e dentro do horizonte; reservas históricas (restore) nunca são enviadas;
-3. expira tentativas vencidas e as que perderam a preparação antes do consumo; uma autorização consumida nunca é alterada, reassinada ou reenviada;
+3. expira tentativas vencidas e as que perderam a preparação antes do consumo; uma tentativa consumida (`signing`) vencida vai para `reconciliation_required` (`result_deadline`), pois pode existir assinatura bruta; uma autorização consumida nunca é alterada, reassinada ou reenviada;
 4. envia os `DELETE` pendentes (tentativa cancelada ou encerrada, resultado tardio), um envio por passagem; recusa ou conflito do Engine é definitivo;
 5. observa toda preparação vinculada ainda viva (regressão, divergência e ausência viram incidentes);
 6. remove o material de requisição de tentativas terminais 30 dias após o prazo da tentativa.
 
 A saída traz contadores; `held` (tentativas em `reconciliation_required`) e `open_incidents` pedem decisão do operador, e `failed > 0` sai com código 1 (o log registra só etapa, id da tentativa e classe da exceção). `signport:reconcile --close=<attempt>` encerra como `failed` uma tentativa em `reconciliation_required`: o hold permanece, o `DELETE` no Engine é solicitado e nada volta a ser elegível. Incidentes continuam nos comandos `signport:engine:incident:*`.
 
-Limites: `consume_outcome_unknown` é registrado (best-effort) pelo próprio consumo, não pelo reconciliador, que não tem evidência durável de um resultado nunca gravado; `Retry-After` do Engine não atravessa passagens; um lote usa no máximo 60 s iniciando chamadas ao Engine e adia o restante. Ainda não há rota nem comando que chame `StartAttempt` (P5).
+Limites: `consume_outcome_unknown` é registrado (best-effort) pelo próprio consumo, não pelo reconciliador, que não tem evidência durável de um resultado nunca gravado; `Retry-After` do Engine não atravessa passagens; cada etapa com Engine inicia chamadas por no máximo 20 s e adia o restante, mas uma chamada em curso vai até o seu próprio prazo: agende sem sobreposição (por exemplo, `flock -n`). Ainda não há rota nem comando que chame `StartAttempt` (P5).
 
 ## Domínio e auditoria (A2b)
 Uma migration cria identidade e tenancy, documentos e versões, solicitações, tentativas, consentimentos, auditoria e **apenas os esquemas** de autorização, idempotência, despacho/observação do Engine e incidentes. As invariantes valem no banco (FKs compostas por tenant, unicidades, checks e triggers); a migration não é reversível. Não há rota HTTP, sessão, login, emissão, consumo, `StartAttempt` nem chamada ao Engine. As ações de domínio (`Documents`, `SigningWorkflow`, `Consents`) recebem um `Actor` já autenticado por quem as chamar, o que ainda não existe.

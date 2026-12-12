@@ -9,6 +9,7 @@ namespace App\Domain\Reconciliation;
 
 use App\Domain\DomainRefused;
 use App\Domain\Engine\AttemptOutcomes;
+use App\Domain\Engine\CreateEnd;
 use App\Domain\Engine\DeleteEnd;
 use App\Domain\Engine\EngineDispatcher;
 use App\Domain\Engine\EngineObservations;
@@ -38,8 +39,8 @@ final readonly class Reconciler
     /** Items of one step in one pass, the least recently touched first so that a failing item starves nobody. */
     private const int BATCH = 100;
 
-    /** Seconds after which a pass starts no further Engine call. */
-    private const float ENGINE_BUDGET = 60.0;
+    /** Seconds after which one Engine step starts no further call; each step has its own, so none starves another. */
+    private const float ENGINE_BUDGET = 20.0;
 
     private const int MATERIAL_DAYS = 30;
 
@@ -65,7 +66,7 @@ final readonly class Reconciler
         if ($state !== 'serving') {
             throw DomainRefused::unavailable('the installation is recovering');
         }
-        $report = ['held_by_generation' => 0, 'authorizations_expired' => 0, 'attempts_expired' => 0, 'creates' => 0, 'deletes' => 0,
+        $report = ['held_by_generation' => 0, 'authorizations_expired' => 0, 'attempts_overdue' => 0, 'creates' => 0, 'deletes' => 0,
             'observations' => 0, 'material_removed' => 0, 'deferred' => 0, 'failed' => 0, 'held' => 0, 'open_incidents' => 0];
 
         $this->guarded($report, 'generation', null, function () use (&$report): void {
@@ -74,11 +75,10 @@ final readonly class Reconciler
         $this->guarded($report, 'authorization_expiry', null, function () use (&$report): void {
             $report['authorizations_expired'] += $this->authorizations->run();
         });
-        $budget = new MonotonicDeadline(self::ENGINE_BUDGET);
-        $this->creates($report, $budget);
+        $this->creates($report);
         $this->expire($report);
-        $this->deletes($report, $budget);
-        $this->observe($report, $budget);
+        $this->deletes($report);
+        $this->observe($report);
         $this->removeMaterial($report);
 
         $totals = Row::of($this->database->selectOne(
@@ -119,25 +119,32 @@ final readonly class Reconciler
 
     /**
      * Interrupted or uncertain creates (§15.3), one send each as for the deletes below: an attempt still being prepared, or a cancelled one whose
-     * preparation may exist. The dispatcher applies eligibility and the horizon; historical reservations are never
-     * selected.
+     * preparation may exist. The dispatcher decides eligibility and the horizon; the selection leaves out what it would
+     * refuse without a dispatch row, which would otherwise stay at the head of the batch and starve the rest.
+     * Historical reservations are never selected.
      *
      * @param  array<string, int>  $report
      */
-    private function creates(array &$report, MonotonicDeadline $budget): void
+    private function creates(array &$report): void
     {
         $due = $this->database->select(
             'SELECT p.tenant_id, p.attempt_id FROM engine_preparations p '
             .'JOIN signing_attempts a ON a.tenant_id = p.tenant_id AND a.id = p.attempt_id CROSS JOIN installation i '
             ."WHERE p.request_state = 'reserved' AND p.restore_epoch = i.restore_epoch "
+            .'AND NOT a.integrity_hold AND a.integrity_generation = i.integrity_generation '
+            ."AND EXISTS (SELECT 1 FROM tenants t WHERE t.id = a.tenant_id AND t.status = 'active') "
+            ."AND NOT EXISTS (SELECT 1 FROM engine_integrity_incidents x WHERE x.status <> 'cleared' "
+            ."AND (x.scope = 'global' OR x.attempt_id = a.id)) "
             ."AND (a.status = 'preparing' OR (a.status = 'cancelled' AND p.cancel_requested_at IS NOT NULL "
-            .'AND p.requested_expires_at > clock_timestamp())) '
+            .'AND p.requested_expires_at > clock_timestamp() '
+            ."AND EXISTS (SELECT 1 FROM engine_dispatches c WHERE c.attempt_id = p.attempt_id AND c.operation = 'create' "
+            ."AND c.outcome IN ('pending', 'unknown', 'created')))) "
             .'ORDER BY (SELECT max(d.claimed_at) FROM engine_dispatches d WHERE d.attempt_id = p.attempt_id) NULLS FIRST, p.attempt_id '
             .'LIMIT '.self::BATCH,
         );
-        $this->engine($report, $budget, 'create', $due, function (string $tenant, string $attempt) use (&$report): void {
-            $this->dispatcher->create($tenant, $attempt, 1);
-            $report['creates']++;
+        $this->engine($report, 'create', $due, function (string $tenant, string $attempt) use (&$report): void {
+            $end = $this->dispatcher->create($tenant, $attempt, 1);
+            $report['creates'] += (int) ($end !== CreateEnd::NotDispatched && $end !== CreateEnd::Superseded);
         });
     }
 
@@ -156,7 +163,7 @@ final readonly class Reconciler
             $tenant = $row->string('tenant_id');
             $attempt = $row->string('attempt_id');
             $this->guarded($report, 'expiry', $attempt, function () use (&$report, $row, $tenant, $attempt): void {
-                $report['attempts_expired'] += Locks::decision($this->database, function () use ($row, $tenant, $attempt): int {
+                $report['attempts_overdue'] += Locks::decision($this->database, function () use ($row, $tenant, $attempt): int {
                     $this->lockAttempt($tenant, $row->string('signing_request_id'), $attempt);
 
                     return (int) $this->outcomes->expireDue($tenant, $attempt);
@@ -171,7 +178,7 @@ final readonly class Reconciler
      *
      * @param  array<string, int>  $report
      */
-    private function deletes(array &$report, MonotonicDeadline $budget): void
+    private function deletes(array &$report): void
     {
         $due = $this->database->select(
             'SELECT p.tenant_id, p.attempt_id FROM engine_preparations p '
@@ -182,7 +189,7 @@ final readonly class Reconciler
             .'ORDER BY (SELECT max(d.claimed_at) FROM engine_dispatches d WHERE d.attempt_id = p.attempt_id) NULLS FIRST, p.attempt_id '
             .'LIMIT '.self::BATCH,
         );
-        $this->engine($report, $budget, 'delete', $due, function (string $tenant, string $attempt) use (&$report): void {
+        $this->engine($report, 'delete', $due, function (string $tenant, string $attempt) use (&$report): void {
             $report['deletes'] += (int) ($this->dispatcher->delete($tenant, $attempt, 1) === DeleteEnd::Deleted);
         });
     }
@@ -192,7 +199,7 @@ final readonly class Reconciler
      *
      * @param  array<string, int>  $report
      */
-    private function observe(array &$report, MonotonicDeadline $budget): void
+    private function observe(array &$report): void
     {
         $due = $this->database->select(
             'SELECT p.tenant_id, p.attempt_id FROM engine_preparations p '
@@ -202,7 +209,7 @@ final readonly class Reconciler
             .'ORDER BY (SELECT max(o.response_seq) FROM engine_observations o WHERE o.attempt_id = p.attempt_id) NULLS FIRST, p.attempt_id '
             .'LIMIT '.self::BATCH,
         );
-        $this->engine($report, $budget, 'observe', $due, function (string $tenant, string $attempt) use (&$report): void {
+        $this->engine($report, 'observe', $due, function (string $tenant, string $attempt) use (&$report): void {
             $this->observations->read($tenant, $attempt, new MonotonicDeadline(10.0));
             $report['observations']++;
         });
@@ -210,7 +217,7 @@ final readonly class Reconciler
 
     /**
      * Request material of attempts that ended long ago (§15.3, terminal cleanup). The attempt's deadline stands for its
-     * end; only the database function can remove it, and only from a terminal attempt.
+     * end unless its terminal event is younger; only the database function can remove it, and only from a terminal attempt.
      *
      * @param  array<string, int>  $report
      */
@@ -219,8 +226,11 @@ final readonly class Reconciler
         $due = $this->database->select(
             'SELECT p.attempt_id FROM engine_preparations p JOIN signing_attempts a ON a.tenant_id = p.tenant_id AND a.id = p.attempt_id '
             ."WHERE p.request_material_enc IS NOT NULL AND a.status IN ('failed', 'cancelled', 'expired') "
-            .'AND a.expires_at <= clock_timestamp() - make_interval(days => ?) ORDER BY a.expires_at LIMIT '.self::BATCH,
-            [self::MATERIAL_DAYS],
+            .'AND a.expires_at <= clock_timestamp() - make_interval(days => ?) '
+            ."AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.target_type = 'attempt' AND e.target_id = a.id::text "
+            ."AND e.event_type IN ('attempt.failed', 'attempt.cancelled', 'attempt.expired') "
+            .'AND e.occurred_at > clock_timestamp() - make_interval(days => ?)) ORDER BY a.expires_at LIMIT '.self::BATCH,
+            [self::MATERIAL_DAYS, self::MATERIAL_DAYS],
         );
         foreach ($due as $found) {
             $attempt = Row::of($found)->string('attempt_id');
@@ -236,8 +246,9 @@ final readonly class Reconciler
      * @param  array<array-key, mixed>  $due
      * @param  Closure(string, string): void  $work
      */
-    private function engine(array &$report, MonotonicDeadline $budget, string $step, array $due, Closure $work): void
+    private function engine(array &$report, string $step, array $due, Closure $work): void
     {
+        $budget = new MonotonicDeadline(self::ENGINE_BUDGET);
         foreach (array_values($due) as $position => $found) {
             if ($budget->expired()) {
                 $report['deferred'] += count($due) - $position;

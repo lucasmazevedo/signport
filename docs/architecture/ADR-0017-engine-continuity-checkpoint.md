@@ -75,6 +75,8 @@ None for B: nothing is implemented. Required research before any implementation 
 2. which counters can be exported without weakening the key catalog's guarantees or leaking usage information;
 3. behaviour under concurrency, retries, lost responses and crashes on either side without false regression;
 4. the re-baselining procedure for each restore combination, including a repeated restore of one snapshot;
-5. whether detection after the fact justifies the cost, compared with C or D for the nonce risk.
+5. whether detection after the fact justifies the cost, compared with C or D for the nonce risk;
+6. durable assignment of `h` before each exchange (as a dispatch claim does), so that a Hub transaction aborted after a send is not read as Hub rollback;
+7. comparison of counters per key identity across key rotation and `recover_after_restore`, so that a new key starting low is not read as a regression.
 
 Required acceptance criteria for an implementation: every rollback class of plan §17.2 column B reproduced without the protocol and detected with it, on the real Engine and PostgreSQL; no false incident across concurrent, delayed and retried exchanges; normal progress never classified as rollback; fail-closed behaviour on missing, malformed or unauthenticated checkpoints; re-baselining impossible without explicit acknowledgement on both sides; and evidence criteria for closing #36 and #37 approved separately (D-A12 item 5).

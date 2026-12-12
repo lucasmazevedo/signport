@@ -65,7 +65,8 @@ final readonly class AttemptOutcomes
     /**
      * Materializes the expiry of an attempt whose own deadline passed, or whose bound preparation expired before it was
      * consumed (plan §10, §15.4). The caller holds the attempt (L8) and its preparation (L10). An authorization still
-     * issued ends in the same transaction.
+     * issued ends in the same transaction. A consumed attempt (`signing`) is ambiguous at its deadline, since a raw
+     * signature may exist: it is held for reconciliation (§10, result deadline), never silently expired.
      */
     public function expireDue(string $tenantId, string $attemptId): bool
     {
@@ -73,7 +74,7 @@ final readonly class AttemptOutcomes
             throw new LogicException('an attempt changes inside a transaction');
         }
         $found = $this->database->selectOne(
-            'SELECT a.expires_at <= clock_timestamp() AS past, '
+            'SELECT a.status, a.expires_at <= clock_timestamp() AS past, '
             ."coalesce(a.status IN ('awaiting_consent', 'awaiting_signature') AND p.expires_at <= clock_timestamp(), false) AS preparation_past "
             .'FROM signing_attempts a LEFT JOIN engine_preparations p ON p.tenant_id = a.tenant_id AND p.attempt_id = a.id '
             ."WHERE a.tenant_id = ? AND a.id = ? AND a.status IN ('preparing', 'awaiting_consent', 'awaiting_signature', 'signing')",
@@ -85,6 +86,9 @@ final readonly class AttemptOutcomes
         $row = Row::of($found);
         if (! $row->bool('past') && ! $row->bool('preparation_past')) {
             return false;
+        }
+        if ($row->string('status') === 'signing') {
+            return $this->requireReconciliation($tenantId, $attemptId, 'result_deadline');
         }
         $code = $row->bool('past') ? 'attempt_expired' : 'preparation_expired';
         $this->revocation->expire($tenantId, $attemptId);
