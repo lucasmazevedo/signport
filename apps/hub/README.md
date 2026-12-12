@@ -1,6 +1,6 @@
 # apps/hub
 
-Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a), identidade da instalação com keyring (A2a) persistência de domínio (A2b) e o cliente do Engine (A4a) e despacho durável de `StartAttempt` (A4b), aceitos após o CI pós-merge da PR #55 do plano `docs/plans/P1.5-authorization-foundation.md`. Rotas públicas: `GET /.well-known/jwks.json` e `GET /api/v1/instance`. **Não há emissão, consumo nem qualquer endpoint de autorização.** Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
+Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a), identidade da instalação com keyring (A2a) persistência de domínio (A2b) e o cliente do Engine (A4a) e despacho durável de `StartAttempt` (A4b), aceitos após o CI pós-merge da PR #55 do plano `docs/plans/P1.5-authorization-foundation.md`. Rotas públicas: `GET /.well-known/jwks.json` e `GET /api/v1/instance`. Os endpoints de autorização (emissão, consumo e revogação) estão descritos nas seções A5 e A6a; produção continua proibida. Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
 
 ## Runtime
 Tudo roda na imagem derivada revisada (`docker/Dockerfile`: PHP 8.4.28, OpenSSL 3.5.9, `linux/amd64`, por digest de plataforma), com PostgreSQL 18.7. O PHP do host não é usado. A aceitação das imagens base (sem assinatura do publisher) vale somente para desenvolvimento e CI pré-alpha (M-A06).
@@ -92,11 +92,23 @@ php artisan signport:authorizations:expire       # a cada minuto: expira e apaga
 php artisan signport:authority:suspend user|tenant|membership <id>
 ```
 
-Apagar arquivo não é apagamento seguro; cópias históricas em WAL e backup permanecem. Consumo e revogação HTTP chegam no A6a e seus gates continuam fechados. Produção segue proibida. D-A05, D-A06 e D-A07, e as partes de emissão e replay de D-A08 e D-A09, foram aceitas em 12/12/2026 (plano §23); D-A14 segue pendente.
+Apagar arquivo não é apagamento seguro; cópias históricas em WAL e backup permanecem. Produção segue proibida. D-A05, D-A06 e D-A07, e as partes de emissão e replay de D-A08 e D-A09, foram aceitas em 12/12/2026 (plano §23); D-A14 segue pendente.
 
 Falha de consistência ou de contrato na construção dos claims responde 500 e grava `authorization.integrity_failed`. `revoked_at` e `expired_at` usam o instante amostrado da decisão.
 
 Backlog aceito, sem bloquear: limite de login por conta (hoje por e-mail e endereço); CSRF só por cabeçalho na rota de API; não há rota HTTP para criar versões e solicitações (P5); `StartAttempt` aceita qualquer origem https e a divergência só é recusada na emissão.
+
+## Consumo e revogação (A6a)
+
+`POST /api/v1/local/authorizations/consume` é chamada pelo host nativo, sem sessão nem cookies: a credencial é o próprio JWS, repetido junto com `attempt_id`, fingerprint e digest. A identidade é o `jti` com o contexto persistido, nunca os bytes da assinatura (RS-08). A decisão corre sob F0 e a ordem de locks do plano §12.3, com um instante amostrado do PostgreSQL, e grava `consumed`, a tentativa `signing` e um evento `authorization.consumed` na mesma transação. A classificação segue o §12.1; todo erro do consumo sai com `retryable: false`.
+
+Se o resultado do `COMMIT` for desconhecido, uma conexão nova trava a mesma linha e só confirma o sucesso quando o marcador é o da própria execução e a continuidade do banco (instalação, recuperação, época, cluster, timeline e servidor) é a mesma; caso contrário responde `REPLAY` ou 503, sem repetir o consumo. Resposta positiva depois do prazo (`signport.consume_response_deadline_seconds`, até 8 s) vira 503: a autorização fica consumida e o host não assina.
+
+`POST /api/v1/local/authorizations/{id}/revoke` é do signatário (sessão e CSRF), com `Idempotency-Key` opcional; consumida responde 409. Limites: `signport.consumptions_per_minute_per_network` (60, por /24 ou /48) e `signport.revocations_per_minute_per_user` (30).
+
+O consumidor de referência (`tests/CrossLanguage/reference-consumer.mjs`) é só de teste: assina uma única vez, depois de um 200 pontual, válido e correspondente, da releitura do fingerprint e das checagens temporais. O HUB-13 (`tests/Integration/ConsumeHub13Test.php`) usa 32 processos e 200 rodadas; `SIGNPORT_HUB13_ITERATIONS` reduz apenas execuções de desenvolvimento.
+
+Limite conhecido: a espera da conexão de resolução é limitada pelos timeouts do servidor e pelo prazo de conexão; uma rede muda depois da conexão depende do timeout do worker.
 
 ## Modo operacional
 `SIGNPORT_OPERATING_MODE` (`production`, `development`, `testing`, `prealpha`). Ausente ou desconhecido = fechado. Builds P1.5 recusam `production`; `testing` só vale com `APP_ENV=testing` (o `--env` da linha de comando não basta) e sem configuração em cache; `prealpha` não tem registro de aceite ainda, logo fica fechado. Toda ação de autorização, por HTTP (`signport.gate:<ação>`) ou console (`signport:gate:check <ação>`), passa por `OperatingMode::require`.
@@ -120,7 +132,7 @@ Backlog aceito, sem bloquear: limite de login por conta (hoje por e-mail e ender
 - **Despacho (R4-05):** linha `engine_dispatches` ≠ requisição de rede ≠ preparação vinculada. Há no máximo uma linha `pending` por operação (índice parcial); **não** se afirma exclusão mútua de rede. A segurança repousa na chave de idempotência estável por tentativa, na incerteza nunca apagada (`unknown` é final) e no CAS de vínculo (`PreparationBinding`, três caminhos mutuamente exclusivos). Uma resposta tardia (cancelamento, expiração, restore, hold, incidente) só registra o id para limpeza e jamais reativa a tentativa.
 - **Tempo:** decisões de validade usam o relógio do PostgreSQL, amostrado uma vez após os locks; o prazo da operação inteira (esperas e chamadas HTTP) é monotônico (`hrtime`) e criado uma vez. Horizonte `H = requested_expires_at − 60 s`; backoff 2, 4, 8, 16, 30, 30 s com jitter até +20 %; `Retry-After` honrado, nunca além de `H`.
 - **R4-08:** `engine_preparations.request_material_enc` guarda o DER do certificado e da cadeia, cifrado com `APP_KEY`; o hash do corpo canônico é reconferido antes de cada envio. Rótulo do certificado: modelo controlado, sem texto de titular nem de emissor (lista de emissores é do operador, adiada).
-- **Pendências herdadas, não resolvidas aqui:** lista de emissores do rótulo; incidentes globais e observações (A7a); enforcement de restore (A6b); consumo atômico (A6a); tela de consentimento (A5); D-A15.
+- **Pendências herdadas, não resolvidas aqui:** lista de emissores do rótulo; incidentes globais e observações (A7a); enforcement de restore (A6b); tela de consentimento (A5); D-A15.
 - **Testes:** o harness `tests/Support/engine_server.py` roda o `create_app` de produção do Engine (perfil de teste, PKI sintética). CI e execução local precisam de `SIGNPORT_ENGINE_PYTHON` e `SIGNPORT_ENGINE_ROOT`; ausência falha, não pula.
 
 ## Observações de integridade do Engine (A7a)

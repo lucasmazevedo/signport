@@ -42,6 +42,13 @@ final readonly class AuthorizationRevocation
         $this->revoke('tenant_id = ? AND id = ?', [$tenantId, $authorizationId], $reason, ActorType::System, null, decidedAt: $decidedAt);
     }
 
+    /** By the bound signer. The stored reason is fixed; the client's word is only the audit label. */
+    public function bySigner(string $tenantId, string $authorizationId, string $actorId, string $label, string $decidedAt): void
+    {
+        $this->revoke('tenant_id = ? AND id = ?', [$tenantId, $authorizationId], AuthorizationRevocationReason::UserCancelled,
+            ActorType::User, $actorId, decidedAt: $decidedAt, label: $label);
+    }
+
     /** One batch of the authorizations still issued under a key. */
     public function batchOfKey(string $kid): void
     {
@@ -121,6 +128,7 @@ final readonly class AuthorizationRevocation
         ?string $actorId,
         AuditEvent $event = AuditEvent::AuthorizationRevoked,
         ?string $decidedAt = null,
+        ?string $label = null,
     ): void {
         $this->requireTransaction();
         $rows = $this->database->select(
@@ -144,7 +152,7 @@ final readonly class AuthorizationRevocation
                 throw new RuntimeException('the database clock stepped back during a revocation');
             }
             $this->audit->record($event, $actor, $row->string('id'),
-                ['reason' => $reason->value, 'attempt_id' => $row->string('attempt_id')], $actorId, $row->string('tenant_id'));
+                ['reason' => $label ?? $reason->value, 'attempt_id' => $row->string('attempt_id')], $actorId, $row->string('tenant_id'));
         }
     }
 

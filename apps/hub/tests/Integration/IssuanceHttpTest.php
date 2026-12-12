@@ -5,11 +5,15 @@
 
 declare(strict_types=1);
 
+use App\Domain\LocalAuthorization\RevokeAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Http\Controllers\Api\V1\ConsumeAuthorizationController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\Consumption;
 use Tests\Support\Dispatch;
 use Tests\Support\Domain;
 use Tests\Support\Hub;
@@ -266,3 +270,88 @@ it('does not let another user spend the attempt limit of its signer', function (
     $this->email = $own;
     postIssue(signIn(), bodyFor($attempt))->assertStatus(201);
 });
+
+// ---- A6a: the consume and revoke routes ----
+
+const CONSUME = ROUTE.'/consume';
+
+/** The native host: no session, no CSRF. @param array<string, string> $headers */
+function postConsume(string $body, array $headers = []): TestResponse
+{
+    return browse('POST', CONSUME, [], ['Content-Type' => 'application/json', ...$headers], $body);
+}
+
+it('consumes for a host without any session, ignoring cookies', function (): void {
+    $issued = Consumption::issued($this->domain);
+    $this->session = 'not-a-session';
+
+    $response = postConsume((string) json_encode($issued->body()))->assertOk()->assertJsonPath('status', 'consumed')
+        ->assertHeader('Cache-Control', 'no-store, private');
+    expect($response->headers->getCookies())->toBe([]);
+});
+
+it('answers every consume error canonically and never retryable', function (Closure $request, int $status, string $code): void {
+    $issued = Consumption::issued($this->domain);
+    config()->set('signport.consumptions_per_minute_per_network', 1);
+
+    $response = $request($issued, $this)->assertStatus($status)->assertJsonPath('code', $code)->assertJsonPath('retryable', false);
+    expect((string) $response->getContent())->not->toContain($issued->jws);
+})->with([
+    'invalid token' => [fn (Consumption $c) => postConsume((string) json_encode([...$c->body(), 'attempt_id' => (string) Str::uuid()])),
+        401, 'AUTHORIZATION_INVALID'],
+    'replay' => [function (Consumption $c) {
+        $c->consume();
+
+        return postConsume((string) json_encode($c->body()));
+    }, 409, 'REPLAY'],
+    'revoked' => [function (Consumption $c, $t) {
+        app(RevokeAuthorization::class)->revoke($t->domain->user, $c->authorization, 'user_cancelled', null);
+
+        return postConsume((string) json_encode($c->body()));
+    }, 409, 'AUTHORIZATION_REVOKED'],
+    'unknown member' => [fn (Consumption $c) => postConsume((string) json_encode([...$c->body(), 'extra' => 1])), 422, 'VALIDATION_FAILED'],
+    'duplicate member' => [fn (Consumption $c) => postConsume('{"attempt_id":"x",'.substr((string) json_encode($c->body()), 1)), 422, 'VALIDATION_FAILED'],
+    'not JSON' => [fn (Consumption $c) => postConsume((string) json_encode($c->body()), ['Content-Type' => 'text/plain']), 422, 'VALIDATION_FAILED'],
+    'malformed correlation id' => [fn (Consumption $c) => postConsume((string) json_encode($c->body()), ['X-Correlation-Id' => 'x']),
+        422, 'VALIDATION_FAILED'],
+    'too large' => [fn () => postConsume(str_repeat(' ', 2_000_000)), 413, 'PAYLOAD_TOO_LARGE'],
+    'rate limited' => [function (Consumption $c) {
+        postConsume('{}');
+
+        return postConsume((string) json_encode($c->body()));
+    }, 429, 'RATE_LIMITED'],
+    'gate closed' => [function (Consumption $c) {
+        config()->set('signport.operating_mode', 'production');
+
+        return postConsume((string) json_encode($c->body()));
+    }, 503, 'SERVICE_UNAVAILABLE'],
+]);
+
+it('revokes for the signer session only, with CSRF and an idempotency key', function (): void {
+    $issued = Consumption::issued($this->domain);
+    $route = ROUTE."/{$issued->authorization}/revoke";
+    $post = fn (string $token, string $body, array $headers = []): TestResponse => browse('POST', $route, [],
+        ['Content-Type' => 'application/json', 'X-XSRF-TOKEN' => $token, ...$headers], $body);
+    $post('x', '{"reason":"security"}')->assertStatus(401);
+    $token = signIn();
+    $post('wrong', '{"reason":"security"}')->assertStatus(403);
+    $post($token, '{"reason":"key_revoked"}')->assertStatus(422);
+
+    $key = ['Idempotency-Key' => 'synthetic-http-revoke-key-01'];
+    $post($token, '{"reason":"security"}', $key)->assertOk()->assertJsonPath('status', 'revoked')->assertJsonPath('consumed_at', null);
+    $post($token, '{"reason":"security"}', $key)->assertOk()->assertJsonPath('status', 'revoked');
+    $post($token, '{"reason":"superseded"}', $key)->assertStatus(409)->assertJsonPath('code', 'IDEMPOTENCY_CONFLICT');
+    browse('POST', ROUTE.'/'.Str::uuid7().'/revoke', [], ['Content-Type' => 'application/json', 'X-XSRF-TOKEN' => $token], '{"reason":"security"}')
+        ->assertStatus(404)->assertJsonPath('code', 'NOT_FOUND');
+    // Identifiers are canonical lowercase: another spelling is no resource, and changes nothing.
+    browse('POST', ROUTE.'/'.strtoupper($issued->authorization).'/revoke', [], ['Content-Type' => 'application/json', 'X-XSRF-TOKEN' => $token],
+        '{"reason":"security"}')->assertStatus(404);
+    $consumed = Consumption::issued($this->domain);
+    $consumed->consume();
+    browse('POST', ROUTE."/{$consumed->authorization}/revoke", [], ['Content-Type' => 'application/json', 'X-XSRF-TOKEN' => $token],
+        '{"reason":"security"}')->assertStatus(409)->assertJsonPath('code', 'CONFLICT');
+});
+
+it('records only the client network in the consume audit', function (string $address, string $prefix): void {
+    expect(ConsumeAuthorizationController::prefix($address))->toBe($prefix);
+})->with([['203.0.113.77', '203.0.113.0/24'], ['::ffff:203.0.113.77', '203.0.113.0/24'], ['2001:db8:1234:5678::9', '2001:db8:1234::/48']]);

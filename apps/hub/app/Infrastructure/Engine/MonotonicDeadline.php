@@ -29,6 +29,7 @@ final class MonotonicDeadline
         return max(0.0, ($this->endNanoseconds - $this->now()) / 1_000_000_000);
     }
 
+    /** @phpstan-impure the clock moves */
     public function expired(): bool
     {
         return $this->remaining() <= 0.0;

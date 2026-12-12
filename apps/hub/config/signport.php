@@ -50,6 +50,11 @@ return [
     'issuances_per_minute_per_user' => 30,
     'issuances_per_minute_per_attempt' => 10,
     'login_attempts_per_minute' => 5,
+    // Per client /24 (IPv4) or /48 (IPv6).
+    'consumptions_per_minute_per_network' => 60,
+    'revocations_per_minute_per_user' => 30,
+    // A consumption is answered 200 only within this many seconds (1 to 8), below the host's 10 s deadline.
+    'consume_response_deadline_seconds' => 8,
 
     // Addresses of reverse proxies whose X-Forwarded-For is believed, for the client address only.
     'trusted_proxies' => env('SIGNPORT_TRUSTED_PROXIES', ''),
