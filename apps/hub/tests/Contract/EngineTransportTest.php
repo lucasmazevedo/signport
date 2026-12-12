@@ -349,12 +349,14 @@ it('refuses plain HTTP to the Engine in a production environment, whatever the o
 
 it('wires the retransmission guard into every request', function (): void {
     // A handler stand-in that ends the transfer the way curl does before Guzzle's failed-rewind retry: statistics
-    // without a response and without a curl error number. With the guard wired, the failure is not "never sent".
+    // without a curl error number. With the guard wired, the handler never gets past that report.
     $calls = 0;
-    $factory = (new Factory)->globalMiddleware(function (callable $handler) use (&$calls) {
-        return function ($request, array $options) use (&$calls) {
+    $passed = false;
+    $factory = (new Factory)->globalMiddleware(function (callable $handler) use (&$calls, &$passed) {
+        return function ($request, array $options) use (&$calls, &$passed) {
             $calls++;
-            ($options['on_stats'])(new TransferStats($request, null, 0.1, null));
+            ($options['on_stats'] ?? fn () => null)(new TransferStats($request, null, 0.1, null));
+            $passed = true;
 
             return Create::rejectionFor(new TransferException('no response', $request));
         };
@@ -362,7 +364,7 @@ it('wires the retransmission guard into every request', function (): void {
 
     $kind = txFails(fn () => (new EngineTransport(txSettings(), $factory))->send('POST', '/t', '{}', new MonotonicDeadline(20.0), 5.0));
 
-    expect($kind)->toBe(TransportFailureKind::Other)->and($calls)->toBe(1);
+    expect($kind)->toBe(TransportFailureKind::Other)->and($calls)->toBe(1)->and($passed)->toBeFalse();
 });
 
 it('never classifies a failure without a curl error number as unsent (A4R-04)', function (): void {
