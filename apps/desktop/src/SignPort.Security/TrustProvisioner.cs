@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using SignPort.Contracts;
 
@@ -40,6 +41,8 @@ public sealed class TrustProvisioner(TrustStore store, Func<HttpMessageHandler> 
         PreAuthenticate = false,
         MaxResponseHeadersLength = 16,
         ConnectTimeout = TimeSpan.FromSeconds(10),
+        // The default skips revocation; a revoked or unverifiable certificate must fail.
+        SslOptions = { CertificateRevocationCheckMode = X509RevocationMode.Online },
     };
 
     /// <summary>A new installation. An instance or issuer already present must be removed first.</summary>

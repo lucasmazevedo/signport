@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using SignPort.Contracts;
 using SignPort.Security;
 
@@ -9,8 +10,8 @@ namespace SignPort.Core;
 // certificate and key providers are D3 and D5, the consent window and the consume client D4. The host
 // therefore constructs no pipeline and signHash stays refused.
 
-/// <summary>Public certificate data; obtaining it never opens a private key.</summary>
-public sealed record PublicCertificate(string Sha256, byte[] SubjectPublicKeyInfo);
+/// <summary>The DER certificate; obtaining it never opens a private key. The pipeline hashes it itself.</summary>
+public sealed record PublicCertificate(byte[] Der);
 
 public interface ICertificateCatalog
 {
@@ -19,8 +20,12 @@ public interface ICertificateCatalog
 
 public interface IConsentPrompt
 {
-    /// <summary>Shows exactly the signed manifest; false on cancel, close or expiry.</summary>
-    bool Confirm(ConsentManifest consent, DateTimeOffset expiresAt);
+    /// <summary>
+    /// Shows the signed manifest and the issuer of the trust record whose key verified it: the manifest's
+    /// own name and origin are what that Hub says, the issuer is what the operator pinned. False on
+    /// cancel, close or expiry.
+    /// </summary>
+    bool Confirm(TrustedInstance installation, ConsentManifest consent, DateTimeOffset expiresAt);
 }
 
 public enum ConsumeOutcome
@@ -85,18 +90,7 @@ public sealed class SigningPipeline(
 
     private SigningResult Run(string requestId, SignHashCommand command)
     {
-        TrustSnapshot records;
-        try
-        {
-            records = trust();
-        }
-        catch (TrustStoreException exception)
-        {
-            log.Write(HostEvent.TrustStoreRejected, ErrorCodes.InstanceUntrusted, requestId, exception);
-            return Refuse(requestId, ErrorCodes.InstanceUntrusted);
-        }
-
-        Verification verified = AuthorizationVerifier.Verify(command, records, Now(), policy);
+        Verification verified = Verify(requestId, command);
         if (!verified.Succeeded)
         {
             return Refuse(requestId, verified.Code!);
@@ -104,34 +98,36 @@ public sealed class SigningPipeline(
 
         AuthorizationClaims claims = verified.Claims!;
         PublicCertificate? certificate = certificates.Find(claims.CertificateSha256);
-        if (certificate is null || certificate.Sha256 != claims.CertificateSha256)
+        if (certificate is null || !Is(certificate, claims.CertificateSha256))
         {
             return Refuse(requestId, ErrorCodes.CertificateNotFound);
         }
 
-        using RSA? publicKey = ImportRsa(certificate.SubjectPublicKeyInfo);
+        using RSA? publicKey = ReadRsaKey(certificate.Der);
         if (publicKey is null)
         {
             return Refuse(requestId, ErrorCodes.UnsupportedAlgorithm);
         }
 
         DateTimeOffset expires = DateTimeOffset.FromUnixTimeSeconds(claims.Expires);
-        if (!consent.Confirm(claims.Consent, expires))
+        if (!consent.Confirm(verified.Instance!, claims.Consent, expires))
         {
             return Refuse(requestId, ErrorCodes.ConsentDeclined);
         }
 
-        // A window left open past the expiry consumes nothing.
-        if (Now() - policy.ClockSkewSeconds >= claims.Expires)
+        // The window may stay open for minutes: verify again against the store as it is now, so that a
+        // removed key or an expiry reached meanwhile consumes nothing.
+        Verification current = Verify(requestId, command);
+        if (!current.Succeeded)
         {
-            return Refuse(requestId, ErrorCodes.AuthorizationExpired);
+            return Refuse(requestId, current.Code!);
         }
 
         long asked = time.GetTimestamp();
         ConsumeOutcome outcome;
         try
         {
-            outcome = consumer.Consume(verified.Instance!.ConsumeEndpoint, command, claims);
+            outcome = consumer.Consume(current.Instance!.ConsumeEndpoint, command, claims);
         }
 #pragma warning disable CA1031 // Any failure to learn the result is ambiguous and aborts.
         catch (Exception exception)
@@ -158,8 +154,7 @@ public sealed class SigningPipeline(
 
         // Final checks, before the key is opened and again immediately before it signs.
         PublicCertificate? again = certificates.Find(claims.CertificateSha256);
-        if (again is null || again.Sha256 != claims.CertificateSha256
-            || !again.SubjectPublicKeyInfo.AsSpan().SequenceEqual(certificate.SubjectPublicKeyInfo))
+        if (again is null || !Is(again, claims.CertificateSha256))
         {
             return Refuse(requestId, ErrorCodes.CertificateNotFound);
         }
@@ -205,23 +200,44 @@ public sealed class SigningPipeline(
         return new SigningResult(code, null);
     }
 
-    private static RSA? ImportRsa(byte[] subjectPublicKeyInfo)
+    private static bool Is(PublicCertificate certificate, string sha256) =>
+        Convert.ToHexStringLower(SHA256.HashData(certificate.Der)) == sha256;
+
+    /// <summary>The RSA public key of at least 2048 bits, or null for any other key or an unreadable certificate.</summary>
+    private static RSA? ReadRsaKey(byte[] der)
     {
-        var rsa = RSA.Create();
         try
         {
-            rsa.ImportSubjectPublicKeyInfo(subjectPublicKeyInfo, out int read);
-            if (read == subjectPublicKeyInfo.Length && rsa.KeySize >= 2048)
+            using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
+            RSA? rsa = certificate.GetRSAPublicKey();
+            if (rsa is null || rsa.KeySize >= 2048)
             {
                 return rsa;
             }
+
+            rsa.Dispose();
         }
         catch (CryptographicException)
         {
-            // Not an RSA key.
+            // Not a certificate this host can use.
         }
 
-        rsa.Dispose();
         return null;
+    }
+
+    private Verification Verify(string requestId, SignHashCommand command)
+    {
+        TrustSnapshot records;
+        try
+        {
+            records = trust();
+        }
+        catch (TrustStoreException exception)
+        {
+            log.Write(HostEvent.TrustStoreRejected, ErrorCodes.InstanceUntrusted, requestId, exception);
+            return new Verification(ErrorCodes.InstanceUntrusted, "trust store", null, null);
+        }
+
+        return AuthorizationVerifier.Verify(command, records, Now(), policy);
     }
 }

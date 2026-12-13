@@ -6,10 +6,10 @@ using SignPort.Contracts;
 
 namespace SignPort.Security;
 
-/// <summary>Host limits on top of the signed times (plan P2 §6.1).</summary>
+/// <summary>Host limits on top of the signed times (plan P2 §6.1); 300 s is the longest lifetime the Hub issues.</summary>
 public sealed record VerificationPolicy(long MaxLifetimeSeconds, long ClockSkewSeconds)
 {
-    public static VerificationPolicy Default { get; } = new(600, 30);
+    public static VerificationPolicy Default { get; } = new(300, 30);
 }
 
 /// <summary>Either a refusal code, or the verified claims and the record whose key verified them.</summary>
@@ -111,7 +111,7 @@ public static class AuthorizationVerifier
 
         if (claims.Origin != command.Origin)
         {
-            return Refuse("ORIGIN_DENIED", "origin");
+            return Refuse(ErrorCodes.OriginDenied, "origin");
         }
 
         if (command.AttemptId != claims.AttemptId

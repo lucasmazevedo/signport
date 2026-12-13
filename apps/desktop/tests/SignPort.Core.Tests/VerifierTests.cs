@@ -46,8 +46,8 @@ public sealed class VerifierTests
     }
 
     [Theory]
-    [InlineData(600, null)]
-    [InlineData(601, "AUTHORIZATION_INVALID")]
+    [InlineData(300, null)]
+    [InlineData(301, "AUTHORIZATION_INVALID")]
     public void The_lifetime_is_bounded_by_the_host(int lifetime, string? expected)
     {
         using var hub = new Installation("a", "kid-a", InstanceA);

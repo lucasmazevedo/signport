@@ -211,6 +211,7 @@ public sealed class ProvisioningTests : IDisposable
         Assert.Null(handler.Credentials);
         Assert.Null(handler.DefaultProxyCredentials);
         Assert.Null(handler.SslOptions.RemoteCertificateValidationCallback);
+        Assert.Equal(System.Security.Cryptography.X509Certificates.X509RevocationMode.Online, handler.SslOptions.CertificateRevocationCheckMode);
     }
 
     private Task<int> Add(Installation hub) => Run(

@@ -76,6 +76,8 @@ SignPort.NativeHost.exe trust list
 
 - Thumbprints are RFC 7638 SHA-256, base64url without padding (43 characters).
 - `add` and `add-key` read `/api/v1/instance` and `/.well-known/jwks.json` from that issuer only, over TLS with platform validation, without redirects, and store a key only when issuer, instance id, key id and computed thumbprint all match. `jwks_uri` is not followed. Signing never fetches keys.
+- TLS revocation is checked online; an issuer whose certificate is revoked, or whose revocation status cannot be established, is not provisioned.
+- A removal is not forced to the disk beyond the file content: after a power loss right after `remove`, check `trust list`.
 - A key id already pinned is never replaced or shared between installations. A changed issuer or instance id is a new installation: remove the old one first.
 - The store is `%LOCALAPPDATA%\SignPort\trust.json`: public keys only, replaced atomically. If it is unreadable or inconsistent, nothing in it is used and no command overwrites it. Its integrity rests on the profile's access control; software already running as the same user can change it.
 - A browser launch never reaches these commands.

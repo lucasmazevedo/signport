@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -40,6 +41,47 @@ public sealed partial class PipelineTests : IDisposable
         Assert.Equal((string)claims["consent"]!["document"]!["title"]!, world.Shown!.DocumentTitle);
     }
 
+    /// <summary>A trusted Hub naming another in its manifest is still shown under its own pinned issuer.</summary>
+    [Fact]
+    public void Consent_is_given_the_record_that_verified_the_signature()
+    {
+        using var other = new Installation("b", "kid-b", "01936f3c-0000-7000-8000-0000000000bb");
+        JsonNode claims = Claims();
+        claims["origin"] = other.Issuer;
+        claims["consent"]!["instance"]!["origin"] = other.Issuer;
+        claims["consent"]!["instance"]!["name"] = "B";
+        Installation.Rehash(claims);
+        var trust = new TrustSnapshot([hub.Record, other.Record]);
+
+        Assert.Null(Pipeline(() => trust).Execute(TestData.RequestId, hub.Command(claims)).Code);
+        Assert.Equal(hub.Issuer, world.Installation!.Issuer);
+        Assert.Equal(new Uri(hub.Issuer + "/api/v1/local/authorizations/consume"), world.Endpoint);
+    }
+
+    [Theory]
+    [InlineData("removed")]
+    [InlineData("unreadable")]
+    public void Trust_withdrawn_while_the_window_is_open_consumes_nothing(string change)
+    {
+        bool withdrawn = false;
+        world.OnConsent = () => withdrawn = true;
+        Func<TrustSnapshot> trust = () => !withdrawn ? hub.Trust
+            : change == "removed" ? TrustSnapshot.Empty : throw new TrustStoreException(Sentinel);
+
+        SigningResult result = Pipeline(trust).Execute(TestData.RequestId, hub.Command(Claims()));
+
+        Assert.Equal("INSTANCE_UNTRUSTED", result.Code);
+        Assert.Equal((1, 0, 0, 0), (world.Consents, world.Consumes, world.Opens, world.Signs));
+    }
+
+    [Fact]
+    public void The_log_accepts_no_free_text()
+    {
+        new HostLog(log).Write(HostEvent.Failure, Sentinel + " message", "rid " + Sentinel);
+
+        Assert.Equal("ev=1005 outcome=INVALID_OUTCOME\n", Encoding.UTF8.GetString(log.ToArray()));
+    }
+
     /// <summary>Every refusal of the Protocol vectors, replayed through the whole pipeline.</summary>
     [Theory]
     [InlineData("authorization-jws.vectors.json")]
@@ -70,6 +112,12 @@ public sealed partial class PipelineTests : IDisposable
     [InlineData("small key", "UNSUPPORTED_ALGORITHM")]
     public void A_request_refused_before_consent_shows_nothing(string denial, string code)
     {
+        switch (denial)
+        {
+            case "elliptic certificate": world.Certificate = Scripted.EllipticCertificate(); break;
+            case "small key": world.Certificate = Scripted.RsaCertificate(1024); break;
+        }
+
         JsonNode claims = Claims();
         SignHashCommand command = hub.Command(claims);
         Func<TrustSnapshot> trust = () => hub.Trust;
@@ -81,21 +129,8 @@ public sealed partial class PipelineTests : IDisposable
             case "expired": world.Now = world.Now.AddHours(1); break;
             case "signature": command = command with { Authorization = command.Authorization[..^4] + "AAAA" }; break;
             case "absent certificate": world.Certificate = null; break;
-            case "other certificate": world.Certificate = world.Certificate! with { Sha256 = new string('a', 64) }; break;
-            case "elliptic certificate":
-                using (var other = ECDsa.Create(ECCurve.NamedCurves.nistP256))
-                {
-                    world.Certificate = world.Certificate! with { SubjectPublicKeyInfo = other.ExportSubjectPublicKeyInfo() };
-                }
-
-                break;
-            default:
-                using (var weak = RSA.Create(1024))
-                {
-                    world.Certificate = world.Certificate! with { SubjectPublicKeyInfo = weak.ExportSubjectPublicKeyInfo() };
-                }
-
-                break;
+            case "other certificate": world.Certificate = Scripted.RsaCertificate(2048); break;
+            default: break;
         }
 
         SigningResult result = Pipeline(trust).Execute(TestData.RequestId, command);
@@ -153,11 +188,7 @@ public sealed partial class PipelineTests : IDisposable
             case "consume throws": world.OnConsume = () => throw new InvalidOperationException(Sentinel); break;
             case "consume late": world.OnConsume = () => world.Elapse(11); break;
             case "certificate replaced":
-                world.OnConsume = () =>
-                {
-                    using var other = RSA.Create(2048);
-                    world.Certificate = world.Certificate! with { SubjectPublicKeyInfo = other.ExportSubjectPublicKeyInfo() };
-                };
+                world.OnConsume = () => world.Certificate = Scripted.RsaCertificate(2048);
                 break;
             case "certificate removed": world.OnConsume = () => world.Certificate = null; break;
             case "check late": world.OnConsume = () => world.OnFind = () => world.Elapse(6); break;
@@ -204,7 +235,7 @@ public sealed partial class PipelineTests : IDisposable
         Assert.Equal(nameof(SignHashCommand), command.ToString());
     }
 
-    private JsonNode Claims() => hub.Claims(world.Certificate!.Sha256);
+    private JsonNode Claims() => hub.Claims(Convert.ToHexStringLower(SHA256.HashData(world.Certificate!.Der)));
 
     private SigningResult Execute(SignHashCommand command) => Pipeline(() => hub.Trust).Execute(TestData.RequestId, command);
 
@@ -236,12 +267,32 @@ public sealed partial class PipelineTests : IDisposable
 
         public Scripted()
         {
-            Certificate = new PublicCertificate(
-                "0d3c61a18544a97916ff01682072bba0f6ca447cd04e4b64c67075795529a35c", Rsa.ExportSubjectPublicKeyInfo());
+            Certificate = Issue(new CertificateRequest("CN=Synthetic", Rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
             Sign = digest => Rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         }
 
         public RSA Rsa { get; } = RSA.Create(2048);
+
+        public TrustedInstance? Installation { get; private set; }
+
+        public static PublicCertificate RsaCertificate(int bits)
+        {
+            using var key = RSA.Create(bits);
+            return Issue(new CertificateRequest("CN=Other", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        }
+
+        public static PublicCertificate EllipticCertificate()
+        {
+            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            return Issue(new CertificateRequest("CN=Elliptic", key, HashAlgorithmName.SHA256));
+        }
+
+        private static PublicCertificate Issue(CertificateRequest request)
+        {
+            using X509Certificate2 certificate = request.CreateSelfSigned(
+                DateTimeOffset.FromUnixTimeSeconds(Vectors.Now).AddDays(-1), DateTimeOffset.FromUnixTimeSeconds(Vectors.Now).AddDays(1));
+            return new PublicCertificate(certificate.RawData);
+        }
 
         public DateTimeOffset Now { get; set; } = DateTimeOffset.FromUnixTimeSeconds(Vectors.Now);
 
@@ -291,9 +342,10 @@ public sealed partial class PipelineTests : IDisposable
             return Certificate;
         }
 
-        public bool Confirm(ConsentManifest consent, DateTimeOffset expiresAt)
+        public bool Confirm(TrustedInstance installation, ConsentManifest consent, DateTimeOffset expiresAt)
         {
             Consents++;
+            Installation = installation;
             Shown = consent;
             OnConsent?.Invoke();
             return Approve;
