@@ -15,7 +15,7 @@ namespace SignPort.Windows.Tests;
 
 /// <summary>
 /// The real certificate store, CNG and CAPI software keys, the real consent window and the real consume
-/// client against a loopback Hub. Evidence about software keys only (plan P2 O-6 stays open).
+/// client against a loopback Hub. Evidence about software keys only (D3 and D4 are not formally accepted).
 /// </summary>
 public sealed class SigningTests
 {

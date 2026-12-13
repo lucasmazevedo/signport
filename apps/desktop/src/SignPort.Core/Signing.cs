@@ -6,7 +6,7 @@ namespace SignPort.Core;
 
 /// <summary>
 /// Whether the operational host may sign. It stays closed while a mandatory gate of plan P2 is open: the
-/// real A1 and A3 experiment of D3 (O-6), then the Windows 11 focus and PIN evidence of D4. Synthetic
+/// real A1 and A3 experiment of D3, then the Windows 11 focus and PIN evidence of D4. Synthetic
 /// evidence does not open it. There is no setting, variable or argument that does.
 /// </summary>
 public static class StageGates

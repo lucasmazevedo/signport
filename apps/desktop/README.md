@@ -2,7 +2,7 @@
 
 Native Messaging host for Windows 11 x64. License: GPL-3.0-or-later. Plan: `docs/plans/P2-desktop-agent.md`.
 
-**Current state: D3 and D4 implemented, neither accepted; operational signing is closed.** The host answers `getVersion`, `getCapabilities`, `listCertificates` and `readCertificate`, and manages the installations it trusts. `signHash` answers `DRIVER_UNAVAILABLE`: the CNG/CAPI provider, the consent window, the consume client and the pipeline are implemented and tested together with synthetic software keys, but `StageGates.OperationalSigning` is `false` and the host composes no signer. No setting, variable or argument changes that. It opens when a maintainer accepts the hardware evidence of plan P2 (real A1 and A3, O-6) and the Windows 11 focus and PIN evidence of D4. It is not installable or distributable.
+**Current state: D3 and D4 implemented and integrated, neither formally accepted; operational signing is closed.** The host answers `getVersion`, `getCapabilities`, `listCertificates` and `readCertificate`, and manages the installations it trusts. `signHash` answers `DRIVER_UNAVAILABLE`: the CNG/CAPI provider, the consent window, the consume client and the pipeline are implemented and tested together with synthetic software keys, but `StageGates.OperationalSigning` is `false` and the host composes no signer. No setting, variable or argument changes that. It opens when a maintainer accepts the hardware evidence of plan P2 (real A1 and A3, collected in the D7 campaign, plan §12.1) and the Windows 11 focus and PIN evidence of D4. It is not installable or distributable.
 
 ## Layout
 
@@ -92,8 +92,9 @@ The page origin checked against the authorization is the one the extension repor
 
 Order: verify the authorization, find the certificate, take the per-session signing turn, show the consent window, verify again, consume once, check again, open the key, check again, `SignHash` once, verify the signature.
 
+- Approval works from the keyboard and can be invoked by UI Automation: the boundary is the user's own session, and nothing resists automation by another process of the same user. The window also shows the masked common name of the local certificate; it is never logged.
 - The window shows the pinned issuer and instance id first, then what the signed manifest says, with invisible and bidirectional characters written as code points. Cancel has the focus and is the default; approval is enabled after 1.5 s; the window closes at the expiry. It stays open while signing and parents the PIN window of a CNG key; closing it, or the browser closing the pipe, stops the operation before the next step. A running provider call cannot be interrupted.
-- Consumption: one `POST` per authorization on its own connection, HTTP/1.1, no redirect, cookie, credential or retry of ours, system proxy without credentials, 10 s, answer of at most 16 KiB. Only a schema-valid 200 about this attempt and `jti` allows a signature. A refusal is definitive only with a declared status and code; everything else is ambiguous, ends without a signature and needs a new authorization.
+- Consumption: one `POST` per authorization on its own connection, HTTP/1.1, no redirect, cookie, credential or retry of ours, system proxy without credentials (TLS revocation checks may make the system fetch the server certificate's CRL, OCSP or issuer URLs; those are not consume requests), 10 s, answer of at most 16 KiB. Only a schema-valid 200 about this attempt and `jti` allows a signature. A refusal is definitive only with a declared status and code; everything else is ambiguous, ends without a signature and needs a new authorization.
 - The signature starts within 5 s of the confirmed consumption. A provider that asks for the PIN when the key is *opened* can exceed that and then nothing is signed; a PIN window shown by `SignHash` itself is not bounded. Which of the two each real middleware does is not known.
 - No PIN is read, set or logged. Nothing is exported. Nothing is signed twice or with another provider.
 
@@ -125,4 +126,4 @@ Record for each certificate: whether `signature` verifies (O-2 for legacy CSPs),
 
 - Windows 11 x64 behaviour: hosted CI is Windows Server.
 - Foreground and focus of the consent window started by Chrome or Edge, PIN window parenting and console flashing (plan open item O-4). `tests/SignPort.FocusSpike` and the consent tests only show that an STA WPF window runs beside the pipe and closes.
-- Any real token, smart card, vendor middleware or ICP-Brasil certificate (O-1, O-2, O-3, O-6). Tests use software keys created for them.
+- Any real token, smart card, vendor middleware or ICP-Brasil certificate (O-1, O-2, O-3). Tests use software keys created for them.
