@@ -10,10 +10,10 @@ on:
         required: true
         type: string
       milestone:
-        description: P1.5 milestone
+        description: Milestone (P1.5, or P2 signing-path = M2, plan P2 §9.2)
         required: true
         type: choice
-        options: [integrity-recovery, authorization-core, final-acceptance]
+        options: [integrity-recovery, authorization-core, final-acceptance, signing-path]
 permissions:
   contents: read
 jobs:

@@ -2,7 +2,7 @@
 
 Native Messaging host for Windows 11 x64. License: GPL-3.0-or-later. Plan: `docs/plans/P2-desktop-agent.md`.
 
-**Current state: D3 and D4 implemented and integrated, neither formally accepted; operational signing is closed.** The host answers `getVersion`, `getCapabilities`, `listCertificates` and `readCertificate`, and manages the installations it trusts. `signHash` answers `DRIVER_UNAVAILABLE`: the CNG/CAPI provider, the consent window, the consume client and the pipeline are implemented and tested together with synthetic software keys, but `StageGates.OperationalSigning` is `false` and the host composes no signer. No setting, variable or argument changes that. It opens when a maintainer accepts the hardware evidence of plan P2 (real A1 and A3, collected in the D7 campaign, plan §12.1) and the Windows 11 focus and PIN evidence of D4. It is not installable or distributable.
+**Current state: D5 accepted on automated evidence; D3, D4 and D6 integrated and not formally accepted; operational signing is closed.** The host answers `getVersion`, `getCapabilities`, `listCertificates` and `readCertificate`, and manages the installations it trusts. `signHash` answers `DRIVER_UNAVAILABLE`: the CNG/CAPI and PKCS#11 providers, the consent window, the consume client and the pipeline are implemented and tested with synthetic keys, software and SoftHSM, but `StageGates.OperationalSigning` is `false` and the host composes no signer. No setting, variable or argument changes that. It opens when a maintainer accepts the hardware evidence of plan P2 (real A1 and A3, collected in the D7 campaign, plan §12.1) and the Windows 11 focus and PIN evidence of D4. It is not installable or distributable.
 
 ## Layout
 
@@ -10,7 +10,7 @@ Native Messaging host for Windows 11 x64. License: GPL-3.0-or-later. Plan: `docs
 |---|---|
 | `src/SignPort.Contracts` | closed validators and response envelope of protocol 1 |
 | `src/SignPort.Security` | strict JSON, canonical Base64url, RFC 8785, ES256, authorization checks, trust store, provisioning and consume client |
-| `src/SignPort.Cryptography` | CurrentUser/My certificates, masking, CNG/CAPI keys, provider error mapping |
+| `src/SignPort.Cryptography` | CurrentUser/My certificates, masking, CNG/CAPI keys, PKCS#11 provider and module list, provider error mapping |
 | `src/SignPort.Core` | framing, dispatcher, caller policy, sanitized log, standard stream isolation, signing pipeline, consent text, stage gate, trust commands |
 | `src/SignPort.Consent` | the WPF consent window |
 | `src/SignPort.NativeHost` | Windows executable |
@@ -42,7 +42,9 @@ $env:SIGNPORT_ALLOW_REGISTRATION = '1'    # lets a test register and remove the 
 
 then, from the shell above, `dotnet run --project tests/SignPort.Windows.Tests -c Release`.
 
-**macOS.** The product projects and the test host (no packages) build and run. The xUnit projects do not restore: `eng/env.sh` keeps NuGet signature verification on, and macOS rejects the signatures of two old Microsoft dependencies of xUnit. Do not turn verification off; run those tests on Linux or Windows.
+**SoftHSM (Linux).** `tools/ci/install-softhsm.sh` installs it in CI. Elsewhere, point `SIGNPORT_SOFTHSM_MODULE` at the module (a regular file under `/usr/lib`) and `SOFTHSM2_CONF` at an isolated token directory; without the variable the SoftHSM tests are skipped, and `SIGNPORT_REQUIRE_SOFTHSM=1` makes that a failure.
+
+**macOS.** The product projects and the test host (only `Pkcs11Interop`) build and run. The xUnit projects do not restore: `eng/env.sh` keeps NuGet signature verification on, and macOS rejects the signatures of two old Microsoft dependencies of xUnit. Do not turn verification off; run those tests on Linux or Windows.
 
 ## Developer registration
 
@@ -98,6 +100,24 @@ Order: verify the authorization, find the certificate, take the per-session sign
 - The signature starts within 5 s of the confirmed consumption. A provider that asks for the PIN when the key is *opened* can exceed that and then nothing is signed; a PIN window shown by `SignHash` itself is not bounded. Which of the two each real middleware does is not known.
 - No PIN is read, set or logged. Nothing is exported. Nothing is signed twice or with another provider.
 
+## PKCS#11 (plan D5)
+
+A fallback for tokens that have no CNG/CSP minidriver. **It is off: the product module list (`Pkcs11Modules.Verified`) is empty**, so no module is loaded and `getCapabilities` does not report `PKCS11`.
+
+- A module is listed in the source, with its absolute path and the token models verified with it, only after a protected authentication path was observed on real hardware (D7). No file, argument, variable or message adds one. A module that merely reports `CKF_PROTECTED_AUTHENTICATION_PATH` is not trusted for that.
+- A listed module is loaded only from `System32` or Program Files (`/usr/lib` elsewhere), with no link or reparse point in the path, and of the process architecture. On Windows only SYSTEM, Administrators and TrustedInstaller may own or change it, its directory or the path above; elsewhere group and others may not write it (the owner is not checked). Its dependencies resolve from its own directory and System32; a build that lists a module also removes the current directory and PATH from the search for libraries loaded later.
+- SignPort has no PIN. `C_Login` receives only a null PIN, on a token with a protected authentication path; a token without one is refused before any login or key use. An architecture test rejects any other `Login` call, and any PIN member, under `src/`.
+- Signing is `CKM_RSA_PKCS` over the SHA-256 DigestInfo built once from the authorized digest. The hashing mechanisms are not used.
+- One key with the certificate's `CKA_ID`, RSA, `CKA_SIGN`. Keys with `CKA_ALWAYS_AUTHENTICATE` are refused (`DRIVER_UNAVAILABLE`): the context-specific login is not implemented.
+- A certificate that no provider can sign with is refused before the consent window, so it consumes no authorization.
+- **Unsupported:** a token offering only PKCS#11 with a software PIN.
+
+SoftHSM rejects a null-PIN login, so the tests show the refusal before the key but cannot count login attempts at signing time. How long a real card takes to be read three times after consumption, against the 5 s signing start, is to be measured in D7. SoftHSM shows the logic: it has no protected path (the test process logs in by itself) and is no evidence about vendor middleware, real tokens, PIN windows, removal behaviour or what a module prints or does inside the process. A PKCS#11 module is native code in the host: stream isolation and crash settings are the same as for CNG providers and resist accidents, not a hostile module.
+
+## Integration with Hub and Engine (plan D6)
+
+`tests/integration/p2_signing.py` (CI job `integration`) runs the product pipeline, trust commands and both providers against the real Hub and Engine over TLS, with the operating system's own certificate and revocation checks: prepare, authorize, provision trust from `signport:installation:show`, verify, consent (scripted by the test host), consume, sign, complete and verify the PDF with OpenSSL and the Engine. It also covers replay from a second and a concurrent process, decline, expiry, altered digest, other certificate, revocation, a lost consume answer and removed trust. What P5 will expose (starting an attempt, submitting the result) is done there by test code. On Linux the user store is .NET's, so the run says nothing about CNG/CAPI.
+
 ## Crash and failure reporting
 
 Measured on Windows Server 2025 by `CrashDiagnosticsTests`, with error reporting on and `LocalDumps` configured, against unprotected controls:
@@ -126,4 +146,4 @@ Record for each certificate: whether `signature` verifies (O-2 for legacy CSPs),
 
 - Windows 11 x64 behaviour: hosted CI is Windows Server.
 - Foreground and focus of the consent window started by Chrome or Edge, PIN window parenting and console flashing (plan open item O-4). `tests/SignPort.FocusSpike` and the consent tests only show that an STA WPF window runs beside the pipe and closes.
-- Any real token, smart card, vendor middleware or ICP-Brasil certificate (O-1, O-2, O-3). Tests use software keys created for them.
+- Any real token, smart card, vendor middleware or ICP-Brasil certificate (O-1, O-2, O-3), and any protected authentication path through PKCS#11. Tests use software and SoftHSM keys created for them.

@@ -7,6 +7,12 @@ namespace SignPort.Cryptography;
 
 public interface ISigningKeys
 {
+    /// <summary>
+    /// Why this certificate can never be signed with here, from public data and token flags only, or null.
+    /// It is asked before consent, so that no authorization is consumed for it.
+    /// </summary>
+    string? Refusal(string certificateSha256) => null;
+
     /// <summary>Opens a private key; the provider may show its own window here.</summary>
     ISigningKey Open(string certificateSha256, nint parentWindow);
 }
@@ -51,8 +57,8 @@ public static class ProviderErrors
 }
 
 /// <summary>
-/// CNG and legacy CAPI keys of CurrentUser/My, through the platform. The only type that opens a private
-/// key. No PIN is collected or set: the provider owns that window. Nothing is exported and nothing is
+/// CNG and legacy CAPI keys of CurrentUser/My, through the platform. With <see cref="Pkcs11Provider"/>, the
+/// only type that reaches a private key. No PIN is collected or set: the provider owns that window. Nothing is exported and nothing is
 /// retried, also not with another provider.
 /// </summary>
 public sealed class UserStoreSigningKeys : ISigningKeys

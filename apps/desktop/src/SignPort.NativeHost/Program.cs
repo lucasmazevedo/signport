@@ -56,9 +56,16 @@ internal static class Program
 
             CallerPolicy policy = CallerPolicy.Load(ConfigurationPath(), log);
             var identity = new HostIdentity(ApplicationVersion(), "windows-x64");
-            var certificates = new CertificateCatalog(new UserCertificateStore(), TimeProvider.System);
+            // Only a build that lists a module changes the search path, which vendor CNG providers also depend on.
+            if (Pkcs11Modules.Verified.Count > 0)
+            {
+                CrashReporting.RestrictLibrarySearch();
+            }
+
+            using FallbackProvider providers = SigningServices.Providers();
+            var certificates = new CertificateCatalog(providers, TimeProvider.System);
             log.Write(HostEvent.Started, "OK");
-            var dispatcher = new Dispatcher(identity, log, certificates, Signer(arguments, log));
+            var dispatcher = new Dispatcher(identity, log, certificates, Signer(arguments, providers, log), Pkcs11Modules.Verified.Count > 0);
             return HostSession.Run(streams.Input, streams.Output, policy.Allows(arguments), dispatcher, log);
         }
 #pragma warning disable CA1031 // Last resort: no runtime dump, one sanitized record, a fixed exit code.
@@ -71,10 +78,11 @@ internal static class Program
     }
 
     /// <summary>Null while the stage gate is closed: signHash is then refused before anything is read from it.</summary>
-    private static SigningPipeline? Signer(string[] arguments, HostLog log) =>
+    private static SigningPipeline? Signer(string[] arguments, FallbackProvider providers, HostLog log) =>
         StageGates.OperationalSigning
             ? SigningServices.Create(
                 new TrustStore(DataDirectory()),
+                providers,
                 new WpfConsentPrompt(ParentWindow(arguments), TimeProvider.System),
                 log,
                 TrustProvisioner.CreateHandler)

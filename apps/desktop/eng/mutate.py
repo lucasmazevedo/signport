@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Targeted mutations of the security decisions of D2 to D4. Each mutant must compile and make its test
+"""Targeted mutations of the security decisions of D2 to D5. Each mutant must compile and make its test
 class fail. Run from apps/desktop with the SDK environment of eng/env.sh; the sources are restored
 after each mutant. Usage: python3 -I eng/mutate.py [--check]  (--check only verifies the anchors)."""
 import pathlib
@@ -15,6 +15,8 @@ CONSUME = "src/SignPort.Security/HttpConsumeClient.cs"
 CONSENT = "src/SignPort.Core/Consent.cs"
 TEXT = "src/SignPort.Cryptography/CertificateText.cs"
 CATALOG = "src/SignPort.Cryptography/CertificateCatalog.cs"
+PKCS11 = "src/SignPort.Cryptography/Pkcs11Keys.cs"
+MODULES = "src/SignPort.Cryptography/Pkcs11Modules.cs"
 
 # (name, file, original, mutant, test class)
 MUTANTS = [
@@ -53,6 +55,20 @@ MUTANTS = [
     ("late consume accepted", PIPELINE, "time.GetElapsedTime(asked, answered) > ConsumeDeadline", "asked > answered", "PipelineTests"),
     ("certificate not re-read", PIPELINE, "if (again is null || again.Sha256 != claims.CertificateSha256)", "if (again is null)", "PipelineTests"),
     ("provider fingerprint trusted", PIPELINE, "if (certificate is null || certificate.Sha256 != claims.CertificateSha256)", "if (certificate is null)", "PipelineTests"),
+    ("unusable certificate consumed", PIPELINE, "if (unusable is not null)",
+     "if (unusable is { Length: 0 })", "PipelineTests"),
+    ("digest info altered", PKCS11, "0x05, 0x00, 0x04, 0x20];", "0x05, 0x00, 0x04, 0x21];", "Pkcs11RuleTests"),
+    ("module path unrestricted", MODULES, "|| !UnderSystemDirectory(path))", ")", "Pkcs11RuleTests"),
+    ("module architecture unchecked", MODULES, "return protectedFile && MatchesProcess(path);",
+     "return protectedFile;", "Pkcs11RuleTests"),
+    ("protected path not required", PKCS11, "if (!module.SessionAuthenticatedByCaller && !slot.GetTokenInfo().TokenFlags.ProtectedAuthenticationPath)",
+     "if (!module.SessionAuthenticatedByCaller && slot is null)", "SoftHsmTests"),
+    ("unverified token used", PKCS11, "&& module.VerifiedTokens.Contains(", "|| !module.VerifiedTokens.Contains(", "SoftHsmTests"),
+    ("authority listed", PKCS11, "c.Id.Length > 0 && !IsAuthority(c.Der))", "c.Id.Length > 0)", "SoftHsmTests"),
+    ("sign flag ignored", PKCS11, "if (!flags[0].GetValueAsBool())", "if (flags.Count == 0)", "SoftHsmTests"),
+    ("per-use login ignored", PKCS11, "return !flags[1].CannotBeRead && flags[1].GetValueAsBool()", "return flags.Count == 0", "SoftHsmTests"),
+    ("replaced token signed", PKCS11, "|| IdOf(session, certificateSha256) is not { } current || !current.AsSpan().SequenceEqual(id))",
+     "|| id.Length == 0)", "SoftHsmTests"),
     ("free text logged", "src/SignPort.Core/HostLog.cs", "Code().IsMatch(outcome) ? outcome", "outcome.Length > 0 ? outcome", "PipelineTests"),
     ("no check after key open", PIPELINE, "if (Stop(approval, claims, answered, cancel) is { } late)",
      "if (Stop(approval, claims, answered, cancel) is { } late && answered < 0)", "PipelineTests"),

@@ -25,8 +25,6 @@ public interface ICertificateStore
 /// <summary>CurrentUser/My, read only. The only store the protocol names.</summary>
 public sealed class UserCertificateStore : ICertificateStore
 {
-    private const int MaxChain = 10;
-
     public IReadOnlyList<PublicCertificate> WithPrivateKey()
     {
         using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
@@ -46,16 +44,29 @@ public sealed class UserCertificateStore : ICertificateStore
         return found;
     }
 
-    public IReadOnlyList<byte[]> Chain(PublicCertificate certificate)
+    public IReadOnlyList<byte[]> Chain(PublicCertificate certificate) => LocalChain.Build(certificate, []);
+}
+
+/// <summary>Issuers available locally. No network request is ever driven by the content of a certificate.</summary>
+internal static class LocalChain
+{
+    private const int MaxChain = 10;
+
+    public static IReadOnlyList<byte[]> Build(PublicCertificate certificate, IEnumerable<byte[]> extra)
     {
         ArgumentNullException.ThrowIfNull(certificate);
         using X509Certificate2 leaf = X509CertificateLoader.LoadCertificate(certificate.Der);
         using var chain = new X509Chain();
 
-        // No network request is ever driven by the content of a certificate. Trust is decided elsewhere.
+        // Trust is decided elsewhere.
         chain.ChainPolicy.DisableCertificateDownloads = true;
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
         chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllFlags;
+        foreach (byte[] der in extra)
+        {
+            chain.ChainPolicy.ExtraStore.Add(X509CertificateLoader.LoadCertificate(der));
+        }
+
         chain.Build(leaf);
         var issuers = new List<byte[]>();
         foreach (X509ChainElement element in chain.ChainElements.Skip(1).Take(MaxChain))
@@ -66,6 +77,11 @@ public sealed class UserCertificateStore : ICertificateStore
         foreach (X509ChainElement element in chain.ChainElements)
         {
             element.Certificate.Dispose();
+        }
+
+        foreach (X509Certificate2 added in chain.ChainPolicy.ExtraStore)
+        {
+            added.Dispose();
         }
 
         return issuers;

@@ -15,7 +15,8 @@ public sealed record HostIdentity(string ApplicationVersion, string Platform);
 /// composition root does not provide is refused: without a catalog no certificate is read, without a
 /// signer nothing is signed.
 /// </summary>
-public sealed class Dispatcher(HostIdentity identity, HostLog log, CertificateCatalog? certificates = null, ISigner? signer = null)
+public sealed class Dispatcher(
+    HostIdentity identity, HostLog log, CertificateCatalog? certificates = null, ISigner? signer = null, bool pkcs11 = false)
 {
     public byte[] Handle(ReadOnlyMemory<byte> message, CancellationToken cancel = default)
     {
@@ -102,6 +103,11 @@ public sealed class Dispatcher(HostIdentity identity, HostLog log, CertificateCa
                     {
                         writer.WriteStringValue("CNG");
                         writer.WriteStringValue("CAPI");
+                        if (pkcs11)
+                        {
+                            writer.WriteStringValue("PKCS11");
+                        }
+
                     }
 
                     writer.WriteEndArray();
@@ -110,6 +116,7 @@ public sealed class Dispatcher(HostIdentity identity, HostLog log, CertificateCa
             case Actions.ListCertificates when certificates is not null:
                 bool includeExpired = payload.TryGetProperty("includeExpired", out JsonElement include) && include.GetBoolean();
                 IReadOnlyList<CertificateSummary> listed = certificates.List(includeExpired);
+                CrashReporting.Harden();
                 return Succeed(requestId, writer => WriteList(writer, listed));
             case Actions.ReadCertificate when certificates is not null:
                 PublicCertificate? certificate = certificates.Find(payload.GetProperty("certificateSha256").GetString()!);
@@ -119,6 +126,7 @@ public sealed class Dispatcher(HostIdentity identity, HostLog log, CertificateCa
                 }
 
                 IReadOnlyList<byte[]> chain = certificates.Chain(certificate);
+                CrashReporting.Harden();
                 return Succeed(requestId, writer =>
                 {
                     writer.WriteString("certificateSha256", certificate.Sha256);

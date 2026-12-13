@@ -48,6 +48,16 @@ internal static class Program
             return TrustWriter.Run(arguments[1], int.Parse(arguments[2], System.Globalization.CultureInfo.InvariantCulture));
         }
 
+        switch (mode)
+        {
+            case "softhsm-setup":
+                return Integration.SetUpToken(arguments[1..]);
+            case "userstore-setup":
+                return Integration.SetUpStore(arguments[1..]);
+            case "trust":
+                return Integration.Trust(arguments[1..]);
+        }
+
         StandardStreams streams = StandardStreams.Claim();
         var log = new HostLog(streams.Error);
         ProcessFailures.Install(log);
@@ -63,6 +73,8 @@ internal static class Program
 
                 CrashReporting.Harden();
                 return HostSession.Run(streams.Input, streams.Output, true, new Dispatcher(Identity, log), log);
+            case "integration":
+                return Integration.Serve(arguments[1..], streams, log, Identity);
             case "serve":
                 return HostSession.Run(streams.Input, streams.Output, true, new Dispatcher(Identity, log), log);
             case "denied":

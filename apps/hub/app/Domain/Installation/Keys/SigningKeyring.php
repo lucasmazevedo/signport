@@ -131,12 +131,22 @@ final class SigningKeyring
      */
     public function published(): array
     {
+        return array_map(fn (array $entry): JsonObject => $entry[1]->toJwk(), $this->publishedKeys());
+    }
+
+    /**
+     * The same keys with their lifecycle state, for the operator's out-of-band verification. Takes F0 itself.
+     *
+     * @return list<array{KeyStatus, Es256PublicKey}> 1 to 10
+     */
+    public function publishedKeys(): array
+    {
         return $this->decide(fn (): array => $this->keys->bounded(function (): array {
             $this->identity->current();
             $published = [];
             foreach ($this->keys->all() as $row) {
                 if ($row->isPublishable() && ! $this->keyring->isTombstoned($row->kid)) {
-                    $published[] = $this->publicKey($row)->toJwk();
+                    $published[] = [$row->status, $this->publicKey($row)];
                 }
             }
             if ($published === [] || count($published) > KeyAdministration::MAX_PUBLISHABLE) {

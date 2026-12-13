@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Pkcs11Interop" />
     <ProjectReference Include="../SignPort.Contracts/SignPort.Contracts.csproj" />
   </ItemGroup>
 </Project>
