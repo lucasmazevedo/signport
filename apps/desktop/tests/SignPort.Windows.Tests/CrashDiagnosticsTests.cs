@@ -41,12 +41,18 @@ public sealed class CrashDiagnosticsTests(ITestOutputHelper output)
         output.WriteLine($"PROBE runner WerSvc start=[{Run("sc.exe", "start", "WerSvc").ReplaceLineEndings(" ")}]");
         try
         {
-            foreach (string mode in (string[])["bare", "excluded", "handled", "hardened"])
+            foreach (string mode in (string[])["bare", "excluded", "errormode", "handled", "hardened"])
             {
                 foreach (string kind in (string[])["caught", "main", "thread", "finalizer", "failfast", "access-violation", "stack-overflow"])
                 {
                     Observe(kind, mode, dumps);
                 }
+            }
+
+            // The runtime's own dump facility, configured by environment variable.
+            foreach (string mode in (string[])["bare", "hardened"])
+            {
+                Observe("access-violation", mode, dumps, createDump: true);
             }
         }
         finally
@@ -63,7 +69,7 @@ public sealed class CrashDiagnosticsTests(ITestOutputHelper output)
         }
     }
 
-    private void Observe(string kind, string mode, string dumps)
+    private void Observe(string kind, string mode, string dumps, bool createDump = false)
     {
         string sentinel = $"SENTINEL-{Guid.NewGuid():N}";
         DateTime start = DateTime.UtcNow;
@@ -83,6 +89,13 @@ public sealed class CrashDiagnosticsTests(ITestOutputHelper output)
             launch.ArgumentList.Add(argument);
         }
 
+        if (createDump)
+        {
+            launch.Environment["DOTNET_DbgEnableMiniDump"] = "1";
+            launch.Environment["DOTNET_DbgMiniDumpType"] = "4";
+            launch.Environment["DOTNET_DbgMiniDumpName"] = Path.Combine(dumps, "runtime.dmp");
+        }
+
         using Process process = Process.Start(launch)!;
         Task<string> stdout = process.StandardOutput.ReadToEndAsync();
         Task<string> stderr = process.StandardError.ReadToEndAsync();
@@ -97,10 +110,11 @@ public sealed class CrashDiagnosticsTests(ITestOutputHelper output)
         bool inDump = written.Any(f => Contains(File.ReadAllBytes(f), sentinel));
 
         output.WriteLine(
-            $"PROBE kind={kind} mode={mode} exit={process.ExitCode:X8} " +
+            $"PROBE kind={kind} mode={mode}{(createDump ? "+createdump" : "")} exit={process.ExitCode:X8} " +
             $"stderrHasSentinel={stderr.Result.Contains(sentinel, StringComparison.Ordinal)} " +
             $"eventsHaveSentinel={events.Contains(sentinel, StringComparison.Ordinal)} events=[{string.Join(",", providers)}] " +
-            $"dumps={written.Length} dumpHasSentinel={inDump} reports={Reports(start)}");
+            $"dumps={written.Length} dumpHasSentinel={inDump} reports={Reports(start)} " +
+            $"werEvents={events.Contains("SignPort.TestHost.exe", StringComparison.OrdinalIgnoreCase)}");
     }
 
     private static string Reports(DateTime start)

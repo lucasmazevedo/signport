@@ -116,6 +116,10 @@ internal static class NativeNoise
 
 internal static class CrashProbe
 {
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint SetErrorMode(uint mode);
+
     public static int Run(string kind, string protection, string sentinel)
     {
         var log = new HostLog(Console.OpenStandardError());
@@ -124,9 +128,15 @@ internal static class CrashProbe
             ProcessFailures.Install(log);
         }
 
-        if (protection is "excluded" or "hardened" && OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
         {
-            CrashReporting.Exclude(log);
+            // The launcher's error mode is inherited and may already suppress error reporting; the
+            // controls start from the system default.
+            _ = SetErrorMode(protection is "errormode" or "hardened" ? 0x0001u | 0x0002u : 0u);
+            if (protection is "excluded" or "hardened")
+            {
+                CrashReporting.Exclude(log);
+            }
         }
 
         // Stands for request data in the heap at the time of a crash.
