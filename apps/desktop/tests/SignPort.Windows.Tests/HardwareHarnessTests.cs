@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows.Automation;
+using Microsoft.Win32;
+using SignPort.Consent;
+using SignPort.Core;
+using SignPort.Core.Tests;
+using SignPort.Security;
+
+namespace SignPort.Windows.Tests;
+
+/// <summary>
+/// The test tooling of plan P2 D7, run with synthetic keys: the harness as a browser would start it up to the
+/// consent window, its restrictions, its registration, the probe and the preflight. It contacts no Hub and is
+/// no hardware evidence.
+/// </summary>
+public sealed class HardwareHarnessTests
+{
+    private const string HostName = "org.signport.hardwareacceptance";
+
+    private static string Desktop => Path.Combine(TestData.RepositoryRoot, "apps", "desktop");
+
+    private static string Tool(string project, string framework) =>
+        Path.Combine(Desktop, "tests", project, "bin", "Release", framework, project + ".exe");
+
+    private static string Data => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SignPort-HardwareAcceptance");
+
+    [Fact]
+    public void The_registered_harness_reaches_real_consent_only_for_its_certificate()
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey key = SyntheticKey.Cng();
+        using var installation = new Installation("a", "kid-a", "01936f3c-0000-7000-8000-0000000000aa");
+        string origin = $"chrome-extension://{File.ReadAllText(Path.Combine(Desktop, "dev", "extension-id.txt")).Trim()}/";
+        Assert.False(Directory.Exists(Data), $"{Data} exists; this test would overwrite a campaign.");
+        try
+        {
+            Register("-Certificate", key.Sha256);
+            foreach (string browser in (string[])[@"Google\Chrome", @"Microsoft\Edge"])
+            {
+                using RegistryKey registered = Registry.CurrentUser.OpenSubKey($@"Software\{browser}\NativeMessagingHosts\{HostName}")!;
+                using var manifest = JsonDocument.Parse(File.ReadAllText((string)registered.GetValue(null)!));
+                Assert.Equal(origin, Assert.Single(manifest.RootElement.GetProperty("allowed_origins").EnumerateArray()).GetString());
+            }
+
+            new TrustStore(Data).Update(_ => installation.Trust);
+
+            // Another certificate: refused before the pipeline, so nothing about the command is looked at.
+            string other = Sign(origin, installation, new string('a', 64), answer: null);
+            Assert.Contains("DRIVER_UNAVAILABLE", other, StringComparison.Ordinal);
+
+            // The pinned certificate: the real window of the harness process; Cancel ends it with nothing consumed.
+            string declined = Sign(origin, installation, key.Sha256, window => ConsentWindow.Press(window, WpfConsentPrompt.CancelId));
+            Assert.Contains("CONSENT_DECLINED", declined, StringComparison.Ordinal);
+
+            string log = File.ReadAllText(Path.Combine(Data, "host.log"));
+            Assert.Contains("OUTSIDE_CAMPAIGN", log, StringComparison.Ordinal);
+            Assert.DoesNotContain("SINTETICO", log, StringComparison.Ordinal);
+
+            // Only a localhost issuer can be provisioned.
+            var (exit, _) = Run(Tool("SignPort.HardwareHost", "net10.0-windows"),
+                "trust", "add", "--issuer", "https://hub.example.org", "--instance-id", "01936f3c-0000-7000-8000-0000000000aa",
+                "--key", "kid=" + new string('A', 43));
+            Assert.Equal(64, exit);
+
+            Register("-Unregister");
+            Assert.False(File.Exists(Path.Combine(Data, "session.json")));
+            Assert.False(File.Exists(Path.Combine(Data, "trust.json")));
+            Assert.Null(Registry.CurrentUser.OpenSubKey($@"Software\Google\Chrome\NativeMessagingHosts\{HostName}"));
+        }
+        finally
+        {
+            Register("-Unregister");
+            if (Directory.Exists(Data))
+            {
+                Directory.Delete(Data, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void The_probe_identifies_the_provider_and_writes_a_checkable_public_record()
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey key = SyntheticKey.Cng();
+        string output = Path.Combine(Path.GetTempPath(), "signport-probe-" + Guid.NewGuid().ToString("N"));
+        string probe = Tool("SignPort.HardwareProbe", "net10.0");
+        try
+        {
+            var (providerExit, provider) = Run(probe, "provider", key.Sha256);
+            var (signExit, signed) = Run(probe, "sign", key.Sha256, output);
+
+            Assert.True(providerExit == 0 && provider.Contains("CNG provider: ", StringComparison.Ordinal), provider);
+            Assert.True(signExit == 0 && signed.Contains("verified: True", StringComparison.Ordinal), signed);
+            Assert.DoesNotContain("SINTETICO", provider + signed, StringComparison.Ordinal);
+            Assert.Equal(key.Der, File.ReadAllBytes(Path.Combine(output, "certificate.der")));
+            Assert.True(key.Verifies(
+                File.ReadAllBytes(Path.Combine(output, "digest.bin")), File.ReadAllBytes(Path.Combine(output, "signature.bin"))));
+            Assert.Equal(
+                ["certificate.der", "digest.bin", "public-key.pem", "signature.bin"],
+                Directory.GetFiles(output).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(output))
+            {
+                Directory.Delete(output, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void The_preflight_reports_the_machine_without_naming_anyone()
+    {
+        var (exit, report) = Run("powershell.exe",
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(Desktop, "dev", "hardware-preflight.ps1"));
+
+        Assert.True(exit == 0, report);
+        foreach (string item in (string[])["Windows", "OS architecture", ".NET SDK (project)", "Chrome", "Edge", "CurrentUser\\My with key"])
+        {
+            Assert.Contains(item, report, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("10.0.116", report, StringComparison.Ordinal);
+        Assert.DoesNotContain("unavailable", report, StringComparison.Ordinal);
+        Assert.DoesNotContain(@"\Users\", report, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>One signHash through a fresh harness process, with the arguments a browser passes.</summary>
+    private static string Sign(string origin, Installation installation, string certificate, Action<AutomationElement>? answer)
+    {
+        JsonNode claims = installation.Claims(certificate);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        claims["iat"] = now;
+        claims["nbf"] = now;
+        claims["exp"] = now + 90;
+        SignPort.Contracts.SignHashCommand command = installation.Command(claims);
+        var payload = new JsonObject
+        {
+            ["origin"] = command.Origin,
+            ["attemptId"] = command.AttemptId,
+            ["signedAttributesDigestB64"] = command.SignedAttributesDigestB64,
+            ["digestAlgorithm"] = "SHA-256",
+            ["signatureAlgorithm"] = command.SignatureAlgorithm,
+            ["certificateSha256"] = command.CertificateSha256,
+            ["authorization"] = command.Authorization,
+        };
+
+        var start = new ProcessStartInfo(Tool("SignPort.HardwareHost", "net10.0-windows"))
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+        };
+        // As a browser starts it: the pinned runtime is found without this variable.
+        start.Environment.Remove("DOTNET_ROOT");
+        start.ArgumentList.Add(origin);
+        start.ArgumentList.Add("--parent-window=0");
+        using Process process = Process.Start(start)!;
+        var received = new MemoryStream();
+        Task copy = process.StandardOutput.BaseStream.CopyToAsync(received);
+        process.StandardInput.BaseStream.Write(TestData.Framed(TestData.Request("signHash", payload.ToJsonString())));
+        process.StandardInput.BaseStream.Flush();
+        if (answer is not null)
+        {
+            answer(ConsentWindow.Await(process.Id));
+        }
+
+        // The end of the pipe would cancel an open request, so it is closed only after the answer.
+        var waited = Stopwatch.StartNew();
+        while (received.Length < 4 && waited.Elapsed < TimeSpan.FromSeconds(60) && !process.HasExited)
+        {
+            Thread.Sleep(50);
+        }
+
+        Thread.Sleep(200);
+        process.StandardInput.Close();
+        Assert.True(process.WaitForExit(60_000), "The harness did not exit.");
+        Assert.True(copy.Wait(30_000));
+        return Assert.Single(TestData.Frames(received.ToArray()));
+    }
+
+    private static void Register(params string[] arguments)
+    {
+        var (exit, output) = Run("powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                Path.Combine(Desktop, "tests", "SignPort.HardwareHost", "register-hardware-host.ps1"), .. arguments]);
+        Assert.True(exit == 0, output);
+    }
+
+    private static (int Exit, string Output) Run(string file, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using Process process = Process.Start(start)!;
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        Task<string> error = process.StandardError.ReadToEndAsync();
+        Assert.True(process.WaitForExit(120_000), file);
+        return (process.ExitCode, output.Result + error.Result);
+    }
+}

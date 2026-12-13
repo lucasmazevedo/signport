@@ -96,6 +96,30 @@ public sealed class ArchitectureTests
         Assert.Contains("StageGates.OperationalSigning\n            ? SigningServices.Create(", program.ReplaceLineEndings("\n"), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Plan P2 D7: the hardware harness composes the real parts and replaces none, so it can never approve,
+    /// consume or sign by itself; the product knows nothing about it.
+    /// </summary>
+    [Fact]
+    public void The_hardware_harness_composes_the_real_pipeline_and_stays_out_of_the_product()
+    {
+        string harness = File.ReadAllText(Path.Combine(Desktop, "tests", "SignPort.HardwareHost", "Program.cs"));
+        Assert.Contains("SigningServices.Create(", harness, StringComparison.Ordinal);
+        Assert.Contains("new WpfConsentPrompt(", harness, StringComparison.Ordinal);
+        foreach (string replaced in (string[])[
+            "IConsentPrompt", "IAuthorizationConsumer", "ISigningKey", "new SigningPipeline", "Pkcs11", "OperationalSigning ="])
+        {
+            Assert.DoesNotContain(replaced, harness, StringComparison.Ordinal);
+        }
+
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(Desktop, "src"), "*", SearchOption.AllDirectories))
+        {
+            string text = File.ReadAllText(file);
+            Assert.DoesNotContain("HardwareHost", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("hardwareacceptance", text, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     /// <summary>Plan P2 §6.6: one type opens private keys; nothing exports them, handles a PIN or hashes again.</summary>
     [Fact]
     public void Private_keys_are_reached_in_one_place_and_never_exported()

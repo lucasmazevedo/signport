@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<meta charset="utf-8">
+<title>SignPort hardware campaign (test only)</title>
+<h1>SignPort hardware campaign (test only)</h1>
+<p>
+  <label><input type="checkbox" id="worker"> send from the service worker (no parent window)</label>
+  <label><input type="checkbox" id="delay"> wait 5 s before sending (switch to another window meanwhile)</label>
+</p>
+<p>
+  <button id="getVersion">getVersion</button>
+  <button id="getCapabilities">getCapabilities</button>
+  <button id="listCertificates">listCertificates</button>
+</p>
+<p>
+  <label>certificate SHA-256 <input id="fingerprint" size="68"></label>
+  <button id="readCertificate">readCertificate and save certificate.json</button>
+</p>
+<p><label>command.json <input type="file" id="command" accept=".json"></label> <button id="signHash">signHash</button></p>
+<p><button id="copy">copy the response line</button></p>
+<pre id="response" style="white-space: pre-wrap; word-break: break-all"></pre>
+<script src="page.js"></script>

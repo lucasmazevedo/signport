@@ -11,11 +11,13 @@ internal static class ConsentWindow
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
-    public static AutomationElement Await()
+    public static AutomationElement Await() => Await(Environment.ProcessId);
+
+    public static AutomationElement Await(int process)
     {
         var wait = Stopwatch.StartNew();
         var mine = new AndCondition(
-            new PropertyCondition(AutomationElement.ProcessIdProperty, Environment.ProcessId),
+            new PropertyCondition(AutomationElement.ProcessIdProperty, process),
             new PropertyCondition(AutomationElement.NameProperty, ConsentText.Title));
         while (wait.Elapsed < Patience)
         {
