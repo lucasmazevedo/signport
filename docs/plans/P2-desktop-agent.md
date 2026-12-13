@@ -1,6 +1,6 @@
 # P2 — Desktop Agent: technical plan
 
-**Status: formally approved by the maintainer on 13/12/2026**, with decisions P2-D1..P2-D10 under their recorded conditions (§14) and one focused independent review (§16). The approved text had SHA-256 `428b21472f3fc4dcfd31867ef3511a0dd31092953829b1ca173853894b546ec4`; later edits record authorizations, results and the maintainer amendments listed in §14.1. **Accepted and merged: D0, CA-1 (PR #63, `a6dcd35`), D1 (PR #64, `2bb6583`), D2 (PR #65, `5446a09`).** **Stage states (§11.0):** formally accepted 5/10 (D0, CA-1, D1, D2, D5); integrated into `main` 8/10 (those, D3, D4 and D6). D3, D4 (PR #66) and D6 (PR #67) are implemented and integrated, **not accepted**: their physical evidence is outstanding. D5 is accepted on automated evidence with no operational module (§14.3). Milestone M1 is formally complete; M2 is recorded separately when it runs. Operational signing is closed. Every later batch of §11 needs its own authorization. P2 is not complete. Pre-alpha operation and production remain prohibited, and the P1.5 conditions are unchanged.
+**Status: formally approved by the maintainer on 13/12/2026**, with decisions P2-D1..P2-D10 under their recorded conditions (§14) and one focused independent review (§16). The approved text had SHA-256 `428b21472f3fc4dcfd31867ef3511a0dd31092953829b1ca173853894b546ec4`; later edits record authorizations, results and the maintainer amendments listed in §14.1. **Accepted and merged: D0, CA-1 (PR #63, `a6dcd35`), D1 (PR #64, `2bb6583`), D2 (PR #65, `5446a09`).** **Stage states (§11.0):** formally accepted 5/10 (D0, CA-1, D1, D2, D5); integrated into `main` 8/10 (those, D3, D4 and D6). D3, D4 (PR #66) and D6 (PR #67) are implemented and integrated, **not accepted**: their physical evidence is outstanding. D5 is accepted on automated evidence with no operational module (§14.3). Milestone M1 is formally complete; M2 technical validation passed (§14.4), which accepts no hardware-dependent stage. Operational signing is closed. Every later batch of §11 needs its own authorization. P2 is not complete. Pre-alpha operation and production remain prohibited, and the P1.5 conditions are unchanged.
 
 ## 1. Scope and exclusions
 
@@ -476,7 +476,7 @@ The D3 and D4 implementation was accepted conditionally, with authorization to i
 
 ### 14.2 D5 and D6 implementation
 
-Authorized together, in one PR; merge is a separate authorization. Delivered on synthetic evidence: the PKCS#11 provider of §4.3 with an empty product module list, SoftHSM tests, the Hub command of §11.2, and the integration of §11 D6 (`tests/integration/p2_signing.py`, CI job `integration`). The M2 scope is the milestone option `signing-path`; it is dispatched only after the workflow change is on `main` (§9.1) and has not run.
+Authorized together, in one PR; merge is a separate authorization. Delivered on synthetic evidence: the PKCS#11 provider of §4.3 with an empty product module list, SoftHSM tests, the Hub command of §11.2, and the integration of §11 D6 (`tests/integration/p2_signing.py`, CI job `integration`). The M2 scope is the milestone option `signing-path`; it is dispatched only after the workflow change is on `main` (§9.1). Its run is recorded in §14.4.
 
 Limits, none of them closed by this work: no vendor module, real token or protected authentication path was exercised; `CKA_ALWAYS_AUTHENTICATE` keys are refused, since the context-specific login is not implemented; the integration ran on Linux, so its user-store path is .NET's and not CNG/CAPI; consent there is scripted by the test host; preparing the attempt and submitting the result are test code standing in for P5. D3, D4 and D6 keep their physical requirements (§12).
 
@@ -485,11 +485,25 @@ Limits, none of them closed by this work: no vendor module, real token or protec
 Maintainer decision of 13/12/2026, taking effect with the squash merge of PR #67, which requires green Quick CI and the official Targeted Desktop run of that candidate (Linux with SoftHSM executing, Windows, all Desktop mutations killed).
 
 - **D5: accepted** as synthetic implementation and automated evidence (§11: SoftHSM; DigestInfo, mechanism and no-protected-path negatives; §12: no physical item required). Operational PKCS#11 modules stay disabled until evidence of a real protected authentication path is accepted.
-- Two points are narrower than §4.3, both fail closed: the module allow-list is compiled into the product, so an operator cannot add a module by configuration; `CKA_ALWAYS_AUTHENTICATE` keys are refused.
+- Two points are narrower than §4.3, both fail closed: the module allow-list is compiled into the product, so an operator cannot add a module by configuration; `CKA_ALWAYS_AUTHENTICATE` keys are refused. The maintainer approved both on 13/12/2026.
 - **D6: accepted for integration into `main` only**, not formally. Its integration runs on Linux: the user-store path is .NET's and is **not** Windows CNG/CAPI evidence. The Engine decision on the synthetic PDF is `indeterminate`, with integrity and coverage passed; certificate chain, revocation and policy are not validated.
 - D3, D4 and D6 keep their physical requirements. `StageGates.OperationalSigning` stays `false`.
 - **Carried into D7, before any module is listed:** exercise the Windows access-control check with crafted entries; run the consent window and CNG under the restricted library search; measure the token reads after consumption against the 5 s signing start on real hardware; record per module that the protected path was observed. Also open: login attempts at signing time cannot be counted with SoftHSM; a module that failed to load is retried; some early returns skip re-applying the crash-report settings; on Linux the module owner is not checked.
 
+### 14.4 M2 technical validation
+
+Run on 13/12/2026 from the `main` workflow (§9.1) for the merged SHA `1fc1ec26aee226a7314127c6295b4f843291a1d2` (squash of PR #67, tree identical to the validated candidate `3fbbb0e`): [run 49166670505](https://github.com/lucasmazevedo/signport/actions/runs/49166670505), all jobs successful. The SoftHSM provisioning it relies on reached `main` through PR #68 (`1df1b45`).
+
+| Area | Result |
+|---|---|
+| Desktop, Linux | Core 369, 0 failed, 1 skipped (Windows-only access-control test); SoftHSM 2.6.1 tests executed; 58/58 mutants killed |
+| Desktop, Windows | Core 369, 0 failed, 11 skipped (SoftHSM is not installed on Windows); Windows 28/28 |
+| Protocol | 634 passed |
+| Engine | 2032 passed; Linux address-space mutation step successful |
+| Hub | 966 passed, 4 skipped (acceptance-scale profile, `SIGNPORT_DIFF_SCALE=10`); 313 mutations, 0 survivors |
+| Integration | real Hub and Engine; user-store and SoftHSM paths, replay, concurrency and refusal scenarios passed |
+
+The maintainer accepted this M2 technical validation on 13/12/2026. It is technical validation on synthetic material and hosted runners. It is not formal acceptance of D3, D4 or D6, not evidence of Windows CNG/CAPI integration, and not certificate-policy validation: the Engine decision stays `indeterminate`.
 
 ## 15. Blockers and open items
 
