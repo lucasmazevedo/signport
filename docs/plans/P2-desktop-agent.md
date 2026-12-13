@@ -1,6 +1,6 @@
 # P2 — Desktop Agent: technical plan
 
-**Status: formally approved by the maintainer on 13/12/2026**, with decisions P2-D1..P2-D10 under their recorded conditions (§14) and one focused independent review (§16). The approved text had SHA-256 `428b21472f3fc4dcfd31867ef3511a0dd31092953829b1ca173853894b546ec4`; later edits only record authorizations and results. **Authorized: CA-1, then D1.** Every later batch of §11 needs its own authorization. P2 is not complete. Pre-alpha operation and production remain prohibited, and the P1.5 conditions are unchanged.
+**Status: formally approved by the maintainer on 13/12/2026**, with decisions P2-D1..P2-D10 under their recorded conditions (§14) and one focused independent review (§16). The approved text had SHA-256 `428b21472f3fc4dcfd31867ef3511a0dd31092953829b1ca173853894b546ec4`; later edits only record authorizations and results. **Accepted and merged: D0, CA-1 (PR #63, `a6dcd35`), D1 (PR #64, `2bb6583`), D2 (PR #65, `5446a09`). Milestone M1 formally complete; progress 4/10 (40%).** **Authorized: D3 and D4** (one PR; merge not authorized). Every later batch of §11 needs its own authorization. P2 is not complete. Pre-alpha operation and production remain prohibited, and the P1.5 conditions are unchanged.
 
 Baseline: `main` = `479f00420eb240eacc1159ff73ed6d95d362cc13` (verified, equal to `origin/main`). P0, P1 and P1.5 complete. `apps/desktop` holds only `AGENTS.md` and `README.md`: no P2 code exists. The reference host verifier (`packages/protocol/tests/support/`), the reference consumer (`apps/hub/tests/CrossLanguage/reference-consumer.mjs`) and the crypto vectors are test-only specifications, not Desktop code.
 
@@ -352,6 +352,8 @@ SoftHSM never counts as A3 evidence. Automated CI, manual hardware evidence and 
 | **M1 Host core** | D1, CA-1, D2 | Desktop (Windows and Linux), Protocol, Hub cross-language tests, Engine contract tests |
 | **M2 Signing path** | D3–D6 | Desktop, Protocol, Hub, Engine, full integration, new mutations |
 | **M3 Final acceptance** | D7, D8 | everything once on the final candidate, plus the manual evidence |
+
+**M1 record (maintainer acceptance with D2).** Candidate `c7531ccd3f1c28c0cb8da7cc6d9c389e290e80e3` (tree `d8e4169d31a72756c9e5e9d1e5658c37a9ebd614`, identical to the squash `5446a09`): Quick CI 49122898530, Targeted `desktop` 49122891814, Targeted `host-core` 49122894869, all successful. **Exception to §9.1, for this candidate only:** the `host-core` scope was dispatched from the D2 branch before the workflow change reached `main`; later milestone workflow changes reach `main` before dispatch. Accepted with D2: the process error mode replaces the Windows Error Reporting exclusion of §6.3, with the limits recorded in `apps/desktop/README.md`.
 
 ## 10. Acceptance traceability
 
