@@ -67,10 +67,10 @@ public sealed class SessionTests
         {
             using IDisposable? mine = turn(TimeSpan.FromSeconds(5), CancellationToken.None);
             held.Set();
-            release.Wait();
+            release.Wait(TimeSpan.FromSeconds(30));
         });
         other.Start();
-        held.Wait(TestContext.Current.CancellationToken);
+        Assert.True(held.Wait(10_000, TestContext.Current.CancellationToken));
 
         Assert.Null(turn(TimeSpan.FromMilliseconds(200), CancellationToken.None));
         using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
