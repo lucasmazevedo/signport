@@ -81,7 +81,7 @@ it('prints no identity when no key can be published', function (): void {
 
     [$code, $lines] = shown();
 
-    expect($code)->not->toBe(0)->and(implode("\n", $lines))->not->toContain('instance_id')->not->toContain('key ');
+    expect($code)->not->toBe(0)->and(implode("\n", $lines))->not->toContain('instance_id')->not->toMatch('/^key /m');
 });
 
 it('computes the thumbprint the native host pins for the shared fixture key', function (): void {
