@@ -15,7 +15,7 @@ public sealed class StrictJsonTests
 
     [Theory]
     [InlineData("""{"a":1,"a":2}""")]
-    [InlineData("""{"a":1,"a":2}""")]
+    [InlineData("""{"a":1,"\u0061":2}""")]
     [InlineData("""{"x":{"k":1,"k":1}}""")]
     [InlineData("""{"a":"\ud800"}""")]
     [InlineData("""{"\udc00":1}""")]

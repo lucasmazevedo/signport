@@ -15,7 +15,7 @@ public sealed class FocusSpikeTests(ITestOutputHelper log)
     [Theory]
     [InlineData("timeout")]
     [InlineData("stdin-end")]
-    public void The_window_runs_on_an_sta_thread_beside_the_pipe_and_closes(string closedBy)
+    public async Task The_window_runs_on_an_sta_thread_beside_the_pipe_and_closes(string closedBy)
     {
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "SignPort.FocusSpike.exe"))
         {
@@ -35,7 +35,7 @@ public sealed class FocusSpikeTests(ITestOutputHelper log)
         Assert.True(process.WaitForExit(60_000), "The spike did not exit.");
         process.StandardInput.Dispose();
         Assert.Equal(0, process.ExitCode);
-        string frame = Assert.Single(TestData.Frames(output.Result));
+        string frame = Assert.Single(TestData.Frames(await output));
         log.WriteLine($"observed on this machine: {frame}");
 
         using var report = JsonDocument.Parse(frame);
