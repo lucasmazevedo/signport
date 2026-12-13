@@ -376,6 +376,10 @@ jobs:
         run: . eng/env.sh && dotnet build SignPort.Desktop.slnx -c Release --no-restore
       - name: Format
         run: . eng/env.sh && dotnet format SignPort.Desktop.slnx --verify-no-changes --no-restore
+      - name: SoftHSM (test infrastructure for the PKCS#11 provider)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: bash tools/ci/install-softhsm.sh
       - name: Core tests
         run: . eng/env.sh && dotnet run --project tests/SignPort.Core.Tests -c Release --no-build
       - name: Native test library (MSVC, from committed source)
