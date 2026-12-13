@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Removes what register-dev-host.ps1 wrote, and the Windows Error Reporting exclusion the host adds for
-# itself. A configuration not marked "development" and keys pointing elsewhere are left untouched.
+# Removes what register-dev-host.ps1 wrote. A configuration not marked "development" and keys pointing
+# elsewhere are left untouched.
 $ErrorActionPreference = 'Stop'
 
 $name = 'org.signport.nativehost'
@@ -17,12 +17,6 @@ $manifest = Join-Path $directory "$name.json"
 foreach ($vendor in 'Google\Chrome', 'Microsoft\Edge') {
     $key = "HKCU:\Software\$vendor\NativeMessagingHosts\$name"
     if ((Test-Path -Path $key) -and (Get-Item -Path $key).GetValue('') -eq $manifest) { Remove-Item -Path $key }
-}
-$excluded = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications'
-if (Test-Path -Path $excluded) {
-    foreach ($value in (Get-Item -Path $excluded).Property) {
-        if ($value -like '*SignPort.NativeHost.exe') { Remove-ItemProperty -Path $excluded -Name $value }
-    }
 }
 foreach ($file in $config, $manifest) {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }

@@ -105,7 +105,10 @@
         }
       },
       "signport.security": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "SignPort.Contracts": "[0.1.0-dev, )"
+        }
       },
       "signport.testhost": {
         "type": "Project",

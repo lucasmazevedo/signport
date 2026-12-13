@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Text;
+using System.Text.RegularExpressions;
+using SignPort.Contracts;
 
 namespace SignPort.Core;
 
@@ -13,6 +15,9 @@ public enum HostEvent
     Failure = 1005,
     Unhandled = 1006,
     Unobserved = 1007,
+    TrustStoreRejected = 1008,
+    Authorization = 1009,
+    Provisioning = 1010,
 }
 
 /// <summary>
@@ -20,16 +25,20 @@ public enum HostEvent
 /// numeric HResults and an outcome code. Exception messages, stack traces and request content never
 /// reach it: there is no parameter that could carry them (plan P2 §6.3).
 /// </summary>
-public sealed class HostLog(Stream sink)
+public sealed partial class HostLog(Stream sink)
 {
     private const int MaxExceptions = 8;
     private readonly Lock gate = new();
 
+    [GeneratedRegex(@"^[A-Z_]{1,64}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Code();
+
     public void Write(HostEvent id, string outcome, string? requestId = null, Exception? exception = null)
     {
         var line = new StringBuilder(128);
-        line.Append("ev=").Append((int)id).Append(" outcome=").Append(outcome);
-        if (requestId is not null)
+        // Only codes and canonical ids: a caller passing free text by mistake writes none of it.
+        line.Append("ev=").Append((int)id).Append(" outcome=").Append(Code().IsMatch(outcome) ? outcome : "INVALID_OUTCOME");
+        if (requestId is not null && Patterns.Uuid().IsMatch(requestId))
         {
             line.Append(" rid=").Append(requestId);
         }

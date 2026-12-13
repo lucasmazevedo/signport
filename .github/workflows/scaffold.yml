@@ -37,7 +37,7 @@ jobs:
         run: |
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full commit SHA" >&2; exit 1; }
           case "$MODE:$SCOPE" in
-            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub|targeted:desktop) ;;
+            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub|targeted:desktop|targeted:host-core) ;;
             *) echo "Invalid validation scope" >&2; exit 1 ;;
           esac
           if [[ "$SCOPE" == hub ]]; then
@@ -93,7 +93,7 @@ jobs:
           python3 -I -m unittest discover -s .claude/hooks/tests -v
   protocol:
     needs: scope
-    if: inputs.mode != 'targeted' || inputs.scope == 'protocol'
+    if: inputs.mode != 'targeted' || inputs.scope == 'protocol' || inputs.scope == 'host-core'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -136,7 +136,7 @@ jobs:
         run: pnpm test
   engine:
     needs: scope
-    if: inputs.mode != 'targeted' || inputs.scope == 'engine'
+    if: inputs.mode != 'targeted' || inputs.scope == 'engine' || inputs.scope == 'host-core'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -175,20 +175,23 @@ jobs:
           uv run --locked ruff format --check .
       - name: Pyright (strict)
         run: uv run --locked pyright
+      - name: Engine contract tests (M1 Host Core)
+        if: inputs.scope == 'host-core'
+        run: uv run --locked pytest tests/contract
       - name: Pytest (includes OpenSSL independent verification)
-        if: inputs.mode != 'quick'
+        if: inputs.mode != 'quick' && inputs.scope != 'host-core'
         env:
           SIGNPORT_REQUIRE_OPENSSL: '1'
           SIGNPORT_REQUIRE_LEGACY_ENGINE: '1'
         run: uv run --locked pytest
       - name: Engine Linux mutation L02
-        if: inputs.mode != 'quick'
+        if: inputs.mode != 'quick' && inputs.scope != 'host-core'
         run: uv run --locked python ../../tools/engine-research/mutation/linux_l02.py
   # Hub (P1.5, plan §21). Everything runs inside the reviewed derived image on the approved platform manifests
   # (plan §29.7; development and pre-alpha CI only, M-A06).
   hub:
     needs: scope
-    if: inputs.mode != 'targeted' || inputs.scope == 'hub'
+    if: inputs.mode != 'targeted' || inputs.scope == 'hub' || inputs.scope == 'host-core'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -298,6 +301,7 @@ jobs:
         if: inputs.mode != 'quick'
         env:
           SIGNPORT_CI_MODE: ${{ inputs.mode }}
+          SIGNPORT_CI_SCOPE: ${{ inputs.scope }}
           SIGNPORT_HUB_TESTS: ${{ inputs.hub_tests }}
           SIGNPORT_MUTATE_MATCH: ${{ inputs.mutation_match }}
           SIGNPORT_DIFF_SCALE: ${{ inputs.corpus_scale }}
@@ -308,8 +312,12 @@ jobs:
           -v "$RUNNER_TEMP/recovery-socket:/recovery-socket"
           -e SIGNPORT_RECOVERY_TEST_SOCKET=/recovery-socket -e SIGNPORT_RECOVERY_TEST_PASSWORD=ephemeral-recovery-ci-only
           -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=127.0.0.1 -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
-          -e SIGNPORT_CI_MODE -e SIGNPORT_HUB_TESTS -e SIGNPORT_MUTATE_MATCH -e SIGNPORT_DIFF_SCALE
+          -e SIGNPORT_CI_MODE -e SIGNPORT_CI_SCOPE -e SIGNPORT_HUB_TESTS -e SIGNPORT_MUTATE_MATCH -e SIGNPORT_DIFF_SCALE
           "$PHP_IMAGE" bash -ec '
+          if [[ "$SIGNPORT_CI_SCOPE" == host-core ]]; then
+          php artisan package:discover --ansi;
+          exec vendor/bin/pest --colors=always tests/CrossLanguage tests/Contract;
+          fi;
           if [[ "$SIGNPORT_CI_MODE" == targeted ]]; then exec bash ../../tools/ci/validate-hub.sh; fi;
           unset SIGNPORT_MUTATE_MATCH;
           php artisan package:discover --ansi;
@@ -324,7 +332,7 @@ jobs:
     needs: scope
     if: >-
       (inputs.mode == 'quick' && needs.scope.outputs.desktop == 'true') || inputs.mode == 'full' ||
-      (inputs.mode == 'targeted' && inputs.scope == 'desktop')
+      (inputs.mode == 'targeted' && (inputs.scope == 'desktop' || inputs.scope == 'host-core'))
     strategy:
       fail-fast: false
       matrix:
@@ -399,3 +407,11 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           node ../../apps/desktop/tests/validate-golden.mjs
+      - name: Desktop canonical JSON agrees with canonicalize (differential)
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: . eng/env.sh && node tests/diff-jcs.mjs dotnet tests/SignPort.TestHost/bin/Release/net10.0/SignPort.TestHost.dll
+      # Outside Quick CI: each mutant rebuilds and runs one test class. The sources are restored after each.
+      - name: Targeted mutations of the authorization decisions
+        if: runner.os == 'Linux' && inputs.mode != 'quick'
+        run: . eng/env.sh && python3 -I eng/mutate.py

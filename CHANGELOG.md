@@ -4,6 +4,8 @@ All notable changes to SignPort are recorded here. Repository releases follow th
 
 ## [Unreleased]
 
+P2 D2: Desktop authorization and trust. Strict compact JWS, RFC 8785 manifest hash and ES256 verification against locally pinned keys; `trust` commands for out-of-band provisioning, rotation and removal; signing pipeline tested with scripted providers only; crash reporting protected by the process error mode. `signHash` stays refused: no certificate or key provider, consent window or consume client exists. No contract changed.
+
 P2 D1: Desktop bootstrap. Native Messaging host skeleton (framing, strict validation, `getVersion`, `getCapabilities`, deny-by-default caller list, stream isolation, sanitized log, developer registration), pinned and verified .NET SDK 10.0.116 and a Desktop CI job. No certificate, key or signing path; nothing is distributed and P2 is not complete. See `apps/desktop/README.md`.
 
 P2 CA-1: Native Messaging `signHash` requires `origin`, the web origin of the page as asserted by the extension, which the host compares with the signed `claims.origin` (it does not authenticate it). Package `0.1.0-draft.2` → `0.1.0-draft.3`; protocol 1, REST, OpenAPI, claims, consent manifest, error codes and crypto vectors unchanged. Breaking for the closed schema before any implementation existed. SPEC §§8.4 and 27.2.
