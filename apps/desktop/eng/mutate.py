@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Targeted mutations of the security decisions of D2. Each mutant must compile and make its test
+"""Targeted mutations of the security decisions of D2 to D4. Each mutant must compile and make its test
 class fail. Run from apps/desktop with the SDK environment of eng/env.sh; the sources are restored
 after each mutant. Usage: python3 -I eng/mutate.py [--check]  (--check only verifies the anchors)."""
 import pathlib
@@ -11,6 +11,10 @@ VERIFIER = "src/SignPort.Security/AuthorizationVerifier.cs"
 STORE = "src/SignPort.Security/TrustStore.cs"
 PROVISIONER = "src/SignPort.Security/TrustProvisioner.cs"
 PIPELINE = "src/SignPort.Core/SigningPipeline.cs"
+CONSUME = "src/SignPort.Security/HttpConsumeClient.cs"
+CONSENT = "src/SignPort.Core/Consent.cs"
+TEXT = "src/SignPort.Cryptography/CertificateText.cs"
+CATALOG = "src/SignPort.Cryptography/CertificateCatalog.cs"
 
 # (name, file, original, mutant, test class)
 MUTANTS = [
@@ -41,20 +45,37 @@ MUTANTS = [
     ("identity unchecked", PROVISIONER, "instance!.Issuer != issuer || instance.InstanceId != instanceId || ", "instance is null || ", "ProvisioningTests"),
     ("known kid replaced", PROVISIONER, "|| pinned.Any(k => snapshot.Find(k.Kid).Count > 0)", "", "ProvisioningTests"),
     ("response unbounded", PROVISIONER, "return length <= MaxResponseBytes && ", "return length > 0 && ", "ProvisioningTests"),
-    ("consent ignored", PIPELINE, "if (!consent.Confirm(verified.Instance!, claims.Consent, expires))",
-     "if (!consent.Confirm(verified.Instance!, claims.Consent, expires) && expires.Year == 0)", "PipelineTests"),
+    ("consent ignored", PIPELINE, "        if (approval is null)\n",
+     "#nullable disable warnings\n        if (approval is null && expires.Year == 0)\n", "PipelineTests"),
     ("no verification after consent", PIPELINE, "Verification current = Verify(requestId, command);", "Verification current = verified;", "PipelineTests"),
-    ("consent given another record", PIPELINE, "Confirm(verified.Instance!, claims.Consent, expires))", "Confirm(trust().Instances[^1], claims.Consent, expires))", "PipelineTests"),
+    ("consent given another record", PIPELINE, "new ConsentRequest(verified.Instance!,", "new ConsentRequest(trust().Instances[^1],", "PipelineTests"),
     ("unknown outcome consumes", PIPELINE, "_ => ErrorCodes.AuthorizationConsumeFailed,", "_ => null,", "PipelineTests"),
     ("late consume accepted", PIPELINE, "time.GetElapsedTime(asked, answered) > ConsumeDeadline", "asked > answered", "PipelineTests"),
-    ("certificate not re-read", PIPELINE, "if (again is null || !Is(again, claims.CertificateSha256))", "if (again is null)", "PipelineTests"),
-    ("provider fingerprint trusted", PIPELINE, "if (certificate is null || !Is(certificate, claims.CertificateSha256))", "if (certificate is null)", "PipelineTests"),
+    ("certificate not re-read", PIPELINE, "if (again is null || again.Sha256 != claims.CertificateSha256)", "if (again is null)", "PipelineTests"),
+    ("provider fingerprint trusted", PIPELINE, "if (certificate is null || certificate.Sha256 != claims.CertificateSha256)", "if (certificate is null)", "PipelineTests"),
     ("free text logged", "src/SignPort.Core/HostLog.cs", "Code().IsMatch(outcome) ? outcome", "outcome.Length > 0 ? outcome", "PipelineTests"),
-    ("no check after key open", PIPELINE, "            if (!InTime(claims, answered))\n            {\n",
-     "            if (answered < 0)\n            {\n", "PipelineTests"),
+    ("no check after key open", PIPELINE, "if (Stop(approval, claims, answered, cancel) is { } late)",
+     "if (Stop(approval, claims, answered, cancel) is { } late && answered < 0)", "PipelineTests"),
+    ("withdrawal ignored", PIPELINE, "        if (approval.Withdrawn || cancel.IsCancellationRequested)\n        {\n            return Abandoned(cancel);",
+     "        if (cancel.IsCancellationRequested)\n        {\n            return Abandoned(cancel);", "PipelineTests"),
+    ("turn not required", PIPELINE, "if (held is null)", "if (held is null && expires.Year == 0)", "PipelineTests"),
+    ("signing start unbounded", PIPELINE, "time.GetElapsedTime(answered) > SignDeadline", "answered < 0", "PipelineTests"),
     ("signature not verified", PIPELINE, "if (!publicKey.VerifyHash(", "if (signature.Length == 0 && !publicKey.VerifyHash(", "PipelineTests"),
     ("exception message logged", "src/SignPort.Core/HostLog.cs", ".Append(current.GetType().FullName)",
      ".Append(current.GetType().FullName).Append(current.Message)", "PipelineTests"),
+    ("consume jti unchecked", CONSUME, " && jti == claims.Jti", " && jti.Length > 0", "ConsumeTests"),
+    ("consume attempt unchecked", CONSUME, "attemptId == claims.AttemptId", "attemptId.Length > 0", "ConsumeTests"),
+    ("server error definitive", CONSUME, "            _ => ConsumeOutcome.Failed,\n", "            _ => ConsumeOutcome.Invalid,\n", "ConsumeTests"),
+    ("content type unchecked", CONSUME, "if (response.Content.Headers.ContentType?.MediaType != \"application/json\")",
+     "if (response.Content.Headers.ContentType is null)", "ConsumeTests"),
+    ("consume response unbounded", CONSUME, "return length <= MaxResponseBytes && ", "return length > 0 && ", "ConsumeTests"),
+    ("consume deadline unused", CONSUME, "limit.CancelAfter(deadline ?? Deadline);", "limit.CancelAfter((deadline ?? Deadline) + Deadline);", "ConsumeTests"),
+    ("expect continue sent", CONSUME, "request.Headers.ExpectContinue = false;", "request.Headers.ExpectContinue = true;", "ConsumeTests"),
+    ("redirect followed", PROVISIONER, "AllowAutoRedirect = false,", "AllowAutoRedirect = true,", "ConsumeTests"),
+    ("hidden characters shown raw", CONSENT, "shown.Append(hidden ? ", "shown.Append(hidden && rune.Value == 0 ? ", "CertificateTests"),
+    ("identifiers not masked", TEXT, "Email().Replace(Digits().Replace(text, \"***\"), \"***\")", "Email().Replace(text, \"***\")", "CertificateTests"),
+    ("expired listed by default", CATALOG, "(includeExpired || summary.Eligibility != \"expired\")",
+     "(includeExpired || summary.Eligibility.Length > 0)", "CertificateTests"),
 ]
 
 

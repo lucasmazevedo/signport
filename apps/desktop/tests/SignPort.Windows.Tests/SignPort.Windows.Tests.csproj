@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
+    <UseWPF>true</UseWPF>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3.mtp-off" />
@@ -15,8 +16,13 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <!-- Removed from the implicit usings by UseWPF. -->
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../SignPort.Core.Tests/TestData.cs" Link="TestData.cs" />
+    <Compile Include="../SignPort.Core.Tests/Authorizations.cs" Link="Authorizations.cs" />
+    <Compile Include="../SignPort.Core.Tests/WireHub.cs" Link="WireHub.cs" />
   </ItemGroup>
 </Project>

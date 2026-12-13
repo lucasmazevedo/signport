@@ -3,6 +3,7 @@
 using System.Runtime.InteropServices;
 using SignPort.Contracts;
 using SignPort.Core;
+using SignPort.Cryptography;
 using SignPort.Security;
 
 namespace SignPort.TestHost;
@@ -35,6 +36,12 @@ internal static class Program
             return Canonicalize();
         }
 
+        // Certificate responses over synthetic certificates, for validation against the protocol schemas.
+        if (mode == "catalog")
+        {
+            return SyntheticCatalog.Run();
+        }
+
         // Adds one synthetic key to the store, for the cross-process writer test.
         if (mode == "trust-write")
         {
@@ -46,6 +53,16 @@ internal static class Program
         ProcessFailures.Install(log);
         switch (mode)
         {
+            // A real user-store key signs a synthetic digest, then the session is served.
+            case "provider" when OperatingSystem.IsWindows():
+                Console.WriteLine("managed noise");
+                using (ISigningKey key = new UserStoreSigningKeys().Open(arguments[1], parentWindow: 0))
+                {
+                    _ = key.SignHash(System.Security.Cryptography.SHA256.HashData("SignPort synthetic digest"u8));
+                }
+
+                CrashReporting.Harden();
+                return HostSession.Run(streams.Input, streams.Output, true, new Dispatcher(Identity, log), log);
             case "serve":
                 return HostSession.Run(streams.Input, streams.Output, true, new Dispatcher(Identity, log), log);
             case "denied":
@@ -230,6 +247,55 @@ internal static class TrustWriter
             .. current.Instances,
             new TrustedInstance($"00000000-0000-7000-8000-{index:d12}", $"https://writer-{index}.example.invalid", [jwk]),
         ]));
+        return 0;
+    }
+}
+
+/// <summary>Two generated certificates in memory: one leaf signed by one authority.</summary>
+internal sealed class SyntheticCatalog : ICertificateStore
+{
+    private readonly PublicCertificate leaf;
+    private readonly byte[] authority;
+
+    private SyntheticCatalog()
+    {
+        using var rootKey = System.Security.Cryptography.RSA.Create(2048);
+        using var leafKey = System.Security.Cryptography.RSA.Create(2048);
+        var rootRequest = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=AC SINTETICA, O=SignPort Test", rootKey, System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        rootRequest.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension(true, false, 0, true));
+        var now = DateTimeOffset.UtcNow;
+        using var root = rootRequest.CreateSelfSigned(now.AddDays(-2), now.AddDays(30));
+        var leafRequest = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=TITULAR SINTETICO:00000000000, O=SignPort Test", leafKey, System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var issued = leafRequest.Create(root, now.AddDays(-1), now.AddDays(20), [1, 2, 3, 4]);
+        leaf = new PublicCertificate(issued.RawData);
+        authority = root.RawData;
+    }
+
+    public IReadOnlyList<PublicCertificate> WithPrivateKey() => [leaf];
+
+    public IReadOnlyList<byte[]> Chain(PublicCertificate certificate) => [authority];
+
+    public static int Run()
+    {
+        var store = new SyntheticCatalog();
+        var dispatcher = new Dispatcher(
+            new HostIdentity("0.1.0-dev", "windows-x64"), new HostLog(Stream.Null), new CertificateCatalog(store, TimeProvider.System));
+        (string Name, string Payload)[] requests =
+        [
+            ("listCertificates", "{}"),
+            ("readCertificate", $$"""{"certificateSha256":"{{store.leaf.Sha256}}"}"""),
+        ];
+        foreach (var (name, payload) in requests)
+        {
+            byte[] response = dispatcher.Handle(System.Text.Encoding.UTF8.GetBytes(
+                $$"""{"protocol":1,"requestId":"01936f3c-0000-7000-8000-00000000000b","action":"{{name}}","payload":{{payload}}}"""));
+            Console.WriteLine($$"""{"name":"{{name}}","response":{{System.Text.Encoding.UTF8.GetString(response)}}}""");
+        }
+
         return 0;
     }
 }

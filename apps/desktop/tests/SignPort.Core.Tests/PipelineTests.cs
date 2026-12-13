@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using SignPort.Contracts;
+using SignPort.Cryptography;
 using SignPort.Security;
 
 namespace SignPort.Core.Tests;
@@ -39,6 +40,9 @@ public sealed partial class PipelineTests : IDisposable
         Assert.Equal((1, 1, 1, 1), (world.Consents, world.Consumes, world.Opens, world.Signs));
         Assert.Equal(new Uri(hub.Issuer + "/api/v1/local/authorizations/consume"), world.Endpoint);
         Assert.Equal((string)claims["consent"]!["document"]!["title"]!, world.Shown!.DocumentTitle);
+        Assert.Equal("Synthetic", world.CertificateName);
+        Assert.Equal((42, 1), (world.Parent, world.Dismissed));
+        Assert.Equal(TimeSpan.FromSeconds(90), world.Waited);
     }
 
     /// <summary>A trusted Hub naming another in its manifest is still shown under its own pinned issuer.</summary>
@@ -72,6 +76,96 @@ public sealed partial class PipelineTests : IDisposable
 
         Assert.Equal("INSTANCE_UNTRUSTED", result.Code);
         Assert.Equal((1, 0, 0, 0), (world.Consents, world.Consumes, world.Opens, world.Signs));
+    }
+
+    /// <summary>The end of the browser pipe or a closed window stops the operation wherever it is.</summary>
+    [Theory]
+    [InlineData("disconnect during consent", "NATIVE_DISCONNECTED", 0, 0)]
+    [InlineData("disconnect during consume", "NATIVE_DISCONNECTED", 1, 0)]
+    [InlineData("disconnect during key open", "NATIVE_DISCONNECTED", 1, 1)]
+    [InlineData("withdrawn during consent", "CONSENT_DECLINED", 0, 0)]
+    [InlineData("withdrawn during consume", "CONSENT_DECLINED", 1, 0)]
+    [InlineData("withdrawn during key open", "CONSENT_DECLINED", 1, 1)]
+    public void An_abandoned_operation_never_signs(string when, string code, int consumes, int opens)
+    {
+        using var disconnected = new CancellationTokenSource();
+        Action abandon = when.StartsWith("disconnect", StringComparison.Ordinal) ? disconnected.Cancel : () => world.Withdrawn = true;
+        if (when.EndsWith("consent", StringComparison.Ordinal))
+        {
+            world.OnConsent = abandon;
+        }
+        else if (when.EndsWith("consume", StringComparison.Ordinal))
+        {
+            world.OnConsume = abandon;
+        }
+        else
+        {
+            world.OnOpen = abandon;
+        }
+
+        SigningResult result = Pipeline(() => hub.Trust).Execute(TestData.RequestId, hub.Command(Claims()), disconnected.Token);
+
+        Assert.Equal(code, result.Code);
+        Assert.Equal((consumes, opens, 0), (world.Consumes, world.Opens, world.Signs));
+        Assert.Equal(opens, world.Closed);
+    }
+
+    [Fact]
+    public void Without_the_turn_no_window_opens_and_nothing_is_consumed()
+    {
+        world.TurnAvailable = false;
+
+        Assert.Equal("AUTHORIZATION_EXPIRED", Execute(hub.Command(Claims())).Code);
+        Assert.Equal((0, 0, 0, 0), (world.Consents, world.Consumes, world.Opens, world.Signs));
+    }
+
+    [Fact]
+    public void A_window_closed_by_the_expiry_answers_expired()
+    {
+        world.Approve = false;
+        world.OnConsent = () => world.Now = world.Now.AddSeconds(90);
+
+        Assert.Equal("AUTHORIZATION_EXPIRED", Execute(hub.Command(Claims())).Code);
+        Assert.Equal((0, 0, 0), (world.Consumes, world.Opens, world.Signs));
+    }
+
+    [Fact]
+    public void A_window_that_fails_denies()
+    {
+        world.OnConsent = () => throw new InvalidOperationException(Sentinel);
+        JsonNode claims = Claims();
+        SignHashCommand command = hub.Command(claims);
+
+        Assert.Equal("INTERNAL_ERROR", Execute(command).Code);
+        Assert.Equal((0, 0, 0), (world.Consumes, world.Opens, world.Signs));
+        AssertSanitized(claims, command);
+    }
+
+    [Theory]
+    [InlineData("PIN_CANCELLED", true)]
+    [InlineData("TOKEN_REMOVED", true)]
+    [InlineData("DRIVER_UNAVAILABLE", true)]
+    [InlineData("PIN_BLOCKED", false)]
+    [InlineData("TOKEN_REMOVED", false)]
+    [InlineData("UNSUPPORTED_ALGORITHM", false)]
+    public void A_provider_failure_keeps_its_code_and_is_not_retried(string code, bool atOpen)
+    {
+        var failure = new KeyProviderException(code, new CryptographicException(Sentinel));
+        if (atOpen)
+        {
+            world.OnOpen = () => throw failure;
+        }
+        else
+        {
+            world.Sign = _ => throw failure;
+        }
+
+        JsonNode claims = Claims();
+        SignHashCommand command = hub.Command(claims);
+
+        Assert.Equal(code, Execute(command).Code);
+        Assert.Equal((1, 1, atOpen ? 0 : 1), (world.Consumes, world.Opens, world.Signs));
+        AssertSanitized(claims, command);
     }
 
     [Fact]
@@ -240,7 +334,7 @@ public sealed partial class PipelineTests : IDisposable
     private SigningResult Execute(SignHashCommand command) => Pipeline(() => hub.Trust).Execute(TestData.RequestId, command);
 
     private SigningPipeline Pipeline(Func<TrustSnapshot> trust, VerificationPolicy? policy = null) =>
-        new(trust, world, world, world, world, world, policy ?? VerificationPolicy.Default, new HostLog(log));
+        new(trust, world, world, world, world, world.Turn, world, policy ?? VerificationPolicy.Default, new HostLog(log));
 
     /// <summary>Records hold event id, outcome, request id, exception types and HResults, nothing else.</summary>
     private void AssertSanitized(JsonNode claims, SignHashCommand command)
@@ -324,6 +418,18 @@ public sealed partial class PipelineTests : IDisposable
 
         public ConsentManifest? Shown { get; private set; }
 
+        public string? CertificateName { get; private set; }
+
+        public bool Withdrawn { get; set; }
+
+        public bool TurnAvailable { get; set; } = true;
+
+        public TimeSpan Waited { get; private set; }
+
+        public nint Parent { get; private set; }
+
+        public int Dismissed { get; set; }
+
         public Uri? Endpoint { get; private set; }
 
         public override long TimestampFrequency => 1;
@@ -342,16 +448,23 @@ public sealed partial class PipelineTests : IDisposable
             return Certificate;
         }
 
-        public bool Confirm(TrustedInstance installation, ConsentManifest consent, DateTimeOffset expiresAt)
+        public IConsentSession? Confirm(ConsentRequest request, CancellationToken cancel)
         {
             Consents++;
-            Installation = installation;
-            Shown = consent;
+            Installation = request.Installation;
+            Shown = request.Manifest;
+            CertificateName = request.CertificateName;
             OnConsent?.Invoke();
-            return Approve;
+            return Approve ? new Approval(this) : null;
         }
 
-        public ConsumeOutcome Consume(Uri endpoint, SignHashCommand command, AuthorizationClaims claims)
+        public IDisposable? Turn(TimeSpan wait, CancellationToken cancel)
+        {
+            Waited = wait;
+            return TurnAvailable ? new Approval(null) : null;
+        }
+
+        public ConsumeOutcome Consume(Uri endpoint, SignHashCommand command, AuthorizationClaims claims, CancellationToken cancel)
         {
             Consumes++;
             Endpoint = endpoint;
@@ -359,11 +472,27 @@ public sealed partial class PipelineTests : IDisposable
             return Outcome;
         }
 
-        public ISigningKey Open(string certificateSha256)
+        public ISigningKey Open(string certificateSha256, nint parentWindow)
         {
             Opens++;
+            Parent = parentWindow;
             OnOpen?.Invoke();
             return new Key(this);
+        }
+
+        private sealed class Approval(Scripted? world) : IConsentSession
+        {
+            public nint WindowHandle => world is null ? 0 : 42;
+
+            public bool Withdrawn => world is not null && world.Withdrawn;
+
+            public void Dispose()
+            {
+                if (world is not null)
+                {
+                    world.Dismissed++;
+                }
+            }
         }
 
         private sealed class Key(Scripted world) : ISigningKey

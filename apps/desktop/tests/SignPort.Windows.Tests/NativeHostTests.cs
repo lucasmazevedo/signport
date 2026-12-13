@@ -61,8 +61,14 @@ public sealed class NativeHostTests
             Assert.Contains("ev=1000 outcome=OK", error, StringComparison.Ordinal);
 
             frames = LaunchAsTheBrowserDoes(origin);
-            Assert.Equal(2, frames.Count);
-            Assert.All(frames, frame => Assert.Contains("\"success\":true", frame, StringComparison.Ordinal));
+            Assert.Equal(3, frames.Count);
+            Assert.All(frames.Take(2), frame => Assert.Contains("\"success\":true", frame, StringComparison.Ordinal));
+
+            // The stage gate of the operational host: certificates are read, nothing is signed.
+            Assert.Contains("\"listCertificates\"", frames[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("\"signHash\"", frames[0], StringComparison.Ordinal);
+            Assert.Contains("\"keyProviders\":[]", frames[1], StringComparison.Ordinal);
+            Assert.Contains("DRIVER_UNAVAILABLE", frames[2], StringComparison.Ordinal);
 
             (exit, frames, _) = Launch("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", "--parent-window=0");
             Assert.Equal(77, exit);
@@ -147,7 +153,10 @@ public sealed class NativeHostTests
             "The pipes were not opened.");
         var received = new MemoryStream();
         Task copy = output.CopyToAsync(received);
-        input.Write(TestData.Framed(TestData.Request("getVersion"), TestData.Request("getCapabilities")));
+        input.Write(TestData.Framed(
+            TestData.Request("getVersion"),
+            TestData.Request("getCapabilities"),
+            TestData.Request("signHash", """{"origin":"https://hub.example.invalid","attemptId":"01936f3c-0000-7000-8000-000000000004","signedAttributesDigestB64":"//0rVG4gB7nrYwgVR0XZn5PfJlNXUS9vUn5kzLY9NAc=","digestAlgorithm":"SHA-256","signatureAlgorithm":"RSA_PKCS1_V1_5","certificateSha256":"0d3c61a18544a97916ff01682072bba0f6ca447cd04e4b64c67075795529a35c","authorization":"eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZQ"}""")));
         input.WaitForPipeDrain();
         input.Dispose();
 
