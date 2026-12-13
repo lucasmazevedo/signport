@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Validates the host responses recorded in golden/responses.jsonl against the protocol schemas.
 // Run from packages/protocol (for its pinned AJV): node ../../apps/desktop/tests/validate-golden.mjs
-// With <dotnet> <SignPort.TestHost.dll> it also validates certificate responses over synthetic certificates.
+// It also validates certificate responses, successful and refused, that the built TestHost produces over
+// synthetic certificates. Both default to the paths of this project; pass <dotnet> <SignPort.TestHost.dll> to override.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -19,17 +20,32 @@ const results = {
 };
 
 const lines = readFileSync(join(here, 'golden/responses.jsonl'), 'utf8').trimEnd().split('\n');
-const [dotnet, testHost] = process.argv.slice(2);
-if (testHost) {
-  const run = spawnSync(dotnet, [testHost, 'catalog'], { encoding: 'utf8' });
-  if (run.status !== 0) throw new Error(`test host failed: ${run.status} ${run.stderr}`);
-  const produced = run.stdout.trimEnd().split('\n');
-  if (produced.length !== 2) throw new Error('expected two certificate responses');
-  for (const line of produced) {
-    if (!JSON.parse(line).response.success) throw new Error(`refused: ${line}`);
-  }
-  lines.push(...produced);
+const [
+  dotnet = join(here, '../.dotnet/dotnet'),
+  testHost = join(here, 'SignPort.TestHost/bin/Release/net10.0/SignPort.TestHost.dll'),
+] = process.argv.slice(2);
+// In the order of SyntheticCatalog.Run: a missing or unexpected response fails the validation.
+const expected = [
+  ['listCertificates', 'ok'],
+  ['listCertificates', 'ok'],
+  ['readCertificate', 'ok'],
+  ['readCertificate', 'CERT_NOT_FOUND'],
+  ['readCertificate', 'INVALID_MESSAGE'],
+  ['listCertificates', 'INVALID_MESSAGE'],
+  ['listCertificates', 'INTERNAL_ERROR'],
+  ['readCertificate', 'INTERNAL_ERROR'],
+];
+const run = spawnSync(dotnet, [testHost, 'catalog'], { encoding: 'utf8' });
+if (run.status !== 0) throw new Error(`test host failed: ${run.error ?? run.status} ${run.stderr ?? ''}`);
+const produced = run.stdout.trimEnd().split('\n');
+const outcomes = produced.map((line) => {
+  const { name, response } = JSON.parse(line);
+  return [name, response.success ? 'ok' : response.error.code];
+});
+if (JSON.stringify(outcomes) !== JSON.stringify(expected)) {
+  throw new Error(`unexpected certificate responses: ${JSON.stringify(outcomes)}`);
 }
+lines.push(...produced);
 let checked = 0;
 for (const line of lines) {
   const { name, response } = JSON.parse(line);

@@ -279,23 +279,39 @@ internal sealed class SyntheticCatalog : ICertificateStore
 
     public IReadOnlyList<byte[]> Chain(PublicCertificate certificate) => [authority];
 
+    /// <summary>The order is the one tests/validate-golden.mjs expects.</summary>
     public static int Run()
     {
         var store = new SyntheticCatalog();
-        var dispatcher = new Dispatcher(
-            new HostIdentity("0.1.0-dev", "windows-x64"), new HostLog(Stream.Null), new CertificateCatalog(store, TimeProvider.System));
-        (string Name, string Payload)[] requests =
-        [
-            ("listCertificates", "{}"),
-            ("readCertificate", $$"""{"certificateSha256":"{{store.leaf.Sha256}}"}"""),
-        ];
-        foreach (var (name, payload) in requests)
-        {
-            byte[] response = dispatcher.Handle(System.Text.Encoding.UTF8.GetBytes(
-                $$"""{"protocol":1,"requestId":"01936f3c-0000-7000-8000-00000000000b","action":"{{name}}","payload":{{payload}}}"""));
-            Console.WriteLine($$"""{"name":"{{name}}","response":{{System.Text.Encoding.UTF8.GetString(response)}}}""");
-        }
+        Dispatcher working = Over(store);
+        Emit(working, "listCertificates", "{}");
+        Emit(working, "listCertificates", """{"includeExpired":true}""");
+        Emit(working, "readCertificate", $$"""{"certificateSha256":"{{store.leaf.Sha256}}"}""");
+        Emit(working, "readCertificate", $$"""{"certificateSha256":"{{new string('0', 64)}}"}""");
+        Emit(working, "readCertificate", """{"certificateSha256":"not-a-fingerprint"}""");
+        Emit(working, "listCertificates", """{"unexpected":true}""");
 
+        Dispatcher failing = Over(new UnreadableStore());
+        Emit(failing, "listCertificates", "{}");
+        Emit(failing, "readCertificate", $$"""{"certificateSha256":"{{store.leaf.Sha256}}"}""");
         return 0;
+    }
+
+    private static Dispatcher Over(ICertificateStore store) => new(
+        new HostIdentity("0.1.0-dev", "windows-x64"), new HostLog(Stream.Null), new CertificateCatalog(store, TimeProvider.System));
+
+    private static void Emit(Dispatcher dispatcher, string name, string payload)
+    {
+        byte[] response = dispatcher.Handle(System.Text.Encoding.UTF8.GetBytes(
+            $$"""{"protocol":1,"requestId":"01936f3c-0000-7000-8000-00000000000b","action":"{{name}}","payload":{{payload}}}"""));
+        Console.WriteLine($$"""{"name":"{{name}}","response":{{System.Text.Encoding.UTF8.GetString(response)}}}""");
+    }
+
+    private sealed class UnreadableStore : ICertificateStore
+    {
+        public IReadOnlyList<PublicCertificate> WithPrivateKey() =>
+            throw new System.Security.Cryptography.CryptographicException("synthetic store failure");
+
+        public IReadOnlyList<byte[]> Chain(PublicCertificate certificate) => [];
     }
 }
