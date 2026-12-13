@@ -231,7 +231,7 @@ public sealed class SigningTests
                 $$"""{"authorization_id":"01936f3c-0000-7000-8000-0000000000cc","attempt_id":"{{attempt}}","jti":"{{jti}}","status":"consumed","consumed_at":"2026-12-13T12:00:00Z"}""",
                 stop);
             pipeline = SigningServices.Create(
-                trust, new WpfConsentPrompt(0, TimeProvider.System), new HostLog(Stream.Null), Hub.Transport,
+                trust, SigningServices.Providers(), new WpfConsentPrompt(0, TimeProvider.System), new HostLog(Stream.Null), Hub.Transport,
                 @"Local\SignPort.Test." + Guid.NewGuid().ToString("N"));
         }
 

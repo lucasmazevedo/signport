@@ -78,6 +78,11 @@ public sealed class SigningPipeline(
             return Refuse(requestId, ErrorCodes.UnsupportedAlgorithm);
         }
 
+        if (keys.Refusal(claims.CertificateSha256) is { } unusable)
+        {
+            return Refuse(requestId, unusable);
+        }
+
         // The verifier bounds the lifetime from iat; the waits are bounded from now as well.
         DateTimeOffset latest = time.GetUtcNow().AddSeconds(policy.MaxLifetimeSeconds + policy.ClockSkewSeconds);
         DateTimeOffset expires = DateTimeOffset.FromUnixTimeSeconds(claims.Expires);

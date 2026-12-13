@@ -15,7 +15,8 @@ public sealed record HostIdentity(string ApplicationVersion, string Platform);
 /// composition root does not provide is refused: without a catalog no certificate is read, without a
 /// signer nothing is signed.
 /// </summary>
-public sealed class Dispatcher(HostIdentity identity, HostLog log, CertificateCatalog? certificates = null, ISigner? signer = null)
+public sealed class Dispatcher(
+    HostIdentity identity, HostLog log, CertificateCatalog? certificates = null, ISigner? signer = null, bool pkcs11 = false)
 {
     public byte[] Handle(ReadOnlyMemory<byte> message, CancellationToken cancel = default)
     {
@@ -102,6 +103,11 @@ public sealed class Dispatcher(HostIdentity identity, HostLog log, CertificateCa
                     {
                         writer.WriteStringValue("CNG");
                         writer.WriteStringValue("CAPI");
+                        if (pkcs11)
+                        {
+                            writer.WriteStringValue("PKCS11");
+                        }
+
                     }
 
                     writer.WriteEndArray();

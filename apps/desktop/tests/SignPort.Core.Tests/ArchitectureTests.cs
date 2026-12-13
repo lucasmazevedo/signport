@@ -18,8 +18,31 @@ public sealed class ArchitectureTests
         {
             string text = File.ReadAllText(project);
             Assert.DoesNotContain("tests", text, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("PackageReference", text, StringComparison.Ordinal);
+            // The one approved product package (plan P2 §3), in the project that owns the providers.
+            string[] packages = [.. text.Split('\n').Where(l => l.Contains("PackageReference", StringComparison.Ordinal)).Select(l => l.Trim())];
+            Assert.Equal(
+                Path.GetFileName(project) == "SignPort.Cryptography.csproj" ? ["<PackageReference Include=\"Pkcs11Interop\" />"] : [],
+                packages);
         }
+    }
+
+    /// <summary>Plan P2 §4.3: the only login in the product takes a null PIN, and no product code names one.</summary>
+    [Fact]
+    public void Product_code_has_no_path_for_an_application_supplied_PIN()
+    {
+        var logins = new List<string>();
+        foreach (string file in Sources())
+        {
+            string text = File.ReadAllText(file);
+            logins.AddRange(text.Split('\n').Where(l => l.Contains("Login(", StringComparison.Ordinal))
+                .Select(l => $"{Path.GetFileName(file)}: {l.Trim()}"));
+            foreach (string banned in (string[])["InitPin", "SetPin(", "InitToken", "string pin", "byte[] pin", "UserPin", "CKU_SO"])
+            {
+                Assert.DoesNotContain(banned, text, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        Assert.Equal(["Pkcs11Keys.cs: session.Login(CKU.CKU_USER, (byte[]?)null);"], logins);
     }
 
     /// <summary>A fail-fast message reaches the Windows event log whatever the process does.</summary>
@@ -63,9 +86,9 @@ public sealed class ArchitectureTests
         foreach (string file in Sources())
         {
             string text = File.ReadAllText(file);
-            if (Path.GetFileName(file) != "SigningKeys.cs")
+            if (Path.GetFileName(file) is not ("SigningKeys.cs" or "Pkcs11Keys.cs"))
             {
-                foreach (string call in (string[])["PrivateKey(", "CngKey.", "CspParameters", "SafeNCryptKeyHandle"])
+                foreach (string call in (string[])["PrivateKey(", "CngKey.", "CspParameters", "SafeNCryptKeyHandle", "CKO_PRIVATE_KEY", "CKM."])
                 {
                     Assert.False(
                         text.Replace("WithPrivateKey(", "", StringComparison.Ordinal).Contains(call, StringComparison.Ordinal),

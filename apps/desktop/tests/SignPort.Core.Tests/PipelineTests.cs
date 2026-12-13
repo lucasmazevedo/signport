@@ -147,6 +147,16 @@ public sealed partial class PipelineTests : IDisposable
         Assert.Equal((0, 0, 0, 0), (world.Consents, world.Consumes, world.Opens, world.Signs));
     }
 
+    /// <summary>For example a PKCS#11 token that would need an application-supplied PIN.</summary>
+    [Fact]
+    public void A_certificate_no_provider_can_sign_with_is_refused_before_consent()
+    {
+        world.Unusable = "DRIVER_UNAVAILABLE";
+
+        Assert.Equal("DRIVER_UNAVAILABLE", Execute(hub.Command(Claims())).Code);
+        Assert.Equal((0, 0, 0, 0), (world.Consents, world.Consumes, world.Opens, world.Signs));
+    }
+
     [Fact]
     public void A_window_closed_by_the_expiry_answers_expired()
     {
@@ -421,6 +431,10 @@ public sealed partial class PipelineTests : IDisposable
         public PublicCertificate? Certificate { get; set; }
 
         public bool Approve { get; set; } = true;
+
+        public string? Unusable { get; set; }
+
+        public string? Refusal(string certificateSha256) => Unusable;
 
         public ConsumeOutcome Outcome { get; set; } = ConsumeOutcome.Consumed;
 

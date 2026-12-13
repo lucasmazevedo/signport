@@ -96,6 +96,7 @@
       "signport.cryptography": {
         "type": "Project",
         "dependencies": {
+          "Pkcs11Interop": "[5.3.0, )",
           "SignPort.Contracts": "[0.1.0-dev, )"
         }
       },
@@ -110,6 +111,12 @@
         "dependencies": {
           "SignPort.Core": "[0.1.0-dev, )"
         }
+      },
+      "Pkcs11Interop": {
+        "type": "CentralTransitive",
+        "requested": "[5.3.0, )",
+        "resolved": "5.3.0",
+        "contentHash": "NnnD5CheO5d0ZTP/clt7XCjUy+FraxZv0hVP0GWSvry8jH4IrLifta04M9cjITr0EzKshG4qnFu2pdZZfhjttA=="
       }
     }
   }
