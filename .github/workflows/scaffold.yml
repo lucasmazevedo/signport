@@ -421,7 +421,7 @@ jobs:
         run: . eng/env.sh && node tests/diff-jcs.mjs dotnet tests/SignPort.TestHost/bin/Release/net10.0/SignPort.TestHost.dll
       # Outside Quick CI: each mutant rebuilds and runs one test class. The sources are restored after each.
       - name: Targeted mutations of the authorization decisions
-        if: runner.os == 'Linux' && inputs.mode != 'quick'
+        if: runner.os == 'Linux'
         run: . eng/env.sh && python3 -I eng/mutate.py
   # P2 D6 (plan §9): the Desktop pipeline against the real Hub and Engine over TLS, with SoftHSM and synthetic
   # keys. Test infrastructure performs what P5 will expose. It is no evidence about Windows or real hardware.
