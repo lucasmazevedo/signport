@@ -74,24 +74,6 @@ function resign(array $claims): string
     return app(SigningKeyring::class)->decide(fn (SigningKeyring $keys): string => app(JwsSigner::class)->sign($object, $keys->signingKey()));
 }
 
-/** The other valid ECDSA signature of the same signing input: (r, n − s). */
-function mirrored(string $jws): string
-{
-    [$header, $payload, $signature] = explode('.', $jws);
-    $bytes = (string) base64_decode(strtr($signature, '-_', '+/'), true);
-    $order = (string) hex2bin('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
-    $s = substr($bytes, 32);
-    $difference = '';
-    $borrow = 0;
-    for ($i = 31; $i >= 0; $i--) {
-        $value = ord($order[$i]) - ord($s[$i]) - $borrow;
-        $borrow = $value < 0 ? 1 : 0;
-        $difference = chr($value + 256 * $borrow).$difference;
-    }
-
-    return "$header.$payload.".rtrim(strtr(base64_encode(substr($bytes, 0, 32).$difference), '+/', '-_'), '=');
-}
-
 it('consumes once: the response, the attempt, the sealed response and one audit event', function (): void {
     $issued = Consumption::issued($this->domain, 'synthetic-issuance-key-0001');
     expect(DB::table('local_authorizations')->value('sealed_response'))->not->toBeNull();
@@ -125,7 +107,7 @@ it('answers REPLAY to every later execution and never records a second success',
 
 it('identifies the authorization by its claims, not by the signature (RS-08, AC-47)', function (string $variant): void {
     $issued = Consumption::issued($this->domain);
-    $other = $issued->with($variant === 'mirrored' ? mirrored($issued->jws) : resign($issued->claims()));
+    $other = $issued->with($variant === 'mirrored' ? Consumption::mirrored($issued->jws) : resign($issued->claims()));
     expect($other->jws)->not->toBe($issued->jws)->and($other->claims())->toBe($issued->claims());
 
     $body = json_decode($other->consume(), true);

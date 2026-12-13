@@ -58,14 +58,16 @@ function workers(): array
  *
  * @param  list<Child>  $workers
  * @param  array<int, array<string, string>>  $faults  by worker
+ * @param  list<array<string, string>>  $bodies  the request bodies, taken in turn by the workers
  * @return array<string, int> outcome => how many
  */
-function race(array $workers, Consumption $issued, int $seed, array $faults = []): array
+function race(array $workers, Consumption $issued, int $seed, array $faults = [], array $bodies = []): array
 {
     mt_srand($seed);
     DB::select('SELECT pg_advisory_lock(?)', [BARRIER]);
     foreach ($workers as $index => $worker) {
-        $worker->send((string) json_encode(['body' => $issued->body(), 'barrier' => BARRIER, 'delay' => mt_rand(0, 2000),
+        $body = $bodies === [] ? $issued->body() : $bodies[$index % count($bodies)];
+        $worker->send((string) json_encode(['body' => $body, 'barrier' => BARRIER, 'delay' => mt_rand(0, 2000),
             'faults' => (object) ($faults[$index] ?? [])]));
     }
     for ($i = 0; DB::scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = ? AND NOT granted", [BARRIER]) < CONTENDERS; $i++) {
@@ -146,4 +148,21 @@ it('never commits more than one, nor audits a success it did not commit, with in
     }
     fwrite(STDERR, sprintf("\nHUB-13 faulted: %d runs x %d processes, seeds %d..%d, runs with 0 / 1 consumption: %d / %d\n",
         $iterations, CONTENDERS, $base, $base + $iterations - 1, $consumed[0], $consumed[1]));
+});
+
+// AC-47, RS-08: the replay identity is the authenticated claims, so two valid signatures of them are one authorization.
+it('commits one consumption when contenders present two valid signatures of the same claims', function (): void {
+    $workers = workers();
+    $base = random_int(1, 1_000_000_000);
+    for ($run = 0; $run < 20; $run++) {
+        $issued = Consumption::issued($this->domain);
+        $other = $issued->with(Consumption::mirrored($issued->jws));
+        expect($other->jws)->not->toBe($issued->jws);
+        $seed = $base + $run;
+        $outcomes = race($workers, $issued, $seed, [], [$issued->body(), $other->body()]);
+
+        $context = "seed $seed, run $run: ".json_encode($outcomes);
+        expect(durable($issued))->toBe([1, 1], $context)->and($outcomes['ok'] ?? 0)->toBe(1, $context)
+            ->and(array_diff(array_keys($outcomes), ['ok', 'refused REPLAY consumed', 'refused SERVICE_UNAVAILABLE database']))->toBe([], $context);
+    }
 });

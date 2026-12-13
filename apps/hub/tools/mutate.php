@@ -448,6 +448,13 @@ array_push($mutations,
     [$statusView, 'if ($refusal !== null) {', 'if (false) {', $issuanceHttp],
 );
 
+// A9, AC-34: without the composite keys, request, document version and preparation could disagree within a tenant.
+$composite = static fn (string $columns, string $references): string => "FOREIGN KEY ($columns)\n                    REFERENCES $references,";
+array_push($mutations,
+    [$schema, $composite('tenant_id, signing_request_id, document_version_id', 'signing_requests (tenant_id, id, document_version_id)'), '', $schemaTests],
+    [$schema, $composite('tenant_id, attempt_id, signing_request_id, document_version_id', 'signing_attempts (tenant_id, id, signing_request_id, document_version_id)'), '', $schemaTests],
+);
+
 // A suite that already fails would report every mutation as killed.
 $baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
