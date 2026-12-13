@@ -51,7 +51,8 @@ public static class Es256
         {
             return ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = x, Y = y } });
         }
-        catch (CryptographicException)
+        // Windows reports a point that is not on the curve as PlatformNotSupportedException.
+        catch (Exception exception) when (exception is CryptographicException or PlatformNotSupportedException)
         {
             return null;
         }
