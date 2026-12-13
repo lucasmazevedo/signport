@@ -86,9 +86,27 @@ internal static class Integration
 
     private sealed class ScriptedConsent(string decision, string record) : IConsentPrompt
     {
+        /// <summary>Two hosts may record at once; an unlocked append would overwrite the other's line.</summary>
+        private void Append(string line)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    using var file = new FileStream(record, FileMode.Append, FileAccess.Write, FileShare.None);
+                    file.Write(System.Text.Encoding.UTF8.GetBytes(line));
+                    return;
+                }
+                catch (IOException) when (attempt < 500)
+                {
+                    Thread.Sleep(10);
+                }
+            }
+        }
+
         public IConsentSession? Confirm(ConsentRequest request, CancellationToken cancel)
         {
-            File.AppendAllText(record, $"{request.Installation.Issuer}\t{request.Installation.InstanceId}\t{request.Manifest.DocumentSha256}\n");
+            Append($"{request.Installation.Issuer}\t{request.Installation.InstanceId}\t{request.Manifest.DocumentSha256}\n");
             if (decision == "decline")
             {
                 return null;

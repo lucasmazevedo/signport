@@ -48,6 +48,16 @@ internal static class Program
             return TrustWriter.Run(arguments[1], int.Parse(arguments[2], System.Globalization.CultureInfo.InvariantCulture));
         }
 
+        if (mode == "error-mode" && OperatingSystem.IsWindows())
+        {
+            return NativeProbes.ErrorMode();
+        }
+
+        if (mode == "library-search" && OperatingSystem.IsWindows())
+        {
+            return NativeProbes.LibrarySearch(arguments[1]);
+        }
+
         switch (mode)
         {
             case "softhsm-setup":

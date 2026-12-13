@@ -5,10 +5,24 @@
       "signport.contracts": {
         "type": "Project"
       },
+      "signport.core": {
+        "type": "Project",
+        "dependencies": {
+          "SignPort.Contracts": "[0.1.0-dev, )",
+          "SignPort.Cryptography": "[0.1.0-dev, )",
+          "SignPort.Security": "[0.1.0-dev, )"
+        }
+      },
       "signport.cryptography": {
         "type": "Project",
         "dependencies": {
           "Pkcs11Interop": "[5.3.0, )",
+          "SignPort.Contracts": "[0.1.0-dev, )"
+        }
+      },
+      "signport.security": {
+        "type": "Project",
+        "dependencies": {
           "SignPort.Contracts": "[0.1.0-dev, )"
         }
       },

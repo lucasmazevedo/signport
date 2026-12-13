@@ -4,6 +4,8 @@ All notable changes to SignPort are recorded here. Repository releases follow th
 
 ## [Unreleased]
 
+P2 D7a and D7b preparation (D7 not complete; D3, D4 and D6 not accepted): the process error mode is restored after every request and a PKCS#11 library that failed to load is not loaded again; Windows checks of module access control, restricted library search, consent with CNG/CAPI under it; test-only hardware harness, probe, preflight and Hub/Engine campaign mode. No operational signing and no listed module.
+
 P2 D5 (accepted on automated evidence) and D6 (integrated on synthetic evidence, not formally accepted): PKCS#11 provider with a module allow-list that lists no module, login only with a null PIN on a protected authentication path (new product dependency Pkcs11Interop 5.3.0); refusal before consent of a certificate that cannot be signed with; read-only `signport:installation:show`; integration of the Desktop pipeline with the real Hub and Engine over TLS, with replay across processes. Operational `signHash` stays closed. No contract changed.
 
 P2 D3 and D4 (implemented and integrated, not formally accepted): CurrentUser/My certificates and CNG/CAPI RSA SHA-256 digest signing, `listCertificates` and `readCertificate`, the native WPF consent window, the single-request online consumption client and the complete signing pipeline. Operational `signHash` stays closed by a build-time stage gate until real A1/A3 and Windows 11 focus and PIN evidence is accepted; only software keys were tested. No contract changed.

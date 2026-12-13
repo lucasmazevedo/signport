@@ -4,6 +4,9 @@
 
     p2_signing.py pki <work>   creates a synthetic TLS authority, server certificate and CRL
     p2_signing.py run <work>   runs the scenarios; the job must trust <work>/ca.pem in the OS store first
+    p2_signing.py campaign <work> <exchange> [<official basis>]
+                               plan P2 D7: serves the same Hub and Engine to a hardware workstation and runs
+                               one signature at a time, driven by a person (see tests/integration/p2_hardware.sh)
 
 Run with the Engine's environment (apps/engine, uv). The Hub runs in its reviewed image with the host network
 (SIGNPORT_PHP_IMAGE) against a PostgreSQL on 127.0.0.1; the Desktop is the built test host
@@ -12,7 +15,9 @@ synthetic. TLS in front of the Hub is a small proxy here, which also counts what
 """
 
 import base64
+import contextlib
 import datetime as dt
+import hashlib
 import http.server
 import json
 import os
@@ -27,6 +32,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from cryptography import x509
@@ -273,7 +279,7 @@ def command_of(issued: dict) -> dict:
 
 
 class Engine:
-    def __init__(self, work: Path) -> None:
+    def __init__(self, work: Path, official_basis: Path | None = None) -> None:
         self.url = f"http://127.0.0.1:{ENGINE_PORT}"
         self.storage = work / "engine-storage"
         self.storage.mkdir(mode=0o750, exist_ok=True)
@@ -283,7 +289,8 @@ class Engine:
         self.process = subprocess.Popen(
             [sys.executable, str(ROOT / "apps/hub/tests/Support/engine_server.py"), "--state", str(self.state),
              "--storage", str(self.storage), "--port", str(ENGINE_PORT), "--operation-deadline", "90",
-             "--lease", "100", "--sample-pdf", str(self.pdf)],
+             "--lease", "100", "--sample-pdf", str(self.pdf),
+             *(["--official-basis", str(official_basis)] if official_basis else [])],
             stdout=subprocess.PIPE,
             env=environment,
             text=True,
@@ -303,10 +310,9 @@ class Engine:
             return json.load(answer)
 
 
-def complete_and_verify(engine: Engine, issued: dict, signature: str, work: Path) -> str:
-    """The result submission of P5, done by test code: the Engine finalizes and both it and OpenSSL verify."""
-    chain = [x509.load_der_x509_certificate(base64.b64decode(c)) for c in engine.info["chain_der_b64"]]
-    leaf = x509.load_der_x509_certificate(base64.b64decode(engine.info["signer_der_b64"]))
+def complete(engine: Engine, issued: dict, signature: str, leaf_der: bytes) -> dict:
+    """The result submission of P5, done by test code, after checking the raw signature independently."""
+    leaf = x509.load_der_x509_certificate(leaf_der)
     # The raw signature over the authorized digest, before any component embeds it.
     leaf.public_key().verify(
         base64.b64decode(signature),
@@ -324,13 +330,10 @@ def complete_and_verify(engine: Engine, issued: dict, signature: str, work: Path
         },
     )
     assert done["status"] == "completed", done
-    artifact = done["artifact"]
-    pdf = (engine.storage / artifact["artifact_ref"]).read_bytes()
-    verification = work / "verify" / issued["attempt_id"]
-    verification.mkdir(parents=True)
-    anchors = b"".join(c.public_bytes(serialization.Encoding.PEM) for c in chain)
-    checked = openssl_cms_verify(pdf, anchors, verification)
-    assert checked.returncode == 0, checked.stderr
+    return done["artifact"]
+
+
+def validate(engine: Engine, issued: dict, artifact: dict) -> dict:
     accepted = engine.call(
         "/v1/pdf/validations",
         {
@@ -343,17 +346,112 @@ def complete_and_verify(engine: Engine, issued: dict, signature: str, work: Path
     while (report := engine.call(f"/v1/pdf/validations/{accepted['validation_id']}"))["status"] == "pending":
         assert time.monotonic() < deadline, "the validation did not finish"
         time.sleep(1)
+    assert report["status"] == "completed", report["status"]
+    assert report["artifact_sha256"] == artifact["sha256"]
+    return report
+
+
+def openssl_verifies(pdf: bytes, chain: list[bytes], work: Path) -> subprocess.CompletedProcess[str]:
+    work.mkdir(parents=True)
+    anchors = b"".join(x509.load_der_x509_certificate(c).public_bytes(serialization.Encoding.PEM) for c in chain)
+    return openssl_cms_verify(pdf, anchors, work)
+
+
+def complete_and_verify(engine: Engine, issued: dict, signature: str, work: Path) -> str:
+    """The Engine finalizes and both it and OpenSSL verify."""
+    artifact = complete(engine, issued, signature, base64.b64decode(engine.info["signer_der_b64"]))
+    pdf = (engine.storage / artifact["artifact_ref"]).read_bytes()
+    checked = openssl_verifies(
+        pdf, [base64.b64decode(c) for c in engine.info["chain_der_b64"]], work / "verify" / issued["attempt_id"])
+    assert checked.returncode == 0, checked.stderr
+    report = validate(engine, issued, artifact)
     print(f"engine validation report: {json.dumps(report)}")
     # The laboratory PKI publishes no revocation source, so 'indeterminate' is the honest decision there; the
     # cryptographic checks must pass.
-    assert report["status"] == "completed", report["status"]
-    assert report["artifact_sha256"] == artifact["sha256"]
     assert report["decision"] in ("valid", "indeterminate"), report["decision"]
     [only] = report["signatures"]
     assert only["signer_certificate_sha256"] == issued["certificate_sha256"]
     for check in ("integrity", "coverage"):
         assert only["checks"][check]["status"] == "passed", only["checks"][check]
     return report["decision"]
+
+
+def campaign_round(
+    engine: Engine, hub: Lines, certificate: dict, obtain: Callable[[dict], dict], work: Path, *, revoke: bool = False
+) -> dict:
+    """One authorization for a certificate the caller supplies (readCertificate's result), signed elsewhere.
+
+    The summary holds no certificate, name or fingerprint, so it can be copied into an evidence record.
+    """
+    issued = hub.ask(
+        op="authorize", pdf=str(engine.pdf), certificate_b64=certificate["certificateDerB64"],
+        chain_b64=certificate["chainDerB64"], ttl=120,
+    )
+    if revoke:
+        hub.ask(op="revoke", authorization_id=issued["authorization_id"])
+    response = obtain(command_of(issued))
+    summary = {
+        "at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "outcome": "signed" if response.get("success") else response.get("error", {}).get("code", "NO_RESPONSE"),
+        "hub_status": hub.ask(op="status", authorization_id=issued["authorization_id"])["status"],
+    }
+    if not response.get("success"):
+        return summary
+    artifact = complete(
+        engine, issued, response["result"]["signatureB64"], base64.b64decode(certificate["certificateDerB64"]))
+    pdf = (engine.storage / artifact["artifact_ref"]).read_bytes()
+    signed = work / "signed"
+    signed.mkdir(exist_ok=True)
+    (signed / f"{issued['attempt_id']}.pdf").write_bytes(pdf)
+    chain = [base64.b64decode(c) for c in certificate["chainDerB64"]]
+    checked = openssl_verifies(pdf, chain, work / "verify" / issued["attempt_id"]) if chain else None
+    report = validate(engine, issued, artifact)
+    [only] = report["signatures"]
+    return summary | {
+        "raw_signature": "verified",
+        "openssl_cms": "no chain supplied" if checked is None else
+        "verified" if checked.returncode == 0 else "not verified against the supplied chain",
+        "engine_decision": report["decision"],
+        "engine_checks": {name: check["status"] for name, check in only["checks"].items()},
+        "pdf": f"signed/{issued['attempt_id']}.pdf",
+    }
+
+
+def foreign_signer(work: Path) -> dict:
+    """A signer outside the Engine's laboratory PKI, as a workstation's own certificate is."""
+    now = dt.datetime.now(dt.UTC)
+
+    def certificate(name: str, key: rsa.RSAPrivateKey, issuer: str, issuer_key: rsa.RSAPrivateKey, ca: bool) -> bytes:
+        def named(value: str) -> x509.Name:
+            return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, value)])
+
+        return (
+            x509.CertificateBuilder()
+            .subject_name(named(name))
+            .issuer_name(named(issuer))
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - dt.timedelta(hours=1))
+            .not_valid_after(now + dt.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(not ca, not ca, False, False, False, ca, ca, False, False), critical=True)
+            .sign(issuer_key, hashes.SHA256())
+            .public_bytes(serialization.Encoding.DER)
+        )
+
+    authority_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    root = "SignPort synthetic foreign CA"
+    authority = certificate(root, authority_key, root, authority_key, ca=True)
+    leaf = certificate("SignPort synthetic foreign signer", key, root, authority_key, ca=False)
+    (work / "foreign.key.pem").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    (work / "foreign.der").write_bytes(leaf)
+    return {
+        "certificateDerB64": base64.b64encode(leaf).decode(),
+        "chainDerB64": [base64.b64encode(authority).decode()],
+        "certificateSha256": hashlib.sha256(leaf).hexdigest(),
+    }
 
 
 def scenarios(work: Path, engine: Engine, hub: Lines, wire: Wire) -> None:
@@ -370,10 +468,7 @@ def scenarios(work: Path, engine: Engine, hub: Lines, wire: Wire) -> None:
     desktop.run("userstore-setup", str(key), str(work / "leaf.der"))
     key.unlink()
 
-    shown = hub.ask(
-        op="setup", issuer=ISSUER, port=HUB_PORT, engine_url=engine.url, engine_token=engine.info["token"],
-        engine_storage=str(engine.storage),
-    )["show"].splitlines()
+    shown = setup(engine, hub)
     fields = dict(line.split(" ", 1) for line in shown if not line.startswith("key "))
     keys = [line.split(" ") for line in shown if line.startswith("key ")]
     assert fields["issuer"] == ISSUER and len(keys) == 1 and keys[0][2] == "active", shown
@@ -492,6 +587,23 @@ def scenarios(work: Path, engine: Engine, hub: Lines, wire: Wire) -> None:
 
     case("answer lost after the Hub consumed", 1, ambiguous)
 
+    def foreign() -> None:
+        certificate = foreign_signer(work)
+        desktop.run("userstore-setup", str(work / "foreign.key.pem"), str(work / "foreign.der"))
+        (work / "foreign.key.pem").unlink()
+
+        def obtain(command: dict) -> dict:
+            assert command["certificateSha256"] == certificate["certificateSha256"]
+            return desktop.sign("userstore", command)
+
+        summary = campaign_round(engine, hub, certificate, obtain, work)
+        print(f"campaign round: {json.dumps(summary)}")
+        assert summary["outcome"] == "signed" and summary["hub_status"] == "consumed", summary
+        assert summary["openssl_cms"] == "verified", summary
+        assert summary["engine_checks"]["integrity"] == "passed" and summary["engine_checks"]["coverage"] == "passed"
+
+    case("campaign round with a signer outside the Engine's PKI", 1, foreign)
+
     def untrusted() -> None:
         issued = authorize()
         removed = desktop.run(
@@ -509,11 +621,12 @@ def scenarios(work: Path, engine: Engine, hub: Lines, wire: Wire) -> None:
     print(f"consume requests on the wire: {wire.consumes()}; CRL fetches: {wire.crl_fetches}")
 
 
-def run(work: Path) -> None:
+@contextlib.contextmanager
+def services(work: Path, official_basis: Path | None = None) -> Iterator[tuple[Engine, Lines, Wire]]:
     wire = Wire()
     crl = serve_crl(work, wire)
     proxy = serve_tls(work, wire)
-    engine = Engine(work)
+    engine = Engine(work, official_basis)
     uid = f"{os.getuid()}:{os.getgid()}"
     hub = Lines([
         "docker", "run", "-i", "--rm", "--network", "host", "--cap-drop", "ALL", "--security-opt",
@@ -525,7 +638,7 @@ def run(work: Path) -> None:
         "php artisan package:discover --ansi >&2 && exec php tests/Support/integration-hub.php",
     ])
     try:
-        scenarios(work, engine, hub, wire)
+        yield engine, hub, wire
     finally:
         hub.stop()
         engine.process.terminate()
@@ -534,5 +647,47 @@ def run(work: Path) -> None:
         shutil.rmtree(work / "engine-state", ignore_errors=True)
 
 
+def run(work: Path) -> None:
+    with services(work) as (engine, hub, wire):
+        scenarios(work, engine, hub, wire)
+
+
+def setup(engine: Engine, hub: Lines) -> list[str]:
+    return hub.ask(
+        op="setup", issuer=ISSUER, port=HUB_PORT, engine_url=engine.url, engine_token=engine.info["token"],
+        engine_storage=str(engine.storage),
+    )["show"].splitlines()
+
+
+def campaign(work: Path, exchange: Path, official_basis: Path | None = None) -> None:
+    exchange.mkdir(parents=True, exist_ok=True)
+    with services(work, official_basis) as (engine, hub, wire):
+        print("\nProvision the workstation with these values (read here, on the Hub side):\n")
+        print("\n".join(setup(engine, hub)))
+        shutil.copy(work / "ca.pem", exchange / "ca.pem")
+        print(f"\nBasis: {'official' if official_basis else 'SYNTHETIC (no VALIDAR evidence from these PDFs)'}")
+        print(f"Exchange directory: {exchange}\n  ca.pem is there. Save certificate.json there.")
+        input("Press Enter when certificate.json is in the exchange directory... ")
+        certificate = json.loads((exchange / "certificate.json").read_text(encoding="utf-8-sig"))
+        certificate = certificate.get("result", certificate)
+
+        def obtain(command: dict) -> dict:
+            (exchange / "command.json").write_text(json.dumps(command), encoding="utf-8")
+            answer = input("command.json written (valid for 120 s). Paste the response line: ").strip()
+            return json.loads(answer) if answer else {}
+
+        while (choice := input("\n[Enter] new signature, r = revoke before signing, q = quit: ").strip()) != "q":
+            before = wire.consumes()
+            try:
+                summary = campaign_round(engine, hub, certificate, obtain, exchange, revoke=choice == "r")
+            except Exception as error:  # noqa: BLE001 - one round failing must not end the campaign
+                print(f"round failed: {type(error).__name__}", file=sys.stderr)
+                continue
+            summary["consume_requests"] = wire.consumes() - before
+            print(json.dumps(summary, indent=2))
+            with (exchange / "summary.jsonl").open("a", encoding="utf-8") as record:
+                record.write(json.dumps(summary) + "\n")
+
+
 if __name__ == "__main__":
-    {"pki": pki, "run": run}[sys.argv[1]](Path(sys.argv[2]).resolve())
+    {"pki": pki, "run": run, "campaign": campaign}[sys.argv[1]](*(Path(a).resolve() for a in sys.argv[2:]))

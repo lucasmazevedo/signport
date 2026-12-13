@@ -14,7 +14,7 @@ Native Messaging host for Windows 11 x64. License: GPL-3.0-or-later. Plan: `docs
 | `src/SignPort.Core` | framing, dispatcher, caller policy, sanitized log, standard stream isolation, signing pipeline, consent text, stage gate, trust commands |
 | `src/SignPort.Consent` | the WPF consent window |
 | `src/SignPort.NativeHost` | Windows executable |
-| `tests/` | xUnit projects, a test host, the focus spike and the native test library source |
+| `tests/` | xUnit projects, a test host, the focus spike, the native test library source and the D7 campaign tooling (hardware probe, acceptance harness, test extension) |
 | `dev/` | developer registration and the development extension identity |
 
 ## Build and test
@@ -141,6 +141,10 @@ dotnet run --project tests\SignPort.HardwareProbe -c Release -- sign <sha256>
 ```
 
 Record for each certificate: whether `signature` verifies (O-2 for legacy CSPs), whether a window appears during `open` or during `signhash` and both times (O-1), and whether a second run asks for the PIN again (O-3). Also run it with the device removed. Do not paste certificate names or PINs into the record.
+
+## Hardware acceptance campaign (plan D7)
+
+Preparation, commands, experiments and the evidence record are in [`docs/architecture/notes/P2-D7-hardware-acceptance.md`](../../docs/architecture/notes/P2-D7-hardware-acceptance.md). `tests/SignPort.HardwareHost` is a test-only host that signs with a real key while the product gate stays closed: its own host name and data directory, one pinned certificate for at most 24 h, `https://localhost` issuers only. It is never registered by the product scripts, referenced by `src/` or distributed.
 
 ## Not established
 

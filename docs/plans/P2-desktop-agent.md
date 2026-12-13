@@ -504,6 +504,13 @@ Run on 13/12/2026 from the `main` workflow (§9.1) for the merged SHA `1fc1ec26a
 | Integration | real Hub and Engine; user-store and SoftHSM paths, replay, concurrency and refusal scenarios passed |
 
 The maintainer accepted this M2 technical validation on 13/12/2026. It is technical validation on synthetic material and hosted runners. It is not formal acceptance of D3, D4 or D6, not evidence of Windows CNG/CAPI integration, and not certificate-policy validation: the Engine decision stays `indeterminate`.
+### 14.5 D7a and D7b preparation
+
+Authorized by the maintainer on 13/12/2026, with a Windows computer and a real A1 available and no A3 hardware. D7 is split into three evidence batches, which are not roadmap stages: **D7a** automated security checks and tooling; **D7b** Windows 11 x64 and A1 evidence; **D7c** A3, middleware, PIN and protected PKCS#11 authentication, pending hardware. No criterion is waived, D7 stays incomplete, D8 is not authorized, the stage gate stays closed and the module list stays empty. An A1 result closes no A3 requirement.
+
+A test-only host signs with the maintainer's own certificate under the restrictions recorded in [the evidence note](../architecture/notes/P2-D7-hardware-acceptance.md); the product host is unchanged in that respect. Commands, experiments, results and residual risks are kept in that note.
+
+Accepted on 13/12/2026: **D7a**. **D7b** is prepared and awaits execution by the maintainer; nothing on Windows 11, in a real browser or in the interactive or official-basis modes has run. **D7c** is blocked: no A3 hardware. D7 is not a completed stage: progress stays 5/10 formally accepted and 8/10 integrated.
 
 ## 15. Blockers and open items
 

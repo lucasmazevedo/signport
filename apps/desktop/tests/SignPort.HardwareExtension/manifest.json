@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "SignPort hardware campaign (test only)",
+  "version": "0.0.1",
+  "description": "Plan P2 D7 test driver for the hardware acceptance harness. Not the SignPort extension.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAud2O2b3NGbTyTVeeZB+g8IdQ017Aadz/eEiNRwzmsb6M5YijTwpRBMs6o8qmt0/1Q4F5x0PsAmKLNt+C38zXADsD14A740C4PHXAItlMO21+IG3Y9AzB2J+4idt0ev5DM7VhpeGcluuiMHsWIj93qADcgCaXQglSFWywktyPFGtw9tUULfrYHu3vD6o7/abPs0QIEaKFhSaTsIHX6rKK8sbtXi1M5a8ZFbxGChul4MyFICRLnhzDsiB7Mb8fbFQD8chinJthj8oISlBY5BjZ5h3jniYFVe4rMe3VKz7YOasJWzK+78JMNrhzVsQv9Io+HYatSKogV7fgdjhdQ0pBowIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "SignPort hardware campaign" }
+}
