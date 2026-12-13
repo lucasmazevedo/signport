@@ -23,6 +23,8 @@ permissions:
 jobs:
   scope:
     runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.changes.outputs.desktop }}
     steps:
       - name: Validate invocation
         env:
@@ -35,7 +37,7 @@ jobs:
         run: |
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full commit SHA" >&2; exit 1; }
           case "$MODE:$SCOPE" in
-            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub) ;;
+            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub|targeted:desktop) ;;
             *) echo "Invalid validation scope" >&2; exit 1 ;;
           esac
           if [[ "$SCOPE" == hub ]]; then
@@ -49,6 +51,22 @@ jobs:
           esac
           printf 'Mode %s\nRevision %s\nScope %s\nHub tests %s\nMutation selector %s\nCorpus scale %s\n' \
             "$MODE" "$REVISION" "$SCOPE" "$HUB_TESTS" "$MUTATION_MATCH" "$CORPUS_SCALE"
+      # Quick CI runs the Desktop job only when the pull request touches Desktop, the protocol or CI.
+      # The revision is the pull request merge commit, so its first parent is the base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.mode == 'quick'
+        with:
+          ref: ${{ inputs.revision }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Detect Desktop-relevant changes
+        id: changes
+        if: inputs.mode == 'quick'
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          if grep -qE '^(apps/desktop/|packages/protocol/|tools/ci/|\.github/workflows/)' <<<"$files"; then
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+          fi
   check:
     needs: scope
     if: inputs.mode != 'targeted' || inputs.scope == 'governance'
@@ -300,3 +318,84 @@ jobs:
           vendor/bin/pest --colors=always;
           php tools/smoke.php;
           php tools/mutate.php'
+  # Desktop (P2, plan §9.1). Windows Server x64 is the only hosted x64 Windows: it is not Windows 11
+  # acceptance and establishes nothing about browser focus or real tokens.
+  desktop:
+    needs: scope
+    if: >-
+      (inputs.mode == 'quick' && needs.scope.outputs.desktop == 'true') || inputs.mode == 'full' ||
+      (inputs.mode == 'targeted' && inputs.scope == 'desktop')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      # Pinned SDK, SHA-512 verified before extraction (and Authenticode on Windows). No setup action.
+      - name: .NET SDK from the official distribution (verified)
+        working-directory: .
+        run: bash tools/ci/install-dotnet.sh apps/desktop/.dotnet
+      - name: Restore in locked mode
+        run: |
+          . eng/env.sh
+          test "$(dotnet --version | tr -d '\r')" = '10.0.116'
+          dotnet restore SignPort.Desktop.slnx --locked-mode
+      - name: Lock files and implicit packages are complete
+        run: |
+          . eng/env.sh
+          changed=$(git status --porcelain -- '*packages.lock.json')
+          test -z "$changed" || { echo "Uncommitted lock files:"; echo "$changed"; exit 1; }
+          bash eng/check-packages.sh
+      - name: Keep the lock files of a failed restore check
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-lock-files-${{ matrix.os }}
+          path: apps/desktop/**/packages.lock.json
+          retention-days: 7
+      - name: Build (warnings are errors)
+        run: . eng/env.sh && dotnet build SignPort.Desktop.slnx -c Release --no-restore
+      - name: Format
+        run: . eng/env.sh && dotnet format SignPort.Desktop.slnx --verify-no-changes --no-restore
+      - name: Core tests
+        run: . eng/env.sh && dotnet run --project tests/SignPort.Core.Tests -c Release --no-build
+      - name: Native test library (MSVC, from committed source)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./eng/build-native-test-library.ps1 -Output "$env:RUNNER_TEMP\native"
+      - name: Windows tests (output isolation gate, developer registration, focus spike)
+        if: runner.os == 'Windows'
+        env:
+          SIGNPORT_ALLOW_REGISTRATION: '1'
+        run: |
+          . eng/env.sh
+          export SIGNPORT_NATIVE_TEST_DIR="$(cygpath -m "$RUNNER_TEMP")/native"
+          dotnet run --project tests/SignPort.Windows.Tests -c Release --no-build -- -showLiveOutput
+      - name: Dependency negative controls
+        run: . eng/env.sh && bash eng/negative-controls.sh
+      # The golden responses that the Core tests compare byte for byte are validated against the schemas.
+      - name: Node.js from the official distribution (verified)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: bash tools/ci/install-node.sh "$RUNNER_TEMP/node-v22.19.0"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: runner.os == 'Linux'
+        with:
+          package_json_file: packages/protocol/package.json
+      - name: Host responses conform to the protocol schemas
+        if: runner.os == 'Linux'
+        working-directory: packages/protocol
+        run: |
+          pnpm install --frozen-lockfile
+          node ../../apps/desktop/tests/validate-golden.mjs
