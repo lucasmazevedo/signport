@@ -19,6 +19,7 @@ Configuração em `.env.example`. `SIGNPORT_AUTHZ_KEYRING_DIR` e `SIGNPORT_RECOV
 | Comando | Efeito |
 |---|---|
 | `signport:installation:init` | cria identidade, keyring e journal uma única vez; repetível se interrompido |
+| `signport:installation:show` | só leitura: `instance_id`, issuer, nome e, para exatamente as chaves do JWKS, `kid`, estado e thumbprint RFC 7638 (base64url), para conferência fora de banda no host nativo |
 | `signport:readiness` | verificações de partida (§14.2) |
 | `signport:keys:generate [--resume=<kid>]` | chave `pending`; `--resume` registra o arquivo de uma geração interrompida |
 | `signport:keys:activate <kid>` / `rotate <kid>` | primeira chave ativa / troca, com `verify_only` por 360 s |

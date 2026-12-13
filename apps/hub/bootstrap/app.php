@@ -28,6 +28,7 @@ use App\Console\Commands\PurgeCompromisedSecrets;
 use App\Console\Commands\Reconcile;
 use App\Console\Commands\RecoverAfterRestore;
 use App\Console\Commands\RotateSecret;
+use App\Console\Commands\ShowInstallation;
 use App\Console\Commands\SuspendAuthority;
 use App\Domain\DomainRefused;
 use App\Domain\LocalAuthorization\ConsumeRefused;
@@ -62,6 +63,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
         CheckAuthorizationGate::class,
         InitializeInstallation::class,
         CheckReadiness::class,
+        ShowInstallation::class,
         GenerateKey::class,
         ActivateKey::class,
         RotateKey::class,

@@ -47,6 +47,7 @@ $transport = 'app/Infrastructure/Database/DatabaseTransport.php';
 $host = 'app/Http/Middleware/RequireIssuerHost.php';
 $proxies = 'app/Http/Middleware/TrustedProxies.php';
 $jwks = 'app/Http/Controllers/WellKnown/JwksController.php';
+$show = 'app/Console/Commands/ShowInstallation.php';
 $provider = 'app/Providers/SignPortServiceProvider.php';
 $uuid = 'app/Infrastructure/Cryptography/Sealing/Uuid.php';
 $schema = 'database/migrations/2026_12_11_000002_create_domain_tables.php';
@@ -91,6 +92,7 @@ $lifecycle = ['tests/Integration/KeyLifecycleTest.php'];
 $crash = ['tests/Integration/KeyCrashTest.php'];
 $installation = ['tests/Integration/InstallationTest.php'];
 $public = ['tests/Integration/PublicIdentityTest.php'];
+$shown = ['tests/Integration/InstallationShowTest.php'];
 $schemaTests = ['tests/Integration/DomainSchemaTest.php'];
 $actions = ['tests/Integration/DomainActionsTest.php'];
 $concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
@@ -224,6 +226,9 @@ $mutations = [
     [$proxies, 'array_values($addresses)', 'array_values($listed)', $public],
     [$jwks, "throw new KeyringUnavailable('the signing keys cannot be read');", "throw new \\RuntimeException('x');", $public],
     [$renderer, ', $e instanceof KeyringUnavailable', '', $public],
+    [$show, '{$status->value}', 'active', $shown],
+    [$show, '{$key->thumbprint()}', '{$key->kid}', $shown],
+    [$signing, '[$row->status, $this->publicKey($row)]', '[KeyStatus::Active, $this->publicKey($row)]', $shown],
     [$renderer, ', $e instanceof IdentityUnavailable', '', $public],
     // Domain tables (A2b): the constraints and triggers.
     [$schema, 'FOREIGN KEY (tenant_id, signer_membership_id) REFERENCES tenant_memberships (tenant_id, id)', 'FOREIGN KEY (signer_membership_id) REFERENCES tenant_memberships (id)', $schemaTests],
