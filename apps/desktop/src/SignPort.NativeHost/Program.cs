@@ -56,6 +56,12 @@ internal static class Program
 
             CallerPolicy policy = CallerPolicy.Load(ConfigurationPath(), log);
             var identity = new HostIdentity(ApplicationVersion(), "windows-x64");
+            // Only a build that lists a module changes the search path, which vendor CNG providers also depend on.
+            if (Pkcs11Modules.Verified.Count > 0)
+            {
+                CrashReporting.RestrictLibrarySearch();
+            }
+
             using FallbackProvider providers = SigningServices.Providers();
             var certificates = new CertificateCatalog(providers, TimeProvider.System);
             log.Write(HostEvent.Started, "OK");

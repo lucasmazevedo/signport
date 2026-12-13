@@ -46,6 +46,20 @@ public sealed class ArchitectureTests
         }
 
         Assert.Equal(["Pkcs11Keys.cs: session.Login(CKU.CKU_USER, (byte[]?)null);"], logins);
+
+        // The product reaches the provider only through its own list, and no listed module may skip the path check.
+        foreach (string file in Sources())
+        {
+            string text = File.ReadAllText(file);
+            Assert.Equal(
+                Count(text, "new Pkcs11Provider(Pkcs11Modules.Verified)"), Count(text, "new Pkcs11Provider("));
+            if (Path.GetFileName(file) is not ("Pkcs11Modules.cs" or "Pkcs11Keys.cs"))
+            {
+                Assert.DoesNotContain("SessionAuthenticatedByCaller", text, StringComparison.Ordinal);
+            }
+        }
+
+        static int Count(string text, string part) => text.Split(part).Length - 1;
     }
 
     /// <summary>A fail-fast message reaches the Windows event log whatever the process does.</summary>

@@ -116,6 +116,7 @@ public sealed class Dispatcher(
             case Actions.ListCertificates when certificates is not null:
                 bool includeExpired = payload.TryGetProperty("includeExpired", out JsonElement include) && include.GetBoolean();
                 IReadOnlyList<CertificateSummary> listed = certificates.List(includeExpired);
+                CrashReporting.Harden();
                 return Succeed(requestId, writer => WriteList(writer, listed));
             case Actions.ReadCertificate when certificates is not null:
                 PublicCertificate? certificate = certificates.Find(payload.GetProperty("certificateSha256").GetString()!);
@@ -125,6 +126,7 @@ public sealed class Dispatcher(
                 }
 
                 IReadOnlyList<byte[]> chain = certificates.Chain(certificate);
+                CrashReporting.Harden();
                 return Succeed(requestId, writer =>
                 {
                     writer.WriteString("certificateSha256", certificate.Sha256);

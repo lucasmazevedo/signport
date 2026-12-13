@@ -105,14 +105,14 @@ Order: verify the authorization, find the certificate, take the per-session sign
 A fallback for tokens that have no CNG/CSP minidriver. **It is off: the product module list (`Pkcs11Modules.Verified`) is empty**, so no module is loaded and `getCapabilities` does not report `PKCS11`.
 
 - A module is listed in the source, with its absolute path and the token models verified with it, only after a protected authentication path was observed on real hardware (D7). No file, argument, variable or message adds one. A module that merely reports `CKF_PROTECTED_AUTHENTICATION_PATH` is not trusted for that.
-- A listed module is loaded only from `System32` or Program Files (`/usr/lib` elsewhere), with no link or reparse point in the path, not writable by group or others on Unix, and of the process architecture. Its dependencies resolve from its own directory and System32.
+- A listed module is loaded only from `System32` or Program Files (`/usr/lib` elsewhere), with no link or reparse point in the path, and of the process architecture. On Windows only SYSTEM, Administrators and TrustedInstaller may own or change it, its directory or the path above; elsewhere group and others may not write it (the owner is not checked). Its dependencies resolve from its own directory and System32; a build that lists a module also removes the current directory and PATH from the search for libraries loaded later.
 - SignPort has no PIN. `C_Login` receives only a null PIN, on a token with a protected authentication path; a token without one is refused before any login or key use. An architecture test rejects any other `Login` call, and any PIN member, under `src/`.
 - Signing is `CKM_RSA_PKCS` over the SHA-256 DigestInfo built once from the authorized digest. The hashing mechanisms are not used.
 - One key with the certificate's `CKA_ID`, RSA, `CKA_SIGN`. Keys with `CKA_ALWAYS_AUTHENTICATE` are refused (`DRIVER_UNAVAILABLE`): the context-specific login is not implemented.
 - A certificate that no provider can sign with is refused before the consent window, so it consumes no authorization.
 - **Unsupported:** a token offering only PKCS#11 with a software PIN.
 
-SoftHSM shows the logic: it has no protected path (the test process logs in by itself) and is no evidence about vendor middleware, real tokens, PIN windows, removal behaviour or what a module prints or does inside the process. A PKCS#11 module is native code in the host: stream isolation and crash settings are the same as for CNG providers and resist accidents, not a hostile module.
+SoftHSM rejects a null-PIN login, so the tests show the refusal before the key but cannot count login attempts at signing time. How long a real card takes to be read three times after consumption, against the 5 s signing start, is to be measured in D7. SoftHSM shows the logic: it has no protected path (the test process logs in by itself) and is no evidence about vendor middleware, real tokens, PIN windows, removal behaviour or what a module prints or does inside the process. A PKCS#11 module is native code in the host: stream isolation and crash settings are the same as for CNG providers and resist accidents, not a hostile module.
 
 ## Integration with Hub and Engine (plan D6)
 

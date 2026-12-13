@@ -56,7 +56,11 @@ public sealed class Pkcs11RuleTests
     public void Module_errors_map_from_their_number(CKR result, string code) => Assert.Equal(code, Pkcs11Provider.Code(result));
 
     [Fact]
-    public void The_product_lists_no_module() => Assert.Empty(Pkcs11Modules.Verified);
+    public void The_product_lists_no_module()
+    {
+        Assert.Empty(Pkcs11Modules.Verified);
+        Assert.All(Pkcs11Modules.Verified, module => Assert.False(module.SessionAuthenticatedByCaller));
+    }
 
     [Fact]
     public void Only_native_libraries_in_system_directories_are_loadable()
@@ -66,7 +70,23 @@ public sealed class Pkcs11RuleTests
             : "/usr/lib";
         string library = OperatingSystem.IsWindows() ? Path.Combine(system, "kernel32.dll") : SystemLibrary();
         string text = OperatingSystem.IsWindows() ? Path.Combine(system, "drivers", "etc", "hosts") : "/usr/lib/os-release";
-        string copy = Path.Combine(Path.GetTempPath(), "signport-module-" + Guid.NewGuid().ToString("N"));
+        // A directory that only its owner writes, so that the location alone refuses the copy (/tmp would not do).
+        string outside = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "signport-module-" + Guid.NewGuid().ToString("N"));
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(outside);
+        }
+        else
+        {
+            Directory.CreateDirectory(outside, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            for (var directory = new DirectoryInfo(outside); directory is not null; directory = directory.Parent)
+            {
+                Assert.Equal(default, directory.UnixFileMode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite));
+            }
+        }
+
+        string copy = Path.Combine(outside, "module");
         File.Copy(library, copy);
         try
         {
@@ -76,10 +96,35 @@ public sealed class Pkcs11RuleTests
             Assert.False(Pkcs11Modules.IsLoadable(Path.Combine(system, "..", Path.GetFileName(system), Path.GetFileName(library))));
             Assert.False(Pkcs11Modules.IsLoadable(Path.Combine(system, "signport-absent")));
             Assert.False(Pkcs11Modules.IsLoadable(text));
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.False(Pkcs11Modules.IsLoadable(LinkedSystemLibrary()));
+            }
         }
         finally
         {
-            File.Delete(copy);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Only_administrators_can_replace_a_loadable_Windows_module()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows access control");
+            return;
+        }
+
+        string own = Path.GetTempFileName();
+        try
+        {
+            Assert.True(Pkcs11Modules.OnlyAdministratorsCanReplace(Path.Combine(Environment.SystemDirectory, "kernel32.dll")));
+            Assert.False(Pkcs11Modules.OnlyAdministratorsCanReplace(own));
+        }
+        finally
+        {
+            File.Delete(own);
         }
     }
 
@@ -91,6 +136,10 @@ public sealed class Pkcs11RuleTests
         Assert.Empty(provider.WithPrivateKey());
         Assert.Equal(ErrorCodes.CertificateNotFound, provider.Refusal(new string('0', 64)));
     }
+
+    private static string LinkedSystemLibrary() => Directory
+        .EnumerateFiles("/usr/lib/x86_64-linux-gnu", "*.so.*")
+        .First(path => new FileInfo(path).LinkTarget is not null);
 
     private static string SystemLibrary() => Directory
         .EnumerateFiles($"/usr/lib/{System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture switch { System.Runtime.InteropServices.Architecture.Arm64 => "aarch64", _ => "x86_64" }}-linux-gnu", "libc.so.6")

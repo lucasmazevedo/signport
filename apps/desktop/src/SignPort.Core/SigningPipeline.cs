@@ -78,7 +78,11 @@ public sealed class SigningPipeline(
             return Refuse(requestId, ErrorCodes.UnsupportedAlgorithm);
         }
 
-        if (keys.Refusal(claims.CertificateSha256) is { } unusable)
+        string? unusable = keys.Refusal(claims.CertificateSha256);
+
+        // Finding the certificate may have loaded a provider module, and the window stays open for minutes.
+        CrashReporting.Harden();
+        if (unusable is not null)
         {
             return Refuse(requestId, unusable);
         }

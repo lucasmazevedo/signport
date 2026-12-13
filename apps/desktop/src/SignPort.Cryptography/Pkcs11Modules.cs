@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 namespace SignPort.Cryptography;
 
@@ -16,6 +19,11 @@ public sealed record Pkcs11Module(string Path, IReadOnlyList<Pkcs11TokenModel> V
 
 public static class Pkcs11Modules
 {
+    private static readonly string[] Administrative =
+    [
+        "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    ];
+
     /// <summary>
     /// The modules the product may load. Empty: no module and token have hardware evidence yet (plan P2 D7).
     /// Adding one is a reviewed code change. No setting, variable, argument or message does it.
@@ -49,12 +57,57 @@ public static class Pkcs11Modules
                 }
             }
 
-            return (OperatingSystem.IsWindows() || !Writable(path)) && MatchesProcess(path);
+            bool protectedFile = OperatingSystem.IsWindows() ? OnlyAdministratorsCanReplace(path) : !Writable(path);
+            return protectedFile && MatchesProcess(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Whether only SYSTEM, Administrators and TrustedInstaller can change or replace this file: they own it
+    /// and every directory above it, and nobody else may write it, plant a file beside it or rename an ancestor.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static bool OnlyAdministratorsCanReplace(string path)
+    {
+        const FileSystemRights replace = FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles
+            | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+
+        // On a directory these two create files and subdirectories.
+        const FileSystemRights write = replace | FileSystemRights.WriteData | FileSystemRights.AppendData;
+        var file = new FileInfo(path);
+        if (file.Directory is not { } own || !Closed(file.GetAccessControl(), write) || !Closed(own.GetAccessControl(), write))
+        {
+            return false;
+        }
+
+        // Higher up, creating a sibling is harmless (a drive root allows it); replacing is not.
+        for (DirectoryInfo? directory = own.Parent; directory is not null; directory = directory.Parent)
+        {
+            if (!Closed(directory.GetAccessControl(), replace))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool Closed(FileSystemSecurity security, FileSystemRights dangerous)
+    {
+        // GENERIC_WRITE and GENERIC_ALL may be stored unmapped.
+        const int generic = 0x40000000 | 0x10000000;
+        return security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
+            && Administrative.Contains(owner.Value)
+            && security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().All(rule =>
+                rule.AccessControlType != AccessControlType.Allow
+                || rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly)
+                || Administrative.Contains(rule.IdentityReference.Value)
+                || ((int)rule.FileSystemRights & ((int)dangerous | generic)) == 0);
     }
 
     private static bool UnderSystemDirectory(string path)

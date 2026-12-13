@@ -172,14 +172,15 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
 
         foreach (ISlot slot in library.GetSlotList(SlotsType.WithTokenPresent).Take(MaxSlots))
         {
-            ITokenInfo token = slot.GetTokenInfo();
-            if (token.TokenFlags.TokenInitialized
-                && module.VerifiedTokens.Contains(new Pkcs11TokenModel(token.ManufacturerId.TrimEnd(), token.Model.TrimEnd())))
+            if (IsVerified(module, slot.GetTokenInfo()))
             {
                 yield return slot;
             }
         }
     }
+
+    private static bool IsVerified(Pkcs11Module module, ITokenInfo token) => token.TokenFlags.TokenInitialized
+        && module.VerifiedTokens.Contains(new Pkcs11TokenModel(token.ManufacturerId.TrimEnd(), token.Model.TrimEnd()));
 
     /// <summary>One instance per module for the life of the provider.</summary>
     private IPkcs11Library? Load(string path)
@@ -209,7 +210,8 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
             libraries.Add(path, library);
             return library;
         }
-        catch (Exception exception) when (exception is Pkcs11Exception or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        catch (Exception exception) when (exception is Pkcs11Exception or UnmanagedException
+            or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
             throw new KeyProviderException(ErrorCodes.DriverUnavailable, exception);
         }
@@ -260,7 +262,8 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
             using ISession session = slot.OpenSession(SessionType.ReadOnly);
 
             // The token may have been replaced since Open.
-            if (IdOf(session, certificateSha256) is not { } current || !current.AsSpan().SequenceEqual(id))
+            if (!IsVerified(module, slot.GetTokenInfo())
+                || IdOf(session, certificateSha256) is not { } current || !current.AsSpan().SequenceEqual(id))
             {
                 throw new KeyProviderException(ErrorCodes.TokenRemoved);
             }

@@ -32,7 +32,25 @@ public static partial class CrashReporting
     public static bool RuntimeDumpConfigured() =>
         RuntimeDumpVariables.Any(name => Environment.GetEnvironmentVariable(name) is { } value && value.Trim() != "0");
 
+    /// <summary>
+    /// For a process that will host a PKCS#11 module: libraries it loads later, by bare name, come from the
+    /// application and system directories, never from the current directory or PATH.
+    /// </summary>
+    public static void RestrictLibrarySearch()
+    {
+        // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+        if (OperatingSystem.IsWindows() && !SetDefaultDllDirectories(0x00001000))
+        {
+            throw new InvalidOperationException("The library search path could not be restricted.");
+        }
+    }
+
     [LibraryImport("kernel32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial uint SetErrorMode(uint mode);
+
+    [LibraryImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetDefaultDllDirectories(uint flags);
 }

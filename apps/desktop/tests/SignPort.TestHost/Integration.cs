@@ -96,12 +96,12 @@ internal static class Integration
 
             if (decision == "expire")
             {
-                while (DateTimeOffset.UtcNow < request.ExpiresAt)
+                // Approval after the expiry and the tolerated clock skew: the pipeline must refuse by itself.
+                DateTimeOffset late = request.ExpiresAt.AddSeconds(VerificationPolicy.Default.ClockSkewSeconds + 1);
+                while (DateTimeOffset.UtcNow < late)
                 {
                     Thread.Sleep(200);
                 }
-
-                return null;
             }
 
             if (decision.StartsWith("barrier:", StringComparison.Ordinal))
