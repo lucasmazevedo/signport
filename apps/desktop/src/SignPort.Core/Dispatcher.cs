@@ -51,6 +51,12 @@ public sealed class Dispatcher(
             log.Write(HostEvent.Failure, ErrorCodes.InternalError, requestId, exception);
             return Responses.Failure(requestId, ErrorCodes.InternalError);
         }
+        finally
+        {
+            // A provider may have run on any path, also one that refused or failed; it must not leave the
+            // process with its error reporting switched back on.
+            CrashReporting.Harden();
+        }
     }
 
     /// <summary>The request id of an otherwise unusable request, only if it is a canonical UUID.</summary>
@@ -116,7 +122,6 @@ public sealed class Dispatcher(
             case Actions.ListCertificates when certificates is not null:
                 bool includeExpired = payload.TryGetProperty("includeExpired", out JsonElement include) && include.GetBoolean();
                 IReadOnlyList<CertificateSummary> listed = certificates.List(includeExpired);
-                CrashReporting.Harden();
                 return Succeed(requestId, writer => WriteList(writer, listed));
             case Actions.ReadCertificate when certificates is not null:
                 PublicCertificate? certificate = certificates.Find(payload.GetProperty("certificateSha256").GetString()!);
@@ -126,7 +131,6 @@ public sealed class Dispatcher(
                 }
 
                 IReadOnlyList<byte[]> chain = certificates.Chain(certificate);
-                CrashReporting.Harden();
                 return Succeed(requestId, writer =>
                 {
                     writer.WriteString("certificateSha256", certificate.Sha256);

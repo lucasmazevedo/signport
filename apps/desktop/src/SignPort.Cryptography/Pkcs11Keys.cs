@@ -25,6 +25,7 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
 
     private readonly Pkcs11InteropFactories factories = new();
     private readonly Dictionary<string, IPkcs11Library> libraries = new(StringComparer.Ordinal);
+    private readonly HashSet<string> unusable = new(StringComparer.Ordinal);
 
     public static byte[] DigestInfo(byte[] sha256Digest)
     {
@@ -148,6 +149,7 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
         }
 
         libraries.Clear();
+        unusable.Clear();
     }
 
     /// <summary>Numeric CKR codes only. Vendors differ: confirmed per middleware on real hardware.</summary>
@@ -182,7 +184,9 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
     private static bool IsVerified(Pkcs11Module module, ITokenInfo token) => token.TokenFlags.TokenInitialized
         && module.VerifiedTokens.Contains(new Pkcs11TokenModel(token.ManufacturerId.TrimEnd(), token.Model.TrimEnd()));
 
-    /// <summary>One instance per module for the life of the provider.</summary>
+    /// <summary>
+    /// One instance per module for the life of the provider. A module that failed to load is not run again.
+    /// </summary>
     private IPkcs11Library? Load(string path)
     {
         if (libraries.TryGetValue(path, out IPkcs11Library? loaded))
@@ -190,30 +194,49 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
             return loaded;
         }
 
+        if (unusable.Contains(path))
+        {
+            throw new KeyProviderException(ErrorCodes.DriverUnavailable);
+        }
+
         if (!Pkcs11Modules.IsLoadable(path))
         {
             return null;
         }
 
+        nint handle = 0;
+        IPkcs11Library? library = null;
         try
         {
             // Dependencies of the module come from its own directory or the system one, never the search path.
-            NativeLibrary.Load(path, typeof(Pkcs11Provider).Assembly,
+            handle = NativeLibrary.Load(path, typeof(Pkcs11Provider).Assembly,
                 DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32);
-            IPkcs11Library library = factories.Pkcs11LibraryFactory.LoadPkcs11Library(factories, path, AppType.MultiThreaded);
+            library = factories.Pkcs11LibraryFactory.LoadPkcs11Library(factories, path, AppType.MultiThreaded);
             if (library.GetInfo().CryptokiVersion.Split('.')[0] is not ("2" or "3"))
             {
-                library.Dispose();
+                unusable.Add(path);
                 return null;
             }
 
             libraries.Add(path, library);
-            return library;
+            library = null;
+            return libraries[path];
         }
         catch (Exception exception) when (exception is Pkcs11Exception or UnmanagedException
             or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
+            unusable.Add(path);
             throw new KeyProviderException(ErrorCodes.DriverUnavailable, exception);
+        }
+        finally
+        {
+            library?.Dispose();
+
+            // The library object holds its own reference; this one only served to restrict the search.
+            if (handle != 0)
+            {
+                NativeLibrary.Free(handle);
+            }
         }
     }
 

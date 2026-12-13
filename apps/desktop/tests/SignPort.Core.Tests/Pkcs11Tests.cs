@@ -137,6 +137,24 @@ public sealed class Pkcs11RuleTests
         Assert.Equal(ErrorCodes.CertificateNotFound, provider.Refusal(new string('0', 64)));
     }
 
+    /// <summary>A library that is no PKCS#11 module is loaded once: asking again does not run it again.</summary>
+    [Fact]
+    public void A_module_that_failed_to_load_is_not_loaded_again()
+    {
+        string library = OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.SystemDirectory, "version.dll")
+            : SystemLibrary();
+        using var provider = new Pkcs11Provider([new Pkcs11Module(library, [new Pkcs11TokenModel("Any", "Token")])]);
+        string sha256 = new('0', 64);
+
+        KeyProviderException first = Assert.Throws<KeyProviderException>(() => provider.Open(sha256, 0));
+        KeyProviderException second = Assert.Throws<KeyProviderException>(() => provider.Open(sha256, 0));
+
+        Assert.Equal((ErrorCodes.DriverUnavailable, ErrorCodes.DriverUnavailable), (first.Code, second.Code));
+        Assert.NotNull(first.InnerException);
+        Assert.Null(second.InnerException);
+    }
+
     private static string LinkedSystemLibrary() => Directory
         .EnumerateFiles("/usr/lib/x86_64-linux-gnu", "*.so.*")
         .First(path => new FileInfo(path).LinkTarget is not null);

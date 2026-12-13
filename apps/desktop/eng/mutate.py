@@ -57,6 +57,7 @@ MUTANTS = [
     ("provider fingerprint trusted", PIPELINE, "if (certificate is null || certificate.Sha256 != claims.CertificateSha256)", "if (certificate is null)", "PipelineTests"),
     ("unusable certificate consumed", PIPELINE, "if (unusable is not null)",
      "if (unusable is { Length: 0 })", "PipelineTests"),
+    ("failed module retried", PKCS11, "        if (unusable.Contains(path))", "        if (unusable.Count < 0)", "Pkcs11RuleTests"),
     ("digest info altered", PKCS11, "0x05, 0x00, 0x04, 0x20];", "0x05, 0x00, 0x04, 0x21];", "Pkcs11RuleTests"),
     ("module path unrestricted", MODULES, "|| !UnderSystemDirectory(path))", ")", "Pkcs11RuleTests"),
     ("module architecture unchecked", MODULES, "return protectedFile && MatchesProcess(path);",
