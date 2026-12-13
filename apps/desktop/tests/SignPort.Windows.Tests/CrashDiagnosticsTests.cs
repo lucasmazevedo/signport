@@ -36,6 +36,9 @@ public sealed class CrashDiagnosticsTests(ITestOutputHelper output)
         output.WriteLine($"PROBE runner WER service config=[{Run("sc.exe", "qc", "WerSvc").ReplaceLineEndings(" ")}]");
         // This machine is a throw-away CI runner: reporting is turned on so that the controls can fire.
         reporting.SetValue("Disabled", 0, RegistryValueKind.DWord);
+        output.WriteLine($"PROBE runner policy=[{Run("reg.exe", "query", @"HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting").ReplaceLineEndings(" ")}]");
+        output.WriteLine($"PROBE runner WER key=[{Run("reg.exe", "query", @"HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting").ReplaceLineEndings(" ")}]");
+        output.WriteLine($"PROBE runner WerSvc start=[{Run("sc.exe", "start", "WerSvc").ReplaceLineEndings(" ")}]");
         try
         {
             foreach (string mode in (string[])["bare", "excluded", "handled", "hardened"])
