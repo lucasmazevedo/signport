@@ -199,7 +199,7 @@ public sealed class SoftHsmTests(SoftHsmToken token) : IClassFixture<SoftHsmToke
         Assert.True(Available());
         using IDisposable owner = token.Login();
         using Pkcs11Provider provider = Provider();
-        PublicCertificate removable = token.AddRemovable(out Action remove);
+        PublicCertificate removable = SoftHsmToken.AddRemovable(owner, out Action remove);
         using ISigningKey key = provider.Open(removable.Sha256, 0);
 
         remove();

@@ -123,19 +123,23 @@ public sealed class SoftHsmToken : IDisposable
         return session.Value.GetSessionInfo().State is CKS.CKS_RO_USER_FUNCTIONS or CKS.CKS_RW_USER_FUNCTIONS;
     }
 
-    public PublicCertificate AddRemovable(out Action remove)
+    /// <summary>
+    /// Adds a certificate that <paramref name="remove"/> destroys, both through the session of <paramref name="login"/>:
+    /// closing another library instance would finalize the module under the provider being tested.
+    /// </summary>
+    public static PublicCertificate AddRemovable(IDisposable login, out Action remove)
     {
+        ISession held = ((Session)login).Value;
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=REMOVABLE", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
         byte[] der = certificate.RawData;
-        Store(der, 7);
+        held.CreateObject(CertificateTemplate(der, 7));
         remove = () =>
         {
-            using var session = new Session(this);
-            foreach (IObjectHandle handle in session.Value.FindAllObjects([Attribute(CKA.CKA_CLASS, CKO.CKO_CERTIFICATE), Attribute(CKA.CKA_ID, [7])]))
+            foreach (IObjectHandle handle in held.FindAllObjects([Attribute(CKA.CKA_CLASS, CKO.CKO_CERTIFICATE), Attribute(CKA.CKA_ID, [7])]))
             {
-                session.Value.DestroyObject(handle);
+                held.DestroyObject(handle);
             }
         };
         return new PublicCertificate(der);
@@ -181,9 +185,14 @@ public sealed class SoftHsmToken : IDisposable
 
     public void Store(byte[] certificate, byte id)
     {
-        using var parsed = X509CertificateLoader.LoadCertificate(certificate);
         using var session = new Session(this);
-        session.Value.CreateObject(
+        session.Value.CreateObject(CertificateTemplate(certificate, id));
+    }
+
+    private static List<IObjectAttribute> CertificateTemplate(byte[] certificate, byte id)
+    {
+        using var parsed = X509CertificateLoader.LoadCertificate(certificate);
+        return
         [
             Attribute(CKA.CKA_CLASS, CKO.CKO_CERTIFICATE),
             Attribute(CKA.CKA_CERTIFICATE_TYPE, CKC.CKC_X_509),
@@ -192,7 +201,7 @@ public sealed class SoftHsmToken : IDisposable
             Attribute(CKA.CKA_ID, [id]),
             Attribute(CKA.CKA_SUBJECT, parsed.SubjectName.RawData),
             Factories.ObjectAttributeFactory.Create(CKA.CKA_VALUE, certificate),
-        ]);
+        ];
     }
 
     public void Dispose() => Key.Dispose();
