@@ -2,20 +2,20 @@
 
 Native Messaging host for Windows 11 x64. License: GPL-3.0-or-later. Plan: `docs/plans/P2-desktop-agent.md`.
 
-**Current state: D2 (authorization and trust).** The host answers `getVersion` and `getCapabilities`, validates every message against the closed schema of protocol 1 and can manage the installations it trusts. It reads no certificate, opens no key and signs nothing: `listCertificates`, `readCertificate` and `signHash` still answer `DRIVER_UNAVAILABLE`. The authorization checks and the signing pipeline exist and are tested with scripted providers; no product type implements a key provider, consent window or consume client, and the host never constructs the pipeline. It is not installable or distributable.
+**Current state: D3 and D4 implemented, neither accepted; operational signing is closed.** The host answers `getVersion`, `getCapabilities`, `listCertificates` and `readCertificate`, and manages the installations it trusts. `signHash` answers `DRIVER_UNAVAILABLE`: the CNG/CAPI provider, the consent window, the consume client and the pipeline are implemented and tested together with synthetic software keys, but `StageGates.OperationalSigning` is `false` and the host composes no signer. No setting, variable or argument changes that. It opens when a maintainer accepts the hardware evidence of plan P2 (real A1 and A3, O-6) and the Windows 11 focus and PIN evidence of D4. It is not installable or distributable.
 
 ## Layout
 
 | Path | Content |
 |---|---|
 | `src/SignPort.Contracts` | closed validators and response envelope of protocol 1 |
-| `src/SignPort.Security` | strict JSON, canonical Base64url, RFC 8785, ES256, authorization checks, trust store and provisioning |
-| `src/SignPort.Core` | framing, dispatcher, caller policy, sanitized log, standard stream isolation, signing pipeline, trust commands |
+| `src/SignPort.Security` | strict JSON, canonical Base64url, RFC 8785, ES256, authorization checks, trust store, provisioning and consume client |
+| `src/SignPort.Cryptography` | CurrentUser/My certificates, masking, CNG/CAPI keys, provider error mapping |
+| `src/SignPort.Core` | framing, dispatcher, caller policy, sanitized log, standard stream isolation, signing pipeline, consent text, stage gate, trust commands |
+| `src/SignPort.Consent` | the WPF consent window |
 | `src/SignPort.NativeHost` | Windows executable |
 | `tests/` | xUnit projects, a test host, the focus spike and the native test library source |
 | `dev/` | developer registration and the development extension identity |
-
-`SignPort.Cryptography` and `SignPort.Consent` (plan §2.1) are created by the stages that give them code (D3, D4).
 
 ## Build and test
 
@@ -84,6 +84,19 @@ SignPort.NativeHost.exe trust list
 
 The page origin checked against the authorization is the one the extension reports; the host does not authenticate it independently.
 
+## Certificates
+
+`listCertificates` and `readCertificate` use only public data of certificates that CurrentUser/My associates with a private key. No key is opened, so a listed certificate is not proof that its token is connected. Names are reduced to the common name, with what follows a colon, sequences of nine or more digits and e-mail addresses masked; at most 100 are listed. `readCertificate` returns the DER, which by itself contains whatever the certificate authority put in it, and the issuers available locally, without any download.
+
+## Signing (closed by the stage gate)
+
+Order: verify the authorization, find the certificate, take the per-session signing turn, show the consent window, verify again, consume once, check again, open the key, check again, `SignHash` once, verify the signature.
+
+- The window shows the pinned issuer and instance id first, then what the signed manifest says, with invisible and bidirectional characters written as code points. Cancel has the focus and is the default; approval is enabled after 1.5 s; the window closes at the expiry. It stays open while signing and parents the PIN window of a CNG key; closing it, or the browser closing the pipe, stops the operation before the next step. A running provider call cannot be interrupted.
+- Consumption: one `POST` per authorization on its own connection, HTTP/1.1, no redirect, cookie, credential or retry of ours, system proxy without credentials, 10 s, answer of at most 16 KiB. Only a schema-valid 200 about this attempt and `jti` allows a signature. A refusal is definitive only with a declared status and code; everything else is ambiguous, ends without a signature and needs a new authorization.
+- The signature starts within 5 s of the confirmed consumption. A provider that asks for the PIN when the key is *opened* can exceed that and then nothing is signed; a PIN window shown by `SignHash` itself is not bounded. Which of the two each real middleware does is not known.
+- No PIN is read, set or logged. Nothing is exported. Nothing is signed twice or with another provider.
+
 ## Crash and failure reporting
 
 Measured on Windows Server 2025 by `CrashDiagnosticsTests`, with error reporting on and `LocalDumps` configured, against unprotected controls:
@@ -95,10 +108,10 @@ Measured on Windows Server 2025 by `CrashDiagnosticsTests`, with error reporting
 | Fail-fast | **its message is logged**; product code never calls it (checked), native modules and the runtime can |
 | Runtime dump set by `DOTNET_DbgEnableMiniDump` / `COMPlus_DbgEnableMiniDump` | the host refuses to start (exit 78) |
 
-The protection is the process error mode. The excluded-applications list of Windows Error Reporting does not stop `LocalDumps` and is no longer used. Nothing here resists an administrator, a debugger, an external memory capture, the diagnostic port available to the same user, or a module that resets the error mode (to be rechecked when D3 and D5 load middleware). Windows 11 was not measured.
+The protection is the process error mode. The excluded-applications list of Windows Error Reporting does not stop `LocalDumps` and is no longer used. Nothing here resists an administrator, a debugger, an external memory capture, the diagnostic port available to the same user, or a module that resets the error mode (the host sets it again after each key operation; with software keys nothing else was observed, and vendor middleware was not tested). Windows 11 was not measured.
 
 ## Not established
 
 - Windows 11 x64 behaviour: hosted CI is Windows Server.
-- Foreground and focus of a consent window started by Chrome or Edge, PIN dialog parenting and console flashing (plan open item O-4). `tests/SignPort.FocusSpike` only shows that an STA WPF window runs beside the pipe and closes on end of input.
-- Any real token, smart card or certificate.
+- Foreground and focus of the consent window started by Chrome or Edge, PIN window parenting and console flashing (plan open item O-4). `tests/SignPort.FocusSpike` and the consent tests only show that an STA WPF window runs beside the pipe and closes.
+- Any real token, smart card, vendor middleware or ICP-Brasil certificate (O-1, O-2, O-3, O-6). Tests use software keys created for them.

@@ -4,6 +4,8 @@ All notable changes to SignPort are recorded here. Repository releases follow th
 
 ## [Unreleased]
 
+P2 D3 and D4 (implemented, not accepted): CurrentUser/My certificates and CNG/CAPI RSA SHA-256 digest signing, `listCertificates` and `readCertificate`, the native WPF consent window, the single-request online consumption client and the complete signing pipeline. Operational `signHash` stays closed by a build-time stage gate until real A1/A3 and Windows 11 focus and PIN evidence is accepted; only software keys were tested. No contract changed.
+
 P2 D2: Desktop authorization and trust. Strict compact JWS, RFC 8785 manifest hash and ES256 verification against locally pinned keys; `trust` commands for out-of-band provisioning, rotation and removal; signing pipeline tested with scripted providers only; crash reporting protected by the process error mode. `signHash` stays refused: no certificate or key provider, consent window or consume client exists. No contract changed.
 
 P2 D1: Desktop bootstrap. Native Messaging host skeleton (framing, strict validation, `getVersion`, `getCapabilities`, deny-by-default caller list, stream isolation, sanitized log, developer registration), pinned and verified .NET SDK 10.0.116 and a Desktop CI job. No certificate, key or signing path; nothing is distributed and P2 is not complete. See `apps/desktop/README.md`.
