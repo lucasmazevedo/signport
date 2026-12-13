@@ -471,7 +471,7 @@ array_push($mutations,
 );
 
 // A suite that already fails would report every mutation as killed.
-$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests];
+$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {
