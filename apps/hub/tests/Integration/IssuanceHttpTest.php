@@ -400,6 +400,68 @@ it('says an authorization was used only while the attempt still waits for its re
     browse('GET', "/attempts/$consumed->attempt")->assertOk()->assertSee('cancelled')->assertDontSee('já foi usada');
 });
 
+/** Sends the application's own log channel to a file, as configured for production but readable by the test. */
+function captureLog(): string
+{
+    $file = test()->hub->path('hub.log');
+    config(['logging.channels.stderr.level' => 'debug', 'logging.channels.stderr.with.stream' => $file]);
+    app('log')->forgetChannel('stderr');
+
+    return $file;
+}
+
+it('logs a database failure of a session read without the session id, the token or the statement (AC-24)', function (): void {
+    $log = captureLog();
+    $token = signIn();
+    $id = (string) DB::table('sessions')->value('id');
+    $cookie = (string) $this->session;
+    DB::statement('ALTER TABLE sessions RENAME TO sessions_gone');
+    try {
+        $response = browse('GET', '/login', [], ['X-Correlation-Id' => '01890a5d-ac96-774b-bcce-b302099a8057']);
+    } finally {
+        DB::statement('ALTER TABLE sessions_gone RENAME TO sessions');
+    }
+
+    $response->assertStatus(500)->assertJsonPath('code', 'INTERNAL_ERROR');
+    $written = (string) file_get_contents($log);
+    expect($id)->not->toBe('')->and($written)->toContain('database failure', 'QueryException', '"sqlstate":"42P01"',
+        'schema_or_privilege', '01890a5d-ac96-774b-bcce-b302099a8057');
+    foreach ([$id, $token, $cookie, $this->email, 'select', 'sessions', 'Stack trace'] as $private) {
+        expect($written)->not->toContain($private);
+    }
+});
+
+it('logs a refused session write without the row that PostgreSQL describes (AC-24)', function (): void {
+    $log = captureLog();
+    signIn();
+    $id = (string) DB::table('sessions')->value('id');
+    DB::statement('ALTER TABLE sessions ADD CONSTRAINT synthetic_refusal CHECK (false) NOT VALID');
+    try {
+        browse('GET', '/login')->assertStatus(500)->assertJsonPath('code', 'INTERNAL_ERROR');
+    } finally {
+        DB::statement('ALTER TABLE sessions DROP CONSTRAINT synthetic_refusal');
+    }
+
+    $written = (string) file_get_contents($log);
+    expect($written)->toContain('"sqlstate":"23514"', 'integrity_constraint');
+    foreach ([$id, (string) DB::table('sessions')->value('payload'), 'Failing row', 'synthetic_refusal', 'update "', 'DETAIL'] as $private) {
+        expect($written)->not->toContain($private);
+    }
+});
+
+it('prints an uncaught database failure of a command without the statement (AC-24)', function (): void {
+    DB::statement('ALTER TABLE local_authorizations RENAME TO local_authorizations_gone');
+    try {
+        $command = $this->hub->artisan('signport:authorizations:expire');
+        $output = $command->output();
+    } finally {
+        DB::statement('ALTER TABLE local_authorizations_gone RENAME TO local_authorizations');
+    }
+
+    expect($command->wait())->not->toBe(0)->and($output)->toContain('database failure', '42P01')
+        ->not->toContain('select')->not->toContain('local_authorizations');
+});
+
 it('answers 404 to another signer, 401 without a session and nothing without a usable mode', function (): void {
     $attempt = Issuance::prepared($this->domain);
     browse('GET', "/attempts/$attempt")->assertStatus(401);

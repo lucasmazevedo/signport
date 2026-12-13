@@ -99,6 +99,7 @@ $dispatchCrash = ['tests/Integration/EngineDispatchCrashTest.php'];
 $observationTests = ['tests/Integration/EngineObservationTest.php'];
 $recoveryTests = ['tests/Integration/RestoreRecoveryTest.php'];
 
+$sanitized = 'app/Exceptions/SanitizedExceptionHandler.php';
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 $mutations = [
     [$guard, "if (\$this->runtimeEnvironment === 'production' || \$this->configuredEnvironment === 'production') {", 'if (false) {'],
@@ -363,6 +364,15 @@ $mutations = [
     [$recovery, '$this->journal->nextEpoch($installation->restoreEpoch)', '$installation->restoreEpoch + 1', $recoveryTests],
     [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
+    // AC-24: no database exception reaches a log or a console as it is.
+    ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
+    [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],
+    [$sanitized, '&& preg_match(\'/\A[0-9A-Z]{5}\z/\', $state) === 1', ''],
+    [$sanitized, "error_log('signport: a database failure could not be logged');", 'throw $e;'],
+    [$sanitized, "\$database = self::databaseFailure(\$e);\n        if (\$database === null) {\n            parent::reportThrowable",
+        "\$database = null;\n        if (\$database === null) {\n            parent::reportThrowable"],
+    [$sanitized, "\$database = self::databaseFailure(\$e);\n        if (\$database === null) {\n            parent::renderForConsole",
+        "\$database = null;\n        if (\$database === null) {\n            parent::renderForConsole"],
 ];
 // A separate list: one literal above PHPStan's size limit loses the shape of its entries.
 $mutations = array_merge($mutations, [

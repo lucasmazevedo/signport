@@ -32,6 +32,7 @@ use App\Console\Commands\SuspendAuthority;
 use App\Domain\DomainRefused;
 use App\Domain\LocalAuthorization\ConsumeRefused;
 use App\Domain\LocalAuthorization\IssuanceRefused;
+use App\Exceptions\SanitizedExceptionHandler;
 use App\Http\CanonicalErrorRenderer;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\LimitRequestBody;
@@ -45,6 +46,7 @@ use App\Http\Middleware\TrustedProxies;
 use App\Http\Session\StartMinimalSession;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Providers\SignPortServiceProvider;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
@@ -53,7 +55,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Middleware\ValidatePostSize;
 use Illuminate\Http\Request;
 
-return Application::configure(basePath: dirname(__DIR__))
+$app = Application::configure(basePath: dirname(__DIR__))
     ->withRouting(api: __DIR__.'/../routes/api.php', apiPrefix: '')
     ->withProviders([SignPortServiceProvider::class], withBootstrapProviders: false)
     ->withCommands([
@@ -108,3 +110,8 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->render(fn (Throwable $e, Request $request) => CanonicalErrorRenderer::render($e, $request));
     })
     ->create();
+
+// After withExceptions(), which binds the framework handler: the same configuration applies to the subclass.
+$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);
+
+return $app;
