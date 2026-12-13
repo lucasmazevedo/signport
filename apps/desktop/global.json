@@ -1,0 +1,8 @@
+{
+  "sdk": {
+    "version": "10.0.116",
+    "rollForward": "disable",
+    "paths": [".dotnet"],
+    "errorMessage": "Run tools/ci/install-dotnet.sh apps/desktop/.dotnet (see apps/desktop/README.md)."
+  }
+}

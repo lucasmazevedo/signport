@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Test only. The product has no NuGet dependency; see DEPENDENCIES.md before adding one. -->
+    <PackageVersion Include="xunit.v3.mtp-off" Version="4.0.4" />
+  </ItemGroup>
+</Project>

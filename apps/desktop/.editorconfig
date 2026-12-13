@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+csharp_style_namespace_declarations = file_scoped:warning
+
+[*.{json,props,csproj,slnx,config,ps1}]
+indent_style = space
+indent_size = 2
+
+[tests/**.cs]
+# Test names read as sentences; process helpers have their own timeouts.
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.xUnit1051.severity = none
