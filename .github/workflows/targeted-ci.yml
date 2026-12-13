@@ -10,10 +10,10 @@ on:
         required: true
         type: string
       scope:
-        description: Component to validate
+        description: Component to validate, or host-core (P2 milestone M1, plan §9.2)
         required: true
         type: choice
-        options: [governance, protocol, engine, hub, desktop]
+        options: [governance, protocol, engine, hub, desktop, host-core]
       hub_tests:
         description: Hub only. Space-separated Pest files or directories under tests/
         type: string
