@@ -6,7 +6,7 @@ Three evidence batches (not roadmap stages):
 
 | Batch | Content | State |
 |---|---|---|
-| D7a | automated security checks and campaign tooling | §1 |
+| D7a | automated security checks and campaign tooling | **accepted** by the maintainer (13/12/2026), §1 |
 | D7b | Windows 11 x64 and a real A1 | **awaiting execution by the maintainer** (§3, §4) |
 | D7c | real A3, middleware, PIN, protected PKCS#11 authentication | **pending: no hardware** (§5) |
 
@@ -30,6 +30,8 @@ Commit under test `802ff66`: Quick CI [49175939638](https://github.com/lucasmaze
 
 One independent security review of the D7a changes and the harness isolation (one model reading, not an approval): no Critical or High; one Medium (the harness would use a non-localhost Hub if `trust.json` were edited) and five Low findings, all addressed in the commits above. It also led to refusing conditional and object ACL entries in the module check. One flaky D6 scenario (two test hosts appending one record on Linux) was found by CI and fixed.
 
+A second, focused re-review of the Medium finding alone, at `70fb5bb` and by reading only, found it resolved: the consume address comes only from the pinned record, the stored issuer must be a canonical HTTPS origin, and with the harness check only `https://localhost[:port]` passes. No material defect remained.
+
 ## 2. Test tooling and its limits
 
 | Item | What it is |
@@ -40,16 +42,30 @@ One independent security review of the D7a changes and the harness isolation (on
 | `dev/hardware-preflight.ps1` | read-only machine report without names, identifiers or profile paths. |
 | `tests/integration/p2_hardware.sh` | the Hub and Engine of the D6 integration run, for a workstation on `https://localhost:8443`. |
 
+### What has and has not run
+
+| Part | State |
+|---|---|
+| automated campaign behaviour: harness from a browser-style command line, consent window, refusals, probe, preflight (Windows Server 2025), one `campaign_round` (Linux) | **tested in CI** with synthetic keys |
+| `p2_hardware.sh` | **not executed** (syntax check only) |
+| interactive `campaign` mode: the prompts, exchange files, pasted responses, `summary.jsonl` | **not executed** |
+| official normative-basis mode | **not executed** |
+| test extension in a real Chrome or Edge, and everything a browser does to the window and the process | **not executed** |
+| Windows 11 experiments with real hardware (§4) | **not executed** |
+| A3 evidence (§5) | **unavailable**: no hardware |
+
+No command in §3 or §4 has been run on a Windows 11 workstation. Treat the first run as a trial and record what fails.
+
 Limits to keep in mind when reading results:
 
 - The page origin is asserted by the test extension, as it would be by the real one (plan §4.4).
 - `StartAttempt`, completion and publication are test code standing in for P5.
 - Without an official normative basis the signature carries a **synthetic** policy: VALIDAR results from such PDFs are not evidence.
-- The official-basis path of `p2_hardware.sh`, the WSL2 localhost forwarding and everything on Windows 11 have **not** been exercised. Record what fails.
+- WSL2 localhost forwarding has not been exercised.
 
 ## 3. D7b — preparation
 
-Use the same commit on Windows and on Linux. Never copy a PFX, password or private key into the repository or the exchange directory, and never send them to anyone.
+Use the same commit on Windows and on Linux (the merge commit of PR #70 or a later one on `main`). Never copy a PFX, password or private key into the repository or the exchange directory, and never send them to anyone.
 
 ### 3.1 Windows workstation
 
@@ -64,12 +80,17 @@ dotnet restore SignPort.Desktop.slnx --locked-mode
 dotnet build SignPort.Desktop.slnx -c Release --no-restore
 ```
 
+The SDK script refuses a non-empty `apps/desktop/.dotnet`: skip it when the SDK is already there.
+
 PowerShell, from `apps\desktop`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\dev\hardware-preflight.ps1
 $env:DOTNET_ROOT = "$PWD\.dotnet"
 $probe = '.\tests\SignPort.HardwareProbe\bin\Release\net10.0\SignPort.HardwareProbe.exe'
+$openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"   # Git for Windows; not on the PowerShell PATH
+$ex = "$env:USERPROFILE\signport-exchange"                 # the exchange directory of §3.2
+$out = "$ex\probe"                                          # probe records, outside any repository
 ```
 
 ### 3.2 Hub and Engine (WSL2 on the same machine, or another Linux host)
@@ -85,14 +106,15 @@ On another host, tunnel from Windows with `ssh -L 8443:127.0.0.1:8443 -L 8082:12
 
 **Official policy, needed for VALIDAR.** Provision a directory outside the repository as in plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) §4 and §8, steps `init --online-revocation` and `provision` only (no PFX is needed), on the same day (one CRL lasts about 6 h). Then pass that directory as the second argument of `p2_hardware.sh`.
 
-The script prints the issuer, instance id, key id and thumbprint. Each run creates a new authority and installation; its server certificate lasts one day.
+The script prints the issuer, instance id, key id and thumbprint, copies `ca.pem` into the exchange directory and waits for `certificate.json`. Each run creates a new authority and installation; its server certificate lasts one day. **Before provisioning against a new run**, do the steps of *Cleanup* (§4) for the previous one: `trust add` refuses an issuer that is already pinned.
 
 ### 3.3 Trust, registration and extension
 
-PowerShell, `$ex` being the exchange directory:
+PowerShell, from `apps\desktop`, with the variables of §3.1. The thumbprint of the imported authority is recorded so that cleanup removes exactly that certificate:
 
 ```powershell
-Import-Certificate -FilePath $ex\ca.pem -CertStoreLocation Cert:\CurrentUser\Root   # confirm the Windows dialog
+$ca = Import-Certificate -FilePath $ex\ca.pem -CertStoreLocation Cert:\CurrentUser\Root   # confirm the Windows dialog
+$ca.Thumbprint | Add-Content "$env:USERPROFILE\signport-campaign-ca.txt"
 powershell -ExecutionPolicy Bypass -File .\dev\hardware-preflight.ps1 -Issuer https://localhost:8443
 $harness = '.\tests\SignPort.HardwareHost\bin\Release\net10.0-windows\SignPort.HardwareHost.exe'
 & $harness trust add --issuer https://localhost:8443 --instance-id <instance_id> --key <kid>=<thumbprint>
@@ -100,7 +122,13 @@ $harness = '.\tests\SignPort.HardwareHost\bin\Release\net10.0-windows\SignPort.H
 powershell -ExecutionPolicy Bypass -File .\tests\SignPort.HardwareHost\register-hardware-host.ps1 -Certificate <sha256>
 ```
 
-In Chrome and then in Edge: `chrome://extensions` (or `edge://extensions`), developer mode, *Load unpacked*, `apps\desktop\tests\SignPort.HardwareExtension`. The id must equal `apps\desktop\dev\extension-id.txt`. Its toolbar button opens the test page.
+In Chrome and then in Edge: `chrome://extensions` (or `edge://extensions`), developer mode, *Load unpacked*, `apps\desktop\tests\SignPort.HardwareExtension`. The id must equal `apps\desktop\dev\extension-id.txt`. Its toolbar button opens the test page. Enter the fingerprint, use *readCertificate*, then move the download into the exchange directory and press Enter in the Linux terminal:
+
+```powershell
+Move-Item "$env:USERPROFILE\Downloads\certificate.json" $ex -Force
+```
+
+For each signature the driver writes `command.json` there: select it in the page, use *signHash* within 120 s, *copy the response line* and paste it into the terminal.
 
 ## 4. D7b — experiments
 
@@ -113,7 +141,7 @@ Status of every row: **awaiting execution**. A1 results go in §6, never over an
 | A1-03 | fingerprint and DER | `readCertificate` (save `certificate.json` into the exchange directory); `& $probe sign <sha256> $out` then `certutil -hashfile $out\certificate.der SHA256` | whether the hash equals the listed fingerprint; chain length |
 | A1-04 | provider | `& $probe provider <sha256>` | provider name, export policy, size; any window |
 | A1-05 | acquisition and `SignHash` | `& $probe sign <sha256> $out`, twice | `open` and `signhash` times, `verified`, windows shown in which step, whether the second run asks again |
-| A1-06 | independent raw verification | `openssl pkeyutl -verify -pubin -inkey $out\public-key.pem -pkeyopt digest:sha256 -in $out\digest.bin -sigfile $out\signature.bin` | the answer of OpenSSL |
+| A1-06 | independent raw verification | `& $openssl pkeyutl -verify -pubin -inkey $out\public-key.pem -pkeyopt digest:sha256 -in $out\digest.bin -sigfile $out\signature.bin` | the answer of OpenSSL |
 | A1-07 | browser-launched consent | page `signHash` with `command.json`, from Chrome and from Edge, with and without *service worker*, and with the 5 s delay while another application is in front | window visible, in front or only flashing in the taskbar; focus on *Cancel*; any console flash; provider window placement |
 | A1-08 | keyboard | approve with Tab and Space after 1.5 s; cancel with Esc, Enter and by closing the window | outcome of each; nothing signed on cancel |
 | A1-09 | full signature | approve in the window | driver summary: `signed`, `consumed`, one consume request, `openssl_cms`, Engine checks |
@@ -123,12 +151,20 @@ Status of every row: **awaiting execution**. A1 results go in §6, never over an
 | A1-13 | registration and cleanup | `register-hardware-host.ps1`, then `-Unregister` | that the page stops reaching the host |
 | A1-14 | VALIDAR (official policy only) | upload `signed\<attempt>.pdf` to <https://validar.iti.gov.br> | tool versions, verdict, recognized policy, warnings, and whether verification was online. The PDF carries your identity: uploading it is your decision |
 
-Cleanup:
+Cleanup, from `apps\desktop`. It removes only the authorities whose thumbprints §3.3 recorded; Windows asks for confirmation for each:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tests\SignPort.HardwareHost\register-hardware-host.ps1 -Unregister
-Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -eq 'CN=SignPort synthetic integration CA' | Remove-Item
+$record = "$env:USERPROFILE\signport-campaign-ca.txt"
+foreach ($thumbprint in Get-Content $record) {
+    $path = "Cert:\CurrentUser\Root\$thumbprint"
+    if ($thumbprint -match '^[0-9A-F]{40}$' -and (Test-Path $path)) { Get-Item $path | Format-List Subject, Thumbprint, NotAfter; Remove-Item $path }
+}
+if (Get-Content $record | Where-Object { Test-Path "Cert:\CurrentUser\Root\$_" }) { Write-Warning 'A campaign authority is still installed.' }
+else { Remove-Item $record }
 ```
+
+If a thumbprint was not recorded, `(Get-PfxCertificate $ex\ca.pem).Thumbprint` gives it for the latest run only, before the exchange directory is deleted.
 
 Then remove the extension, the exchange directory, the official basis directory (`signport_interop.py cleanup`) and, if you wish, the A1.
 
@@ -176,6 +212,7 @@ None yet.
 | a `C_Logout` failure after signing refuses the result | fails closed; token behaviour unknown |
 | `WriteAttributes` on directories is not treated as replacement | a reparse point cannot be set on a non-empty directory, and a present one is refused |
 | the harness checks the trust store immediately before the pipeline reads it | same-user code that can win that race can already use the key directly |
+| the consume transport keeps the system proxy setting | a proxy would still need a `localhost` certificate from the campaign authority, whose key is never written; proxy behaviour for loopback was not tested |
 | the harness shares the development extension id, whose public key is committed | usable only as an unpacked extension loaded by the user |
 | the campaign's throwaway CA has no name constraints | its key is never written, it lasts two days and the cleanup removes it |
 | Windows 11 is not measured (CI is Windows Server 2025) | D7b |

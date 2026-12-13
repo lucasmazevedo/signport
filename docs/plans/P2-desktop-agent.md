@@ -510,6 +510,8 @@ Authorized by the maintainer on 13/12/2026, with a Windows computer and a real A
 
 A test-only host signs with the maintainer's own certificate under the restrictions recorded in [the evidence note](../architecture/notes/P2-D7-hardware-acceptance.md); the product host is unchanged in that respect. Commands, experiments, results and residual risks are kept in that note.
 
+Accepted on 13/12/2026: **D7a**. **D7b** is prepared and awaits execution by the maintainer; nothing on Windows 11, in a real browser or in the interactive or official-basis modes has run. **D7c** is blocked: no A3 hardware. D7 is not a completed stage: progress stays 5/10 formally accepted and 8/10 integrated.
+
 ## 15. Blockers and open items
 
 **Blocking the start of D1 and CA-1:** nothing beyond their authorization.
