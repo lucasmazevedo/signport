@@ -13,6 +13,9 @@ public enum HostEvent
     Failure = 1005,
     Unhandled = 1006,
     Unobserved = 1007,
+    TrustStoreRejected = 1008,
+    Authorization = 1009,
+    Provisioning = 1010,
 }
 
 /// <summary>

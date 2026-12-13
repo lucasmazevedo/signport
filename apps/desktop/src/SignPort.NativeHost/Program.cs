@@ -2,6 +2,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using SignPort.Core;
+using SignPort.Security;
 
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 [assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -10,7 +11,6 @@ namespace SignPort.NativeHost;
 
 internal static class Program
 {
-    private const int UsageError = 64;
     private const int UnsafeEnvironment = 78;
 
     private static int Main(string[] arguments)
@@ -32,11 +32,16 @@ internal static class Program
         ProcessFailures.Install(log);
         try
         {
-            // Only a browser launch is served. Command-line provisioning does not exist yet (D2).
+            // A browser launch is served; anything else can only manage trust. The two never mix.
             if (!CallerPolicy.IsBrowserLaunch(arguments))
             {
-                streams.Error.Write("SignPort native host: started by a browser extension only.\n"u8);
-                return UsageError;
+                if (arguments is ["trust", ..])
+                {
+                    return Provision(arguments, streams, log);
+                }
+
+                streams.Error.Write("SignPort native host: started by a browser extension, or with the trust command.\n"u8);
+                return TrustCommandLine.Usage;
             }
 
             if (CrashReporting.RuntimeDumpConfigured())
@@ -59,8 +64,16 @@ internal static class Program
         }
     }
 
-    private static string ConfigurationPath() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SignPort", "host.json");
+    private static int Provision(string[] arguments, StandardStreams streams, HostLog log)
+    {
+        using var output = new StreamWriter(streams.Output, leaveOpen: true) { AutoFlush = true };
+        return TrustCommandLine.RunAsync(arguments, new TrustStore(DataDirectory()), TrustProvisioner.CreateHandler, output, log).GetAwaiter().GetResult();
+    }
+
+    private static string DataDirectory() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SignPort");
+
+    private static string ConfigurationPath() => Path.Combine(DataDirectory(), "host.json");
 
     private static string ApplicationVersion() =>
         typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;

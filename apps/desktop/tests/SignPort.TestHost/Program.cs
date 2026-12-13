@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Test executable only: runs the product session over real pipes and injects faults. Never referenced by src/.
 using System.Runtime.InteropServices;
+using SignPort.Contracts;
 using SignPort.Core;
+using SignPort.Security;
 
 namespace SignPort.TestHost;
 
@@ -25,6 +27,18 @@ internal static class Program
         if (mode == "crash")
         {
             return CrashProbe.Run(arguments[1], arguments[2], arguments[3]);
+        }
+
+        // Canonicalizes one JSON document per input line, for the differential test against canonicalize.
+        if (mode == "jcs")
+        {
+            return Canonicalize();
+        }
+
+        // Adds one synthetic key to the store, for the cross-process writer test.
+        if (mode == "trust-write")
+        {
+            return TrustWriter.Run(arguments[1], int.Parse(arguments[2], System.Globalization.CultureInfo.InvariantCulture));
         }
 
         StandardStreams streams = StandardStreams.Claim();
@@ -62,6 +76,20 @@ internal static class Program
             default:
                 return 64;
         }
+    }
+
+    private static int Canonicalize()
+    {
+        var utf8 = new System.Text.UTF8Encoding(false);
+        using var input = new StreamReader(Console.OpenStandardInput(), utf8);
+        using var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { NewLine = "\n" };
+        while (input.ReadLine() is { } line)
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(line);
+            output.WriteLine(Jcs.Canonicalize(document.RootElement));
+        }
+
+        return 0;
     }
 
     private static HostIdentity Identity => new("0.1.0-dev", "windows-x64");
@@ -185,5 +213,23 @@ internal static class CrashProbe
 #pragma warning disable CA1821 // Not empty: the probe needs a finalizer that fails.
         ~Thrower() => throw new InvalidOperationException(message);
 #pragma warning restore CA1821
+    }
+}
+
+internal static class TrustWriter
+{
+    /// <summary>Appends one instance with a fresh key; concurrent writers must not lose each other's.</summary>
+    public static int Run(string directory, int index)
+    {
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var point = key.ExportParameters(false).Q;
+        var jwk = new PublicJwk(
+            $"writer-{index}", System.Buffers.Text.Base64Url.EncodeToString(point.X), System.Buffers.Text.Base64Url.EncodeToString(point.Y));
+        new TrustStore(directory).Update(current => new TrustSnapshot(
+        [
+            .. current.Instances,
+            new TrustedInstance($"00000000-0000-7000-8000-{index:d12}", $"https://writer-{index}.example.invalid", [jwk]),
+        ]));
+        return 0;
     }
 }

@@ -28,5 +28,14 @@ public static class ErrorCodes
     public const string OriginDenied = "ORIGIN_DENIED";
     public const string InvalidMessage = "INVALID_MESSAGE";
     public const string DriverUnavailable = "DRIVER_UNAVAILABLE";
+    public const string InstanceUntrusted = "INSTANCE_UNTRUSTED";
+    public const string AuthorizationInvalid = "AUTHORIZATION_INVALID";
+    public const string AuthorizationExpired = "AUTHORIZATION_EXPIRED";
+    public const string AuthorizationRevoked = "AUTHORIZATION_REVOKED";
+    public const string Replay = "REPLAY";
+    public const string AuthorizationConsumeFailed = "AUTHORIZATION_CONSUME_FAILED";
+    public const string ConsentDeclined = "CONSENT_DECLINED";
+    public const string CertificateNotFound = "CERT_NOT_FOUND";
+    public const string UnsupportedAlgorithm = "UNSUPPORTED_ALGORITHM";
     public const string InternalError = "INTERNAL_ERROR";
 }

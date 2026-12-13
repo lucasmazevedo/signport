@@ -93,6 +93,16 @@ public sealed class NativeHostTests
         Assert.Empty(frames);
     }
 
+    /// <summary>A console launch manages trust and never speaks the protocol.</summary>
+    [Fact]
+    public void The_command_line_lists_the_empty_trust_store()
+    {
+        var (exit, frames, _) = Launch("trust", "list");
+
+        Assert.Equal(0, exit);
+        Assert.Empty(frames);
+    }
+
     [Fact]
     public void A_startup_hook_from_the_environment_is_not_loaded()
     {
