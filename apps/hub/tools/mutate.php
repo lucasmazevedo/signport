@@ -440,6 +440,14 @@ $mutations = array_merge($mutations, [
     ['app/Console/Commands/Reconcile.php', "return \$report['failed'] === 0 ? self::SUCCESS : self::FAILURE;", 'return self::SUCCESS;', $reconciliationTests],
 ]);
 
+// A9: the signer's attempt status page (plan §15.4, D-A10).
+$statusView = 'app/Domain/Signatures/AttemptStatus.php';
+array_push($mutations,
+    [$statusView, "'WHERE a.tenant_id = ? AND a.id = ? AND r.signer_membership_id = ?',", "'WHERE a.tenant_id = ? AND a.id = ? AND ?::text IS NOT NULL',", $issuanceHttp],
+    [$statusView, "l.status = 'issued' AND l.expires_at <= clock_timestamp()", 'false', $issuanceHttp],
+    [$statusView, 'if ($refusal !== null) {', 'if (false) {', $issuanceHttp],
+);
+
 // A suite that already fails would report every mutation as killed.
 $baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.

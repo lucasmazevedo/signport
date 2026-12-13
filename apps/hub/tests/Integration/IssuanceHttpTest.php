@@ -5,9 +5,12 @@
 
 declare(strict_types=1);
 
+use App\Domain\DomainRefused;
 use App\Domain\LocalAuthorization\RevokeAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Domain\Signatures\AttemptStatus;
+use App\Domain\Tenancy\Actor;
 use App\Http\Controllers\Api\V1\ConsumeAuthorizationController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -355,3 +358,54 @@ it('revokes for the signer session only, with CSRF and an idempotency key', func
 it('records only the client network in the consume audit', function (string $address, string $prefix): void {
     expect(ConsumeAuthorizationController::prefix($address))->toBe($prefix);
 })->with([['203.0.113.77', '203.0.113.0/24'], ['::ffff:203.0.113.77', '203.0.113.0/24'], ['2001:db8:1234:5678::9', '2001:db8:1234::/48']]);
+
+it('shows an attempt and its authorization only to the signer, without writing or revealing anything else', function (): void {
+    $attempt = Issuance::prepared($this->domain);
+    $token = signIn();
+    browse('GET', "/attempts/$attempt")->assertOk()->assertSee('awaiting_consent')->assertSee('nenhuma');
+
+    preg_match('/name="manifest_sha256" value="([0-9a-f]{64})"/', (string) browse('GET', "/consent/$attempt")->getContent(), $manifest);
+    browse('POST', "/consent/$attempt", ['_token' => $token, 'manifest_sha256' => $manifest[1]])->assertOk();
+    Issuance::answer($attempt);
+    $jws = postIssue($token, bodyFor($attempt), ['Idempotency-Key' => 'synthetic-status-key-000001'])->assertStatus(201)->json('jws');
+
+    $page = browse('GET', "/attempts/$attempt")->assertOk()->assertSee('awaiting_signature')->assertSee('issued');
+    $row = DB::selectOne('SELECT jti, claims_sha256, manifest_sha256 FROM local_authorizations WHERE attempt_id = ?', [$attempt]);
+    expect($page->headers->get('Cache-Control'))->toContain('no-store');
+    foreach ([$row->jti, $row->claims_sha256, $row->manifest_sha256, explode('.', (string) $jws)[1], 'fingerprint'] as $private) {
+        expect((string) $page->getContent())->not->toContain($private);
+    }
+
+    // A passed deadline is shown as expired; the row is left for the sweeper (plan §9.2).
+    DB::statement('ALTER TABLE local_authorizations DISABLE TRIGGER ALL');
+    DB::update("UPDATE local_authorizations SET issued_at = issued_at - interval '1 hour', not_before = not_before - interval '1 hour', "
+        ."expires_at = expires_at - interval '1 hour' WHERE attempt_id = ?", [$attempt]);
+    DB::statement('ALTER TABLE local_authorizations ENABLE TRIGGER ALL');
+    browse('GET', "/attempts/$attempt")->assertOk()->assertSee('expired')->assertDontSee('issued');
+    expect(DB::scalar('SELECT status FROM local_authorizations WHERE attempt_id = ?', [$attempt]))->toBe('issued');
+
+    DB::update("UPDATE signing_attempts SET status = 'reconciliation_required', integrity_hold = true, failure_code = 'result_deadline', "
+        .'state_version = state_version + 1 WHERE id = ?', [$attempt]);
+    browse('GET', "/attempts/$attempt")->assertOk()->assertSee('reconciliation_required')->assertSee('result_deadline');
+});
+
+it('answers 404 to another signer, 401 without a session and nothing without a usable mode', function (): void {
+    $attempt = Issuance::prepared($this->domain);
+    browse('GET', "/attempts/$attempt")->assertStatus(401);
+    $other = Domain::tenant('status-other');
+    $foreign = Issuance::prepared($other);
+    signIn();
+
+    browse('GET', "/attempts/$foreign")->assertNotFound();
+    browse('GET', '/attempts/'.Str::uuid7())->assertNotFound();
+
+    // The view itself refuses another member of the same tenant, whatever the caller checked before.
+    $colleague = Domain::user('status-colleague@example.test');
+    Domain::member($this->domain->tenant, $colleague);
+    expect(fn () => app(AttemptStatus::class)->of(new Actor($this->domain->tenant, $colleague), $attempt))->toThrow(DomainRefused::class, 'not found');
+
+    config()->set('signport.operating_mode', 'prealpha');
+    browse('GET', "/attempts/$attempt")->assertStatus(503);
+    // The view refuses by itself too, not only because the host middleware already did.
+    expect(fn () => app(AttemptStatus::class)->of($this->domain->actor(), $attempt))->toThrow(DomainRefused::class, 'pre-alpha');
+});

@@ -46,7 +46,7 @@ it('exposes the identity routes, the three authorization routes and the signer p
         ['post', '/api/v1/local/authorizations/{authorization}/revoke'],
         ['get', '/login'], ['post', '/login'], ['post', '/logout'],
         ['get', '/consent/{attempt}'], ['get', '/consent/{attempt}/document'], ['post', '/consent/{attempt}'],
-        ['post', '/consent/{attempt}/withdraw'],
+        ['post', '/consent/{attempt}/withdraw'], ['get', '/attempts/{attempt}'],
         ['get', '/.well-known/jwks.json'], ['get', '/api/v1/instance'], ['options', '/{path}'],
     ]);
 });
