@@ -7,9 +7,11 @@
     <!-- DOTNET_STARTUP_HOOKS would run code before the standard streams are claimed. -->
     <StartupHookSupport>false</StartupHookSupport>
     <AssemblyName>SignPort.NativeHost</AssemblyName>
+    <UseWPF>true</UseWPF>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../SignPort.Consent/SignPort.Consent.csproj" />
     <ProjectReference Include="../SignPort.Core/SignPort.Core.csproj" />
   </ItemGroup>
 </Project>

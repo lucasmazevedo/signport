@@ -5,6 +5,12 @@
       "signport.contracts": {
         "type": "Project"
       },
+      "signport.cryptography": {
+        "type": "Project",
+        "dependencies": {
+          "SignPort.Contracts": "[0.1.0-dev, )"
+        }
+      },
       "signport.security": {
         "type": "Project",
         "dependencies": {

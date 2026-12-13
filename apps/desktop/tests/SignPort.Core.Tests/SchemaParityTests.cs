@@ -47,6 +47,7 @@ public sealed class SchemaParityTests
 
     [Theory]
     [InlineData("common", "Uuid")]
+    [InlineData("common", "Timestamp")]
     [InlineData("common", "Sha256Hex")]
     [InlineData("common", "Sha256Base64")]
     [InlineData("common", "CompactJws")]

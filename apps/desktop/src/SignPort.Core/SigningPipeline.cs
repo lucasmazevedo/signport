@@ -2,82 +2,50 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using SignPort.Contracts;
+using SignPort.Cryptography;
 using SignPort.Security;
 
 namespace SignPort.Core;
-
-// The pipeline of plan P2 §5 and §6, written against interfaces. No build implements them yet: the
-// certificate and key providers are D3 and D5, the consent window and the consume client D4. The host
-// therefore constructs no pipeline and signHash stays refused.
-
-/// <summary>The DER certificate; obtaining it never opens a private key. The pipeline hashes it itself.</summary>
-public sealed record PublicCertificate(byte[] Der);
-
-public interface ICertificateCatalog
-{
-    PublicCertificate? Find(string sha256);
-}
-
-public interface IConsentPrompt
-{
-    /// <summary>
-    /// Shows the signed manifest and the issuer of the trust record whose key verified it: the manifest's
-    /// own name and origin are what that Hub says, the issuer is what the operator pinned. False on
-    /// cancel, close or expiry.
-    /// </summary>
-    bool Confirm(TrustedInstance installation, ConsentManifest consent, DateTimeOffset expiresAt);
-}
-
-public enum ConsumeOutcome
-{
-    Consumed,
-    Invalid,
-    Replay,
-    Revoked,
-    Expired,
-    Failed,
-}
-
-public interface IAuthorizationConsumer
-{
-    /// <summary>One request to the endpoint of the verifying trust record; never repeated.</summary>
-    ConsumeOutcome Consume(Uri endpoint, SignHashCommand command, AuthorizationClaims claims);
-}
-
-public interface ISigningKeys
-{
-    /// <summary>Opens a private key; middleware may show its own window here.</summary>
-    ISigningKey Open(string certificateSha256);
-}
-
-public interface ISigningKey : IDisposable
-{
-    byte[] SignHash(byte[] sha256Digest);
-}
 
 public sealed record SigningResult(string? Code, byte[]? Signature)
 {
     public bool Succeeded => Code is null;
 }
 
+public interface ISigner
+{
+    SigningResult Execute(string requestId, SignHashCommand command, CancellationToken cancel);
+}
+
+/// <summary>
+/// The order of plan P2 §5 and §6: verify, find the certificate, take the turn, ask the user, verify
+/// again, consume once, check again, open the key, check again, sign once. A private key is opened only
+/// after an approval and a confirmed consumption. The cancellation token is the end of the browser pipe.
+/// </summary>
 public sealed class SigningPipeline(
     Func<TrustSnapshot> trust,
     ICertificateCatalog certificates,
     IConsentPrompt consent,
     IAuthorizationConsumer consumer,
     ISigningKeys keys,
+    OperationTurn turn,
     TimeProvider time,
     VerificationPolicy policy,
-    HostLog log)
+    HostLog log) : ISigner
 {
-    private static readonly TimeSpan ConsumeDeadline = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ConsumeDeadline = HttpConsumeClient.Deadline;
     private static readonly TimeSpan SignDeadline = TimeSpan.FromSeconds(5);
 
-    public SigningResult Execute(string requestId, SignHashCommand command)
+    public SigningResult Execute(string requestId, SignHashCommand command, CancellationToken cancel = default)
     {
         try
         {
-            return Run(requestId, command);
+            return Run(requestId, command, cancel);
+        }
+        catch (KeyProviderException exception)
+        {
+            log.Write(HostEvent.Failure, exception.Code, requestId, exception);
+            return new SigningResult(exception.Code, null);
         }
 #pragma warning disable CA1031 // The boundary of a signing request: one fixed answer, types only in the log.
         catch (Exception exception)
@@ -88,7 +56,7 @@ public sealed class SigningPipeline(
         }
     }
 
-    private SigningResult Run(string requestId, SignHashCommand command)
+    private SigningResult Run(string requestId, SignHashCommand command, CancellationToken cancel)
     {
         Verification verified = Verify(requestId, command);
         if (!verified.Succeeded)
@@ -98,21 +66,38 @@ public sealed class SigningPipeline(
 
         AuthorizationClaims claims = verified.Claims!;
         PublicCertificate? certificate = certificates.Find(claims.CertificateSha256);
-        if (certificate is null || !Is(certificate, claims.CertificateSha256))
+        if (certificate is null || certificate.Sha256 != claims.CertificateSha256)
         {
             return Refuse(requestId, ErrorCodes.CertificateNotFound);
         }
 
-        using RSA? publicKey = ReadRsaKey(certificate.Der);
-        if (publicKey is null)
+        using X509Certificate2 parsed = X509CertificateLoader.LoadCertificate(certificate.Der);
+        using RSA? publicKey = parsed.GetRSAPublicKey();
+        if (publicKey is null || publicKey.KeySize < 2048)
         {
             return Refuse(requestId, ErrorCodes.UnsupportedAlgorithm);
         }
 
+        // The verifier bounds the lifetime from iat; the waits are bounded from now as well.
+        DateTimeOffset latest = time.GetUtcNow().AddSeconds(policy.MaxLifetimeSeconds + policy.ClockSkewSeconds);
         DateTimeOffset expires = DateTimeOffset.FromUnixTimeSeconds(claims.Expires);
-        if (!consent.Confirm(verified.Instance!, claims.Consent, expires))
+        expires = expires < latest ? expires : latest;
+        using IDisposable? held = turn(expires - time.GetUtcNow(), cancel);
+        if (held is null)
         {
-            return Refuse(requestId, ErrorCodes.ConsentDeclined);
+            return Refuse(requestId, cancel.IsCancellationRequested ? ErrorCodes.NativeDisconnected : ErrorCodes.AuthorizationExpired);
+        }
+
+        using IConsentSession? approval = consent.Confirm(
+            new ConsentRequest(verified.Instance!, claims.Consent, CertificateText.CommonName(parsed.SubjectName), expires), cancel);
+        if (cancel.IsCancellationRequested)
+        {
+            return Refuse(requestId, ErrorCodes.NativeDisconnected);
+        }
+
+        if (approval is null)
+        {
+            return Refuse(requestId, time.GetUtcNow() >= expires ? ErrorCodes.AuthorizationExpired : ErrorCodes.ConsentDeclined);
         }
 
         // The window may stay open for minutes: verify again against the store as it is now, so that a
@@ -123,11 +108,16 @@ public sealed class SigningPipeline(
             return Refuse(requestId, current.Code!);
         }
 
+        if (approval.Withdrawn || cancel.IsCancellationRequested)
+        {
+            return Refuse(requestId, Abandoned(cancel));
+        }
+
         long asked = time.GetTimestamp();
         ConsumeOutcome outcome;
         try
         {
-            outcome = consumer.Consume(current.Instance!.ConsumeEndpoint, command, claims);
+            outcome = consumer.Consume(current.Instance!.ConsumeEndpoint, command, claims, cancel);
         }
 #pragma warning disable CA1031 // Any failure to learn the result is ambiguous and aborts.
         catch (Exception exception)
@@ -154,27 +144,36 @@ public sealed class SigningPipeline(
 
         // Final checks, before the key is opened and again immediately before it signs.
         PublicCertificate? again = certificates.Find(claims.CertificateSha256);
-        if (again is null || !Is(again, claims.CertificateSha256))
+        if (again is null || again.Sha256 != claims.CertificateSha256)
         {
             return Refuse(requestId, ErrorCodes.CertificateNotFound);
         }
 
-        if (!InTime(claims, answered))
+        if (Stop(approval, claims, answered, cancel) is { } stopped)
         {
-            return Refuse(requestId, LateCode(claims));
+            return Refuse(requestId, stopped);
         }
 
         byte[] digest = Convert.FromBase64String(claims.SignedAttributesDigestB64);
         byte[] signature;
-        using (ISigningKey key = keys.Open(claims.CertificateSha256))
+        using (ISigningKey key = keys.Open(claims.CertificateSha256, approval.WindowHandle))
         {
-            if (!InTime(claims, answered))
+            // A provider's module is now loaded; it must not have given the process its error reporting back.
+            CrashReporting.Harden();
+            if (Stop(approval, claims, answered, cancel) is { } late)
             {
-                return Refuse(requestId, LateCode(claims));
+                return Refuse(requestId, late);
             }
 
             // Exactly once: no retry, no other provider.
             signature = key.SignHash((byte[])digest.Clone());
+            CrashReporting.Harden();
+        }
+
+        // Taken back while the provider was signing: the signature is discarded.
+        if (approval.Withdrawn || cancel.IsCancellationRequested)
+        {
+            return Refuse(requestId, Abandoned(cancel));
         }
 
         if (!publicKey.VerifyHash(digest, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
@@ -188,41 +187,29 @@ public sealed class SigningPipeline(
 
     private long Now() => time.GetUtcNow().ToUnixTimeSeconds();
 
-    private bool InTime(AuthorizationClaims claims, long answered) =>
-        Now() < claims.Expires + policy.ClockSkewSeconds && time.GetElapsedTime(answered) <= SignDeadline;
+    /// <summary>Why no signature may start any more, or null.</summary>
+    private string? Stop(IConsentSession approval, AuthorizationClaims claims, long answered, CancellationToken cancel)
+    {
+        if (approval.Withdrawn || cancel.IsCancellationRequested)
+        {
+            return Abandoned(cancel);
+        }
 
-    private string LateCode(AuthorizationClaims claims) =>
-        Now() >= claims.Expires + policy.ClockSkewSeconds ? ErrorCodes.AuthorizationExpired : ErrorCodes.AuthorizationConsumeFailed;
+        if (Now() >= claims.Expires + policy.ClockSkewSeconds)
+        {
+            return ErrorCodes.AuthorizationExpired;
+        }
+
+        return time.GetElapsedTime(answered) > SignDeadline ? ErrorCodes.AuthorizationConsumeFailed : null;
+    }
+
+    private static string Abandoned(CancellationToken cancel) =>
+        cancel.IsCancellationRequested ? ErrorCodes.NativeDisconnected : ErrorCodes.ConsentDeclined;
 
     private SigningResult Refuse(string requestId, string code)
     {
         log.Write(HostEvent.Authorization, code, requestId);
         return new SigningResult(code, null);
-    }
-
-    private static bool Is(PublicCertificate certificate, string sha256) =>
-        Convert.ToHexStringLower(SHA256.HashData(certificate.Der)) == sha256;
-
-    /// <summary>The RSA public key of at least 2048 bits, or null for any other key or an unreadable certificate.</summary>
-    private static RSA? ReadRsaKey(byte[] der)
-    {
-        try
-        {
-            using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
-            RSA? rsa = certificate.GetRSAPublicKey();
-            if (rsa is null || rsa.KeySize >= 2048)
-            {
-                return rsa;
-            }
-
-            rsa.Dispose();
-        }
-        catch (CryptographicException)
-        {
-            // Not a certificate this host can use.
-        }
-
-        return null;
     }
 
     private Verification Verify(string requestId, SignHashCommand command)

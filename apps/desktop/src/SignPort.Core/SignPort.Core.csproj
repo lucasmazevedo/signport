@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../SignPort.Contracts/SignPort.Contracts.csproj" />
+    <ProjectReference Include="../SignPort.Cryptography/SignPort.Cryptography.csproj" />
     <ProjectReference Include="../SignPort.Security/SignPort.Security.csproj" />
   </ItemGroup>
 </Project>

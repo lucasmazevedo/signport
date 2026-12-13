@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/SignPort.Consent/SignPort.Consent.csproj" />
     <Project Path="src/SignPort.Contracts/SignPort.Contracts.csproj" />
     <Project Path="src/SignPort.Security/SignPort.Security.csproj" />
     <Project Path="src/SignPort.Core/SignPort.Core.csproj" />
+    <Project Path="src/SignPort.Cryptography/SignPort.Cryptography.csproj" />
     <Project Path="src/SignPort.NativeHost/SignPort.NativeHost.csproj" />
   </Folder>
   <Folder Name="/tests/">
@@ -10,5 +12,6 @@
     <Project Path="tests/SignPort.Windows.Tests/SignPort.Windows.Tests.csproj" />
     <Project Path="tests/SignPort.TestHost/SignPort.TestHost.csproj" />
     <Project Path="tests/SignPort.FocusSpike/SignPort.FocusSpike.csproj" />
+    <Project Path="tests/SignPort.HardwareProbe/SignPort.HardwareProbe.csproj" />
   </Folder>
 </Solution>

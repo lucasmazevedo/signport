@@ -7,6 +7,10 @@ public sealed class ArchitectureTests
 {
     private static string Desktop => Path.Combine(TestData.RepositoryRoot, "apps", "desktop");
 
+    private static IEnumerable<string> Sources() => Directory
+        .EnumerateFiles(Path.Combine(Desktop, "src"), "*.cs", SearchOption.AllDirectories)
+        .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal));
+
     [Fact]
     public void Product_projects_never_reference_test_projects_or_packages()
     {
@@ -32,23 +36,50 @@ public sealed class ArchitectureTests
         }
     }
 
-    /// <summary>D2 has a pipeline but no provider, consent or consumer in the product, so nothing can sign.</summary>
+    /// <summary>The stage gate: hardware evidence is missing, so the host composes no signer.</summary>
     [Fact]
-    public void The_host_cannot_reach_a_signing_operation()
+    public void Operational_signing_is_closed_and_has_no_switch()
     {
-        string source = Path.Combine(Desktop, "src");
-        foreach (string file in Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories))
+        Assert.False(StageGates.OperationalSigning);
+        foreach (string file in Sources())
         {
             string text = File.ReadAllText(file);
-            foreach (string contract in (string[])[
-                "ISigningKeys", "ISigningKey", "IConsentPrompt", "IAuthorizationConsumer", "ICertificateCatalog"])
+            Assert.DoesNotContain("OperationalSigning =", text, StringComparison.Ordinal);
+            if (Path.GetFileName(file) is not ("Signing.cs" or "Program.cs"))
             {
-                Assert.DoesNotMatch($@"(class|record|struct)\s+\w+[^{{;]*:[^{{;]*\b{contract}\b", text);
+                Assert.DoesNotContain("SigningServices", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("new SigningPipeline", text, StringComparison.Ordinal);
+            }
+        }
+
+        string program = File.ReadAllText(Path.Combine(Desktop, "src", "SignPort.NativeHost", "Program.cs"));
+        Assert.Contains("StageGates.OperationalSigning\n            ? SigningServices.Create(", program.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+    }
+
+    /// <summary>Plan P2 §6.6: one type opens private keys; nothing exports them, handles a PIN or hashes again.</summary>
+    [Fact]
+    public void Private_keys_are_reached_in_one_place_and_never_exported()
+    {
+        foreach (string file in Sources())
+        {
+            string text = File.ReadAllText(file);
+            if (Path.GetFileName(file) != "SigningKeys.cs")
+            {
+                foreach (string call in (string[])["PrivateKey(", "CngKey.", "CspParameters", "SafeNCryptKeyHandle"])
+                {
+                    Assert.False(
+                        text.Replace("WithPrivateKey(", "", StringComparison.Ordinal).Contains(call, StringComparison.Ordinal),
+                        $"{Path.GetFileName(file)} uses {call}");
+                }
             }
 
-            if (Path.GetFileName(file) != "SigningPipeline.cs")
+            foreach (string banned in (string[])[
+                "ExportPkcs8PrivateKey", "ExportRSAPrivateKey", "ExportEncryptedPkcs8", "ExportParameters(true", "ExportCspBlob",
+                "X509ContentType.P", "SignData(", "SmartCardPin", "NCRYPT_PIN", "PinProperty", "C_Login",
+                "ServerCertificateCustomValidationCallback", "RemoteCertificateValidationCallback", "DangerousAcceptAny",
+                "ConnectCallback"])
             {
-                Assert.DoesNotContain("new SigningPipeline", text, StringComparison.Ordinal);
+                Assert.DoesNotContain(banned, text, StringComparison.Ordinal);
             }
         }
     }

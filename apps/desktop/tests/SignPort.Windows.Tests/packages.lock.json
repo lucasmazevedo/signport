@@ -82,6 +82,12 @@
           "xunit.v3.runner.common": "[4.0.4]"
         }
       },
+      "signport.consent": {
+        "type": "Project",
+        "dependencies": {
+          "SignPort.Core": "[0.1.0-dev, )"
+        }
+      },
       "signport.contracts": {
         "type": "Project"
       },
@@ -89,7 +95,14 @@
         "type": "Project",
         "dependencies": {
           "SignPort.Contracts": "[0.1.0-dev, )",
+          "SignPort.Cryptography": "[0.1.0-dev, )",
           "SignPort.Security": "[0.1.0-dev, )"
+        }
+      },
+      "signport.cryptography": {
+        "type": "Project",
+        "dependencies": {
+          "SignPort.Contracts": "[0.1.0-dev, )"
         }
       },
       "signport.focusspike": {
@@ -101,6 +114,7 @@
       "signport.nativehost": {
         "type": "Project",
         "dependencies": {
+          "SignPort.Consent": "[0.1.0-dev, )",
           "SignPort.Core": "[0.1.0-dev, )"
         }
       },

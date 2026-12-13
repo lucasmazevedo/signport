@@ -134,6 +134,49 @@ public static class AuthorizationSchemas
         return true;
     }
 
+    /// <summary>ConsumeAuthorizationResponse; status is the constant "consumed".</summary>
+    public static bool TryReadConsumeResponse(JsonElement value, out string attemptId, out string jti)
+    {
+        attemptId = jti = "";
+        if (!Closed(value, ["authorization_id", "attempt_id", "jti", "status", "consumed_at"])
+            || !Matches(value.GetProperty("authorization_id"), Patterns.Uuid())
+            || !Matches(value.GetProperty("attempt_id"), Patterns.Uuid())
+            || !Matches(value.GetProperty("jti"), Patterns.Uuid())
+            || !Constant(value.GetProperty("status"), "consumed")
+            || !Matches(value.GetProperty("consumed_at"), Patterns.Timestamp(), maxLength: 40))
+        {
+            return false;
+        }
+
+        attemptId = value.GetProperty("attempt_id").GetString()!;
+        jti = value.GetProperty("jti").GetString()!;
+        return true;
+    }
+
+    /// <summary>HttpError of errors.schema.json: only the code is used; the message is never read.</summary>
+    public static bool TryReadHttpError(JsonElement value, out string code)
+    {
+        code = "";
+        if (!Closed(value, ["code", "message", "correlation_id", "retryable"], ["details"])
+            || value.GetProperty("code") is not { ValueKind: JsonValueKind.String } text
+            || !Text(value.GetProperty("message"), 500)
+            || !Matches(value.GetProperty("correlation_id"), Patterns.Uuid())
+            || value.GetProperty("retryable").ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || (value.TryGetProperty("details", out JsonElement details) && !FieldErrors(details)))
+        {
+            return false;
+        }
+
+        code = text.GetString()!;
+        return true;
+    }
+
+    private static bool FieldErrors(JsonElement details) =>
+        details.ValueKind == JsonValueKind.Array && details.GetArrayLength() <= 50
+        && details.EnumerateArray().All(item => Closed(item, ["pointer", "reason"])
+            && item.GetProperty("pointer").ValueKind == JsonValueKind.String
+            && Text(item.GetProperty("reason"), 200));
+
     public static bool TryReadJwk(JsonElement value, out PublicJwk? jwk)
     {
         jwk = null;

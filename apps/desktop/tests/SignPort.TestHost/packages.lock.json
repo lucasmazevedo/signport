@@ -9,7 +9,14 @@
         "type": "Project",
         "dependencies": {
           "SignPort.Contracts": "[0.1.0-dev, )",
+          "SignPort.Cryptography": "[0.1.0-dev, )",
           "SignPort.Security": "[0.1.0-dev, )"
+        }
+      },
+      "signport.cryptography": {
+        "type": "Project",
+        "dependencies": {
+          "SignPort.Contracts": "[0.1.0-dev, )"
         }
       },
       "signport.security": {

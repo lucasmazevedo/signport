@@ -1,8 +1,6 @@
 # P2 — Desktop Agent: technical plan
 
-**Status: formally approved by the maintainer on 13/12/2026**, with decisions P2-D1..P2-D10 under their recorded conditions (§14) and one focused independent review (§16). The approved text had SHA-256 `428b21472f3fc4dcfd31867ef3511a0dd31092953829b1ca173853894b546ec4`; later edits only record authorizations and results. **Authorized: CA-1, then D1.** Every later batch of §11 needs its own authorization. P2 is not complete. Pre-alpha operation and production remain prohibited, and the P1.5 conditions are unchanged.
-
-Baseline: `main` = `479f00420eb240eacc1159ff73ed6d95d362cc13` (verified, equal to `origin/main`). P0, P1 and P1.5 complete. `apps/desktop` holds only `AGENTS.md` and `README.md`: no P2 code exists. The reference host verifier (`packages/protocol/tests/support/`), the reference consumer (`apps/hub/tests/CrossLanguage/reference-consumer.mjs`) and the crypto vectors are test-only specifications, not Desktop code.
+**Status: formally approved by the maintainer on 13/12/2026**, with decisions P2-D1..P2-D10 under their recorded conditions (§14) and one focused independent review (§16). The approved text had SHA-256 `428b21472f3fc4dcfd31867ef3511a0dd31092953829b1ca173853894b546ec4`; later edits record authorizations, results and the maintainer amendments listed in §14.1. **Accepted and merged: D0, CA-1 (PR #63, `a6dcd35`), D1 (PR #64, `2bb6583`), D2 (PR #65, `5446a09`).** **Stage states (§11.0):** formally accepted 4/10 (D0, CA-1, D1, D2); integrated into `main` 6/10 (those, D3 and D4). D3 and D4 (PR #66) are implemented and integrated, **not accepted**: their physical evidence is outstanding. Milestone M1 is formally complete; M2 has not run. Operational signing is closed. Every later batch of §11 needs its own authorization. P2 is not complete. Pre-alpha operation and production remain prohibited, and the P1.5 conditions are unchanged.
 
 ## 1. Scope and exclusions
 
@@ -129,7 +127,7 @@ Not used: `Microsoft.Windows.CsWin32` (P/Invoke declarations are hand-written); 
 
 - Fingerprint: SHA-256 over `RawData` (DER). The certificate is read again after consume and compared (§6).
 - Chain for `readCertificate`: `X509Chain` with `DisableCertificateDownloads = true` and `RevocationMode = NoCheck`, so the host makes no network request driven by certificate content [R4]. The chain is auxiliary; trust is decided by the Engine.
-- **Masking (P2-D8):** ICP-Brasil subjects of natural persons usually carry the CPF after the name in the CN. In `listCertificates`, `subject` and `issuer` are reduced to the CN, and whatever follows `:` is masked (numeric or alphanumeric identifiers); e-mail, `serialNumber` and other attributes are omitted. The fingerprint is computed over the unchanged DER. `readCertificate` returns the DER, which by contract still contains the identifiers. The same minimized form is used in any diagnostic UI; logs hold no subject at all. The consent window shows the signed manifest, whose certificate label the Hub builds from algorithm, size and fingerprint prefix, with no name or CPF.
+- **Masking (P2-D8):** ICP-Brasil subjects of natural persons usually carry the CPF after the name in the CN. In `listCertificates`, `subject` and `issuer` are reduced to the CN, and whatever follows `:` is masked (numeric or alphanumeric identifiers); e-mail, `serialNumber` and other attributes are omitted. The fingerprint is computed over the unchanged DER. `readCertificate` returns the DER, which by contract still contains the identifiers. The same minimized form is used in any diagnostic UI; logs hold no subject at all. The consent window shows the signed manifest, whose certificate label the Hub builds from algorithm, size and fingerprint prefix, with no name or CPF. Next to it the window shows the minimized common name of the certificate found locally (approved by the maintainer, §14.1); holder information is never logged.
 
 ### 4.3 PKCS#11
 
@@ -154,6 +152,7 @@ Not used: `Microsoft.Windows.CsWin32` (P/Invoke declarations are hand-written); 
 
 - **Confirmed [R7]:** a process cannot force itself to the foreground; Windows may only flash the taskbar.
 - With `--parent-window=0` there is no owner window. Design: STA UI thread, top-most consent window, default focus on *Cancel*, sign button enabled after a short delay, automatic close at `exp`.
+- **Approval input (§14.1):** the approval button works from the keyboard, for accessibility. UI Automation can also press it: the trust boundary is the user's own session, and SignPort does not claim to resist automation by another process running as the same user.
 - **To prove (D1 spike, manual on Windows 11):** visibility and focus when launched by Chrome and Edge; PIN dialog parenting; whether a console subsystem binary flashes a window.
 
 ### 4.6 HTTP
@@ -161,6 +160,8 @@ Not used: `Microsoft.Windows.CsWin32` (P/Invoke declarations are hand-written); 
 - **Confirmed (source `release/10.0` [R8]):** HTTP/1.1 retries only requests marked retryable, and a request with a body is not marked retryable after it is sent.
 - Design: **a new handler for each consume**, disposed afterwards, so no pooled connection is ever reused, including under `connectNative`; HTTP/1.1 exact; no redirects, no cookies, no `Expect: 100-continue`, no credentials; standard TLS validation with no callback; response capped at 16 KiB. No authentication credentials are configured, so a challenge never causes a resend. The behaviour is proven against the pinned 10.0.16 runtime, not inferred from branch source: a test server and proxy count requests on the wire for redirects, `401`/`407`, informational responses, connection closed before and after the body, and late responses (§9).
 - **Proxy (P2-D7):** the operating system proxy is used, including the standard proxy environment variables. The URL stays the pinned issuer plus the fixed path, TLS validation is the platform default, and there is no downgrade, redirect or certificate override. SignPort supplies no proxy credentials and never logs proxy configuration or credentials; a proxy that requires them is unsupported in P2 and ends as `AUTHORIZATION_CONSUME_FAILED`.
+
+- **TLS revocation retrieval (§14.1):** the operating system checks the revocation of the server certificate and, for that, may fetch the CRL, OCSP or issuer URLs that the certificate carries. Those requests belong to TLS validation, are made by the system and are distinct from the consume request, which stays exactly one. Certificate validation is not relaxed. They are separate from the certificate chain of §4.2, which downloads nothing.
 
 ### 4.7 Parsing
 
@@ -353,6 +354,8 @@ SoftHSM never counts as A3 evidence. Automated CI, manual hardware evidence and 
 | **M2 Signing path** | D3–D6 | Desktop, Protocol, Hub, Engine, full integration, new mutations |
 | **M3 Final acceptance** | D7, D8 | everything once on the final candidate, plus the manual evidence |
 
+**M1 record (maintainer acceptance with D2).** Candidate `c7531ccd3f1c28c0cb8da7cc6d9c389e290e80e3` (tree `d8e4169d31a72756c9e5e9d1e5658c37a9ebd614`, identical to the squash `5446a09`): Quick CI 49122898530, Targeted `desktop` 49122891814, Targeted `host-core` 49122894869, all successful. **Exception to §9.1, for this candidate only:** the `host-core` scope was dispatched from the D2 branch before the workflow change reached `main`; later milestone workflow changes reach `main` before dispatch. Accepted with D2: the process error mode replaces the Windows Error Reporting exclusion of §6.3, with the limits recorded in `apps/desktop/README.md`.
+
 ## 10. Acceptance traceability
 
 | Requirement | Stage | Automated evidence | Manual evidence | Note |
@@ -370,6 +373,14 @@ SoftHSM never counts as A3 evidence. Automated CI, manual hardware evidence and 
 | §11 rows: framing, JWS negatives, replay across instances, disconnect during PIN, rotation, ITI | D1–D7 | as above | VALIDAR | installer rows are P8 |
 
 ## 11. Stages and implementation batches
+
+### 11.0 Stage states (maintainer amendment, §14.1)
+
+- **Implementation complete:** the deliverables exist with their automated tests and the independent review, on synthetic evidence.
+- **Integrated into `main`:** merged under an explicit authorization. It enables nothing by itself: stage gates stay closed.
+- **Formally accepted:** every mandatory gate of the stage, including physical evidence, is met and the maintainer records the acceptance. Only this state counts in P2 progress.
+
+D3 and D4 may be integrated while their physical requirements are outstanding. D5 and D6 may then be implemented and integrated on synthetic evidence without waiting for hardware, each under its own authorization. This changes the order of work and waives no requirement: the outstanding physical evidence of D3 and D4 is collected in the D7 campaign (§12.1), and D3 and D4 stay unaccepted until it exists.
 
 | Stage | Scope and deliverables | Depends on | Mandatory tests and gate |
 |---|---|---|---|
@@ -393,7 +404,7 @@ SoftHSM never counts as A3 evidence. Automated CI, manual hardware evidence and 
 | D7 | evidence documents |
 | D8 | one |
 
-The D1 focus spike needs Windows 11 x64. It does not block the start of D1, but it must be done before D4 closes.
+The D1 focus spike needs Windows 11 x64. It does not block the start of D1, but it must be done before D4 is formally accepted.
 
 ### 11.1 Developer extension identity (P2-D10)
 
@@ -414,7 +425,20 @@ Not assumed to be available:
 5. Chrome and Edge.
 6. Access to ITI VALIDAR, uploading synthetic PDFs only. The result is evidence, not institutional homologation.
 
-D1, CA-1, D2 and D5 can close without items 3 and 4 (the D1 focus spike needs item 1 and is due before D4 closes). **D3 cannot close without items 1, 3 and 4**, so D4 and D6, which depend on it, cannot close either; their code can be written and tested synthetically meanwhile. D7, and therefore P2, needs all items.
+D1, CA-1, D2 and D5 can be accepted without items 3 and 4 (the D1 focus spike needs item 1 and is due before D4 is accepted). **D3 cannot be formally accepted without items 1, 3 and 4**, so D4 and D6, which depend on it, cannot be formally accepted either. Their code may be integrated and the later implementation may continue (§11.0). D7, and therefore P2, needs all items.
+
+### 12.1 Physical evidence consolidated in the D7 campaign
+
+| Evidence | Traces to | Open item | Needs |
+|---|---|---|---|
+| Windows 11 x64 behaviour of enumeration, read and signing | D3 | — | item 1 |
+| Signature with a real A1 and a real A3 and official middleware; key opening against the 5 s bound | D3 | O-1 | items 1, 3, 4 |
+| SHA-256 signing by the legacy CAPI providers of the real tokens | D3 | O-2 | items 1, 4 |
+| PIN caching across processes; PIN cancel, block and device removal | D3 | O-3 | items 1, 4 |
+| Consent window focus and PIN window parenting when started by Chrome and Edge, including a PIN window without an owner behind the topmost consent window; no console flash | D4 (and the D1 spike) | O-4 | items 1, 4, 5 |
+| End to end against the development Hub and Engine, then VALIDAR | D3, D4 (with D6 and D7) | — | items 1–6 |
+
+Operational signing (`StageGates.OperationalSigning`) stays closed until the maintainer accepts this evidence. The consume (10 s) and signing-start (5 s) bounds are unchanged.
 
 ## 13. Licensing and distribution
 
@@ -440,14 +464,24 @@ D1, CA-1, D2 and D5 can close without items 3 and 4 (the D1 focus spike needs it
 | P2-D9 | CI | **Approved.** Desktop validation; no historical Hub/Engine mutations for isolated changes; cross-component regressions and integration milestones kept | §9 |
 | P2-D10 | Development extension ID | **Approved with conditions.** Fixed test ID, isolated, never an unconditional production allow-list entry | §11.1 |
 
+### 14.1 Later maintainer decisions (D3 and D4 implementation acceptance)
+
+The D3 and D4 implementation was accepted conditionally, with authorization to integrate it. **Formal hardware acceptance was not granted.**
+
+1. Keyboard approval of consent is approved; UI Automation is accepted within the same-user trust boundary (§4.5).
+2. Operating-system TLS revocation retrieval is approved, distinct from the single consume request (§4.6).
+3. The minimized holder name in the consent window is approved; CPF and unnecessary identifiers stay masked and nothing about the holder is logged (§4.2).
+4. The 10 s consumption deadline and the 5 s signing-start bound are unchanged.
+5. **O-6:** integration into `main` is separated from formal acceptance (§11.0, §12.1). O-1, O-2, O-3 and O-4 stay open until actual evidence exists.
+
 ## 15. Blockers and open items
 
 **Blocking the start of D1 and CA-1:** nothing beyond their authorization.
 
-**Blocking later stages:**
+**Blocking later stages** (formal acceptance; implementation may continue under §11.0):
 
-1. A physical Windows 11 x64 machine (D1 spike; D3 and therefore D4 and D6 closure; D7; final acceptance).
-2. Real A3 token or card with official middleware, and an A1 usable in the Windows store (D3 and therefore D4 and D6 closure; D7).
+1. A physical Windows 11 x64 machine (D1 spike; D3 and therefore D4 and D6 acceptance; D7; final acceptance).
+2. Real A3 token or card with official middleware, and an A1 usable in the Windows store (D3 and therefore D4 and D6 acceptance; D7).
 3. A development Hub and Engine reachable over trusted HTTPS from that machine (D7).
 
 **Open items, decided when the evidence exists:**
@@ -459,7 +493,7 @@ D1, CA-1, D2 and D5 can close without items 3 and 4 (the D1 focus spike needs it
 | O-3 | PIN caching scope of the middleware across processes | D3, D7 |
 | O-4 | Consent window focus and PIN dialog parenting when launched by the browser | D1 spike, D4 |
 | O-5 | Signature validation enforcement of NuGet on Linux | D1 |
-| O-6 | If hardware is late: whether to split the D3 hardware experiment into its own gate so that D4 and D6 can close on synthetic evidence (current rule: no split) | before closing D3 |
+| O-6 | Hardware gate when hardware is late | **decided** (§14.1): integration is separated from formal acceptance; D3, D4 and D6 do not close on synthetic evidence |
 
 ## 16. Focused independent review
 

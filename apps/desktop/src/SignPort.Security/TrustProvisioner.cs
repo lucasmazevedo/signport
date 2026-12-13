@@ -32,13 +32,14 @@ public sealed class TrustProvisioner(TrustStore store, Func<HttpMessageHandler> 
     private const int MaxResponseBytes = 16_384;
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(15);
 
-    /// <summary>Platform TLS validation, system proxy, no redirect, cookie, credential or retry policy of ours.</summary>
+    /// <summary>Platform TLS validation, system proxy, no redirect, cookie, credential or retry policy of ours. Also the consume transport.</summary>
     public static SocketsHttpHandler CreateHandler() => new()
     {
         AllowAutoRedirect = false,
         UseCookies = false,
         AutomaticDecompression = DecompressionMethods.None,
         PreAuthenticate = false,
+        ActivityHeadersPropagator = null,
         MaxResponseHeadersLength = 16,
         ConnectTimeout = TimeSpan.FromSeconds(10),
         // The default skips revocation; a revoked or unverifiable certificate must fail.

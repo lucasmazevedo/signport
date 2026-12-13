@@ -11,7 +11,7 @@ Reviewed for D1 on 13/12/2026. Any new package needs maintainer approval (plan P
 
 ## Product
 
-No NuGet package. The host uses only the .NET shared framework and Windows system libraries (`kernel32`, `ucrtbase`, `wer`).
+No NuGet package. The host uses only the .NET shared frameworks (`Microsoft.NETCore.App` and, for the consent window, `Microsoft.WindowsDesktop.App`) and Windows system libraries (`kernel32`, `ucrtbase`, `wer`). Key operations go through the platform CNG and CryptoAPI providers installed on the machine.
 
 ## Test only
 
@@ -29,7 +29,7 @@ No NuGet package. The host uses only the .NET shared framework and Windows syste
 
 | Package | Version | Licence | Pin |
 |---|---|---|---|
-| `Microsoft.WindowsDesktop.App.Ref` (WPF reference assemblies and analyzers; focus spike) | 10.0.16 | MIT | `eng/implicit-packages.txt`; `eng/check-packages.sh` fails on anything unpinned |
+| `Microsoft.WindowsDesktop.App.Ref` (WPF reference assemblies and analyzers; consent window, focus spike, Windows tests) | 10.0.16 | MIT | `eng/implicit-packages.txt`; `eng/check-packages.sh` fails on anything unpinned |
 
 ## Choices and limits
 
