@@ -9,6 +9,7 @@
         "requestId": "01936f3c-0000-7000-8000-00000000000b",
         "action": "signHash",
         "payload": {
+          "origin": "https://hub.example.invalid",
           "attemptId": "01936f3c-0000-7000-8000-000000000004",
           "signedAttributesDigestB64": "//0rVG4gB7nrYwgVR0XZn5PfJlNXUS9vUn5kzLY9NAc=",
           "digestAlgorithm": "SHA-256",
@@ -104,6 +105,11 @@
       ],
       "reason": "deny unknown commands"
     },
+    { "name": "missing page origin", "base": 0, "patch": [{"op": "remove", "path": "/payload/origin"}], "reason": "signHash always carries the page origin" },
+    { "name": "http page origin", "base": 0, "patch": [{"op": "replace", "path": "/payload/origin", "value": "http://hub.example.invalid"}], "reason": "https only" },
+    { "name": "page origin with default port", "base": 0, "patch": [{"op": "replace", "path": "/payload/origin", "value": "https://hub.example.invalid:443"}], "reason": "canonical origin only" },
+    { "name": "page origin with path", "base": 0, "patch": [{"op": "replace", "path": "/payload/origin", "value": "https://hub.example.invalid/"}], "reason": "an origin has no path or trailing slash" },
+    { "name": "extension origin as page origin", "base": 0, "patch": [{"op": "replace", "path": "/payload/origin", "value": "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"}], "reason": "the extension identity is not the page origin" },
     {
       "name": "signBatch reserved",
       "base": 1,

@@ -62,8 +62,7 @@ describe('local authorization JWS vectors (reference host checks)', () => {
     const result = await verifyLocalAuthorization(c.jws, {
       trust: authz.trust,
       now: c.verify_at,
-      senderOrigin: c.sender_origin ?? authz.sender_origin,
-      command: { ...authz.command, ...(c.command_override ?? {}) },
+      command: { ...authz.command, origin: c.sender_origin ?? authz.sender_origin, ...(c.command_override ?? {}) },
     });
     if (c.expect === 'valid') expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     else expect(result).toMatchObject({ ok: false, code: c.expect });
@@ -75,7 +74,7 @@ describe('local authorization JWS vectors (reference host checks)', () => {
       protocol: 1,
       requestId: '01936f3c-0000-7000-8000-00000000000b',
       action: 'signHash',
-      payload: { ...authz.command, authorization: valid.jws },
+      payload: { ...authz.command, origin: authz.sender_origin, authorization: valid.jws },
     };
     const v = validatorFor(`${S}native/request.schema.json`);
     expect(v(request), JSON.stringify(v.errors)).toBe(true);
@@ -129,8 +128,7 @@ describe('ES256 signature encoding', () => {
     const r = await verifyLocalAuthorization(c.jws, {
       trust: authz.trust,
       now: c.verify_at,
-      senderOrigin: authz.sender_origin,
-      command: authz.command,
+      command: { ...authz.command, origin: authz.sender_origin },
     });
     expect(r).toMatchObject({ ok: false, code: 'AUTHORIZATION_INVALID', detail: 'signature encoding' });
   });

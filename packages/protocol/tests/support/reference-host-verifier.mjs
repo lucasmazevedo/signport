@@ -81,7 +81,7 @@ export function trustedEs256Key(jwk) {
 
 /**
  * @param {string} jws compact JWS from the signHash payload
- * @param {object} ctx { trust: {issuer, instance_id, jwks, max_ttl_seconds, clock_skew_seconds}, now, senderOrigin, command }
+ * @param {object} ctx { trust: {issuer, instance_id, jwks, max_ttl_seconds, clock_skew_seconds}, now, command }; command is the signHash payload, whose origin is the page origin the extension asserts
  */
 export async function verifyLocalAuthorization(jws, ctx) {
   if (!validatorFor(`${S}common.schema.json#/$defs/CompactJws`)(jws)) return fail('AUTHORIZATION_INVALID', 'compact form');
@@ -144,7 +144,7 @@ export async function verifyLocalAuthorization(jws, ctx) {
     return fail('AUTHORIZATION_INVALID', 'lifetime');
   if (ctx.now + skew < claims.nbf || ctx.now - skew >= claims.exp) return fail('AUTHORIZATION_EXPIRED', 'time window');
 
-  if (claims.origin !== ctx.senderOrigin) return fail('ORIGIN_DENIED', 'origin');
+  if (claims.origin !== ctx.command.origin) return fail('ORIGIN_DENIED', 'origin');
 
   const c = ctx.command;
   const bound =

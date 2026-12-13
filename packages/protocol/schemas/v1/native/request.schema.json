@@ -162,11 +162,12 @@
       }
     },
     "SignHashPayload": {
-      "description": "Sign the SHA-256 digest of the DER-encoded CMS signed attributes prepared by the Engine. NOT the hash of the PDF and NOT the ByteRange digest. The host must: verify the JWS against a locally trusted instance key; check that every field below equals the corresponding claim; show native consent; consume the authorization online; re-read the certificate and compare its fingerprint; then call SignHash once (no double hashing).",
+      "description": "Sign the SHA-256 digest of the DER-encoded CMS signed attributes prepared by the Engine. NOT the hash of the PDF and NOT the ByteRange digest. The host must: verify the JWS against a locally trusted instance key; check that every field below equals the corresponding claim; show native consent; consume the authorization online; re-read the certificate and compare its fingerprint; then call SignHash once (no double hashing). 'origin' is the web origin of the page that asked, asserted by the extension from the browser's sender information and never from page-supplied data; it is neither the extension identity (the host launch argument) nor the signed claims.origin, which it must equal. The host does not authenticate it. Added by CA-1 in package 0.1.0-draft.3, before any implementation of protocol 1 existed.",
       "type": "object",
       "additionalProperties": false,
       "required": [
         "attemptId",
+        "origin",
         "signedAttributesDigestB64",
         "digestAlgorithm",
         "signatureAlgorithm",
@@ -174,6 +175,9 @@
         "authorization"
       ],
       "properties": {
+        "origin": {
+          "$ref": "../common.schema.json#/$defs/HttpsOrigin"
+        },
         "attemptId": {
           "$ref": "../common.schema.json#/$defs/Uuid"
         },

@@ -32,8 +32,7 @@ const run = (keys, signature) =>
   verifyLocalAuthorization(`${h}.${p}.${b64u(signature)}`, {
     trust: { ...strict.trust, jwks: { keys } },
     now: valid.verify_at,
-    senderOrigin: strict.sender_origin,
-    command: strict.command,
+    command: { ...strict.command, origin: strict.sender_origin },
   });
 const UNTRUSTED_KEY = { ok: false, code: 'INSTANCE_UNTRUSTED', detail: 'trusted key profile' };
 
