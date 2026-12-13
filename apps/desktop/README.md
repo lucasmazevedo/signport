@@ -2,7 +2,7 @@
 
 Native Messaging host for Windows 11 x64. License: GPL-3.0-or-later. Plan: `docs/plans/P2-desktop-agent.md`.
 
-**Current state: D3 and D4 integrated, D5 and D6 implemented on synthetic evidence; D3 to D6 are not formally accepted and operational signing is closed.** The host answers `getVersion`, `getCapabilities`, `listCertificates` and `readCertificate`, and manages the installations it trusts. `signHash` answers `DRIVER_UNAVAILABLE`: the CNG/CAPI and PKCS#11 providers, the consent window, the consume client and the pipeline are implemented and tested with synthetic keys, software and SoftHSM, but `StageGates.OperationalSigning` is `false` and the host composes no signer. No setting, variable or argument changes that. It opens when a maintainer accepts the hardware evidence of plan P2 (real A1 and A3, collected in the D7 campaign, plan §12.1) and the Windows 11 focus and PIN evidence of D4. It is not installable or distributable.
+**Current state: D5 accepted on automated evidence; D3, D4 and D6 integrated and not formally accepted; operational signing is closed.** The host answers `getVersion`, `getCapabilities`, `listCertificates` and `readCertificate`, and manages the installations it trusts. `signHash` answers `DRIVER_UNAVAILABLE`: the CNG/CAPI and PKCS#11 providers, the consent window, the consume client and the pipeline are implemented and tested with synthetic keys, software and SoftHSM, but `StageGates.OperationalSigning` is `false` and the host composes no signer. No setting, variable or argument changes that. It opens when a maintainer accepts the hardware evidence of plan P2 (real A1 and A3, collected in the D7 campaign, plan §12.1) and the Windows 11 focus and PIN evidence of D4. It is not installable or distributable.
 
 ## Layout
 
