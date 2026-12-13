@@ -36,6 +36,10 @@ public sealed class ModuleAccessTests
     [InlineData("user-owns-directory", false)]
     [InlineData("user-owns-ancestor", false)]
     [InlineData("no-dacl-file", false)]
+    [InlineData("users-conditional-file", false)]
+    [InlineData("users-delete-child-ancestor", false)]
+    [InlineData("users-permissions-ancestor", false)]
+    [InlineData("users-ownership-ancestor", false)]
     public void Only_a_file_that_administrators_alone_can_replace_is_loadable(string change, bool loadable)
     {
         using var module = new ProtectedModule();
@@ -147,6 +151,22 @@ public sealed class ModuleAccessTests
                     break;
                 case "user-owns-ancestor":
                     Own(root);
+                    break;
+                case "users-conditional-file":
+                    // A callback entry, which the managed rule list does not report.
+                    var conditional = new FileSecurity();
+                    conditional.SetSecurityDescriptorSddlForm(
+                        "O:BAG:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(XA;;FA;;;BU;(Member_of {SID(BU)}))", AccessControlSections.All);
+                    file.SetAccessControl(conditional);
+                    break;
+                case "users-delete-child-ancestor":
+                    Grant(root, FileSystemRights.DeleteSubdirectoriesAndFiles);
+                    break;
+                case "users-permissions-ancestor":
+                    Grant(root, FileSystemRights.ChangePermissions);
+                    break;
+                case "users-ownership-ancestor":
+                    Grant(root, FileSystemRights.TakeOwnership);
                     break;
                 case "no-dacl-file":
                     var open = new FileSecurity();

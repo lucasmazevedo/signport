@@ -63,10 +63,12 @@ internal static class Program
 
             CallerPolicy policy = CallerPolicy.Load(Path.Combine(directory, "host.json"), log);
             using FallbackProvider providers = SigningServices.Providers();
+            var trust = new TrustStore(directory);
             var signer = new PinnedSigner(
                 campaign,
+                () => trust.Load().Instances.All(instance => IsLoopbackIssuer(instance.Issuer)),
                 SigningServices.Create(
-                    new TrustStore(directory), providers, new WpfConsentPrompt(ParentWindow(arguments), TimeProvider.System), log,
+                    trust, providers, new WpfConsentPrompt(ParentWindow(arguments), TimeProvider.System), log,
                     TrustProvisioner.CreateHandler),
                 log);
             var dispatcher = new Dispatcher(
@@ -89,9 +91,7 @@ internal static class Program
         for (int i = 0; i < arguments.Length; i++)
         {
             if (arguments[i].StartsWith("--issuer", StringComparison.Ordinal)
-                && !(arguments[i] == "--issuer" && i + 1 < arguments.Length
-                    && Uri.TryCreate(arguments[i + 1], UriKind.Absolute, out Uri? issuer)
-                    && issuer.Scheme == Uri.UriSchemeHttps && issuer.Host == "localhost"))
+                && !(arguments[i] == "--issuer" && i + 1 < arguments.Length && IsLoopbackIssuer(arguments[i + 1])))
             {
                 return false;
             }
@@ -99,6 +99,10 @@ internal static class Program
 
         return true;
     }
+
+    private static bool IsLoopbackIssuer(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out Uri? issuer)
+        && issuer.Scheme == Uri.UriSchemeHttps && issuer.Host == "localhost";
 
     private static nint ParentWindow(string[] arguments)
     {
@@ -139,11 +143,13 @@ internal sealed record Campaign(string CertificateSha256, DateTimeOffset Expires
 }
 
 /// <summary>Refuses before the pipeline sees the command; everything it lets through is verified as usual.</summary>
-internal sealed class PinnedSigner(Campaign campaign, ISigner pipeline, HostLog log) : ISigner
+internal sealed class PinnedSigner(Campaign campaign, Func<bool> onlyLoopbackTrust, ISigner pipeline, HostLog log) : ISigner
 {
     public SigningResult Execute(string requestId, SignHashCommand command, CancellationToken cancel)
     {
-        if (command.CertificateSha256 != campaign.CertificateSha256 || DateTimeOffset.UtcNow >= campaign.ExpiresAt)
+        // The consume request goes to the pinned issuer, so one foreign record in the store refuses everything.
+        if (command.CertificateSha256 != campaign.CertificateSha256 || DateTimeOffset.UtcNow >= campaign.ExpiresAt
+            || !onlyLoopbackTrust())
         {
             log.Write(HostEvent.Authorization, "OUTSIDE_CAMPAIGN", requestId);
             return new SigningResult(ErrorCodes.DriverUnavailable, null);

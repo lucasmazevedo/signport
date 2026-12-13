@@ -5,6 +5,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/SignPort.Core/SignPort.Core.csproj" />
     <ProjectReference Include="../../src/SignPort.Cryptography/SignPort.Cryptography.csproj" />
   </ItemGroup>
 </Project>

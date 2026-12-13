@@ -6,12 +6,34 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using SignPort.Core;
 using SignPort.Cryptography;
 
+// A provider may keep key material in this process, so it gets the protections of the host.
+CrashReporting.Harden();
 if (!OperatingSystem.IsWindows())
 {
     Console.WriteLine("Windows only.");
     return 64;
+}
+
+if (CrashReporting.RuntimeDumpConfigured())
+{
+    Console.WriteLine("A runtime crash dump is configured in this environment; remove it first.");
+    return 78;
+}
+
+// The record names the holder, so it never goes into a repository.
+if (args is [_, _, var target])
+{
+    for (DirectoryInfo? ancestor = new(Path.GetFullPath(target)); ancestor is not null; ancestor = ancestor.Parent)
+    {
+        if (Path.Exists(Path.Combine(ancestor.FullName, ".git")))
+        {
+            Console.WriteLine("The output directory must be outside any repository.");
+            return 64;
+        }
+    }
 }
 
 var catalog = new CertificateCatalog(new UserCertificateStore(), TimeProvider.System);

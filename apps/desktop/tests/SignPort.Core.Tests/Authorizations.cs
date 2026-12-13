@@ -14,9 +14,9 @@ internal sealed class Installation : IDisposable
 {
     private readonly ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 
-    public Installation(string name, string kid, string instanceId)
+    public Installation(string name, string kid, string instanceId, string? issuer = null)
     {
-        Issuer = $"https://{name}.example.invalid";
+        Issuer = issuer ?? $"https://{name}.example.invalid";
         InstanceId = instanceId;
         ECPoint point = key.ExportParameters(includePrivateParameters: false).Q;
         Jwk = new PublicJwk(kid, Base64Url.EncodeToString(point.X), Base64Url.EncodeToString(point.Y));

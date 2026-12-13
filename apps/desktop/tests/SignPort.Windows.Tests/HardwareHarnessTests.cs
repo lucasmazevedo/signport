@@ -33,7 +33,9 @@ public sealed class HardwareHarnessTests
     {
         SyntheticKey.RequireUserStore();
         using SyntheticKey key = SyntheticKey.Cng();
-        using var installation = new Installation("a", "kid-a", "01936f3c-0000-7000-8000-0000000000aa");
+        const string Instance = "01936f3c-0000-7000-8000-0000000000aa";
+        using var installation = new Installation("a", "kid-a", Instance, "https://localhost:1");
+        using var foreign = new Installation("b", "kid-b", "01936f3c-0000-7000-8000-0000000000bb");
         string origin = $"chrome-extension://{File.ReadAllText(Path.Combine(Desktop, "dev", "extension-id.txt")).Trim()}/";
         Assert.False(Directory.Exists(Data), $"{Data} exists; this test would overwrite a campaign.");
         try
@@ -60,11 +62,16 @@ public sealed class HardwareHarnessTests
             Assert.Contains("OUTSIDE_CAMPAIGN", log, StringComparison.Ordinal);
             Assert.DoesNotContain("SINTETICO", log, StringComparison.Ordinal);
 
-            // Only a localhost issuer can be provisioned.
-            var (exit, _) = Run(Tool("SignPort.HardwareHost", "net10.0-windows"),
-                "trust", "add", "--issuer", "https://hub.example.org", "--instance-id", "01936f3c-0000-7000-8000-0000000000aa",
-                "--key", "kid=" + new string('A', 43));
-            Assert.Equal(64, exit);
+            // A store edited to name another Hub: refused before any window, so nothing is consumed there.
+            new TrustStore(Data).Update(_ => new TrustSnapshot([installation.Record, foreign.Record]));
+            string elsewhere = Sign(origin, foreign, key.Sha256, answer: null);
+            Assert.Contains("DRIVER_UNAVAILABLE", elsewhere, StringComparison.Ordinal);
+
+            // Only a localhost issuer can be provisioned; one gets past the guard and fails only on the network.
+            var (exit, output) = Provision("https://hub.example.org", Instance);
+            Assert.True(exit == 64 && output.Contains("Test harness:", StringComparison.Ordinal), output);
+            (_, output) = Provision("https://localhost:1", Instance);
+            Assert.DoesNotContain("Test harness:", output, StringComparison.Ordinal);
 
             Register("-Unregister");
             Assert.False(File.Exists(Path.Combine(Data, "session.json")));
@@ -128,6 +135,10 @@ public sealed class HardwareHarnessTests
         Assert.DoesNotContain("unavailable", report, StringComparison.Ordinal);
         Assert.DoesNotContain(@"\Users\", report, StringComparison.OrdinalIgnoreCase);
     }
+
+    private static (int Exit, string Output) Provision(string issuer, string instance) =>
+        Run(Tool("SignPort.HardwareHost", "net10.0-windows"),
+            "trust", "add", "--issuer", issuer, "--instance-id", instance, "--key", "kid=" + new string('A', 43));
 
     /// <summary>One signHash through a fresh harness process, with the arguments a browser passes.</summary>
     private static string Sign(string origin, Installation installation, string certificate, Action<AutomationElement>? answer)

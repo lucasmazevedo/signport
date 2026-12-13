@@ -106,8 +106,11 @@ public sealed class ArchitectureTests
         string harness = File.ReadAllText(Path.Combine(Desktop, "tests", "SignPort.HardwareHost", "Program.cs"));
         Assert.Contains("SigningServices.Create(", harness, StringComparison.Ordinal);
         Assert.Contains("new WpfConsentPrompt(", harness, StringComparison.Ordinal);
+        Assert.Contains("TrustProvisioner.CreateHandler", harness, StringComparison.Ordinal);
         foreach (string replaced in (string[])[
-            "IConsentPrompt", "IAuthorizationConsumer", "ISigningKey", "new SigningPipeline", "Pkcs11", "OperationalSigning ="])
+            "IConsentPrompt", "IAuthorizationConsumer", "ISigningKey", "new SigningPipeline", "Pkcs11", "OperationalSigning =",
+            "SocketsHttpHandler", "ServerCertificateCustomValidationCallback", "RemoteCertificateValidationCallback",
+            "ConnectCallback", "DangerousAcceptAny"])
         {
             Assert.DoesNotContain(replaced, harness, StringComparison.Ordinal);
         }
