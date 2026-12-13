@@ -18,6 +18,20 @@ public sealed class ArchitectureTests
         }
     }
 
+    /// <summary>A fail-fast message reaches the Windows event log whatever the process does.</summary>
+    [Fact]
+    public void Product_code_never_fails_fast_with_a_message()
+    {
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(Desktop, "src"), "*.cs", SearchOption.AllDirectories))
+        {
+            string text = File.ReadAllText(file);
+            foreach (string call in (string[])["FailFast(", "Debug.Fail(", "Trace.Fail(", "Trace.Assert("])
+            {
+                Assert.DoesNotContain(call, text, StringComparison.Ordinal);
+            }
+        }
+    }
+
     [Fact]
     public void The_development_extension_id_is_derived_from_the_committed_key_and_absent_from_the_product()
     {

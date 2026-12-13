@@ -58,8 +58,7 @@ public sealed class NativeHostTests
             var (exit, frames, error) = Launch(origin, "--parent-window=0");
             Assert.Equal(0, exit);
             Assert.Contains("\"success\":true", Assert.Single(frames), StringComparison.Ordinal);
-            Assert.DoesNotContain("WER_EXCLUSION_FAILED", error, StringComparison.Ordinal);
-            Assert.True(IsExcludedFromErrorReporting(), "The host did not exclude itself from error reporting.");
+            Assert.Contains("ev=1000 outcome=OK", error, StringComparison.Ordinal);
 
             frames = LaunchAsTheBrowserDoes(origin);
             Assert.Equal(2, frames.Count);
@@ -80,7 +79,6 @@ public sealed class NativeHostTests
         }
 
         Assert.False(File.Exists(Path.Combine(Configuration, "host.json")));
-        Assert.False(IsExcludedFromErrorReporting());
         var (denied, afterRemoval, _) = Launch(origin, "--parent-window=0");
         Assert.Equal(77, denied);
         Assert.Contains("ORIGIN_DENIED", Assert.Single(afterRemoval), StringComparison.Ordinal);
@@ -103,6 +101,18 @@ public sealed class NativeHostTests
 
         Assert.Equal(64, exit);
         Assert.Empty(frames);
+    }
+
+    [Theory]
+    [InlineData("DOTNET_DbgEnableMiniDump")]
+    [InlineData("COMPlus_DbgEnableMiniDump")]
+    public void A_configured_runtime_dump_stops_the_host_before_it_reads_anything(string variable)
+    {
+        var (exit, frames, error) = Launch((variable, "1"), ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]);
+
+        Assert.Equal(78, exit);
+        Assert.Empty(frames);
+        Assert.Contains("RUNTIME_DUMPS_CONFIGURED", error, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -135,12 +145,6 @@ public sealed class NativeHostTests
         Assert.True(copy.Wait(30_000), "The output pipe did not close.");
         Assert.Equal(0, process.ExitCode);
         return TestData.Frames(received.ToArray());
-    }
-
-    private static bool IsExcludedFromErrorReporting()
-    {
-        using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications");
-        return key is not null && key.GetValueNames().Any(v => v.EndsWith("SignPort.NativeHost.exe", StringComparison.OrdinalIgnoreCase));
     }
 
     private static (int ExitCode, List<string> Frames, string Error) Launch(params string[] arguments) =>

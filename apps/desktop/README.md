@@ -56,14 +56,22 @@ It registers the host for the current user (Chrome and Edge) and allows only the
 ## Host behaviour
 
 - Frames: 32-bit little-endian length, at most 262144 bytes, checked before allocation. A longer declared length gets one `INVALID_MESSAGE` and the port closes; a truncated frame ends the process without an answer.
-- Exit codes: 0 end of input, 64 not started by a browser, 65 framing failure, 70 unexpected failure, 77 caller denied.
+- Exit codes: 0 end of input, 64 not started by a browser, 65 framing failure, 70 unexpected failure, 77 caller denied, 78 runtime dumps configured.
 - At start-up the host takes the standard streams for itself and points the standard handles and UCRT descriptors 0-2 at `NUL`. This protects the frames from ordinary writes of later code. It is not a sandbox against code that goes looking for a handle, and a statically linked CRT already loaded before start-up is not covered.
 - Diagnostics on standard error hold a fixed event id, the request id, exception type names, HResults and an outcome code. Nothing else.
 
-## Open checks before D2 holds request data
+## Crash and failure reporting
 
-- Windows Error Reporting: the host excludes itself, but no test forces a crash and shows that no dump is written (LocalDumps may not honour the exclusion).
-- Fatal paths that bypass the handler (`FailFast` in a native or vendor module, stack overflow) still reach the .NET Runtime event log.
+Measured on Windows Server 2025 by `CrashDiagnosticsTests`, with error reporting on and `LocalDumps` configured, against unprotected controls:
+
+| Failure | What the host leaves |
+|---|---|
+| Managed exception on any thread | one sanitized record; nothing in the event log, no dump |
+| Access violation, stack overflow | no dump; the runtime's event log record has no request data |
+| Fail-fast | **its message is logged**; product code never calls it (checked), native modules and the runtime can |
+| Runtime dump set by `DOTNET_DbgEnableMiniDump` / `COMPlus_DbgEnableMiniDump` | the host refuses to start (exit 78) |
+
+The protection is the process error mode. The excluded-applications list of Windows Error Reporting does not stop `LocalDumps` and is no longer used. Nothing here resists an administrator, a debugger, an external memory capture, the diagnostic port available to the same user, or a module that resets the error mode (to be rechecked when D3 and D5 load middleware). Windows 11 was not measured.
 
 ## Not established
 

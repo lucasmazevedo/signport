@@ -1,22 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 
 namespace SignPort.Core;
 
-/// <summary>What this process itself can do about crash reports of its own memory.</summary>
-[SupportedOSPlatform("windows")]
+/// <summary>
+/// What this process itself can do about crash reports holding its own memory. Measured on Windows
+/// Server 2025 (tests/SignPort.Windows.Tests/CrashDiagnosticsTests): the process error mode stops the
+/// Windows Error Reporting dump, even with LocalDumps configured, while the excluded-applications list
+/// does not. None of this resists an administrator or a debugger.
+/// </summary>
 public static partial class CrashReporting
 {
-    public static void Exclude(HostLog log)
+    private static readonly string[] RuntimeDumpVariables = ["DOTNET_DbgEnableMiniDump", "COMPlus_DbgEnableMiniDump"];
+
+    private const uint FailCriticalErrors = 0x0001;
+    private const uint NoFaultErrorBox = 0x0002;
+
+    /// <summary>Call first. Per process; changes no machine or user setting.</summary>
+    public static void Harden()
     {
-        if (Environment.ProcessPath is { } path && WerAddExcludedApplication(path, allUsers: false) < 0)
+        if (OperatingSystem.IsWindows())
         {
-            log.Write(HostEvent.Failure, "WER_EXCLUSION_FAILED");
+            _ = SetErrorMode(FailCriticalErrors | NoFaultErrorBox);
         }
     }
 
-    [LibraryImport("wer.dll", StringMarshalling = StringMarshalling.Utf16)]
+    /// <summary>
+    /// The runtime writes its own dump when configured by environment, which the error mode does not
+    /// stop; the host then must not take in any request.
+    /// </summary>
+    public static bool RuntimeDumpConfigured() =>
+        RuntimeDumpVariables.Any(name => Environment.GetEnvironmentVariable(name) is { } value && value.Trim() != "0");
+
+    [LibraryImport("kernel32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial int WerAddExcludedApplication(string executablePath, [MarshalAs(UnmanagedType.Bool)] bool allUsers);
+    private static partial uint SetErrorMode(uint mode);
 }

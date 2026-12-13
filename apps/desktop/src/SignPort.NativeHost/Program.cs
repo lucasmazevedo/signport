@@ -11,9 +11,11 @@ namespace SignPort.NativeHost;
 internal static class Program
 {
     private const int UsageError = 64;
+    private const int UnsafeEnvironment = 78;
 
     private static int Main(string[] arguments)
     {
+        CrashReporting.Harden();
         StandardStreams streams;
         try
         {
@@ -37,7 +39,12 @@ internal static class Program
                 return UsageError;
             }
 
-            CrashReporting.Exclude(log);
+            if (CrashReporting.RuntimeDumpConfigured())
+            {
+                log.Write(HostEvent.ConfigurationRejected, "RUNTIME_DUMPS_CONFIGURED");
+                return UnsafeEnvironment;
+            }
+
             CallerPolicy policy = CallerPolicy.Load(ConfigurationPath(), log);
             var identity = new HostIdentity(ApplicationVersion(), "windows-x64");
             log.Write(HostEvent.Started, "OK");

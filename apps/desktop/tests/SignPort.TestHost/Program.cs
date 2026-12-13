@@ -21,8 +21,7 @@ internal static class Program
             return HostSession.Run(input, output, true, new Dispatcher(Identity, plain), plain);
         }
 
-        // Diagnostic probes of the Windows job: kind, then "bare", "excluded", "handled" or "hardened",
-        // then a synthetic sentinel. They choose their own protections, so they run before any.
+        // Diagnostic probes of the Windows job: kind, then "bare" or "hardened", then a synthetic sentinel. They choose their own protections, so they run before any.
         if (mode == "crash")
         {
             return CrashProbe.Run(arguments[1], arguments[2], arguments[3]);
@@ -120,23 +119,19 @@ internal static class CrashProbe
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint SetErrorMode(uint mode);
 
+    /// <summary>"bare" starts from the system default; "hardened" applies exactly what the host applies.</summary>
     public static int Run(string kind, string protection, string sentinel)
     {
-        var log = new HostLog(Console.OpenStandardError());
-        if (protection is "handled" or "hardened")
-        {
-            ProcessFailures.Install(log);
-        }
-
         if (OperatingSystem.IsWindows())
         {
-            // The launcher's error mode is inherited and may already suppress error reporting; the
-            // controls start from the system default.
-            _ = SetErrorMode(protection is "errormode" or "hardened" ? 0x0001u | 0x0002u : 0u);
-            if (protection is "excluded" or "hardened")
-            {
-                CrashReporting.Exclude(log);
-            }
+            // The launcher's error mode is inherited and may already suppress error reporting.
+            _ = SetErrorMode(0);
+        }
+
+        if (protection == "hardened")
+        {
+            CrashReporting.Harden();
+            ProcessFailures.Install(new HostLog(Console.OpenStandardError()));
         }
 
         // Stands for request data in the heap at the time of a crash.
@@ -152,7 +147,6 @@ internal static class CrashProbe
 
         return 0;
     }
-
     private static void Crash(string kind, string sentinel)
     {
         switch (kind)
@@ -164,17 +158,6 @@ internal static class CrashProbe
                 break;
             case "main":
                 throw new InvalidOperationException(sentinel);
-            case "caught":
-                try
-                {
-                    throw new InvalidOperationException(sentinel);
-                }
-                catch (InvalidOperationException)
-                {
-                    Environment.Exit(ProcessFailures.ExitCode);
-                }
-
-                break;
             case "finalizer":
                 Abandon(sentinel);
                 GC.Collect();
