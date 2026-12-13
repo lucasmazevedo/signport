@@ -48,6 +48,10 @@ public static class Responses
         ErrorCodes.ConsentDeclined => "The signature was not approved.",
         ErrorCodes.CertificateNotFound => "The certificate is not available.",
         ErrorCodes.UnsupportedAlgorithm => "The algorithm or key type is not supported.",
+        ErrorCodes.TokenRemoved => "The token or card is not available.",
+        ErrorCodes.PinCancelled => "The PIN entry was cancelled.",
+        ErrorCodes.PinBlocked => "The PIN is blocked.",
+        ErrorCodes.NativeDisconnected => "The operation was abandoned.",
         _ => "The host failed unexpectedly.",
     };
 

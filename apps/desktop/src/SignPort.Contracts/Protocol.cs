@@ -37,5 +37,9 @@ public static class ErrorCodes
     public const string ConsentDeclined = "CONSENT_DECLINED";
     public const string CertificateNotFound = "CERT_NOT_FOUND";
     public const string UnsupportedAlgorithm = "UNSUPPORTED_ALGORITHM";
+    public const string TokenRemoved = "TOKEN_REMOVED";
+    public const string PinCancelled = "PIN_CANCELLED";
+    public const string PinBlocked = "PIN_BLOCKED";
+    public const string NativeDisconnected = "NATIVE_DISCONNECTED";
     public const string InternalError = "INTERNAL_ERROR";
 }
