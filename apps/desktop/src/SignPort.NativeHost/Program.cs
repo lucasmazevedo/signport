@@ -4,10 +4,11 @@ using System.Runtime.InteropServices;
 using SignPort.Core;
 
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+[assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
 
 namespace SignPort.NativeHost;
 
-internal static partial class Program
+internal static class Program
 {
     private const int UsageError = 64;
 
@@ -36,7 +37,7 @@ internal static partial class Program
                 return UsageError;
             }
 
-            ExcludeFromErrorReporting(log);
+            CrashReporting.Exclude(log);
             CallerPolicy policy = CallerPolicy.Load(ConfigurationPath(), log);
             var identity = new HostIdentity(ApplicationVersion(), "windows-x64");
             log.Write(HostEvent.Started, "OK");
@@ -56,20 +57,4 @@ internal static partial class Program
 
     private static string ApplicationVersion() =>
         typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
-
-    /// <summary>Crash dumps would hold request data; this process opts out of Windows Error Reporting.</summary>
-    private static void ExcludeFromErrorReporting(HostLog log)
-    {
-        if (Environment.ProcessPath is { } path)
-        {
-            int result = WerAddExcludedApplication(path, allUsers: false);
-            if (result < 0)
-            {
-                log.Write(HostEvent.Failure, "WER_EXCLUSION_FAILED");
-            }
-        }
-    }
-
-    [LibraryImport("wer.dll", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial int WerAddExcludedApplication(string executablePath, [MarshalAs(UnmanagedType.Bool)] bool allUsers);
 }

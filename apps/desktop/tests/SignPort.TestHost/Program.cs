@@ -47,6 +47,9 @@ internal static class Program
                 thread.Start();
                 thread.Join();
                 return 0;
+            // Diagnostic probes of the Windows job: arguments are kind, "hardened" or "bare", sentinel.
+            case "crash":
+                return CrashProbe.Run(arguments[1], arguments[2] == "hardened", arguments[3], log);
             case "unobserved":
                 Abandon(arguments[1]);
                 GC.Collect();
@@ -104,5 +107,79 @@ internal static class NativeNoise
     {
         nint module = NativeLibrary.Load(library);
         Marshal.GetDelegateForFunctionPointer<Emit>(NativeLibrary.GetExport(module, "signport_noise"))();
+    }
+}
+
+internal static class CrashProbe
+{
+    public static int Run(string kind, bool hardened, string sentinel, HostLog log)
+    {
+        if (hardened && OperatingSystem.IsWindows())
+        {
+            CrashReporting.Exclude(log);
+        }
+
+        // Stands for request data in the heap at the time of a crash.
+        byte[] held = System.Text.Encoding.UTF8.GetBytes(sentinel + "-HEAP");
+        try
+        {
+            Crash(kind, sentinel);
+        }
+        finally
+        {
+            GC.KeepAlive(held);
+        }
+
+        return 0;
+    }
+
+    private static void Crash(string kind, string sentinel)
+    {
+        switch (kind)
+        {
+            case "thread":
+                var thread = new Thread(() => throw new InvalidOperationException(sentinel));
+                thread.Start();
+                thread.Join();
+                break;
+            case "main":
+                throw new InvalidOperationException(sentinel);
+            case "caught":
+                try
+                {
+                    throw new InvalidOperationException(sentinel);
+                }
+                catch (InvalidOperationException)
+                {
+                    Environment.Exit(ProcessFailures.ExitCode);
+                }
+
+                break;
+            case "finalizer":
+                Abandon(sentinel);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                break;
+            case "failfast":
+                Environment.FailFast(sentinel);
+                break;
+            case "access-violation":
+                System.Runtime.InteropServices.Marshal.WriteInt32(1, 0);
+                break;
+            case "stack-overflow":
+                Recurse(sentinel.Length);
+                break;
+        }
+    }
+
+    private static int Recurse(int depth) => depth == 0 ? 0 : Recurse(depth + 1) + 1;
+
+    private static void Abandon(string sentinel) => _ = new Thrower(sentinel);
+
+    private sealed class Thrower(string message)
+    {
+#pragma warning disable CA1821 // Not empty: the probe needs a finalizer that fails.
+        ~Thrower() => throw new InvalidOperationException(message);
+#pragma warning restore CA1821
     }
 }
