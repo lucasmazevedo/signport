@@ -59,7 +59,8 @@ log "SHA-512 verified before extraction"
 
 mkdir -p "$dest"
 if [[ "$ext" == zip ]]; then
-  unzip -q "$work/$archive" -d "$dest"
+  # bsdtar shipped with Windows reads zip archives; Git Bash does not always carry unzip.
+  "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$work/$archive")" -C "$(cygpath -w "$dest")"
   exe="$dest/dotnet.exe"
   signer=$(DOTNET_EXE="$(cygpath -w "$exe")" powershell.exe -NoProfile -NonInteractive -Command \
     '$s = Get-AuthenticodeSignature -LiteralPath $env:DOTNET_EXE; "$($s.Status)|$($s.SignerCertificate.Subject)"' | tr -d '\r')
