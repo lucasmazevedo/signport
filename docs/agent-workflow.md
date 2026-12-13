@@ -217,4 +217,6 @@ gh workflow run milestone-ci.yml --ref main -f revision="$revision" -f milestone
 
 The Hub example illustrates how to pass a scope. Use the completed post-merge evidence for Integrity and Recovery. For new Hub stages, select their actual tests and mutations, including affected regressions and any expanded corpus required by the plan. Select `tests/CrossLanguage` with `expanded_corpus=true` for the expanded Hub differential run after relevant PHP runtime changes, and record the corpus evidence required by AC-41. Run `SIGNPORT_MUTATE_MATCH='<regex>' php tools/mutate.php --plan` from `apps/hub` to verify selector coverage and see the baseline suites without executing tests.
 
+Changes confined to `apps/desktop` use `scope=desktop` (no `hub_tests` or `mutation_match`); Quick CI runs the same Desktop job when a pull request touches Desktop, the protocol or CI.
+
 Keep repository rulesets in effect. If a required check context is added or renamed later, coordinate the status-check transition before merging the workflow change. Preserve stage evidence and secure runtime requirements even where GitHub does not enforce a check name.

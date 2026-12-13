@@ -13,7 +13,7 @@ on:
         description: Component to validate
         required: true
         type: choice
-        options: [governance, protocol, engine, hub]
+        options: [governance, protocol, engine, hub, desktop]
       hub_tests:
         description: Hub only. Space-separated Pest files or directories under tests/
         type: string

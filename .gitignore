@@ -32,3 +32,9 @@ build/
 
 # Personal Claude Code settings
 .claude/settings.local.json
+
+# Project-managed .NET SDK, package and CLI caches (tools/ci/install-dotnet.sh)
+apps/desktop/.dotnet/
+apps/desktop/.dotnet-download/
+apps/desktop/.dotnet-home/
+apps/desktop/.nuget/
