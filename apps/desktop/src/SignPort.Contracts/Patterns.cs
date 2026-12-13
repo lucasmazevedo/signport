@@ -35,4 +35,7 @@ public static partial class Patterns
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\z", Options)]
     public static partial Regex Coordinate();
+
+    [GeneratedRegex(@"^(?:[0-9]{3}[1-9]|[0-9]{2}[1-9][0-9]|[0-9][1-9][0-9]{2}|[1-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z\z", Options)]
+    public static partial Regex Timestamp();
 }

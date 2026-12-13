@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Globalization;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using SignPort.Consent;
 using SignPort.Core;
+using SignPort.Cryptography;
 using SignPort.Security;
 
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -52,8 +56,10 @@ internal static class Program
 
             CallerPolicy policy = CallerPolicy.Load(ConfigurationPath(), log);
             var identity = new HostIdentity(ApplicationVersion(), "windows-x64");
+            var certificates = new CertificateCatalog(new UserCertificateStore(), TimeProvider.System);
             log.Write(HostEvent.Started, "OK");
-            return HostSession.Run(streams.Input, streams.Output, policy.Allows(arguments), new Dispatcher(identity, log), log);
+            var dispatcher = new Dispatcher(identity, log, certificates, Signer(arguments, log));
+            return HostSession.Run(streams.Input, streams.Output, policy.Allows(arguments), dispatcher, log);
         }
 #pragma warning disable CA1031 // Last resort: no runtime dump, one sanitized record, a fixed exit code.
         catch (Exception exception)
@@ -62,6 +68,27 @@ internal static class Program
             log.Write(HostEvent.Unhandled, "INTERNAL_ERROR", exception: exception);
             return ProcessFailures.ExitCode;
         }
+    }
+
+    /// <summary>Null while the stage gate is closed: signHash is then refused before anything is read from it.</summary>
+    private static SigningPipeline? Signer(string[] arguments, HostLog log) =>
+        StageGates.OperationalSigning
+            ? SigningServices.Create(
+                new TrustStore(DataDirectory()),
+                new WpfConsentPrompt(ParentWindow(arguments), TimeProvider.System),
+                log,
+                TrustProvisioner.CreateHandler)
+            : null;
+
+    /// <summary>The browser's window, or 0 when the caller is a service worker or says nothing usable.</summary>
+    private static nint ParentWindow(string[] arguments)
+    {
+        const string Prefix = "--parent-window=";
+        string? value = arguments.FirstOrDefault(a => a.StartsWith(Prefix, StringComparison.Ordinal));
+        return value is not null
+            && long.TryParse(value.AsSpan(Prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out long handle)
+                ? (nint)handle
+                : 0;
     }
 
     private static int Provision(string[] arguments, StandardStreams streams, HostLog log)

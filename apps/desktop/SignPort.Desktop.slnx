@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/SignPort.Consent/SignPort.Consent.csproj" />
     <Project Path="src/SignPort.Contracts/SignPort.Contracts.csproj" />
     <Project Path="src/SignPort.Security/SignPort.Security.csproj" />
     <Project Path="src/SignPort.Core/SignPort.Core.csproj" />
+    <Project Path="src/SignPort.Cryptography/SignPort.Cryptography.csproj" />
     <Project Path="src/SignPort.NativeHost/SignPort.NativeHost.csproj" />
   </Folder>
   <Folder Name="/tests/">
