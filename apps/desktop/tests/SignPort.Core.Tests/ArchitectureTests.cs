@@ -36,10 +36,13 @@ public sealed class ArchitectureTests
             string text = File.ReadAllText(file);
             logins.AddRange(text.Split('\n').Where(l => l.Contains("Login(", StringComparison.Ordinal))
                 .Select(l => $"{Path.GetFileName(file)}: {l.Trim()}"));
-            foreach (string banned in (string[])["InitPin", "SetPin(", "InitToken", "string pin", "byte[] pin", "UserPin", "CKU_SO"])
+            foreach (string banned in (string[])["InitPin", "SetPin(", "InitToken", "UserPin", "CKU_SO"])
             {
                 Assert.DoesNotContain(banned, text, StringComparison.OrdinalIgnoreCase);
             }
+
+            // A parameter or member that would hold a PIN; "PinCancelled" and the like are provider error names.
+            Assert.DoesNotMatch(@"(?i)\b(string|char\[\]|byte\[\])\??\s+pin\b", text);
         }
 
         Assert.Equal(["Pkcs11Keys.cs: session.Login(CKU.CKU_USER, (byte[]?)null);"], logins);

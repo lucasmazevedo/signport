@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Test code only. It owns the synthetic SoftHSM PIN: the product has no parameter, setting or path for one.
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Net.Pkcs11Interop.Common;
@@ -22,6 +23,18 @@ public sealed class SoftHsmToken : IDisposable
     private static readonly Pkcs11InteropFactories Factories = new();
     private readonly Dictionary<string, PublicCertificate> others = new(StringComparer.Ordinal);
     private readonly string label = "signport-" + Guid.NewGuid().ToString("N")[..8];
+
+    // Pkcs11Interop 5.3.0 imports "libdl", which glibc 2.34 and later ship only as libdl.so.2. The product runs on
+    // Windows; only this test infrastructure loads a module on Linux, so the mapping lives here.
+    static SoftHsmToken()
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            NativeLibrary.SetDllImportResolver(
+                typeof(Pkcs11InteropFactories).Assembly,
+                (name, _, _) => name == "libdl" ? NativeLibrary.Load("libdl.so.2") : 0);
+        }
+    }
 
     private SoftHsmToken(string label) => this.label = label;
 

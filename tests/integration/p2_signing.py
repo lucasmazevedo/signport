@@ -221,9 +221,12 @@ class Desktop:
         self.record = work / "consent.log"
 
     def run(self, *arguments: str) -> str:
-        return subprocess.run(
-            [*self.command, *arguments], check=True, capture_output=True, text=True, timeout=120
-        ).stdout
+        done = subprocess.run(
+            [*self.command, *arguments], check=False, capture_output=True, text=True, timeout=120
+        )
+        # Synthetic values only, and the host's diagnostics carry none of them.
+        assert done.returncode == 0, f"{arguments[0]} exit {done.returncode}: {done.stdout}{done.stderr}"
+        return done.stdout
 
     def start(self, provider: str, consent: str = "approve") -> subprocess.Popen[bytes]:
         return subprocess.Popen(
