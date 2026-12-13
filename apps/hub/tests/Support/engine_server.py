@@ -35,6 +35,10 @@ def main() -> int:
     parser.add_argument("--retention", default="86400")
     parser.add_argument("--sample-pdf", default=None)
     parser.add_argument("--crash-at", default=None, help="exit the process at this Engine fault point (test only)")
+    parser.add_argument(
+        "--official-basis", default=None,
+        help="use the official normative basis provisioned by the E8 interop harness in this directory (manual only)",
+    )
     args = parser.parse_args()
 
     root = Path(os.environ["SIGNPORT_ENGINE_ROOT"]).resolve()
@@ -48,6 +52,8 @@ def main() -> int:
     from support.pki import LabPki, build_lab_pki
 
     from signport_engine.policies.icp_brasil import basis
+
+    official = basis._ACTIVE  # pyright: ignore[reportPrivateUsage]
 
     state = Path(args.state)
     state.mkdir(parents=True, exist_ok=True)
@@ -87,6 +93,24 @@ def main() -> int:
 
     env = engine_env(state / "engine", key=key_b64)
     env.update(env_extra)
+    if args.official_basis:
+        # The operator's provisioned data directory, state key and bundles replace every synthetic normative input.
+        normative.ACTIVE = None
+        basis._ACTIVE = official  # pyright: ignore[reportPrivateUsage]
+        workdir = Path(args.official_basis).resolve()
+        provisioned = json.loads((workdir / "config.json").read_text())
+        for name in env_extra:
+            env.pop(name, None)
+        env.update({k: v for k, v in provisioned.items() if k.startswith(("ENGINE_TRUST_", "ENGINE_POLICY_"))})
+        env.update(
+            {
+                "ENGINE_DATA_DIR": str(workdir / "engine"),
+                "ENGINE_INSTANCE_ID": provisioned["instance_id"],
+                "ENGINE_STATE_KEY": provisioned["state_key"],
+                "ENGINE_STATE_KEY_ID": "interop1",
+                "ENGINE_REVOCATION_FETCH": "on" if provisioned["online_revocation"] else "off",
+            }
+        )
     env.update(
         {
             "ENGINE_PROFILE": "test",
@@ -120,7 +144,8 @@ def main() -> int:
             original_init(self, *a, **k)  # type: ignore[arg-type]
 
         engine_service.PreparationService.__init__ = crashing_init  # type: ignore[method-assign]
-    service(env)  # operator maintenance: migrate and accept the synthetic LPA, as the Engine's own tests do
+    if not args.official_basis:  # the official LPA was accepted when the operator provisioned the directory
+        service(env)  # operator maintenance: migrate and accept the synthetic LPA, as the Engine's own tests do
 
     import uvicorn
 
