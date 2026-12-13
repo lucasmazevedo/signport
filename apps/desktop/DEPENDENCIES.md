@@ -11,7 +11,13 @@ Reviewed for D1 on 13/12/2026. Any new package needs maintainer approval (plan P
 
 ## Product
 
-No NuGet package. The host uses only the .NET shared frameworks (`Microsoft.NETCore.App` and, for the consent window, `Microsoft.WindowsDesktop.App`) and Windows system libraries (`kernel32`, `ucrtbase`, `wer`). Key operations go through the platform CNG and CryptoAPI providers installed on the machine.
+| Package | Version | Licence | Publisher | Build-time code |
+|---|---|---|---|---|
+| `Pkcs11Interop` (direct, D5) | 5.3.0 | Apache-2.0 (`LICENSE.txt`, `NOTICE.txt` in the package) | Pkcs11Interop project (Jaroslav Imrich) | none (`lib` only) |
+
+Verified for D5: `dotnet nuget verify` accepts the author signature (CN=Jaroslav IMRICH, timestamped) and the nuget.org repository signature of the trusted signer; the nuspec names source commit `dd551d5104d0a1ed06cea8b9988b86bd281b81cb`; no `build`, `analyzers` or `tools` folder. The managed wrapper has had no release since 02/2025 (plan §3).
+
+Apart from it, the host uses only the .NET shared frameworks (`Microsoft.NETCore.App` and, for the consent window, `Microsoft.WindowsDesktop.App`) and Windows system libraries (`kernel32`, `ucrtbase`, `wer`). Key operations go through the platform CNG and CryptoAPI providers installed on the machine.
 
 ## Test only
 
@@ -24,6 +30,8 @@ No NuGet package. The host uses only the .NET shared frameworks (`Microsoft.NETC
 | `Microsoft.Bcl.AsyncInterfaces` | 6.0.0 | MIT | Microsoft | none (`lib`, `ref`, `runtimes` only) |
 | `Microsoft.Win32.Registry` | 5.0.0 | MIT | Microsoft | none (`lib`, `ref`, `runtimes` only) |
 | `System.Security.AccessControl` | 6.0.1 | MIT | Microsoft | `buildTransitive` MSBuild files |
+
+SoftHSM 2.6.1 is a test-only system package, installed in Linux CI from the Ubuntu archive (BSD-2-Clause, apt signature verification; `tools/ci/install-softhsm.sh` fails on another upstream version). It is not distributed and no product file refers to it.
 
 ## Implicit SDK package
 

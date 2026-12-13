@@ -1,6 +1,6 @@
 # P2 — Desktop Agent: technical plan
 
-**Status: formally approved by the maintainer on 13/12/2026**, with decisions P2-D1..P2-D10 under their recorded conditions (§14) and one focused independent review (§16). The approved text had SHA-256 `428b21472f3fc4dcfd31867ef3511a0dd31092953829b1ca173853894b546ec4`; later edits record authorizations, results and the maintainer amendments listed in §14.1. **Accepted and merged: D0, CA-1 (PR #63, `a6dcd35`), D1 (PR #64, `2bb6583`), D2 (PR #65, `5446a09`).** **Stage states (§11.0):** formally accepted 4/10 (D0, CA-1, D1, D2); integrated into `main` 6/10 (those, D3 and D4). D3 and D4 (PR #66) are implemented and integrated, **not accepted**: their physical evidence is outstanding. Milestone M1 is formally complete; M2 has not run. Operational signing is closed. Every later batch of §11 needs its own authorization. P2 is not complete. Pre-alpha operation and production remain prohibited, and the P1.5 conditions are unchanged.
+**Status: formally approved by the maintainer on 13/12/2026**, with decisions P2-D1..P2-D10 under their recorded conditions (§14) and one focused independent review (§16). The approved text had SHA-256 `428b21472f3fc4dcfd31867ef3511a0dd31092953829b1ca173853894b546ec4`; later edits record authorizations, results and the maintainer amendments listed in §14.1. **Accepted and merged: D0, CA-1 (PR #63, `a6dcd35`), D1 (PR #64, `2bb6583`), D2 (PR #65, `5446a09`).** **Stage states (§11.0):** formally accepted 4/10 (D0, CA-1, D1, D2); integrated into `main` 6/10 (those, D3 and D4). D3 and D4 (PR #66) are implemented and integrated, **not accepted**: their physical evidence is outstanding. D5 and D6 are authorized and implemented on synthetic evidence in one PR; neither is accepted (§14.2). Milestone M1 is formally complete; M2 has not run. Operational signing is closed. Every later batch of §11 needs its own authorization. P2 is not complete. Pre-alpha operation and production remain prohibited, and the P1.5 conditions are unchanged.
 
 ## 1. Scope and exclusions
 
@@ -473,6 +473,13 @@ The D3 and D4 implementation was accepted conditionally, with authorization to i
 3. The minimized holder name in the consent window is approved; CPF and unnecessary identifiers stay masked and nothing about the holder is logged (§4.2).
 4. The 10 s consumption deadline and the 5 s signing-start bound are unchanged.
 5. **O-6:** integration into `main` is separated from formal acceptance (§11.0, §12.1). O-1, O-2, O-3 and O-4 stay open until actual evidence exists.
+
+### 14.2 D5 and D6 implementation
+
+Authorized together, in one PR; merge is a separate authorization. Delivered on synthetic evidence: the PKCS#11 provider of §4.3 with an empty product module list, SoftHSM tests, the Hub command of §11.2, and the integration of §11 D6 (`tests/integration/p2_signing.py`, CI job `integration`). The M2 scope is the milestone option `signing-path`; it is dispatched only after the workflow change is on `main` (§9.1) and has not run.
+
+Limits, none of them closed by this work: no vendor module, real token or protected authentication path was exercised; `CKA_ALWAYS_AUTHENTICATE` keys are refused, since the context-specific login is not implemented; the integration ran on Linux, so its user-store path is .NET's and not CNG/CAPI; consent there is scripted by the test host; preparing the attempt and submitting the result are test code standing in for P5. D3, D4 and D6 keep their physical requirements (§12).
+
 
 ## 15. Blockers and open items
 
