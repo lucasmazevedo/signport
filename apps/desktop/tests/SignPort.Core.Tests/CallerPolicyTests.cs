@@ -49,6 +49,22 @@ public sealed class CallerPolicyTests
     }
 
     [Fact]
+    public void A_relative_configuration_path_denies_everything_even_when_the_file_exists()
+    {
+        string name = $"relative-{Guid.NewGuid():N}.json";
+        File.WriteAllText(name, $$"""{"allowedExtensionIds":["{{Id}}"]}""");
+        try
+        {
+            Assert.False(CallerPolicy.Load(name, new HostLog(Stream.Null)).Allows([Origin]));
+            Assert.True(CallerPolicy.Load(Path.GetFullPath(name), new HostLog(Stream.Null)).Allows([Origin]));
+        }
+        finally
+        {
+            File.Delete(name);
+        }
+    }
+
+    [Fact]
     public void A_browser_launch_is_recognized_even_when_not_allowed()
     {
         Assert.True(CallerPolicy.IsBrowserLaunch(["chrome-extension://unknown/"]));

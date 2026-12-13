@@ -13,13 +13,22 @@ internal static partial class Program
 
     private static int Main(string[] arguments)
     {
-        StandardStreams streams = StandardStreams.Claim();
+        StandardStreams streams;
+        try
+        {
+            streams = StandardStreams.Claim();
+        }
+#pragma warning disable CA1031 // No sink exists yet: exit silently rather than let the runtime print a dump.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            return ProcessFailures.ExitCode;
+        }
+
         var log = new HostLog(streams.Error);
         ProcessFailures.Install(log);
         try
         {
-            ExcludeFromErrorReporting(log);
-
             // Only a browser launch is served. Command-line provisioning does not exist yet (D2).
             if (!CallerPolicy.IsBrowserLaunch(arguments))
             {
@@ -27,6 +36,7 @@ internal static partial class Program
                 return UsageError;
             }
 
+            ExcludeFromErrorReporting(log);
             CallerPolicy policy = CallerPolicy.Load(ConfigurationPath(), log);
             var identity = new HostIdentity(ApplicationVersion(), "windows-x64");
             log.Write(HostEvent.Started, "OK");

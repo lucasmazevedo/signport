@@ -60,6 +60,11 @@ It registers the host for the current user (Chrome and Edge) and allows only the
 - At start-up the host takes the standard streams for itself and points the standard handles and UCRT descriptors 0-2 at `NUL`. This protects the frames from ordinary writes of later code. It is not a sandbox against code that goes looking for a handle, and a statically linked CRT already loaded before start-up is not covered.
 - Diagnostics on standard error hold a fixed event id, the request id, exception type names, HResults and an outcome code. Nothing else.
 
+## Open checks before D2 holds request data
+
+- Windows Error Reporting: the host excludes itself, but no test forces a crash and shows that no dump is written (LocalDumps may not honour the exclusion).
+- Fatal paths that bypass the handler (`FailFast` in a native or vendor module, stack overflow) still reach the .NET Runtime event log.
+
 ## Not established
 
 - Windows 11 x64 behaviour: hosted CI is Windows Server.

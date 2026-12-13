@@ -40,7 +40,8 @@ public sealed partial class StandardStreams
     {
         SafeFileHandle input = Duplicate(StdInputHandle);
         SafeFileHandle output = Duplicate(StdOutputHandle);
-        SafeFileHandle error = Duplicate(StdErrorHandle);
+        // A process without a usable standard error still serves; its diagnostics are then dropped.
+        SafeFileHandle? error = TryDuplicate(StdErrorHandle);
 
         // The C runtime first: _dup2 closes the descriptor's previous handle and updates the Win32 one.
         RedirectDescriptor(0, read: true);
@@ -53,20 +54,41 @@ public sealed partial class StandardStreams
         return new StandardStreams(
             new FileStream(input, FileAccess.Read, bufferSize: 1),
             new FileStream(output, FileAccess.Write, bufferSize: 1),
-            new FileStream(error, FileAccess.Write, bufferSize: 1));
+            OpenDiagnostics(error));
     }
 
     [SupportedOSPlatform("windows")]
-    private static SafeFileHandle Duplicate(int standardHandle)
+    private static Stream OpenDiagnostics(SafeFileHandle? handle)
+    {
+        if (handle is null)
+        {
+            return Stream.Null;
+        }
+
+        try
+        {
+            return new FileStream(handle, FileAccess.Write, bufferSize: 1);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            handle.Dispose();
+            return Stream.Null;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static SafeFileHandle Duplicate(int standardHandle) =>
+        TryDuplicate(standardHandle) ?? throw new Win32Exception();
+
+    [SupportedOSPlatform("windows")]
+    private static SafeFileHandle? TryDuplicate(int standardHandle)
     {
         nint source = GetStdHandle(standardHandle);
         nint process = GetCurrentProcess();
-        if (source is 0 or -1 || !DuplicateHandle(process, source, process, out nint copy, 0, inherit: false, DuplicateSameAccess))
-        {
-            throw new Win32Exception();
-        }
-
-        return new SafeFileHandle(copy, ownsHandle: true);
+        return source is not (0 or -1)
+            && DuplicateHandle(process, source, process, out nint copy, 0, inherit: false, DuplicateSameAccess)
+                ? new SafeFileHandle(copy, ownsHandle: true)
+                : null;
     }
 
     [SupportedOSPlatform("windows")]

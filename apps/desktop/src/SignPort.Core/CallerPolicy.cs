@@ -36,6 +36,13 @@ public sealed partial class CallerPolicy
 
     public static CallerPolicy Load(string path, HostLog log)
     {
+        // A relative path would follow the working directory, which the caller chooses.
+        if (!Path.IsPathFullyQualified(path))
+        {
+            log.Write(HostEvent.ConfigurationRejected, "DENY_ALL");
+            return DenyAll;
+        }
+
         try
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);

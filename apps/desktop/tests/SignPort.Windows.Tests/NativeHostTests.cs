@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -58,6 +59,11 @@ public sealed class NativeHostTests
             Assert.Equal(0, exit);
             Assert.Contains("\"success\":true", Assert.Single(frames), StringComparison.Ordinal);
             Assert.DoesNotContain("WER_EXCLUSION_FAILED", error, StringComparison.Ordinal);
+            Assert.True(IsExcludedFromErrorReporting(), "The host did not exclude itself from error reporting.");
+
+            frames = LaunchAsTheBrowserDoes(origin);
+            Assert.Equal(2, frames.Count);
+            Assert.All(frames, frame => Assert.Contains("\"success\":true", frame, StringComparison.Ordinal));
 
             (exit, frames, _) = Launch("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", "--parent-window=0");
             Assert.Equal(77, exit);
@@ -74,6 +80,7 @@ public sealed class NativeHostTests
         }
 
         Assert.False(File.Exists(Path.Combine(Configuration, "host.json")));
+        Assert.False(IsExcludedFromErrorReporting());
         var (denied, afterRemoval, _) = Launch(origin, "--parent-window=0");
         Assert.Equal(77, denied);
         Assert.Contains("ORIGIN_DENIED", Assert.Single(afterRemoval), StringComparison.Ordinal);
@@ -88,7 +95,61 @@ public sealed class NativeHostTests
         Assert.Empty(frames);
     }
 
-    private static (int ExitCode, List<string> Frames, string Error) Launch(params string[] arguments)
+    [Fact]
+    public void A_startup_hook_from_the_environment_is_not_loaded()
+    {
+        // With hook support on, a missing hook assembly stops the runtime before Main.
+        var (exit, frames, _) = Launch(("DOTNET_STARTUP_HOOKS", @"C:\signport-no-such-hook.dll"));
+
+        Assert.Equal(64, exit);
+        Assert.Empty(frames);
+    }
+
+    /// <summary>
+    /// Chrome and Edge start the host through cmd.exe with named pipes on standard input and output and
+    /// no window; standard error is whatever that leaves.
+    /// </summary>
+    private static List<string> LaunchAsTheBrowserDoes(string origin)
+    {
+        string name = $"signport-test-{Guid.NewGuid():N}";
+        using var input = new NamedPipeServerStream($"{name}-in", PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var output = new NamedPipeServerStream($"{name}-out", PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var start = new ProcessStartInfo("cmd.exe")
+        {
+            Arguments = $@"/d /c """"{HostPath}"" {origin} --parent-window=0 < \\.\pipe\{name}-in > \\.\pipe\{name}-out""",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        using Process process = Process.Start(start)!;
+        Assert.True(
+            Task.WaitAll([input.WaitForConnectionAsync(), output.WaitForConnectionAsync()], 30_000),
+            "The pipes were not opened.");
+        var received = new MemoryStream();
+        Task copy = output.CopyToAsync(received);
+        input.Write(TestData.Framed(TestData.Request("getVersion"), TestData.Request("getCapabilities")));
+        input.WaitForPipeDrain();
+        input.Dispose();
+
+        Assert.True(process.WaitForExit(60_000), "The host did not exit.");
+        Assert.True(copy.Wait(30_000), "The output pipe did not close.");
+        Assert.Equal(0, process.ExitCode);
+        return TestData.Frames(received.ToArray());
+    }
+
+    private static bool IsExcludedFromErrorReporting()
+    {
+        using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications");
+        return key is not null && key.GetValueNames().Any(v => v.EndsWith("SignPort.NativeHost.exe", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static (int ExitCode, List<string> Frames, string Error) Launch(params string[] arguments) =>
+        Launch(null, arguments);
+
+    private static (int ExitCode, List<string> Frames, string Error) Launch((string Name, string Value) variable) =>
+        Launch(variable, []);
+
+    private static (int ExitCode, List<string> Frames, string Error) Launch((string Name, string Value)? variable, string[] arguments)
     {
         var start = new ProcessStartInfo(HostPath)
         {
@@ -99,6 +160,11 @@ public sealed class NativeHostTests
         foreach (string argument in arguments)
         {
             start.ArgumentList.Add(argument);
+        }
+
+        if (variable is { } set)
+        {
+            start.Environment[set.Name] = set.Value;
         }
 
         using Process process = Process.Start(start)!;
