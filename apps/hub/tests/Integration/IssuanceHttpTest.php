@@ -10,6 +10,7 @@ use App\Domain\LocalAuthorization\RevokeAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\Signatures\AttemptStatus;
+use App\Domain\Signatures\SigningWorkflow;
 use App\Domain\Tenancy\Actor;
 use App\Http\Controllers\Api\V1\ConsumeAuthorizationController;
 use Illuminate\Support\Facades\DB;
@@ -387,6 +388,16 @@ it('shows an attempt and its authorization only to the signer, without writing o
     DB::update("UPDATE signing_attempts SET status = 'reconciliation_required', integrity_hold = true, failure_code = 'result_deadline', "
         .'state_version = state_version + 1 WHERE id = ?', [$attempt]);
     browse('GET', "/attempts/$attempt")->assertOk()->assertSee('reconciliation_required')->assertSee('result_deadline');
+});
+
+it('says an authorization was used only while the attempt still waits for its result', function (): void {
+    $consumed = Consumption::issued($this->domain);
+    $consumed->consume();
+    signIn();
+    browse('GET', "/attempts/$consumed->attempt")->assertOk()->assertSee('signing')->assertSee('já foi usada');
+
+    app(SigningWorkflow::class)->cancelAttempt($this->domain->actor(), $consumed->attempt);
+    browse('GET', "/attempts/$consumed->attempt")->assertOk()->assertSee('cancelled')->assertDontSee('já foi usada');
 });
 
 it('answers 404 to another signer, 401 without a session and nothing without a usable mode', function (): void {

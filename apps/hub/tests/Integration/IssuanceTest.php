@@ -436,6 +436,19 @@ it('keeps replaying after a normal signing-key rotation, and not after a comprom
         ->and(authorizationsOf($attempt))->toBe(['revoked']);
 });
 
+it('neither issues nor replays once a revocation reached the disk, before any database commit (AC-17)', function (): void {
+    $replayed = Issuance::consented($this->domain);
+    issueFor($replayed, KEY);
+    $fresh = Issuance::consented($this->domain);
+    $this->hub->killedAt('revoke:tombstone', 'signport:keys:revoke', $this->kid, '--reason=compromise', '--force')->wait();
+    expect($this->hub->status($this->kid))->toBe('active');
+
+    Issuance::answer($fresh);
+    expect(fn () => issueFor($fresh))->toThrow(Exception::class)->and(authorizationsOf($fresh))->toBe([]);
+    Issuance::answer($replayed);
+    expect(fn () => issueFor($replayed, KEY))->toThrow(Exception::class)->and(authorizationsOf($replayed))->toBe(['issued']);
+});
+
 it('issues nothing without a usable keyring', function (): void {
     $attempt = Issuance::consented($this->domain);
     exec('rm -rf '.escapeshellarg($this->hub->path('keyring')));

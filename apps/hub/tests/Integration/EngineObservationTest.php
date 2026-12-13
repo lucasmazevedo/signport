@@ -225,7 +225,8 @@ it('blocks a decision on L1 until the observation and generation commit together
 function waitForObservationLocks(int $count): void
 {
     $limit = hrtime(true) + 10_000_000_000;
-    while (DB::selectOne("SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")->n < $count) {
+    // A caller inside a transaction would otherwise keep seeing its first snapshot of the activity view.
+    while (DB::selectOne('SELECT pg_stat_clear_snapshot()') !== null && DB::selectOne("SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")->n < $count) {
         expect(hrtime(true))->toBeLessThan($limit, "expected $count blocked PostgreSQL sessions");
         usleep(2_000);
     }
@@ -245,6 +246,37 @@ it('keeps observations from different restore epochs unordered', function (): vo
     }, writeInstallation: true);
     expect(evidencePairs($attempt))->toBe([])
         ->and(DB::table('engine_observation_state_summary')->orderBy('restore_epoch')->pluck('restore_epoch')->all())->toBe([0, 1]);
+});
+
+it('runs the lifecycle of an attempt incident only under the attempt row, and keeps the hold', function (): void {
+    [$attempt] = Dispatch::start($this->domain, $this->engine);
+    $preparation = Dispatch::newId();
+    $created = Dispatch::created($attempt, $preparation);
+    Dispatch::script([['status' => 201, 'body' => $created]]);
+    expect(Dispatch::dispatcher()->create($this->domain->tenant, $attempt))->toBe(CreateEnd::Bound);
+    $this->engine->script('GET', "/v1/pdf/preparations/$preparation", [
+        ['status' => 200, 'body' => $created],
+        ['status' => 200, 'body' => str_replace((string) json_encode(base64_encode(hash('sha256', 'a', true))), (string) json_encode(base64_encode(hash('sha256', 'different', true))), $created)],
+    ]);
+    $observer = app(EngineObservations::class);
+    $observer->read($this->domain->tenant, $attempt, new MonotonicDeadline(10));
+    $observer->read($this->domain->tenant, $attempt, new MonotonicDeadline(10));
+    $incident = DB::table('engine_integrity_incidents')->where('scope', 'attempt')->value('id');
+    expect($incident)->not->toBeNull();
+
+    foreach ([['ack'], ['investigate'], ['resolve', '--resolution=test evidence'], ['clear']] as $step) {
+        $before = DB::table('engine_integrity_incidents')->where('id', $incident)->value('status');
+        DB::beginTransaction();
+        DB::select('SELECT 1 FROM signing_attempts WHERE id = ? FOR UPDATE', [$attempt]);
+        $command = $this->hub->artisan('signport:engine:incident:'.$step[0], $incident, '--operator=test', ...array_slice($step, 1));
+        waitForObservationLocks(1);
+        expect(DB::table('engine_integrity_incidents')->where('id', $incident)->value('status'))->toBe($before);
+        DB::rollBack();
+        expect($command->wait())->toBe(0);
+    }
+
+    expect(DB::table('engine_integrity_incidents')->where('id', $incident)->value('status'))->toBe('cleared')
+        ->and(DB::table('signing_attempts')->where('id', $attempt)->value('integrity_hold'))->toBeTrue();
 });
 
 it('keeps a new global incident open when another incident is concurrently cleared', function (): void {

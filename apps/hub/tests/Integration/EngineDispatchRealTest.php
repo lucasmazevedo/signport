@@ -273,9 +273,7 @@ function realForceComplete(RealEngine $engine, string $attempt, int $expected): 
             'signature_algorithm' => 'RSA_PKCS1_V1_5', 'certificate_sha256' => $row->certificate_sha256,
         ]);
     expect($response->status())->toBe($expected, $response->body());
-    if ($expected === 200) {
-        expect($response->json('status'))->toBe('completed');
-    }
+    expect($response->json($expected === 200 ? 'status' : 'code'))->toBe($expected === 200 ? 'completed' : 'SERVICE_UNAVAILABLE');
 }
 
 /** Reserved by StartAttempt, then prepared, consented, issued and consumed, with passes of the reconciler as the only worker. */

@@ -43,6 +43,8 @@ function issuer(string $key = '-', string ...$checkpoint): Child
 function waitUntilBlocked(): void
 {
     for ($i = 0; $i < 300; $i++) {
+        // The activity view is otherwise frozen for the caller's transaction.
+        DB::select('SELECT pg_stat_clear_snapshot()');
         if (DB::scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'issuer' AND wait_event_type = 'Lock'") > 0) {
             return;
         }
@@ -122,3 +124,71 @@ it('commits nothing when the worker dies before the commit', function (): void {
     expect(statuses())->toBe([])->and(DB::table('idempotency_records')->count())->toBe(0)
         ->and(issuer('synthetic-concurrent-key-02')->line())->toStartWith('issued ');
 });
+
+/** Holds the consent row, so that an issuance stops after its HMAC lookup and before it inserts or answers. */
+function holdConsent(): void
+{
+    DB::beginTransaction();
+    DB::select('SELECT 1 FROM consents WHERE attempt_id = ? FOR UPDATE', [test()->attempt]);
+}
+
+it('makes a key revocation wait for a replay, which answers the original bytes, then refuses the next one', function (): void {
+    $original = issuer('synthetic-concurrent-key-03')->line();
+    expect($original)->toStartWith('issued ');
+    holdConsent();
+    $replay = issuer('synthetic-concurrent-key-03');
+    waitUntilBlocked();
+
+    $revocation = $this->hub->artisan('signport:keys:revoke', $this->kid, '--reason=compromise', '--force');
+    usleep(500_000);
+    expect($revocation->isRunning())->toBeTrue()->and($this->hub->status($this->kid))->toBe('active');
+    DB::rollBack();
+
+    expect($replay->line())->toBe($original)->and($revocation->wait())->toBe(0)
+        ->and(issuer('synthetic-concurrent-key-03')->line())->toStartWith('refused ')
+        ->and(statuses())->toBe(['revoked']);
+});
+
+it('makes HMAC secret administration wait for an issuance between its lookup and its insert', function (Closure $command): void {
+    $arguments = $command();
+    holdConsent();
+    $issuance = issuer('synthetic-concurrent-key-04');
+    waitUntilBlocked();
+
+    $administration = $this->hub->artisan(...$arguments);
+    usleep(500_000);
+    expect($administration->isRunning())->toBeTrue();
+    DB::rollBack();
+
+    expect($issuance->line())->toStartWith('issued ')->and($administration->wait())->toBe(0)
+        ->and(statuses())->toHaveCount(1)
+        ->and(DB::table('idempotency_records')->count())->toBeLessThanOrEqual(1);
+})->with([
+    'rotation' => [fn () => ['signport:secrets:rotate', 'hmac']],
+    'destruction' => [function () {
+        $old = DB::scalar("SELECT id FROM idempotency_hmac_keys WHERE status = 'active'");
+        app(SecretAdministration::class)->rotate(SecretKind::Hmac);
+
+        return ['signport:secrets:destroy', 'hmac', $old];
+    }],
+    'compromise purge' => [fn () => ['signport:secrets:compromise', '--force']],
+]);
+
+it('rolls an issuance back as a deadlock victim or on a lock timeout, and answers unavailable', function (bool $deadlock): void {
+    holdConsent();
+    $issuance = issuer('synthetic-concurrent-key-05');
+    waitUntilBlocked();
+    if ($deadlock) {
+        // Each waiter checks for a deadlock once, 1 s into its own wait: keep the two checks well apart.
+        usleep(500_000);
+        DB::select('SELECT 1 FROM signing_attempts WHERE id = ? FOR UPDATE', [$this->attempt]);
+        DB::rollBack();
+    }
+
+    expect($issuance->line())->toBe('refused SERVICE_UNAVAILABLE');
+    if (! $deadlock) {
+        DB::rollBack();
+    }
+    expect(statuses())->toBe([])->and(DB::table('idempotency_records')->count())->toBe(0)
+        ->and(issuer('synthetic-concurrent-key-05')->line())->toStartWith('issued ');
+})->with(['deadlock' => [true], 'lock timeout' => [false]]);

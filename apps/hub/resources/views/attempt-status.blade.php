@@ -16,9 +16,9 @@
 @endif
 <p>Autorização: <code>{{ $authorization ?? 'nenhuma' }}</code></p>
 @if ($status === 'reconciliation_required')
-<p>A tentativa está retida para análise e não volta a ser usada. Aguarde o operador ou inicie uma nova tentativa depois do encerramento.</p>
-@elseif ($authorization === 'consumed')
-<p>A autorização já foi usada e o Hub não conhece o resultado da assinatura. Ela não pode ser usada de novo: se a assinatura não ocorreu, cancele a tentativa e inicie outra.</p>
+<p>A tentativa está retida para análise e não volta a ser usada. Aguarde o operador.</p>
+@elseif ($status === 'signing' && $authorization === 'consumed')
+<p>A autorização já foi usada e o Hub não conhece o resultado da assinatura. Ela não pode ser usada de novo.</p>
 @endif
 <form method="post" action="/logout">
 <input type="hidden" name="_token" value="{{ $token }}">

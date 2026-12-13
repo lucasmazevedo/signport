@@ -17,7 +17,7 @@ use Illuminate\Database\Connection;
 
 /**
  * What the bound signer may see about one attempt (plan §9.2, §15.4; D-A10): the browser-visible query after a lost
- * or unknown response. Read-only: a passed deadline is shown as expired without being written, and no decision
+ * or unknown response. Read-only: a passed authorization deadline is shown as expired without being written, and no decision
  * depends on this view.
  */
 final readonly class AttemptStatus
