@@ -485,7 +485,7 @@ Limits, none of them closed by this work: no vendor module, real token or protec
 Maintainer decision of 13/12/2026, taking effect with the squash merge of PR #67, which requires green Quick CI and the official Targeted Desktop run of that candidate (Linux with SoftHSM executing, Windows, all Desktop mutations killed).
 
 - **D5: accepted** as synthetic implementation and automated evidence (§11: SoftHSM; DigestInfo, mechanism and no-protected-path negatives; §12: no physical item required). Operational PKCS#11 modules stay disabled until evidence of a real protected authentication path is accepted.
-- Two points are narrower than §4.3, both fail closed: the module allow-list is compiled into the product, so an operator cannot add a module by configuration; `CKA_ALWAYS_AUTHENTICATE` keys are refused.
+- Two points are narrower than §4.3, both fail closed: the module allow-list is compiled into the product, so an operator cannot add a module by configuration; `CKA_ALWAYS_AUTHENTICATE` keys are refused. The maintainer approved both on 13/12/2026.
 - **D6: accepted for integration into `main` only**, not formally. Its integration runs on Linux: the user-store path is .NET's and is **not** Windows CNG/CAPI evidence. The Engine decision on the synthetic PDF is `indeterminate`, with integrity and coverage passed; certificate chain, revocation and policy are not validated.
 - D3, D4 and D6 keep their physical requirements. `StageGates.OperationalSigning` stays `false`.
 - **Carried into D7, before any module is listed:** exercise the Windows access-control check with crafted entries; run the consent window and CNG under the restricted library search; measure the token reads after consumption against the 5 s signing start on real hardware; record per module that the protected path was observed. Also open: login attempts at signing time cannot be counted with SoftHSM; a module that failed to load is retried; some early returns skip re-applying the crash-report settings; on Linux the module owner is not checked.
@@ -503,7 +503,7 @@ Run on 13/12/2026 from the `main` workflow (§9.1) for the merged SHA `1fc1ec26a
 | Hub | 966 passed, 4 skipped (acceptance-scale profile, `SIGNPORT_DIFF_SCALE=10`); 313 mutations, 0 survivors |
 | Integration | real Hub and Engine; user-store and SoftHSM paths, replay, concurrency and refusal scenarios passed |
 
-This is technical validation on synthetic material and hosted runners. It is not formal acceptance of D3, D4 or D6, not evidence of Windows CNG/CAPI integration, and not certificate-policy validation: the Engine decision stays `indeterminate`.
+The maintainer accepted this M2 technical validation on 13/12/2026. It is technical validation on synthetic material and hosted runners. It is not formal acceptance of D3, D4 or D6, not evidence of Windows CNG/CAPI integration, and not certificate-policy validation: the Engine decision stays `indeterminate`.
 
 ## 15. Blockers and open items
 
