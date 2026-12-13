@@ -51,7 +51,8 @@ public static class Pkcs11Modules
 
             for (DirectoryInfo? directory = file.Directory; directory is not null; directory = directory.Parent)
             {
-                if (directory.LinkTarget is not null || (!OperatingSystem.IsWindows() && Writable(directory.FullName)))
+                if (directory.LinkTarget is not null || (directory.Attributes & FileAttributes.ReparsePoint) != 0
+                    || (!OperatingSystem.IsWindows() && Writable(directory.FullName)))
                 {
                     return false;
                 }
@@ -101,7 +102,11 @@ public static class Pkcs11Modules
     {
         // GENERIC_WRITE and GENERIC_ALL may be stored unmapped.
         const int generic = 0x40000000 | 0x10000000;
-        return security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
+        // Conditional and object entries are not reported as rules below: any of them is refused unread.
+        var raw = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+        return raw.DiscretionaryAcl is { } acl
+            && acl.Cast<GenericAce>().All(ace => ace is CommonAce { IsCallback: false })
+            && security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
             && Administrative.Contains(owner.Value)
             && security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().All(rule =>
                 rule.AccessControlType != AccessControlType.Allow

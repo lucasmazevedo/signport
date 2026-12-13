@@ -204,6 +204,8 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
             return null;
         }
 
+        // Marked before the attempt, so a failure of any type leaves the module unused by this process.
+        unusable.Add(path);
         nint handle = 0;
         IPkcs11Library? library = null;
         try
@@ -214,18 +216,17 @@ public sealed class Pkcs11Provider(IReadOnlyList<Pkcs11Module> modules) : ICerti
             library = factories.Pkcs11LibraryFactory.LoadPkcs11Library(factories, path, AppType.MultiThreaded);
             if (library.GetInfo().CryptokiVersion.Split('.')[0] is not ("2" or "3"))
             {
-                unusable.Add(path);
-                return null;
+                throw new KeyProviderException(ErrorCodes.DriverUnavailable);
             }
 
             libraries.Add(path, library);
+            unusable.Remove(path);
             library = null;
             return libraries[path];
         }
         catch (Exception exception) when (exception is Pkcs11Exception or UnmanagedException
             or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
-            unusable.Add(path);
             throw new KeyProviderException(ErrorCodes.DriverUnavailable, exception);
         }
         finally
