@@ -40,8 +40,7 @@ it('issues an authorization that the reference host verifier accepts', function 
         'trust' => ['issuer' => Hub::ORIGIN, 'instance_id' => DB::scalar('SELECT instance_id FROM installation'), 'jwks' => $jwks,
             'max_ttl_seconds' => 600, 'clock_skew_seconds' => 30],
         'now' => (int) DB::scalar('SELECT floor(extract(epoch FROM clock_timestamp()))::bigint'),
-        'senderOrigin' => $prepared->origin,
-        'command' => ['attemptId' => $attempt, 'signedAttributesDigestB64' => $prepared->signed_attributes_digest_b64,
+        'command' => ['attemptId' => $attempt, 'origin' => $prepared->origin, 'signedAttributesDigestB64' => $prepared->signed_attributes_digest_b64,
             'digestAlgorithm' => $prepared->digest_algorithm, 'signatureAlgorithm' => $prepared->signature_algorithm,
             'certificateSha256' => $prepared->certificate],
     ];

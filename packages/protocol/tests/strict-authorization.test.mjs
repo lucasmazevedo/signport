@@ -18,7 +18,7 @@ import { ROOT, readJson } from './support/schemas.mjs';
 const strict = readJson(join(ROOT, 'fixtures/v1/crypto/authorization-jws-strict.vectors.json'));
 const p0 = readJson(join(ROOT, 'fixtures/v1/crypto/authorization-jws.vectors.json'));
 const jcs = readJson(join(ROOT, 'fixtures/v1/crypto/jcs.vectors.json'));
-const ctxFor = (set, c) => ({ trust: set.trust, now: c.verify_at, senderOrigin: set.sender_origin, command: set.command });
+const ctxFor = (set, c) => ({ trust: set.trust, now: c.verify_at, command: { ...set.command, origin: set.sender_origin } });
 const verifyCase = (set, c) => verifyLocalAuthorization(c.jws, ctxFor(set, c));
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const flipUnusedBit = (segment) => segment.slice(0, -1) + ALPHABET[ALPHABET.indexOf(segment.at(-1)) ^ 1];

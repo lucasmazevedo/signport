@@ -45,8 +45,7 @@ function host(Consumption $issued): array
             'trust' => ['issuer' => Hub::ORIGIN, 'instance_id' => DB::scalar('SELECT instance_id FROM installation'), 'jwks' => $jwks,
                 'max_ttl_seconds' => 600, 'clock_skew_seconds' => 30],
             'now' => $claims['nbf'],
-            'senderOrigin' => Hub::ORIGIN,
-            'command' => ['attemptId' => $claims['attempt_id'], 'signedAttributesDigestB64' => $claims['signed_attributes_digest_b64'],
+            'command' => ['attemptId' => $claims['attempt_id'], 'origin' => Hub::ORIGIN, 'signedAttributesDigestB64' => $claims['signed_attributes_digest_b64'],
                 'digestAlgorithm' => $claims['digest_algorithm'], 'signatureAlgorithm' => $claims['signature_algorithm'],
                 'certificateSha256' => $claims['certificate_sha256']],
         ],
@@ -119,7 +118,7 @@ it('never signs on anything but a timely, valid and matching success', function 
 
 it('does not even consume a token it cannot verify', function (): void {
     $host = host($this->issued);
-    $host['ctx']['senderOrigin'] = 'https://other.example.test';
+    $host['ctx']['command']['origin'] = 'https://other.example.test';
 
     expect(Node::ask('consume', [$host])[0])->toBe(['result' => 'ORIGIN_DENIED', 'sent' => [], 'signatures' => 0]);
 });

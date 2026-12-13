@@ -105,6 +105,7 @@ def test_signhash_payload_digest_is_the_signed_attributes_digest(
     payload_schema = validator(registry, "native/request.schema.json#/$defs/SignHashPayload")
     payload = {
         "attemptId": "01936f3c-0000-7000-8000-000000000004",
+        "origin": "https://hub.example.invalid",
         "signedAttributesDigestB64": p.signed_attributes_digest_b64,
         "digestAlgorithm": p.digest_algorithm,
         "signatureAlgorithm": p.signature_algorithm,

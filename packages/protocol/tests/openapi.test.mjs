@@ -262,7 +262,7 @@ describe('Hub contract harmonization (C-01..C-09)', () => {
 
 describe('contract versions', () => {
   it('uses the harmonized draft versions and keeps the API namespaces', () => {
-    expect(readJson(join(ROOT, 'package.json')).version).toBe('0.1.0-draft.2');
+    expect(readJson(join(ROOT, 'package.json')).version).toBe('0.1.0-draft.3');
     expect(engine.info.version).toBe('1.0.0-draft.2');
     expect(hub.info.version).toBe('1.0.0-draft.2');
     for (const o of operations(engine)) if (!o.path.startsWith('/health/')) expect(o.path, o.key).toMatch(/^\/v1\//);

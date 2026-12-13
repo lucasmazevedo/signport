@@ -4,6 +4,8 @@ All notable changes to SignPort are recorded here. Repository releases follow th
 
 ## [Unreleased]
 
+P2 CA-1: Native Messaging `signHash` requires `origin`, the web origin of the page as asserted by the extension, which the host compares with the signed `claims.origin` (it does not authenticate it). Package `0.1.0-draft.2` → `0.1.0-draft.3`; protocol 1, REST, OpenAPI, claims, consent manifest, error codes and crypto vectors unchanged. Breaking for the closed schema before any implementation existed. SPEC §§8.4 and 27.2.
+
 P1.5 Protocol and Specification Harmonization (plan `docs/plans/P1.5-authorization-foundation.md`, revision 4 with final errata, SHA-256 `2537cf89c3229bfa15d6f27fada0d4f9afe54fa29ab5b1300c8d11eaf74f6e59`). Contracts and specification only: no Hub implementation and no functional Engine change. P1.5 remains incomplete.
 
 Separately, one targeted Engine conformance hardening (H-01, below). It changes no contract, no API error code and no `HolderStatus` value.

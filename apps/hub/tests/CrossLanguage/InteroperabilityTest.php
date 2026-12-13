@@ -36,7 +36,7 @@ it('issues tokens that the Protocol reference verifier accepts', function (): vo
         'x' => StrictBase64Url::encode(str_pad($details['ec']['x'], 32, "\0", STR_PAD_LEFT)),
         'y' => StrictBase64Url::encode(str_pad($details['ec']['y'], 32, "\0", STR_PAD_LEFT)),
     ]];
-    $ctx = ['trust' => $trust, 'now' => $claims->get('nbf'), 'senderOrigin' => $vectors['sender_origin'], 'command' => $vectors['command']];
+    $ctx = ['trust' => $trust, 'now' => $claims->get('nbf'), 'command' => [...$vectors['command'], 'origin' => $vectors['sender_origin']]];
     $tampered = substr($jws, 0, -6).($jws[-6] === 'A' ? 'B' : 'A').substr($jws, -5);
 
     expect(Node::ask('verify', [['jws' => $jws, 'ctx' => $ctx], ['jws' => $tampered, 'ctx' => $ctx]]))
