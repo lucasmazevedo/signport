@@ -12,6 +12,7 @@ use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\LocalAuthorization\AuthorizationRevocation;
 use App\Domain\LocalAuthorization\AuthorizationRevocationReason;
+use App\Infrastructure\Database\Row;
 use Illuminate\Database\Connection;
 use LogicException;
 
@@ -59,6 +60,79 @@ final readonly class AttemptOutcomes
         }
 
         return $changed === 1;
+    }
+
+    /**
+     * Materializes the expiry of an attempt whose own deadline passed, or whose bound preparation expired before it was
+     * consumed (plan §10, §15.4). The caller holds the attempt (L8) and its preparation (L10). An authorization still
+     * issued ends in the same transaction. A consumed attempt (`signing`) is ambiguous at its deadline, since a raw
+     * signature may exist: it is held for reconciliation (§10, result deadline), never silently expired.
+     */
+    public function expireDue(string $tenantId, string $attemptId): bool
+    {
+        if ($this->database->transactionLevel() === 0) {
+            throw new LogicException('an attempt changes inside a transaction');
+        }
+        $found = $this->database->selectOne(
+            'SELECT a.status, a.expires_at <= clock_timestamp() AS past, '
+            ."coalesce(a.status IN ('awaiting_consent', 'awaiting_signature') AND p.expires_at <= clock_timestamp(), false) AS preparation_past "
+            .'FROM signing_attempts a LEFT JOIN engine_preparations p ON p.tenant_id = a.tenant_id AND p.attempt_id = a.id '
+            ."WHERE a.tenant_id = ? AND a.id = ? AND a.status IN ('preparing', 'awaiting_consent', 'awaiting_signature', 'signing')",
+            [$tenantId, $attemptId],
+        );
+        if ($found === null) {
+            return false;
+        }
+        $row = Row::of($found);
+        if (! $row->bool('past') && ! $row->bool('preparation_past')) {
+            return false;
+        }
+        if ($row->string('status') === 'signing') {
+            return $this->requireReconciliation($tenantId, $attemptId, 'result_deadline');
+        }
+        $code = $row->bool('past') ? 'attempt_expired' : 'preparation_expired';
+        $this->revocation->expire($tenantId, $attemptId);
+        $this->revocation->ofAttempt($tenantId, $attemptId, AuthorizationRevocationReason::Security, ActorType::System, null);
+        $this->database->update(
+            "UPDATE signing_attempts SET status = 'expired', failure_code = coalesce(failure_code, ?), state_version = state_version + 1 "
+            .'WHERE tenant_id = ? AND id = ?',
+            [$code, $tenantId, $attemptId],
+        );
+        // A reservation that nobody will dispatch any more.
+        $this->database->update(
+            "UPDATE engine_preparations SET request_state = 'unresolved' WHERE tenant_id = ? AND attempt_id = ? AND request_state = 'reserved'",
+            [$tenantId, $attemptId],
+        );
+        $this->audit->record(AuditEvent::AttemptExpired, ActorType::System, $attemptId, ['reason' => $code], null, $tenantId);
+
+        return true;
+    }
+
+    /**
+     * The operator's resolution of a held attempt (plan §10): `reconciliation_required` to `failed`, never back to
+     * eligibility. The hold stays and the Engine preparation is marked for cleanup. The caller holds L8 and L10.
+     */
+    public function closeReconciliation(string $tenantId, string $attemptId): bool
+    {
+        if ($this->database->transactionLevel() === 0) {
+            throw new LogicException('an attempt changes inside a transaction');
+        }
+        $changed = $this->database->update(
+            "UPDATE signing_attempts SET status = 'failed', failure_code = coalesce(failure_code, 'operator_reconciliation'), "
+            ."state_version = state_version + 1 WHERE tenant_id = ? AND id = ? AND status = 'reconciliation_required'",
+            [$tenantId, $attemptId],
+        );
+        if ($changed !== 1) {
+            return false;
+        }
+        $this->database->update(
+            'UPDATE engine_preparations SET cancel_requested_at = clock_timestamp() '
+            .'WHERE tenant_id = ? AND attempt_id = ? AND cancel_requested_at IS NULL',
+            [$tenantId, $attemptId],
+        );
+        $this->audit->record(AuditEvent::AttemptFailed, ActorType::Operator, $attemptId, ['reason' => 'operator_reconciliation'], null, $tenantId);
+
+        return true;
     }
 
     /** An attempt-scope incident, once per kind while uncleared (L12 under L8). Returns whether it was newly opened. */

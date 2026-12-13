@@ -7,19 +7,24 @@ declare(strict_types=1);
 
 use App\Domain\Consent\Consents;
 use App\Domain\Documents\Documents;
+use App\Domain\DomainRefused;
 use App\Domain\Engine\CreateEnd;
 use App\Domain\Engine\DeleteEnd;
 use App\Domain\Engine\StartAttempt;
 use App\Domain\Installation\Mode;
+use App\Domain\LocalAuthorization\ConsumeAuthorization;
+use App\Domain\LocalAuthorization\ConsumeRequest;
 use App\Domain\LocalAuthorization\IssueAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Domain\Reconciliation\Reconciler;
 use App\Domain\Signatures\SigningWorkflow;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Engine\EngineClient;
 use App\Infrastructure\Engine\EngineSettings;
 use App\Infrastructure\Engine\EngineTransport;
 use App\Infrastructure\Engine\MonotonicDeadline;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\Dispatch;
 use Tests\Support\Domain;
@@ -225,4 +230,101 @@ it('issues and replays an authorization bound to what the real Engine prepared',
         ->and($claims['signed_attributes_digest_b64'])->toBe($row->signed_attributes_digest_b64)
         ->and($claims['certificate_sha256'])->toBe($row->certificate_sha256)
         ->and(DB::table('engine_observations')->where('attempt_id', $attempt)->where('observed_status', 'prepared')->count())->toBeGreaterThanOrEqual(2);
+});
+
+/**
+ * The simulated signer of the test harness (D-A11): signs the SHA-256 of the signed attributes with the Engine's
+ * synthetic laboratory key and completes the preparation. The Hub has no such path (P5).
+ */
+function realComplete(RealEngine $engine, string $attempt): void
+{
+    $row = DB::selectOne('SELECT p.preparation_id, p.signed_attributes_digest_b64, p.certificate_sha256 FROM engine_preparations p WHERE p.attempt_id = ?', [$attempt]);
+    $key = json_decode((string) file_get_contents($engine->state.'/instance.json'), true)['signer_key_pem'];
+    $digestInfo = hex2bin('3031300d060960864801650304020105000420').base64_decode($row->signed_attributes_digest_b64);
+    expect(openssl_private_encrypt($digestInfo, $signature, $key, OPENSSL_PKCS1_PADDING))->toBeTrue();
+
+    $response = (new Factory)->withToken($engine->token())
+        ->withHeaders(['Idempotency-Key' => 'harness-'.str_replace('-', '', $attempt)])
+        ->post($engine->url()."/v1/pdf/preparations/{$row->preparation_id}/complete", [
+            'attempt_id' => $attempt, 'signature_b64' => base64_encode($signature),
+            'signature_algorithm' => 'RSA_PKCS1_V1_5', 'certificate_sha256' => $row->certificate_sha256,
+        ]);
+    expect($response->status())->toBe(200, $response->body())->and($response->json('status'))->toBe('completed');
+}
+
+/** Reserved by StartAttempt, then prepared, consented, issued and consumed, with passes of the reconciler as the only worker. */
+function realConsumedAttempt(): string
+{
+    [$attempt] = realAttempt(realEngines()[0]);
+    app(Reconciler::class)->run();
+    $consents = app(Consents::class);
+    $consents->record(test()->a->actor(), $attempt, $consents->preview(test()->a->actor(), $attempt)->sha256);
+    $issued = json_decode(app(IssueAuthorization::class)->issue(test()->a->user, $attempt, null), true);
+    $claims = json_decode((string) base64_decode(strtr(explode('.', $issued['jws'])[1], '-_', '+/')), true);
+    app(ConsumeAuthorization::class)->consume(new ConsumeRequest($issued['jws'], $claims['attempt_id'], $claims['certificate_sha256'],
+        $claims['signed_attributes_digest_b64'], '192.0.2.0/24'), new MonotonicDeadline(8));
+
+    return $attempt;
+}
+
+/** Copies a whole Engine state directory, as an operator's snapshot of its volume would. */
+function realCopy(string $from, string $to): void
+{
+    exec('rm -rf '.escapeshellarg($to).' && cp -Rp '.escapeshellarg($from).' '.escapeshellarg($to), result_code: $code);
+    expect($code)->toBe(0);
+}
+
+it('carries one attempt from reservation to the completed Engine signature, surviving an Engine outage', function (): void {
+    app(SecretAdministration::class)->rotate(SecretKind::Sealing);
+    app(SecretAdministration::class)->rotate(SecretKind::Hmac);
+    $engine = realStartEngine();
+    [$attempt] = realAttempt($engine);
+    $engine->stop();
+
+    expect(app(Reconciler::class)->run())->toMatchArray(['creates' => 1, 'failed' => 0])
+        ->and(Dispatch::dispatches($attempt))->toBe(['1 create unknown']);
+    realEngines(add: $engine = new RealEngine($engine->storage, test()->engineOptions, $engine->state, $engine->port));
+    expect(app(Reconciler::class)->run())->toMatchArray(['creates' => 1, 'observations' => 1, 'failed' => 0, 'open_incidents' => 0])
+        ->and(Dispatch::attemptStatus($attempt))->toBe('awaiting_consent');
+
+    $consents = app(Consents::class);
+    $consents->record($this->a->actor(), $attempt, $consents->preview($this->a->actor(), $attempt)->sha256);
+    $issued = json_decode(app(IssueAuthorization::class)->issue($this->a->user, $attempt, null), true);
+    $claims = json_decode((string) base64_decode(strtr(explode('.', $issued['jws'])[1], '-_', '+/')), true);
+    $consumed = json_decode(app(ConsumeAuthorization::class)->consume(new ConsumeRequest($issued['jws'], $claims['attempt_id'],
+        $claims['certificate_sha256'], $claims['signed_attributes_digest_b64'], '192.0.2.0/24'), new MonotonicDeadline(8)), true);
+    expect($consumed['status'])->toBe('consumed');
+    realComplete($engine, $attempt);
+
+    expect(app(Reconciler::class)->run())->toMatchArray(['observations' => 1, 'failed' => 0, 'open_incidents' => 0, 'held' => 0])
+        ->and(Dispatch::attemptStatus($attempt))->toBe('signing')
+        ->and(DB::table('engine_observations')->where('attempt_id', $attempt)->where('observed_status', 'completed')->count())->toBe(1);
+});
+
+it('detects a real Engine rolled back behind what the Hub observed, and gates the installation', function (): void {
+    app(SecretAdministration::class)->rotate(SecretKind::Sealing);
+    app(SecretAdministration::class)->rotate(SecretKind::Hmac);
+    $engine = realStartEngine();
+    $attempt = realConsumedAttempt();
+    // A coordinated snapshot of the Engine while the preparation is still `prepared`: its own checks accept it later.
+    $engine->stop();
+    realCopy($engine->state, $engine->storage.'-state');
+    realCopy($engine->storage, $engine->storage.'-storage');
+    realEngines(add: $engine = new RealEngine($engine->storage, test()->engineOptions, $engine->state, $engine->port));
+    realComplete($engine, $attempt);
+    app(Reconciler::class)->run();
+
+    $engine->stop();
+    realCopy($engine->storage.'-state', $engine->state);
+    realCopy($engine->storage.'-storage', $engine->storage);
+    realEngines(add: new RealEngine($engine->storage, test()->engineOptions, $engine->state, $engine->port));
+    $report = app(Reconciler::class)->run();
+
+    expect($report)->toMatchArray(['failed' => 0])->and($report['open_incidents'])->toBeGreaterThanOrEqual(1)
+        ->and(DB::table('engine_integrity_incidents')->where('kind', 'state_regression')->where('scope', 'global')->count())->toBe(1)
+        ->and(app(Reconciler::class)->run())->toMatchArray(['held' => 1, 'observations' => 0])
+        ->and(Dispatch::attemptStatus($attempt))->toBe('reconciliation_required')
+        ->and(fn () => app(StartAttempt::class)->start($this->a->actor(), $this->a->request(),
+            realEngines()[0]->signerDerBase64(), realEngines()[0]->chainDerBase64(), Hub::ORIGIN))->toThrow(DomainRefused::class, 'integrity incident');
+    exec('rm -rf '.escapeshellarg($engine->storage.'-state').' '.escapeshellarg($engine->storage.'-storage'));
 });

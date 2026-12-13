@@ -152,6 +152,7 @@ Not applicable to v0.1.0: no package, container image, installer or extension is
 - [ ] Deployment resource limits (cgroups/`MemoryMax`, `KillMode=control-group`) and external supervision escalating to SIGKILL.
 - [ ] TLS and reverse-proxy configuration with header and body timeouts; separate Engine and Hub users; `flock` on shared storage.
 - [ ] Clean installation, upgrade, backup and restore validation.
+- [ ] P1.5: durable recovery of the `consume_outcome_unknown` audit (plan P1.5 §32.2). Today the record is best effort by the consume execution; the deviation from §12.2/§15.4 is accepted for development and explicitly authorized pre-alpha only (maintainer, 12/12/2026).
 - [ ] Operational security review, threat model, privacy (LGPD) and cryptographic policy review (L15).
 - [ ] Professional legal review (L12) completed before production use.
 - [ ] Production readiness and supported-deployment documentation, including a supported platform matrix.
