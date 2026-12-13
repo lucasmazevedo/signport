@@ -21,6 +21,13 @@ internal static class Program
             return HostSession.Run(input, output, true, new Dispatcher(Identity, plain), plain);
         }
 
+        // Diagnostic probes of the Windows job: kind, then "bare", "excluded", "handled" or "hardened",
+        // then a synthetic sentinel. They choose their own protections, so they run before any.
+        if (mode == "crash")
+        {
+            return CrashProbe.Run(arguments[1], arguments[2], arguments[3]);
+        }
+
         StandardStreams streams = StandardStreams.Claim();
         var log = new HostLog(streams.Error);
         ProcessFailures.Install(log);
@@ -47,9 +54,6 @@ internal static class Program
                 thread.Start();
                 thread.Join();
                 return 0;
-            // Diagnostic probes of the Windows job: arguments are kind, "hardened" or "bare", sentinel.
-            case "crash":
-                return CrashProbe.Run(arguments[1], arguments[2] == "hardened", arguments[3], log);
             case "unobserved":
                 Abandon(arguments[1]);
                 GC.Collect();
@@ -112,9 +116,15 @@ internal static class NativeNoise
 
 internal static class CrashProbe
 {
-    public static int Run(string kind, bool hardened, string sentinel, HostLog log)
+    public static int Run(string kind, string protection, string sentinel)
     {
-        if (hardened && OperatingSystem.IsWindows())
+        var log = new HostLog(Console.OpenStandardError());
+        if (protection is "handled" or "hardened")
+        {
+            ProcessFailures.Install(log);
+        }
+
+        if (protection is "excluded" or "hardened" && OperatingSystem.IsWindows())
         {
             CrashReporting.Exclude(log);
         }
@@ -164,7 +174,8 @@ internal static class CrashProbe
                 Environment.FailFast(sentinel);
                 break;
             case "access-violation":
-                System.Runtime.InteropServices.Marshal.WriteInt32(1, 0);
+                // Far from the null page, so the runtime treats it as a corrupting fault, not a null reference.
+                System.Runtime.InteropServices.Marshal.WriteInt32(unchecked((nint)0x0000_7FF0_0000_0000), 0);
                 break;
             case "stack-overflow":
                 Recurse(sentinel.Length);

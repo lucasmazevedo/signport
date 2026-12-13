@@ -29,9 +29,16 @@ public sealed class CrashDiagnosticsTests(ITestOutputHelper output)
             settings.SetValue("DumpCount", 100, RegistryValueKind.DWord);
         }
 
+        const string wer = @"SOFTWARE\Microsoft\Windows\Windows Error Reporting";
+        using RegistryKey reporting = Registry.LocalMachine.CreateSubKey(wer);
+        object? disabled = reporting.GetValue("Disabled");
+        output.WriteLine($"PROBE runner WER Disabled={disabled ?? "unset"} service=[{Run("sc.exe", "query", "WerSvc").ReplaceLineEndings(" ")}]");
+        output.WriteLine($"PROBE runner WER service config=[{Run("sc.exe", "qc", "WerSvc").ReplaceLineEndings(" ")}]");
+        // This machine is a throw-away CI runner: reporting is turned on so that the controls can fire.
+        reporting.SetValue("Disabled", 0, RegistryValueKind.DWord);
         try
         {
-            foreach (string mode in (string[])["bare", "hardened"])
+            foreach (string mode in (string[])["bare", "excluded", "handled", "hardened"])
             {
                 foreach (string kind in (string[])["caught", "main", "thread", "finalizer", "failfast", "access-violation", "stack-overflow"])
                 {
@@ -42,6 +49,14 @@ public sealed class CrashDiagnosticsTests(ITestOutputHelper output)
         finally
         {
             Registry.LocalMachine.DeleteSubKeyTree(key, throwOnMissingSubKey: false);
+            if (disabled is null)
+            {
+                reporting.DeleteValue("Disabled", throwOnMissingValue: false);
+            }
+            else
+            {
+                reporting.SetValue("Disabled", disabled);
+            }
         }
     }
 
@@ -79,7 +94,7 @@ public sealed class CrashDiagnosticsTests(ITestOutputHelper output)
         bool inDump = written.Any(f => Contains(File.ReadAllBytes(f), sentinel));
 
         output.WriteLine(
-            $"PROBE kind={kind} mode={mode} exit={process.ExitCode:X8} stdout={stdout.Result.Length} " +
+            $"PROBE kind={kind} mode={mode} exit={process.ExitCode:X8} " +
             $"stderrHasSentinel={stderr.Result.Contains(sentinel, StringComparison.Ordinal)} " +
             $"eventsHaveSentinel={events.Contains(sentinel, StringComparison.Ordinal)} events=[{string.Join(",", providers)}] " +
             $"dumps={written.Length} dumpHasSentinel={inDump} reports={Reports(start)}");
