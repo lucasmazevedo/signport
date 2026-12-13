@@ -110,6 +110,34 @@ public sealed partial class PipelineTests : IDisposable
         Assert.Equal(opens, world.Closed);
     }
 
+    [Theory]
+    [InlineData(false, "CONSENT_DECLINED")]
+    [InlineData(true, "NATIVE_DISCONNECTED")]
+    public void A_signature_made_while_the_operation_was_abandoned_is_discarded(bool disconnect, string code)
+    {
+        using var disconnected = new CancellationTokenSource();
+        Func<byte[], byte[]> sign = world.Sign;
+        world.Sign = digest =>
+        {
+            byte[] signature = sign(digest);
+            if (disconnect)
+            {
+                disconnected.Cancel();
+            }
+            else
+            {
+                world.Withdrawn = true;
+            }
+
+            return signature;
+        };
+
+        SigningResult result = Pipeline(() => hub.Trust).Execute(TestData.RequestId, hub.Command(Claims()), disconnected.Token);
+
+        Assert.Equal((code, null), (result.Code, result.Signature));
+        Assert.Equal((1, 1, 1), (world.Consumes, world.Opens, world.Signs));
+    }
+
     [Fact]
     public void Without_the_turn_no_window_opens_and_nothing_is_consumed()
     {

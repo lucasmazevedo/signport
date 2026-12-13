@@ -58,6 +58,8 @@ MUTANTS = [
      "if (Stop(approval, claims, answered, cancel) is { } late && answered < 0)", "PipelineTests"),
     ("withdrawal ignored", PIPELINE, "        if (approval.Withdrawn || cancel.IsCancellationRequested)\n        {\n            return Abandoned(cancel);",
      "        if (cancel.IsCancellationRequested)\n        {\n            return Abandoned(cancel);", "PipelineTests"),
+    ("abandoned signature returned", PIPELINE, "        // Taken back while the provider was signing: the signature is discarded.\n        if (approval.Withdrawn || cancel.IsCancellationRequested)",
+     "        // Taken back while the provider was signing: the signature is discarded.\n        if (approval.Withdrawn && cancel.IsCancellationRequested)", "PipelineTests"),
     ("turn not required", PIPELINE, "if (held is null)", "if (held is null && expires.Year == 0)", "PipelineTests"),
     ("signing start unbounded", PIPELINE, "time.GetElapsedTime(answered) > SignDeadline", "answered < 0", "PipelineTests"),
     ("signature not verified", PIPELINE, "if (!publicKey.VerifyHash(", "if (signature.Length == 0 && !publicKey.VerifyHash(", "PipelineTests"),

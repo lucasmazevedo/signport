@@ -36,6 +36,30 @@ public sealed class SigningTests
         Assert.False(synthetic.Verifies(SHA256.HashData(Digest), signature));
     }
 
+    /// <summary>The pipeline passes the consent window as the parent of a provider window.</summary>
+    [Theory]
+    [InlineData("cng")]
+    [InlineData("capi")]
+    public void A_key_opened_with_a_parent_window_still_signs(string provider)
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey synthetic = provider == "cng" ? SyntheticKey.Cng() : SyntheticKey.Capi();
+        byte[]? signature = null;
+        var window = new Thread(() =>
+        {
+            var parent = new System.Windows.Window();
+            nint handle = new System.Windows.Interop.WindowInteropHelper(parent).EnsureHandle();
+            using ISigningKey key = new UserStoreSigningKeys().Open(synthetic.Sha256, handle);
+            signature = key.SignHash(Digest);
+            parent.Close();
+        });
+        window.SetApartmentState(ApartmentState.STA);
+        window.Start();
+
+        Assert.True(window.Join(TimeSpan.FromSeconds(30)));
+        Assert.True(synthetic.Verifies(Digest, signature!));
+    }
+
     [Fact]
     public void The_catalog_reads_the_user_store_and_does_not_depend_on_the_key_being_there()
     {

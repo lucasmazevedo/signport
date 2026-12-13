@@ -78,7 +78,10 @@ public sealed class SigningPipeline(
             return Refuse(requestId, ErrorCodes.UnsupportedAlgorithm);
         }
 
+        // The verifier bounds the lifetime from iat; the waits are bounded from now as well.
+        DateTimeOffset latest = time.GetUtcNow().AddSeconds(policy.MaxLifetimeSeconds + policy.ClockSkewSeconds);
         DateTimeOffset expires = DateTimeOffset.FromUnixTimeSeconds(claims.Expires);
+        expires = expires < latest ? expires : latest;
         using IDisposable? held = turn(expires - time.GetUtcNow(), cancel);
         if (held is null)
         {
@@ -165,6 +168,12 @@ public sealed class SigningPipeline(
             // Exactly once: no retry, no other provider.
             signature = key.SignHash((byte[])digest.Clone());
             CrashReporting.Harden();
+        }
+
+        // Taken back while the provider was signing: the signature is discarded.
+        if (approval.Withdrawn || cancel.IsCancellationRequested)
+        {
+            return Refuse(requestId, Abandoned(cancel));
         }
 
         if (!publicKey.VerifyHash(digest, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))

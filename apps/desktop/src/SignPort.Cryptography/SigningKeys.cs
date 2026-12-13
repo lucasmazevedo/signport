@@ -101,8 +101,8 @@ public sealed class UserStoreSigningKeys : ISigningKeys
 
         try
         {
-            using CngKey handle = cng.Key;
-            handle.ParentWindowHandle = parentWindow;
+            // Not disposed here: the object belongs to the RSA instance that will sign.
+            cng.Key.ParentWindowHandle = parentWindow;
         }
         catch (CryptographicException)
         {

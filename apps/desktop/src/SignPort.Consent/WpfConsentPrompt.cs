@@ -61,6 +61,12 @@ public sealed class WpfConsentPrompt(nint owner, TimeProvider time) : IConsentPr
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
             using CancellationTokenRegistration registration = cancel.Register(() => Close(forced: false));
+            // Bounded even if the window never renders and so never starts its own expiry timer.
+            if (!decision.Task.Wait(remaining < TimeSpan.FromDays(1) ? remaining : TimeSpan.FromDays(1), CancellationToken.None))
+            {
+                Close(forced: false);
+            }
+
             bool approvedByUser = decision.Task.GetAwaiter().GetResult();
             return approvedByUser && !cancel.IsCancellationRequested;
         }
@@ -110,6 +116,12 @@ public sealed class WpfConsentPrompt(nint owner, TimeProvider time) : IConsentPr
             }
             finally
             {
+                // A window that went away without closing normally takes the approval back too.
+                if (approved && !ending)
+                {
+                    withdrawn = true;
+                }
+
                 decision.TrySetResult(false);
                 window = null;
                 Dispatcher.CurrentDispatcher.InvokeShutdown();

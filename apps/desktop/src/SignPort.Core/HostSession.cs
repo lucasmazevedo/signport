@@ -16,12 +16,15 @@ public static class HostSession
     public const int ProtocolFailure = 65;
     public const int Denied = 77;
 
-    private sealed record Received(FrameStatus Status, byte[] Message, IOException? Failure);
+    /// <summary>Requests that may wait behind the one being served.</summary>
+    public const int MaxPending = 64;
+
+    private sealed record Received(FrameStatus Status, byte[] Message, IOException? Failure, bool Overflow = false);
 
     public static int Run(Stream input, Stream output, bool callerAllowed, Dispatcher dispatcher, HostLog log)
     {
         // Neither is disposed: the reader may still be blocked on the pipe when the process ends.
-        var received = new BlockingCollection<Received>(boundedCapacity: 4);
+        var received = new BlockingCollection<Received>(boundedCapacity: MaxPending);
         var disconnected = new CancellationTokenSource();
         new Thread(() => Read(input, received, disconnected)) { IsBackground = true }.Start();
         try
@@ -29,6 +32,12 @@ public static class HostSession
             while (true)
             {
                 Received next = received.Take();
+                if (next.Overflow)
+                {
+                    log.Write(HostEvent.Framing, "OVERFLOW");
+                    return ProtocolFailure;
+                }
+
                 switch (next.Status)
                 {
                     case FrameStatus.End:
@@ -92,7 +101,14 @@ public static class HostSession
                 disconnected.Cancel();
             }
 
-            received.Add(next);
+            // The pipe is never left unread while a request is served, or its end would go unseen: a
+            // caller that outruns the queue ends the session instead.
+            if (!received.TryAdd(next))
+            {
+                disconnected.Cancel();
+                received.Add(next.Status == FrameStatus.Message ? next with { Overflow = true } : next);
+                return;
+            }
         }
         while (next.Status == FrameStatus.Message);
     }
