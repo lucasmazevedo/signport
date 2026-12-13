@@ -77,4 +77,22 @@ final class Consumption
         }
         throw new RuntimeException('consumption was not refused');
     }
+
+    /** The other valid ECDSA signature of the same signing input: (r, n − s). */
+    public static function mirrored(string $jws): string
+    {
+        [$header, $payload, $signature] = explode('.', $jws);
+        $bytes = (string) base64_decode(strtr($signature, '-_', '+/'), true);
+        $order = (string) hex2bin('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+        $s = substr($bytes, 32);
+        $difference = '';
+        $borrow = 0;
+        for ($i = 31; $i >= 0; $i--) {
+            $value = ord($order[$i]) - ord($s[$i]) - $borrow;
+            $borrow = $value < 0 ? 1 : 0;
+            $difference = chr($value + 256 * $borrow).$difference;
+        }
+
+        return "$header.$payload.".rtrim(strtr(base64_encode(substr($bytes, 0, 32).$difference), '+/', '-_'), '=');
+    }
 }

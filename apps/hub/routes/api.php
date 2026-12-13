@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\V1\ConsumeAuthorizationController;
 use App\Http\Controllers\Api\V1\InstanceController;
 use App\Http\Controllers\Api\V1\IssueAuthorizationController;
 use App\Http\Controllers\Api\V1\RevokeAuthorizationController;
+use App\Http\Controllers\Web\AttemptStatusController;
 use App\Http\Controllers\Web\ConsentController;
 use App\Http\Controllers\Web\SessionController;
 use App\Http\Controllers\WellKnown\JwksController;
@@ -28,7 +29,7 @@ Route::middleware(['signport.host', 'signport.gate:revoke', 'signport.session', 
     Route::post('/api/v1/local/authorizations/{authorization}/revoke', RevokeAuthorizationController::class)->where('authorization', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}');
 });
 
-// The signer's pages: login and the consent view over the exact document (plan §18.1, AC-39).
+// The signer's pages: login, the consent view over the exact document (plan §18.1, AC-39) and the attempt status (§15.4).
 Route::middleware(['signport.host', 'signport.session', 'signport.page', 'signport.csrf'])->group(function (): void {
     Route::get('/login', [SessionController::class, 'show']);
     Route::post('/login', [SessionController::class, 'store']);
@@ -38,6 +39,7 @@ Route::middleware(['signport.host', 'signport.session', 'signport.page', 'signpo
         Route::get('/consent/{attempt}/document', [ConsentController::class, 'document']);
         Route::post('/consent/{attempt}', [ConsentController::class, 'store']);
         Route::post('/consent/{attempt}/withdraw', [ConsentController::class, 'withdraw']);
+        Route::get('/attempts/{attempt}', [AttemptStatusController::class, 'show']);
     });
 });
 Route::middleware(['signport.host', 'throttle:signport.public'])->group(function (): void {

@@ -35,6 +35,9 @@ use Tests\Support\RealEngine;
  * A4b against the real Engine: the production application under uvicorn (development test profile, loopback, synthetic PDF
  * and PKI of the Engine's own tests). Engine settings used and assumed by the Hub: operation deadline 90 s, idempotency lease 100 s
  * (the Engine requires lease >= deadline + 10 s and deadline > its validation timeout), idempotency retention 86400 s, preparation TTL ceiling 3600 s. Nothing is mocked.
+ * The acceptance profile (SIGNPORT_DIFF_SCALE=10) repeats the lease scenario with the Engine's own defaults (AC-20): lease 300 s,
+ * operation deadline 120 s, retention 86400 s. Both processes read the same host clock; the Hub decides horizons by the database
+ * clock and its own deadlines by the monotonic clock, which the scenario drives.
  */
 beforeEach(function (): void {
     [$this->hub, $this->kid] = Hub::withActiveKey();
@@ -74,7 +77,7 @@ function realStartEngine(array $options = []): RealEngine
     $engine = new RealEngine(test()->storage, $options);
     realEngines(add: $engine);
     test()->engineOptions = $options;
-    Dispatch::point($engine->url(), $engine->token(), 600, 90);
+    Dispatch::point($engine->url(), $engine->token(), 600, (int) $options['--operation-deadline']);
 
     return $engine;
 }
@@ -132,15 +135,16 @@ it('recovers a lost 201 with the same key: the Engine replays the same preparati
     expect(realClientFor($engine)->getPreparation($id, new MonotonicDeadline(20))->succeeded())->toBeTrue();
 });
 
-it('keeps retrying with one key through a live lease, an Engine restart and a lease takeover, and never makes a second preparation', function (): void {
-    $engine = realStartEngine(['--crash-at' => 'after_prepared_blob']);
+function realLeaseTakeover(int $lease, int $deadline): void
+{
+    $engine = realStartEngine(['--crash-at' => 'after_prepared_blob', '--lease' => (string) $lease, '--operation-deadline' => (string) $deadline]);
     [$attempt] = realAttempt($engine);
     $step = 0;
     $now = 0;
     $clock = function () use (&$now): int {
         return $now;
     };
-    $sleeper = function (float $seconds) use (&$step, &$now, $engine): void {
+    $sleeper = function (float $seconds) use (&$step, &$now, $engine, $lease): void {
         $step++;
         if ($step === 1) {
             // The Engine died mid-creation, after reserving the key. Bring the same Engine back, without the fault.
@@ -148,14 +152,14 @@ it('keeps retrying with one key through a live lease, an Engine restart and a le
             unset($options['--crash-at']);
             realEngines(add: new RealEngine($engine->storage, $options, $engine->state, $engine->port));
         } elseif ($step === 2) {
-            sleep(101); // the lease of the dead reserver (100 s) runs out: the next retry is a takeover attempt
-            $now += 101_000_000_000;
+            sleep($lease + 1); // the lease of the dead reserver runs out: the next retry is a takeover attempt
+            $now += ($lease + 1) * 1_000_000_000;
         } else {
             $now += 10_000_000_000_000; // the horizon passes
         }
     };
 
-    $end = Dispatch::dispatcher($sleeper, $clock)->create($this->a->tenant, $attempt);
+    $end = Dispatch::dispatcher($sleeper, $clock)->create(test()->a->tenant, $attempt);
 
     // Send 1 met the crash; send 2 a live lease (503); send 3 the takeover, which this Engine still answers with 503 because
     // the crash left the prepared blob of the reserved id behind until the Engine's own orphan cleanup (E4). The Hub keeps
@@ -168,7 +172,15 @@ it('keeps retrying with one key through a live lease, an Engine restart and a le
         ->and($outcomes[2]->http_status)->toBe(503)
         ->and(Dispatch::requestState($attempt))->toBe('unresolved')->and(Dispatch::attemptStatus($attempt))->toBe('expired')
         ->and(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('preparation_id'))->toBeNull();
+}
+
+it('keeps retrying with one key through a live lease, an Engine restart and a lease takeover, and never makes a second preparation', function (): void {
+    realLeaseTakeover(100, 90);
 });
+
+it('does the same at the Engine default lease of 300 s and operation deadline of 120 s (AC-20)', function (): void {
+    realLeaseTakeover(300, 120);
+})->skip(fn (): bool => (int) getenv('SIGNPORT_DIFF_SCALE') < 10, 'acceptance profile: SIGNPORT_DIFF_SCALE=10');
 
 it('records a definitive Engine refusal and fails the attempt', function (): void {
     $engine = realStartEngine();
@@ -236,7 +248,18 @@ it('issues and replays an authorization bound to what the real Engine prepared',
  * The simulated signer of the test harness (D-A11): signs the SHA-256 of the signed attributes with the Engine's
  * synthetic laboratory key and completes the preparation. The Hub has no such path (P5).
  */
+/** The reference harness, standing in for the P5 result endpoint: it completes only an attempt that is still signing. */
 function realComplete(RealEngine $engine, string $attempt): void
+{
+    $status = Dispatch::attemptStatus($attempt);
+    if ($status !== 'signing') {
+        throw new LogicException("the harness refuses to complete an attempt that is $status");
+    }
+    realForceComplete($engine, $attempt, 200);
+}
+
+/** Signs and asks the Engine to complete, whatever the Hub says. */
+function realForceComplete(RealEngine $engine, string $attempt, int $expected): void
 {
     $row = DB::selectOne('SELECT p.preparation_id, p.signed_attributes_digest_b64, p.certificate_sha256 FROM engine_preparations p WHERE p.attempt_id = ?', [$attempt]);
     $key = json_decode((string) file_get_contents($engine->state.'/instance.json'), true)['signer_key_pem'];
@@ -249,7 +272,8 @@ function realComplete(RealEngine $engine, string $attempt): void
             'attempt_id' => $attempt, 'signature_b64' => base64_encode($signature),
             'signature_algorithm' => 'RSA_PKCS1_V1_5', 'certificate_sha256' => $row->certificate_sha256,
         ]);
-    expect($response->status())->toBe(200, $response->body())->and($response->json('status'))->toBe('completed');
+    expect($response->status())->toBe($expected, $response->body());
+    expect($response->json($expected === 200 ? 'status' : 'code'))->toBe($expected === 200 ? 'completed' : 'SERVICE_UNAVAILABLE');
 }
 
 /** Reserved by StartAttempt, then prepared, consented, issued and consumed, with passes of the reconciler as the only worker. */
@@ -327,4 +351,22 @@ it('detects a real Engine rolled back behind what the Hub observed, and gates th
         ->and(fn () => app(StartAttempt::class)->start($this->a->actor(), $this->a->request(),
             realEngines()[0]->signerDerBase64(), realEngines()[0]->chainDerBase64(), Hub::ORIGIN))->toThrow(DomainRefused::class, 'integrity incident');
     exec('rm -rf '.escapeshellarg($engine->storage.'-state').' '.escapeshellarg($engine->storage.'-storage'));
+});
+
+it('refuses to complete a cancelled attempt, in the harness and then at the Engine (AC-21)', function (): void {
+    app(SecretAdministration::class)->rotate(SecretKind::Sealing);
+    app(SecretAdministration::class)->rotate(SecretKind::Hmac);
+    $engine = realStartEngine();
+    $attempt = realConsumedAttempt();
+    app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
+
+    expect(fn () => realComplete($engine, $attempt))->toThrow(LogicException::class, 'cancelled');
+
+    // Once the wanted cancellation reaches the Engine, even a caller that ignores the Hub gets no signature. Engine
+    // v0.1.0 answers a keyed completion of a terminal preparation with a retryable 503 (its E9 key reservation), not
+    // 409: a P5 result flow must bound its retries and read the preparation.
+    expect(app(Reconciler::class)->run())->toMatchArray(['deletes' => 1, 'failed' => 0]);
+    realForceComplete($engine, $attempt, 503);
+    $id = DB::table('engine_preparations')->where('attempt_id', $attempt)->value('preparation_id');
+    expect(realClientFor($engine)->getPreparation($id, new MonotonicDeadline(20))->value->status)->toBe('cancelled');
 });

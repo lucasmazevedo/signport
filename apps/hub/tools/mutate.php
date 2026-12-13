@@ -99,6 +99,7 @@ $dispatchCrash = ['tests/Integration/EngineDispatchCrashTest.php'];
 $observationTests = ['tests/Integration/EngineObservationTest.php'];
 $recoveryTests = ['tests/Integration/RestoreRecoveryTest.php'];
 
+$sanitized = 'app/Exceptions/SanitizedExceptionHandler.php';
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 $mutations = [
     [$guard, "if (\$this->runtimeEnvironment === 'production' || \$this->configuredEnvironment === 'production') {", 'if (false) {'],
@@ -363,6 +364,15 @@ $mutations = [
     [$recovery, '$this->journal->nextEpoch($installation->restoreEpoch)', '$installation->restoreEpoch + 1', $recoveryTests],
     [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
+    // AC-24: no database exception reaches a log or a console as it is.
+    ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
+    [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],
+    [$sanitized, '&& preg_match(\'/\A[0-9A-Z]{5}\z/\', $state) === 1', ''],
+    [$sanitized, "error_log('signport: a database failure could not be logged');", 'throw $e;'],
+    [$sanitized, "\$database = self::databaseFailure(\$e);\n        if (\$database === null) {\n            parent::reportThrowable",
+        "\$database = null;\n        if (\$database === null) {\n            parent::reportThrowable"],
+    [$sanitized, "\$database = self::databaseFailure(\$e);\n        if (\$database === null) {\n            parent::renderForConsole",
+        "\$database = null;\n        if (\$database === null) {\n            parent::renderForConsole"],
 ];
 // A separate list: one literal above PHPStan's size limit loses the shape of its entries.
 $mutations = array_merge($mutations, [
@@ -439,6 +449,21 @@ $mutations = array_merge($mutations, [
     [$outcomes, "'WHERE tenant_id = ? AND attempt_id = ? AND cancel_requested_at IS NULL',\n            [\$tenantId, \$attemptId],\n        );\n        \$this->audit->record(AuditEvent::AttemptFailed", "'WHERE tenant_id = ? AND attempt_id = ? AND false',\n            [\$tenantId, \$attemptId],\n        );\n        \$this->audit->record(AuditEvent::AttemptFailed", $reconciliationTests],
     ['app/Console/Commands/Reconcile.php', "return \$report['failed'] === 0 ? self::SUCCESS : self::FAILURE;", 'return self::SUCCESS;', $reconciliationTests],
 ]);
+
+// A9: the signer's attempt status page (plan §15.4, D-A10).
+$statusView = 'app/Domain/Signatures/AttemptStatus.php';
+array_push($mutations,
+    [$statusView, "'WHERE a.tenant_id = ? AND a.id = ? AND r.signer_membership_id = ?',", "'WHERE a.tenant_id = ? AND a.id = ? AND ?::text IS NOT NULL',", $issuanceHttp],
+    [$statusView, "l.status = 'issued' AND l.expires_at <= clock_timestamp()", 'false', $issuanceHttp],
+    [$statusView, 'if ($refusal !== null) {', 'if (false) {', $issuanceHttp],
+);
+
+// A9, AC-34: without the composite keys, request, document version and preparation could disagree within a tenant.
+$composite = static fn (string $columns, string $references): string => "FOREIGN KEY ($columns)\n                    REFERENCES $references,";
+array_push($mutations,
+    [$schema, $composite('tenant_id, signing_request_id, document_version_id', 'signing_requests (tenant_id, id, document_version_id)'), '', $schemaTests],
+    [$schema, $composite('tenant_id, attempt_id, signing_request_id, document_version_id', 'signing_attempts (tenant_id, id, signing_request_id, document_version_id)'), '', $schemaTests],
+);
 
 // A suite that already fails would report every mutation as killed.
 $baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests];

@@ -5,9 +5,13 @@
 
 declare(strict_types=1);
 
+use App\Domain\DomainRefused;
 use App\Domain\LocalAuthorization\RevokeAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Domain\Signatures\AttemptStatus;
+use App\Domain\Signatures\SigningWorkflow;
+use App\Domain\Tenancy\Actor;
 use App\Http\Controllers\Api\V1\ConsumeAuthorizationController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -355,3 +359,126 @@ it('revokes for the signer session only, with CSRF and an idempotency key', func
 it('records only the client network in the consume audit', function (string $address, string $prefix): void {
     expect(ConsumeAuthorizationController::prefix($address))->toBe($prefix);
 })->with([['203.0.113.77', '203.0.113.0/24'], ['::ffff:203.0.113.77', '203.0.113.0/24'], ['2001:db8:1234:5678::9', '2001:db8:1234::/48']]);
+
+it('shows an attempt and its authorization only to the signer, without writing or revealing anything else', function (): void {
+    $attempt = Issuance::prepared($this->domain);
+    $token = signIn();
+    browse('GET', "/attempts/$attempt")->assertOk()->assertSee('awaiting_consent')->assertSee('nenhuma');
+
+    preg_match('/name="manifest_sha256" value="([0-9a-f]{64})"/', (string) browse('GET', "/consent/$attempt")->getContent(), $manifest);
+    browse('POST', "/consent/$attempt", ['_token' => $token, 'manifest_sha256' => $manifest[1]])->assertOk();
+    Issuance::answer($attempt);
+    $jws = postIssue($token, bodyFor($attempt), ['Idempotency-Key' => 'synthetic-status-key-000001'])->assertStatus(201)->json('jws');
+
+    $page = browse('GET', "/attempts/$attempt")->assertOk()->assertSee('awaiting_signature')->assertSee('issued');
+    $row = DB::selectOne('SELECT jti, claims_sha256, manifest_sha256 FROM local_authorizations WHERE attempt_id = ?', [$attempt]);
+    expect($page->headers->get('Cache-Control'))->toContain('no-store');
+    foreach ([$row->jti, $row->claims_sha256, $row->manifest_sha256, explode('.', (string) $jws)[1], 'fingerprint'] as $private) {
+        expect((string) $page->getContent())->not->toContain($private);
+    }
+
+    // A passed deadline is shown as expired; the row is left for the sweeper (plan §9.2).
+    DB::statement('ALTER TABLE local_authorizations DISABLE TRIGGER ALL');
+    DB::update("UPDATE local_authorizations SET issued_at = issued_at - interval '1 hour', not_before = not_before - interval '1 hour', "
+        ."expires_at = expires_at - interval '1 hour' WHERE attempt_id = ?", [$attempt]);
+    DB::statement('ALTER TABLE local_authorizations ENABLE TRIGGER ALL');
+    browse('GET', "/attempts/$attempt")->assertOk()->assertSee('expired')->assertDontSee('issued');
+    expect(DB::scalar('SELECT status FROM local_authorizations WHERE attempt_id = ?', [$attempt]))->toBe('issued');
+
+    DB::update("UPDATE signing_attempts SET status = 'reconciliation_required', integrity_hold = true, failure_code = 'result_deadline', "
+        .'state_version = state_version + 1 WHERE id = ?', [$attempt]);
+    browse('GET', "/attempts/$attempt")->assertOk()->assertSee('reconciliation_required')->assertSee('result_deadline');
+});
+
+it('says an authorization was used only while the attempt still waits for its result', function (): void {
+    $consumed = Consumption::issued($this->domain);
+    $consumed->consume();
+    signIn();
+    browse('GET', "/attempts/$consumed->attempt")->assertOk()->assertSee('signing')->assertSee('já foi usada');
+
+    app(SigningWorkflow::class)->cancelAttempt($this->domain->actor(), $consumed->attempt);
+    browse('GET', "/attempts/$consumed->attempt")->assertOk()->assertSee('cancelled')->assertDontSee('já foi usada');
+});
+
+/** Sends the application's own log channel to a file, as configured for production but readable by the test. */
+function captureLog(): string
+{
+    $file = test()->hub->path('hub.log');
+    config(['logging.channels.stderr.level' => 'debug', 'logging.channels.stderr.with.stream' => $file]);
+    app('log')->forgetChannel('stderr');
+
+    return $file;
+}
+
+it('logs a database failure of a session read without the session id, the token or the statement (AC-24)', function (): void {
+    $log = captureLog();
+    $token = signIn();
+    $id = (string) DB::table('sessions')->value('id');
+    $cookie = (string) $this->session;
+    DB::statement('ALTER TABLE sessions RENAME TO sessions_gone');
+    try {
+        $response = browse('GET', '/login', [], ['X-Correlation-Id' => '01890a5d-ac96-774b-bcce-b302099a8057']);
+    } finally {
+        DB::statement('ALTER TABLE sessions_gone RENAME TO sessions');
+    }
+
+    $response->assertStatus(500)->assertJsonPath('code', 'INTERNAL_ERROR');
+    $written = (string) file_get_contents($log);
+    expect($id)->not->toBe('')->and($written)->toContain('database failure', 'QueryException', '"sqlstate":"42P01"',
+        'schema_or_privilege', '01890a5d-ac96-774b-bcce-b302099a8057');
+    foreach ([$id, $token, $cookie, $this->email, 'select', 'sessions', 'Stack trace'] as $private) {
+        expect($written)->not->toContain($private);
+    }
+});
+
+it('logs a refused session write without the row that PostgreSQL describes (AC-24)', function (): void {
+    $log = captureLog();
+    signIn();
+    $id = (string) DB::table('sessions')->value('id');
+    DB::statement('ALTER TABLE sessions ADD CONSTRAINT synthetic_refusal CHECK (false) NOT VALID');
+    try {
+        browse('GET', '/login')->assertStatus(500)->assertJsonPath('code', 'INTERNAL_ERROR');
+    } finally {
+        DB::statement('ALTER TABLE sessions DROP CONSTRAINT synthetic_refusal');
+    }
+
+    $written = (string) file_get_contents($log);
+    expect($written)->toContain('"sqlstate":"23514"', 'integrity_constraint');
+    foreach ([$id, (string) DB::table('sessions')->value('payload'), 'Failing row', 'synthetic_refusal', 'update "', 'DETAIL'] as $private) {
+        expect($written)->not->toContain($private);
+    }
+});
+
+it('prints an uncaught database failure of a command without the statement (AC-24)', function (): void {
+    DB::statement('ALTER TABLE local_authorizations RENAME TO local_authorizations_gone');
+    try {
+        $command = $this->hub->artisan('signport:authorizations:expire');
+        $output = $command->output();
+    } finally {
+        DB::statement('ALTER TABLE local_authorizations_gone RENAME TO local_authorizations');
+    }
+
+    expect($command->wait())->not->toBe(0)->and($output)->toContain('database failure', '42P01')
+        ->not->toContain('select')->not->toContain('local_authorizations');
+});
+
+it('answers 404 to another signer, 401 without a session and nothing without a usable mode', function (): void {
+    $attempt = Issuance::prepared($this->domain);
+    browse('GET', "/attempts/$attempt")->assertStatus(401);
+    $other = Domain::tenant('status-other');
+    $foreign = Issuance::prepared($other);
+    signIn();
+
+    browse('GET', "/attempts/$foreign")->assertNotFound();
+    browse('GET', '/attempts/'.Str::uuid7())->assertNotFound();
+
+    // The view itself refuses another member of the same tenant, whatever the caller checked before.
+    $colleague = Domain::user('status-colleague@example.test');
+    Domain::member($this->domain->tenant, $colleague);
+    expect(fn () => app(AttemptStatus::class)->of(new Actor($this->domain->tenant, $colleague), $attempt))->toThrow(DomainRefused::class, 'not found');
+
+    config()->set('signport.operating_mode', 'prealpha');
+    browse('GET', "/attempts/$attempt")->assertStatus(503);
+    // The view refuses by itself too, not only because the host middleware already did.
+    expect(fn () => app(AttemptStatus::class)->of($this->domain->actor(), $attempt))->toThrow(DomainRefused::class, 'pre-alpha');
+});

@@ -13,6 +13,7 @@ use App\Domain\Signatures\SigningWorkflow;
 use App\Infrastructure\Files\Checkpoints;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\Child;
 use Tests\Support\Consumption;
 use Tests\Support\Dispatch;
 use Tests\Support\Domain;
@@ -247,6 +248,46 @@ it('sends nothing twice while another pass holds the claim', function (): void {
         ->and(Dispatch::creates($this->engine))->toHaveCount(1)
         ->and(Dispatch::dispatches($attempt))->toBe(['1 create created'])
         ->and(Dispatch::attemptStatus($attempt))->toBe('awaiting_consent');
+});
+
+/** A reconciliation pass in its own process, stopped by an attempt row that this session holds. */
+function rcBlockedPass(string $attempt): Child
+{
+    DB::beginTransaction();
+    DB::select('SELECT 1 FROM signing_attempts WHERE id = ? FOR UPDATE', [$attempt]);
+    $environment = ['ENGINE_BASE_URL' => test()->engine->url(), 'ENGINE_SERVICE_TOKEN' => Dispatch::TOKEN, 'PGAPPNAME' => 'reconciler'];
+    $pass = test()->hub->child($environment, base_path('artisan'), 'signport:reconcile');
+    for ($i = 0; $i < 600; $i++) {
+        DB::select('SELECT pg_stat_clear_snapshot()');
+        if (DB::scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'reconciler' AND wait_event_type = 'Lock'") > 0) {
+            return $pass;
+        }
+        usleep(5_000);
+    }
+    throw new RuntimeException('the pass does not wait for a lock');
+}
+
+it('waits for a decision on the attempt and then acts on what that decision left', function (): void {
+    $attempt = Issuance::consented($this->a);
+    rcForce('signing_attempts', "UPDATE signing_attempts SET expires_at = clock_timestamp() - interval '1 second' WHERE id = ?", [$attempt]);
+    $pass = rcBlockedPass($attempt);
+    app(SigningWorkflow::class)->cancelAttempt($this->a->actor(), $attempt);
+    DB::commit();
+
+    expect($pass->wait())->toBe(0)->and(Dispatch::attemptStatus($attempt))->toBe('cancelled');
+});
+
+it('changes nothing when it cannot take the attempt lock in time', function (): void {
+    $attempt = Issuance::consented($this->a);
+    rcForce('signing_attempts', "UPDATE signing_attempts SET expires_at = clock_timestamp() - interval '1 second' WHERE id = ?", [$attempt]);
+    $pass = rcBlockedPass($attempt);
+    $output = $pass->output();
+    DB::rollBack();
+
+    expect($output)->toContain('failed: 1')->and($pass->wait())->toBe(1)
+        ->and(Dispatch::attemptStatus($attempt))->toBe('awaiting_signature')
+        ->and(rcPass())->toMatchArray(['attempts_overdue' => 1, 'failed' => 0])
+        ->and(Dispatch::attemptStatus($attempt))->toBe('expired');
 });
 
 it('records an unavailable Engine as no incident and changes nothing', function (): void {

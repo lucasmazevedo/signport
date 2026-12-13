@@ -212,6 +212,12 @@ it('reserves one preparation per attempt, with the attempt binding and the versi
     $attempt = $a->attempt();
     $insert = fn (array $overrides) => fn () => DB::table('engine_preparations')->insert([...$a->reservation($attempt), ...$overrides]);
 
+    // AC-34: another version with its own consistent bytes, or another request, of the same tenant. Only the composite
+    // key to the attempt can refuse these.
+    $other = DB::table('document_versions')->where('id', $a->version())->first();
+    expect(sqlRefusal($insert(['document_version_id' => $other->id, 'storage_ref' => $other->storage_ref, 'document_sha256' => $other->sha256])))->toBe(FOREIGN)
+        ->and(sqlRefusal($insert(['signing_request_id' => $a->request()])))->toBe(FOREIGN);
+
     expect(sqlRefusal($insert(['tenant_id' => $b->tenant])))->toBe(FOREIGN)
         ->and(sqlRefusal($insert(['document_version_id' => $a->version()])))->toBe(FOREIGN)
         ->and(sqlRefusal($insert(['document_sha256' => str_repeat('0', 64)])))->toBe(FOREIGN)
