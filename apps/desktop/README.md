@@ -110,6 +110,17 @@ Measured on Windows Server 2025 by `CrashDiagnosticsTests`, with error reporting
 
 The protection is the process error mode. The excluded-applications list of Windows Error Reporting does not stop `LocalDumps` and is no longer used. Nothing here resists an administrator, a debugger, an external memory capture, the diagnostic port available to the same user, or a module that resets the error mode (the host sets it again after each key operation; with software keys nothing else was observed, and vendor middleware was not tested). Windows 11 was not measured.
 
+## Hardware experiment (plan D3)
+
+`tests/SignPort.HardwareProbe` is the manual tool for O-1, O-2 and O-3, for a person on Windows 11 x64 with their own A1 and A3 certificates. It opens a real private key and may show the middleware's PIN window. It signs a fixed synthetic digest, never a document.
+
+```powershell
+dotnet run --project tests\SignPort.HardwareProbe -c Release -- list
+dotnet run --project tests\SignPort.HardwareProbe -c Release -- sign <sha256>
+```
+
+Record for each certificate: whether `signature` verifies (O-2 for legacy CSPs), whether a window appears during `open` or during `signhash` and both times (O-1), and whether a second run asks for the PIN again (O-3). Also run it with the device removed. Do not paste certificate names or PINs into the record.
+
 ## Not established
 
 - Windows 11 x64 behaviour: hosted CI is Windows Server.
