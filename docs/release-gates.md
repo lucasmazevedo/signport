@@ -153,6 +153,8 @@ Not applicable to v0.1.0: no package, container image, installer or extension is
 - [ ] TLS and reverse-proxy configuration with header and body timeouts; separate Engine and Hub users; `flock` on shared storage.
 - [ ] Clean installation, upgrade, backup and restore validation.
 - [ ] P1.5: durable recovery of the `consume_outcome_unknown` audit (plan P1.5 §32.2). Today the record is best effort by the consume execution; the deviation from §12.2/§15.4 is accepted for development and explicitly authorized pre-alpha only (maintainer, 12/12/2026).
+- [ ] P1.5: operator-maintained issuer allow-list for certificate labels (plan §18.2.1); until then every label reads `unlisted CA`. Deferred at the PR #55 acceptance; owner: maintainer.
+- [ ] P1.5: scheduled deletion of consent manifests (terminal + 30 days) and of non-witness Engine observations (30 days) (plan §18.2.1, §32.4).
 - [ ] Operational security review, threat model, privacy (LGPD) and cryptographic policy review (L15).
 - [ ] Professional legal review (L12) completed before production use.
 - [ ] Production readiness and supported-deployment documentation, including a supported platform matrix.

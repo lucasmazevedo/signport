@@ -11,7 +11,7 @@ bash tools/ci/verify-composer.sh "$HOME/.cache/signport-composer"   # autentica 
 ```
 Dentro da imagem, em `apps/hub`: `COMPOSER_PHAR=<phar autenticado> sh tools/install-dependencies.sh` (instalação em estágios; sem `vendor/` prévio), depois `php artisan package:discover`, `vendor/bin/pint --test`, `vendor/bin/phpstan analyse`, `vendor/bin/pest` (precisa de um PostgreSQL descartável: `DB_*` e `SIGNPORT_TEST_PG_EPHEMERAL=1`), `php tools/smoke.php`, `php tools/mutate.php`. O job reutilizável `hub` em `.github/workflows/scaffold.yml` é a sequência de referência. O [fluxo de validação por marco](../../docs/agent-workflow.md#development-efficiency-and-ci-validation) define quando usar cada nível e como selecionar testes e mutações.
 
-Os testes entre linguagens (`tests/CrossLanguage`) exigem o Node 22.19.0 (`SIGNPORT_NODE`) e `pnpm install --frozen-lockfile` em `packages/protocol`; sem eles a suíte falha (não pula). `SIGNPORT_DIFF_SCALE=<n>` amplia os corpora (usar `php -d memory_limit=4G`).
+Os testes entre linguagens (`tests/CrossLanguage`) exigem o Node 22.19.0 (`SIGNPORT_NODE`) e `pnpm install --frozen-lockfile` em `packages/protocol`; sem eles a suíte falha (não pula). `SIGNPORT_DIFF_SCALE=<n>` amplia os corpora (usar `php -d memory_limit=4G`). Com 10 (perfil de aceite) roda também o corpus JCS registrado (`JcsAcceptanceCorpusTest`) e o cenário de lease com os valores padrão do Engine.
 
 ## Instalação e chaves (A2a)
 Configuração em `.env.example`. `SIGNPORT_AUTHZ_KEYRING_DIR` e `SIGNPORT_RECOVERY_STATE_DIR` são caminhos absolutos, separados, fora do repositório e **fora dos backups do banco**, do usuário do Hub (`0700`/`0600`, sem links; os diretórios acima deles também não devem ser links que mudem de destino com o Hub em execução). Fora de loopback, `DB_SSLMODE=verify-full` é obrigatório.
@@ -90,6 +90,8 @@ Decisões do mantenedor ao aceitar o A2b (PR #54). **Aceite condicional, só par
 `composer.lock` é versionado. `vendor-manifest.sources.txt` e `vendor-manifest.generated.txt` registram a árvore revisada; qualquer mudança do lock exige revisar a árvore e regenerar os manifestos no mesmo PR (`php tools/vendor-manifest.php`). Um manifesto igual não prova autenticidade do publisher; a proveniência das dependências transitivas continua **pendente** (D-A15).
 
 ## Emissão de autorização (A5)
+
+`GET /attempts/{attempt}` é a página de status do signatário (D-A10): somente leitura, mostra o estado da tentativa, o motivo e o estado da última autorização (vencida aparece como `expired` sem gravar); outro usuário recebe 404. Não é contrato de API.
 
 `POST /api/v1/local/authorizations` recebe só `{"attempt_id"}`: sessão `signport_session` (Secure, HttpOnly, SameSite=Strict; a linha guarda só id, usuário, token CSRF e dados do framework, sem IP nem user agent) e `X-XSRF-TOKEN`. Telas mínimas em `/login` e `/consent/{attempt}`; o PDF exibido são os bytes exatos da versão imutável (AC-39). Antes de decidir, cada emissão e cada replay leem o Engine de novo; a decisão corre sob F0 e a ordem de locks do plano §12.3, com um único instante do relógio do PostgreSQL.
 
