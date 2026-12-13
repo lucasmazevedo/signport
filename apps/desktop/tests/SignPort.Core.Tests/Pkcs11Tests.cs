@@ -228,18 +228,23 @@ public sealed class SoftHsmTests(SoftHsmToken token) : IClassFixture<SoftHsmToke
     }
 
     [Theory]
-    [InlineData(SoftHsmToken.NoKey, ErrorCodes.DriverUnavailable)]
-    [InlineData(SoftHsmToken.NoSign, ErrorCodes.UnsupportedAlgorithm)]
-    [InlineData(SoftHsmToken.OtherMechanism, ErrorCodes.UnsupportedAlgorithm)]
-    [InlineData(SoftHsmToken.LoginPerUse, ErrorCodes.DriverUnavailable)]
-    public void Unusable_keys_fail_with_their_code(string which, string code)
+    [InlineData(SoftHsmToken.NoKey, ErrorCodes.DriverUnavailable, false)]
+    [InlineData(SoftHsmToken.NoSign, ErrorCodes.UnsupportedAlgorithm, false)]
+    [InlineData(SoftHsmToken.OtherMechanism, ErrorCodes.UnsupportedAlgorithm, true)]
+    [InlineData(SoftHsmToken.LoginPerUse, ErrorCodes.DriverUnavailable, false)]
+    public void Unusable_keys_fail_with_their_code(string which, string code, bool refusedByTheModule)
     {
         Assert.True(Available());
         using IDisposable owner = token.Login();
         using Pkcs11Provider provider = Provider();
         using ISigningKey key = provider.Open(token.Certificate(which).Sha256, 0);
 
-        Assert.Equal(code, Assert.Throws<KeyProviderException>(() => key.SignHash((byte[])Digest.Clone())).Code);
+        KeyProviderException refused = Assert.Throws<KeyProviderException>(() => key.SignHash((byte[])Digest.Clone()));
+
+        Assert.Equal(code, refused.Code);
+
+        // A provider check must refuse by itself, before the module is asked to sign.
+        Assert.Equal(refusedByTheModule, refused.InnerException is not null);
     }
 
     [Fact]
