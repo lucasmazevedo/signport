@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System.Security.Cryptography;
+
+namespace SignPort.Core.Tests;
+
+public sealed class ArchitectureTests
+{
+    private static string Desktop => Path.Combine(TestData.RepositoryRoot, "apps", "desktop");
+
+    [Fact]
+    public void Product_projects_never_reference_test_projects_or_packages()
+    {
+        foreach (string project in Directory.EnumerateFiles(Path.Combine(Desktop, "src"), "*.csproj", SearchOption.AllDirectories))
+        {
+            string text = File.ReadAllText(project);
+            Assert.DoesNotContain("tests", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("PackageReference", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void The_development_extension_id_is_derived_from_the_committed_key_and_absent_from_the_product()
+    {
+        byte[] key = Convert.FromBase64String(File.ReadAllText(Path.Combine(Desktop, "dev", "extension-key.pub.b64")).Trim());
+        string derived = new([.. Convert.ToHexStringLower(SHA256.HashData(key))[..32]
+            .Select(c => (char)('a' + Convert.ToInt32(c.ToString(), 16)))]);
+        string id = File.ReadAllText(Path.Combine(Desktop, "dev", "extension-id.txt")).Trim();
+
+        Assert.Equal(derived, id);
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(Desktop, "src"), "*", SearchOption.AllDirectories))
+        {
+            Assert.DoesNotContain(id, File.ReadAllText(file), StringComparison.Ordinal);
+        }
+    }
+}

@@ -1,0 +1,12 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- LibraryImport marshalling; no unsafe code is written by hand. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SignPort.Contracts/SignPort.Contracts.csproj" />
+    <ProjectReference Include="../SignPort.Security/SignPort.Security.csproj" />
+  </ItemGroup>
+</Project>
