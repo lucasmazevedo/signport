@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       desktop: ${{ steps.changes.outputs.desktop }}
+      integration: ${{ steps.changes.outputs.integration }}
     steps:
       - name: Validate invocation
         env:
@@ -37,7 +38,7 @@ jobs:
         run: |
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full commit SHA" >&2; exit 1; }
           case "$MODE:$SCOPE" in
-            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub|targeted:desktop|targeted:host-core) ;;
+            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub|targeted:desktop|targeted:host-core|targeted:integration) ;;
             *) echo "Invalid validation scope" >&2; exit 1 ;;
           esac
           if [[ "$SCOPE" == hub ]]; then
@@ -66,6 +67,9 @@ jobs:
           files=$(git diff --name-only HEAD^1 HEAD)
           if grep -qE '^(apps/desktop/|packages/protocol/|tools/ci/|\.github/workflows/)' <<<"$files"; then
             echo "desktop=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(apps/(desktop|hub|engine)/|packages/protocol/|tests/integration/|tools/ci/|\.github/workflows/)' <<<"$files"; then
+            echo "integration=true" >> "$GITHUB_OUTPUT"
           fi
   check:
     needs: scope
@@ -376,6 +380,10 @@ jobs:
         run: . eng/env.sh && dotnet build SignPort.Desktop.slnx -c Release --no-restore
       - name: Format
         run: . eng/env.sh && dotnet format SignPort.Desktop.slnx --verify-no-changes --no-restore
+      - name: SoftHSM (test infrastructure for the PKCS#11 provider)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: bash tools/ci/install-softhsm.sh
       - name: Core tests
         run: . eng/env.sh && dotnet run --project tests/SignPort.Core.Tests -c Release --no-build
       - name: Native test library (MSVC, from committed source)
@@ -415,3 +423,92 @@ jobs:
       - name: Targeted mutations of the authorization decisions
         if: runner.os == 'Linux' && inputs.mode != 'quick'
         run: . eng/env.sh && python3 -I eng/mutate.py
+  # P2 D6 (plan §9): the Desktop pipeline against the real Hub and Engine over TLS, with SoftHSM and synthetic
+  # keys. Test infrastructure performs what P5 will expose. It is no evidence about Windows or real hardware.
+  integration:
+    needs: scope
+    if: >-
+      (inputs.mode == 'quick' && needs.scope.outputs.integration == 'true') || inputs.mode == 'full' ||
+      (inputs.mode == 'targeted' && inputs.scope == 'integration')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      PHP_IMAGE: signport-hub-runtime:ci
+      POSTGRES_IMAGE: postgres@sha256:32f5fdbf4d27ebe0d4552313126a593400f40b21bff207e43617b2305838bce3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      # SHA-256 and release attestation, checked with an independently authenticated verifier, before
+      # Composer runs (A0S-REV-05). The token is used only to read the public attestation bundle.
+      - name: Verify Composer 2.11.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/ci/verify-composer.sh "$RUNNER_TEMP/composer"
+      - name: Build the derived runtime
+        run: docker build --platform linux/amd64 -t "$PHP_IMAGE" apps/hub/docker
+      - name: Runtime capability check (S-7b)
+        run: >
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges
+          --user "$(id -u):$(id -g)" -v "$PWD/apps/hub/tools:/tools:ro" "$PHP_IMAGE" php /tools/check-runtime.php
+      # Staged installation: dependency content is compared with the reviewed manifests before any
+      # third-party code runs; includes validate --strict, platform requirements, licences and audit.
+      - name: Staged dependency installation (S-6b)
+        run: >
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
+          -v "$PWD:/repo" -v "$RUNNER_TEMP/composer:/phar:ro" -w /repo/apps/hub
+          -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer-home -e COMPOSER_PHAR=/phar/composer.phar
+          "$PHP_IMAGE" sh tools/install-dependencies.sh
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.10'
+          checksum: 'bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c'
+          enable-cache: false
+          working-directory: apps/engine
+      - name: Engine environment
+        working-directory: apps/engine
+        run: |
+          uv python install
+          uv sync --locked
+      - name: .NET SDK from the official distribution (verified)
+        run: bash tools/ci/install-dotnet.sh apps/desktop/.dotnet
+      - name: Build the test host
+        working-directory: apps/desktop
+        run: |
+          . eng/env.sh
+          dotnet restore tests/SignPort.TestHost --locked-mode
+          dotnet build tests/SignPort.TestHost -c Release --no-restore
+      - name: SoftHSM (test infrastructure for the PKCS#11 provider)
+        run: bash tools/ci/install-softhsm.sh
+      - name: PostgreSQL 18 on loopback
+        run: |
+          docker run -d --name pg -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql \
+            -e POSTGRES_USER=signport_hub -e POSTGRES_DB=signport_hub -e POSTGRES_PASSWORD=ephemeral-ci-only \
+            "$POSTGRES_IMAGE"
+          for _ in $(seq 1 60); do
+            docker exec pg pg_isready -h 127.0.0.1 -U signport_hub -q && exit 0
+            sleep 1
+          done
+          docker logs pg
+          exit 1
+      # Trusted by the OS store of this job only; product code has no certificate override.
+      - name: Synthetic TLS authority in the job's trust store
+        run: |
+          uv run --locked --project apps/engine python tests/integration/p2_signing.py pki "$RUNNER_TEMP/integration"
+          sudo cp "$RUNNER_TEMP/integration/ca.pem" /usr/local/share/ca-certificates/signport-integration.crt
+          sudo update-ca-certificates
+      - name: Desktop, Hub and Engine integration
+        env:
+          DB_PORT: '5432'
+          DB_USERNAME: signport_hub
+          DB_DATABASE: signport_hub
+          DB_PASSWORD: ephemeral-ci-only
+        run: |
+          export SIGNPORT_PHP_IMAGE="$PHP_IMAGE"
+          export DOTNET_ROOT="$PWD/apps/desktop/.dotnet"
+          export SIGNPORT_DOTNET="$DOTNET_ROOT/dotnet"
+          export SIGNPORT_TEST_HOST="$PWD/apps/desktop/tests/SignPort.TestHost/bin/Release/net10.0/SignPort.TestHost.dll"
+          uv run --locked --project apps/engine python tests/integration/p2_signing.py run "$RUNNER_TEMP/integration"
