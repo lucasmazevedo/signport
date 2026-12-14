@@ -30,8 +30,10 @@ if ($Unregister) {
 }
 
 if ($Certificate -notmatch '^[0-9a-f]{64}$') { throw '-Certificate takes the 64 hex digits that the probe lists.' }
-$exe = Join-Path $PSScriptRoot 'bin\Release\net10.0-windows\SignPort.HardwareHost.exe'
-if (-not (Test-Path -LiteralPath $exe)) { throw 'Build the solution in Release first.' }
+# The published executable: only that one looks for the runtime in the project and nowhere else.
+$exe = Join-Path $PSScriptRoot 'bin\Release\campaign\SignPort.HardwareHost.exe'
+if (-not (Test-Path -LiteralPath $exe)) { throw 'Publish the harness first: dotnet publish tests/SignPort.HardwareHost -c Release --no-restore' }
+if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\.dotnet\host\fxr'))) { throw 'The project runtime apps\desktop\.dotnet is missing.' }
 $id = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\dev\extension-id.txt') -Raw).Trim()
 if ($id -notmatch '^[a-p]{32}$') { throw 'dev\extension-id.txt does not hold an extension id' }
 

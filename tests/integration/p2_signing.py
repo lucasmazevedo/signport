@@ -397,6 +397,9 @@ def campaign_round(
     }
     if not response.get("success"):
         return summary
+    if revoke or summary["hub_status"] != "consumed":
+        # A signature nobody may have produced: kept as a finding, never completed into a document.
+        return summary | {"outcome": "DEFECT_SIGNED_WITHOUT_CONSUMPTION"}
     artifact = complete(
         engine, issued, response["result"]["signatureB64"], base64.b64decode(certificate["certificateDerB64"]))
     pdf = (engine.storage / artifact["artifact_ref"]).read_bytes()
@@ -659,6 +662,61 @@ def setup(engine: Engine, hub: Lines) -> list[str]:
     )["show"].splitlines()
 
 
+CERTIFICATE_LIMIT = 262_144
+
+
+def certificate_from(path: Path) -> dict | str:
+    """The readCertificate result saved in a file, or why it cannot be used; never anything it contains."""
+    try:
+        with path.open("rb") as file:
+            content = file.read(CERTIFICATE_LIMIT + 1)
+    except FileNotFoundError:
+        return "certificate.json is not there yet"
+    except OSError:
+        return "certificate.json cannot be read"
+    if not content.strip():
+        return "certificate.json is empty"
+    if len(content) > CERTIFICATE_LIMIT:
+        return "certificate.json is too large"
+    try:
+        document = json.loads(content.decode("utf-8-sig"))
+        result = document.get("result", document)
+        chain = result["chainDerB64"]
+        if not isinstance(chain, list):
+            raise TypeError
+        ders = [base64.b64decode(item, validate=True) for item in (result["certificateDerB64"], *chain)]
+        for der in ders:
+            x509.load_der_x509_certificate(der)
+        if result["certificateSha256"] != hashlib.sha256(ders[0]).hexdigest():
+            return "certificate.json: the fingerprint is not that of the certificate"
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return "certificate.json is not a readCertificate response"
+    return {name: result[name] for name in ("certificateSha256", "certificateDerB64", "chainDerB64")}
+
+
+def await_certificate(exchange: Path, ask: Callable[[str], str] = input) -> dict:
+    """Waits for a usable certificate.json, which may already be there. EOF and Ctrl-C end the wait."""
+    while isinstance(found := certificate_from(exchange / "certificate.json"), str):
+        ask(f"{found}. Save it in {exchange} and press Enter (Ctrl-D stops)... ")
+    return found
+
+
+def pasted_response(ask: Callable[[str], str] = input) -> dict:
+    """The response line copied from the test page; {} when the person gives up."""
+    prompt = "command.json written (valid for 120 s). Paste the response line (empty gives up): "
+    while line := ask(prompt).strip():
+        try:
+            response = json.loads(line)
+            if response["success"] is True and isinstance(response["result"]["signatureB64"], str):
+                return response
+            if response["success"] is False and isinstance(response["error"]["code"], str):
+                return response
+        except (ValueError, KeyError, TypeError, RecursionError):
+            pass
+        prompt = "That is not a signHash response line. Copy it again (empty gives up): "
+    return {}
+
+
 def campaign(work: Path, exchange: Path, official_basis: Path | None = None) -> None:
     exchange.mkdir(parents=True, exist_ok=True)
     with services(work, official_basis) as (engine, hub, wire):
@@ -666,27 +724,44 @@ def campaign(work: Path, exchange: Path, official_basis: Path | None = None) -> 
         print("\n".join(setup(engine, hub)))
         shutil.copy(work / "ca.pem", exchange / "ca.pem")
         print(f"\nBasis: {'official' if official_basis else 'SYNTHETIC (no VALIDAR evidence from these PDFs)'}")
-        print(f"Exchange directory: {exchange}\n  ca.pem is there. Save certificate.json there.")
-        input("Press Enter when certificate.json is in the exchange directory... ")
-        certificate = json.loads((exchange / "certificate.json").read_text(encoding="utf-8-sig"))
-        certificate = certificate.get("result", certificate)
+        print(f"Exchange directory: {exchange}\n  ca.pem is there. certificate.json goes there.")
+        try:
+            rounds(engine, hub, wire, exchange)
+        except (EOFError, KeyboardInterrupt):
+            print("\nCampaign stopped. The exchange directory is kept as it is.")
 
-        def obtain(command: dict) -> dict:
-            (exchange / "command.json").write_text(json.dumps(command), encoding="utf-8")
-            answer = input("command.json written (valid for 120 s). Paste the response line: ").strip()
-            return json.loads(answer) if answer else {}
 
+def rounds(engine: Engine, hub: Lines, wire: Wire, exchange: Path) -> None:
+    certificate = await_certificate(exchange, input)
+    print("certificate.json is usable.")
+
+    def obtain(command: dict) -> dict:
+        (exchange / "command.json").write_text(json.dumps(command), encoding="utf-8")
+        return pasted_response(input)
+
+    try:
         while (choice := input("\n[Enter] new signature, r = revoke before signing, q = quit: ").strip()) != "q":
+            if choice not in ("", "r"):
+                continue
+            if hub.process.poll() is not None:
+                print("The Hub process ended; start the campaign again.", file=sys.stderr)
+                return
             before = wire.consumes()
             try:
                 summary = campaign_round(engine, hub, certificate, obtain, exchange, revoke=choice == "r")
+            except EOFError:
+                raise
             except Exception as error:  # noqa: BLE001 - one round failing must not end the campaign
                 print(f"round failed: {type(error).__name__}", file=sys.stderr)
-                continue
+                at = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+                summary = {"at": at, "outcome": "ROUND_FAILED", "error": type(error).__name__}
             summary["consume_requests"] = wire.consumes() - before
             print(json.dumps(summary, indent=2))
             with (exchange / "summary.jsonl").open("a", encoding="utf-8") as record:
                 record.write(json.dumps(summary) + "\n")
+    finally:
+        # Kept between rounds, for the replay experiment; not left behind.
+        (exchange / "command.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

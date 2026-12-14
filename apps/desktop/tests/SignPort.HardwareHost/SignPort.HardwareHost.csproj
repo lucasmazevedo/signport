@@ -7,7 +7,11 @@
     <PlatformTarget>x64</PlatformTarget>
     <StartupHookSupport>false</StartupHookSupport>
     <UseWPF>true</UseWPF>
-    <!-- A browser starts it without DOTNET_ROOT: it runs on the pinned project runtime only. -->
+    <!--
+      A browser starts it without DOTNET_ROOT. The SDK writes this search rule into the executable on publish
+      only, so the campaign runs the published one: it uses the pinned project runtime and nothing else.
+    -->
+    <PublishDir>bin/$(Configuration)/campaign/</PublishDir>
     <AppHostDotNetSearch>AppRelative</AppHostDotNetSearch>
     <AppHostRelativeDotNet>../../../../../.dotnet</AppHostRelativeDotNet>
   </PropertyGroup>

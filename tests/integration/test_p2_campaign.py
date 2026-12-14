@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+"""What the interactive campaign of plan P2 D7 accepts from a person: certificate.json and pasted responses.
+
+Run with the Engine's environment (apps/engine, uv). Synthetic certificate only.
+"""
+
+import base64
+import contextlib
+import datetime as dt
+import hashlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import p2_signing  # noqa: E402
+
+HOLDER = "SYNTHETIC HOLDER NAME"
+
+
+def certificate() -> dict:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, HOLDER)])
+    now = dt.datetime.now(dt.UTC)
+    der = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now).not_valid_after(now + dt.timedelta(days=1))
+        .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+    )
+    return {
+        "certificateSha256": hashlib.sha256(der).hexdigest(),
+        "certificateDerB64": base64.b64encode(der).decode(),
+        "chainDerB64": [],
+    }
+
+
+class CampaignInputTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.exchange = Path(temporary.name)
+        self.file = self.exchange / "certificate.json"
+        self.certificate = certificate()
+
+    def save(self, document: object, encoding: str = "utf-8") -> None:
+        self.file.write_bytes(json.dumps(document).encode(encoding))
+
+    def test_the_response_envelope_and_the_bare_result_are_accepted(self) -> None:
+        for document, encoding in ((self.certificate, "utf-8"), ({"result": self.certificate}, "utf-8-sig")):
+            self.save(document, encoding)
+            self.assertEqual(p2_signing.certificate_from(self.file), self.certificate)
+
+    def test_anything_else_is_explained_without_showing_the_content(self) -> None:
+        good = self.certificate
+        other = base64.b64encode(b"not a certificate").decode()
+        cases = [
+            b"", b"  \n", b"{", b"[]", b"null", b'"text"', b"\xff\xfe\x00", b"[" * 100_000, b" " * 300_000 + b"{}",
+            json.dumps({"success": False, "error": {"code": "CERTIFICATE_NOT_FOUND"}}).encode(),
+            json.dumps({**good, "certificateSha256": "0" * 64}).encode(),
+            json.dumps({**good, "certificateDerB64": other}).encode(),
+            json.dumps({**good, "certificateDerB64": "###"}).encode(),
+            json.dumps({**good, "chainDerB64": "text"}).encode(),
+            json.dumps({**good, "chainDerB64": [other]}).encode(),
+            json.dumps({**good, "chainDerB64": [1]}).encode(),
+        ]
+        for content in cases:
+            self.file.write_bytes(content)
+            reason = p2_signing.certificate_from(self.file)
+            self.assertIsInstance(reason, str, content[:40])
+            self.assertIn("certificate.json", reason)
+            for secret in (HOLDER, good["certificateSha256"], good["certificateDerB64"][:40]):
+                self.assertNotIn(secret, reason)
+
+    def test_the_campaign_waits_for_a_usable_file(self) -> None:
+        steps = [b"", b"{", json.dumps(self.certificate).encode()]
+        prompts: list[str] = []
+
+        def ask(prompt: str) -> str:
+            prompts.append(prompt)
+            self.file.write_bytes(steps.pop(0))
+            return ""
+
+        self.assertEqual(p2_signing.await_certificate(self.exchange, ask), self.certificate)
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("not there yet", prompts[0])
+
+    def test_a_file_already_there_needs_no_answer(self) -> None:
+        self.save(self.certificate)
+        self.assertEqual(p2_signing.await_certificate(self.exchange, self.fail), self.certificate)
+
+    def test_end_of_input_ends_the_wait(self) -> None:
+        def ask(_: str) -> str:
+            raise EOFError
+
+        with self.assertRaises(EOFError):
+            p2_signing.await_certificate(self.exchange, ask)
+
+    def test_only_a_sign_response_line_is_taken(self) -> None:
+        good = {"success": True, "result": {"signatureB64": "AA=="}}
+        refused = {"success": False, "error": {"code": "CONSENT_DECLINED"}}
+        for response in (good, refused):
+            answers = ["", "half {", "[]", '{"success": true}', '{"success": "yes"}', json.dumps(response)][1:]
+            self.assertEqual(p2_signing.pasted_response(lambda _, answers=answers: answers.pop(0)), response)
+        self.assertEqual(p2_signing.pasted_response(lambda _: "  "), {})
+
+    def hub(self, status: str = "consumed", ended: bool = False) -> mock.Mock:
+        answers = {
+            "authorize": {
+                "authorization_id": "1", "attempt_id": "2", "signed_attributes_digest_b64": "AA==",
+                "certificate_sha256": self.certificate["certificateSha256"], "jws": "a.b.c",
+            },
+            "revoke": {},
+            "status": {"status": status},
+        }
+        hub = mock.Mock()
+        hub.ask.side_effect = lambda op, **_: answers[op]
+        hub.process.poll.return_value = 0 if ended else None
+        return hub
+
+    def test_a_signature_without_consumption_is_a_defect_and_completes_nothing(self) -> None:
+        engine = mock.Mock()
+        signed = {"success": True, "result": {"signatureB64": "AA=="}}
+        for status, revoke in (("revoked", True), ("issued", False), ("consumed", True)):
+            summary = p2_signing.campaign_round(
+                engine, self.hub(status), self.certificate, lambda _: signed, self.exchange, revoke=revoke)
+            self.assertEqual(summary["outcome"], "DEFECT_SIGNED_WITHOUT_CONSUMPTION", status)
+        engine.call.assert_not_called()
+        self.assertFalse((self.exchange / "signed").exists())
+
+    def campaign(self, hub: mock.Mock, *answers: object) -> tuple[list[str], str]:
+        """campaign() with no service started: what was written and whether the services were closed."""
+        work = self.exchange / "work"
+        work.mkdir(exist_ok=True)
+        (work / "ca.pem").write_text("synthetic")
+        self.save(self.certificate)
+        closed: list[str] = []
+        script = list(answers)
+
+        @contextlib.contextmanager
+        def services(*_: object):
+            try:
+                yield mock.Mock(pdf="sample.pdf"), hub, mock.Mock(consumes=lambda: 0)
+            finally:
+                closed.append("closed")
+
+        def ask(_: str) -> str:
+            answer = script.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        output = io.StringIO()
+        with (mock.patch.object(p2_signing, "services", services), mock.patch.object(p2_signing, "setup", lambda *_: []),
+              mock.patch("builtins.input", ask), contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
+            p2_signing.campaign(work, self.exchange)
+        self.assertEqual(closed, ["closed"])
+        self.assertEqual(script, [])
+        self.assertFalse((self.exchange / "command.json").exists())
+        return closed, output.getvalue()
+
+    def test_end_of_input_and_interrupt_close_the_campaign_wherever_they_happen(self) -> None:
+        for stop in (EOFError(), KeyboardInterrupt()):
+            for answers in ((stop,), ("", stop)):  # at the menu, and while a response is awaited
+                _, output = self.campaign(self.hub(), *answers)
+                self.assertIn("Campaign stopped", output)
+
+    def test_only_the_menu_answers_start_a_round_and_a_failed_one_is_recorded(self) -> None:
+        hub = self.hub()
+        with mock.patch.object(p2_signing, "campaign_round", side_effect=RuntimeError("secret detail")) as round_:
+            _, output = self.campaign(hub, "x", "quit", "", "q")
+        self.assertEqual(round_.call_count, 1)
+        [line] = (self.exchange / "summary.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(line)["outcome"], "ROUND_FAILED")
+        self.assertNotIn("secret detail", line + output)
+
+    def test_a_hub_that_ended_stops_the_campaign(self) -> None:
+        _, output = self.campaign(self.hub(ended=True), "")
+        self.assertIn("The Hub process ended", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

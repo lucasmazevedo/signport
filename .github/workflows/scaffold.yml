@@ -390,6 +390,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./eng/build-native-test-library.ps1 -Output "$env:RUNNER_TEMP\native"
+      - name: Publish the hardware harness (its runtime search rule exists only when published)
+        if: runner.os == 'Windows'
+        run: . eng/env.sh && dotnet publish tests/SignPort.HardwareHost -c Release --no-restore
       - name: Windows tests (output isolation gate, developer registration, focus spike)
         if: runner.os == 'Windows'
         env:
@@ -462,6 +465,15 @@ jobs:
           -v "$PWD:/repo" -v "$RUNNER_TEMP/composer:/phar:ro" -w /repo/apps/hub
           -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer-home -e COMPOSER_PHAR=/phar/composer.phar
           "$PHP_IMAGE" sh tools/install-dependencies.sh
+      # The campaign restarts on the tree it installed: verified again against both manifests, never reinstalled.
+      - name: Reuse of the verified vendor tree
+        run: >
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
+          -v "$PWD:/repo" -v "$RUNNER_TEMP/composer:/phar:ro" -w /repo/apps/hub
+          -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer-home -e COMPOSER_PHAR=/phar/composer.phar
+          "$PHP_IMAGE" sh tools/install-dependencies.sh --reuse-verified-vendor
+      - name: A vendor tree that differs is refused
+        run: python3 -I -m unittest discover -s tests/integration -p 'test_install_dependencies.py' -v
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: '0.13.10'
@@ -473,6 +485,8 @@ jobs:
         run: |
           uv python install
           uv sync --locked
+      - name: Campaign input handling
+        run: uv run --locked --project apps/engine python -m unittest discover -s tests/integration -p 'test_p2_campaign.py' -v
       - name: .NET SDK from the official distribution (verified)
         run: bash tools/ci/install-dotnet.sh apps/desktop/.dotnet
       - name: Build the test host

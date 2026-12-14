@@ -144,7 +144,7 @@ Record for each certificate: whether `signature` verifies (O-2 for legacy CSPs),
 
 ## Hardware acceptance campaign (plan D7)
 
-Preparation, commands, experiments and the evidence record are in [`docs/architecture/notes/P2-D7-hardware-acceptance.md`](../../docs/architecture/notes/P2-D7-hardware-acceptance.md). `tests/SignPort.HardwareHost` is a test-only host that signs with a real key while the product gate stays closed: its own host name and data directory, one pinned certificate for at most 24 h, `https://localhost` issuers only. It is never registered by the product scripts, referenced by `src/` or distributed.
+Preparation, commands, experiments and the evidence record are in [`docs/architecture/notes/P2-D7-hardware-acceptance.md`](../../docs/architecture/notes/P2-D7-hardware-acceptance.md). `tests/SignPort.HardwareHost` (run from `dotnet publish`, so that it finds the project runtime by itself) is a test-only host that signs with a real key while the product gate stays closed: its own host name and data directory, one pinned certificate for at most 24 h, `https://localhost` issuers only. It is never registered by the product scripts, referenced by `src/` or distributed.
 
 ## Not established
 
