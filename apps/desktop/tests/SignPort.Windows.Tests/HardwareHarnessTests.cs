@@ -25,6 +25,10 @@ public sealed class HardwareHarnessTests
     private static string Tool(string project, string framework) =>
         Path.Combine(Desktop, "tests", project, "bin", "Release", framework, project + ".exe");
 
+    private static string Harness => Path.Combine(Desktop, "tests", "SignPort.HardwareHost", "bin", "Release", "campaign");
+
+    private static string HarnessExecutable => Path.Combine(Harness, "SignPort.HardwareHost.exe");
+
     private static string Data => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SignPort-HardwareAcceptance");
 
@@ -88,6 +92,54 @@ public sealed class HardwareHarnessTests
         }
     }
 
+    /// <summary>
+    /// The published harness finds the runtime beside the project and nowhere else: not through the variables,
+    /// and not in a machine-wide installation, which a CI runner has and a workstation may not.
+    /// </summary>
+    [Fact]
+    public void The_published_harness_uses_only_the_project_runtime()
+    {
+        bool existed = Directory.Exists(Data);
+        string moved = Path.Combine(Path.GetTempPath(), "signport-harness-" + Guid.NewGuid().ToString("N"));
+        string pinned = Path.Combine(Desktop, ".dotnet");
+        Directory.CreateDirectory(moved);
+        try
+        {
+            // No argument: the harness itself answers with its usage code.
+            var (exit, output) = Run(HarnessExecutable, ("DOTNET_ROOT", moved));
+            Assert.True(exit == 64, $"{exit}: {output}");
+
+            foreach (string file in Directory.GetFiles(Harness))
+            {
+                File.Copy(file, Path.Combine(moved, Path.GetFileName(file)));
+            }
+
+            // The same files away from the project: the executable finds no runtime, even when told where one is.
+            (exit, output) = Run(Path.Combine(moved, "SignPort.HardwareHost.exe"), ("DOTNET_ROOT", pinned));
+            Assert.True(exit != 0 && exit != 64, $"{exit}: {output}");
+        }
+        finally
+        {
+            Directory.Delete(moved, recursive: true);
+            if (!existed && Directory.Exists(Data))
+            {
+                Directory.Delete(Data, recursive: true);
+            }
+        }
+    }
+
+    private static (int Exit, string Output) Run(string file, (string Name, string Value) runtime)
+    {
+        var start = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment[runtime.Name] = runtime.Value;
+        start.Environment[runtime.Name + "_X64"] = runtime.Value;
+        using Process process = Process.Start(start)!;
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        Task<string> error = process.StandardError.ReadToEndAsync();
+        Assert.True(process.WaitForExit(60_000), file);
+        return (process.ExitCode, output.Result + error.Result);
+    }
+
     [Fact]
     public void The_probe_identifies_the_provider_and_writes_a_checkable_public_record()
     {
@@ -137,7 +189,7 @@ public sealed class HardwareHarnessTests
     }
 
     private static (int Exit, string Output) Provision(string issuer, string instance) =>
-        Run(Tool("SignPort.HardwareHost", "net10.0-windows"),
+        Run(HarnessExecutable,
             "trust", "add", "--issuer", issuer, "--instance-id", instance, "--key", "kid=" + new string('A', 43));
 
     /// <summary>One signHash through a fresh harness process, with the arguments a browser passes.</summary>
@@ -160,13 +212,14 @@ public sealed class HardwareHarnessTests
             ["authorization"] = command.Authorization,
         };
 
-        var start = new ProcessStartInfo(Tool("SignPort.HardwareHost", "net10.0-windows"))
+        var start = new ProcessStartInfo(HarnessExecutable)
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
         };
-        // As a browser starts it: the pinned runtime is found without this variable.
+        // As a browser starts it: without the variables that name a runtime.
         start.Environment.Remove("DOTNET_ROOT");
+        start.Environment.Remove("DOTNET_ROOT_X64");
         start.ArgumentList.Add(origin);
         start.ArgumentList.Add("--parent-window=0");
         using Process process = Process.Start(start)!;
