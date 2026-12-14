@@ -6,7 +6,7 @@ Extensão SignPort para Chrome e Edge (WXT, Manifest V3, TypeScript). Licença: 
 
 Fundação apenas: service worker, popup de diagnóstico e transporte Native Messaging com `getVersion` e `getCapabilities` (protocolo 1). Não há content script, ponte de página, permissão de host, acesso a certificados, assinatura, confiança de instância nem publicação em loja. O manifesto pede só `nativeMessaging`.
 
-Execução em navegador real **não realizada**: depende de aprovação do binário (P3-Q10). D1 não está totalmente validada. Edge real não foi testado. Compatibilidade com Chromium 111 é declarada no manifesto e nos alvos de build, sem verificação empírica.
+Execução em navegador real **não realizada**: o Chrome for Testing para macOS arm64 foi reprovado na verificação de assinatura e o binário Linux não tem aprovação (P3-Q10, ver DEPENDENCIES.md). D1 não está totalmente validada. Edge real não foi testado. Compatibilidade com Chromium 111 é declarada no manifesto e nos alvos de build, sem verificação empírica.
 
 ## Pré-requisitos e comandos
 

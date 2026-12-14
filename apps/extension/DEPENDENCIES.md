@@ -45,15 +45,18 @@ Two packages declare lifecycle scripts and neither ran: the pnpm self-management
 
 A registry signature shows that the registry served what it recorded, not who built it or from which source. Residual risk is **not accepted** here; D-R13 covers only the v0.1.0 source pre-release.
 
-## Browser binary (P3-Q10) — not downloaded, not executed
+## Browser binary (P3-Q10) — macOS archive downloaded and rejected, never executed
 
 | Item | Value |
 |---|---|
 | Expected by `playwright-core` 1.64.1 | Chromium revision 1248, Chrome for Testing 156.0.8078.4 |
-| macOS arm64 | `https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/mac-arm64/chrome-mac-arm64.zip`, 194831853 bytes, `x-goog-hash` md5 `2AJBFPhM3650HtI0+m23rQ==`, crc32c `EoX+tA==` |
-| Linux x64 (CI) | same path with `linux64`, 200345244 bytes, md5 `D6KeKI8XxyrsWr0noqMHcQ==`, crc32c `pwhCQg==` |
-| Version listed by Google | yes, in the Chrome for Testing `known-good-versions` JSON |
+| macOS arm64 source | URL taken from Google's `156.0.8078.4.json` version metadata |
+| Archive | 194831853 bytes; MD5 and CRC32C equal to the storage object metadata; SHA-256 `987d2f8499c87d21676f78178550cfcbfb1bb53786821e2cff46c5a7e99b58be` (computed here, not published by Google) |
+| Application signature | **failed**: main executable ad hoc and linker-signed, no TeamIdentifier, no sealed resources; `codesign --verify --deep --strict` rejects the bundle; no stapled notarization ticket |
+| Nested code | 17 Mach-O files: 16 ad hoc, only `libwidevinecdm.dylib` signed by Google LLC (`EQHXZ8M8AV`) |
+| Gatekeeper | assessments were already disabled on the workstation, so `spctl` gives no evidence |
+| Linux x64 (CI) | not downloaded; 200345244 bytes; a Linux binary has no code signature |
 
-Observed with HTTP HEAD requests only. Limits: Google publishes no signed checksum or attestation for these archives; the MD5 and CRC32C come from the same server that serves the file and only detect transfer errors; a Linux binary has no code signature to check. On macOS the code signature and notarization can be checked only after download. Licence: Chromium open source (BSD-style) plus bundled components; Chrome for Testing terms were not reviewed. The binary would be used only for tests and never redistributed.
+The approval to use this archive depended on signature and identity verification, so it was not executed. Google publishes no signed checksum or attestation for it; MD5 and CRC32C only detect transfer errors. Licence: the archive points to the Google Chrome terms (`chrome://terms`); no licence specific to Chrome for Testing was found; its stated purpose is browser automation and testing; it is not redistributed. The bundled Widevine module carries its own restrictive notice and no test uses it.
 
-Without approval of this download, the mandatory browser evidence of D1 does not exist, on macOS or on Linux.
+The mandatory browser evidence of D1 does not exist, on macOS or on Linux.
