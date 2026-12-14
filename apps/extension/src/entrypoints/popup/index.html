@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SignPort diagnostics</title>
+    <style>
+      body { min-width: 20rem; margin: 1rem; font: 14px/1.4 system-ui, sans-serif; }
+      h1 { font-size: 1rem; }
+      dt { font-weight: 600; margin-top: 0.5rem; }
+      dd { margin: 0; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <h1>SignPort diagnostics</h1>
+    <dl aria-live="polite">
+      <dt>Host</dt>
+      <dd id="status">Checking…</dd>
+      <dt>Application version</dt>
+      <dd id="application">—</dd>
+      <dt>Protocol version</dt>
+      <dd id="protocol">—</dd>
+      <dt>Platform</dt>
+      <dd id="platform">—</dd>
+      <dt>Algorithms</dt>
+      <dd id="algorithms">—</dd>
+      <dt>Key providers</dt>
+      <dd id="providers">—</dd>
+      <dt>Error</dt>
+      <dd id="error">—</dd>
+    </dl>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
