@@ -1,6 +1,6 @@
 # P3 — Browser Extension: technical plan
 
-**Status: draft (P3-D0), not accepted.** Nothing here is implemented or authorized for implementation. The sequencing exception is [ADR-0018](../architecture/ADR-0018-p3-overlap-with-p2-acceptance.md). §13 separates what the maintainer approved on 14/12/2026, what is approved only as a direction, and what is pending. Items marked *proposal* are not decisions. A bare `Dn` in this plan is a P3 stage; P2 stages and decisions are written `P2 Dn` or `P2-Dn`.
+**Status: P3-D0 approved as the controlling development plan on 14/12/2026**, subject to the stage-specific authorizations and gates defined in this document. P3 formal component acceptance remains blocked pending P2 formal acceptance. Nothing here is implemented or authorized for implementation. The sequencing exception is [ADR-0018](../architecture/ADR-0018-p3-overlap-with-p2-acceptance.md). §13 separates what the maintainer approved on 14/12/2026, what is approved only as a direction, and what is pending. Items marked *proposal* are not decisions. A bare `Dn` in this plan is a P3 stage; P2 stages and decisions are written `P2 Dn` or `P2-Dn`.
 
 ## 1. Requirements and scope
 
