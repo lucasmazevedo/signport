@@ -397,6 +397,9 @@ def campaign_round(
     }
     if not response.get("success"):
         return summary
+    if revoke or summary["hub_status"] != "consumed":
+        # A signature nobody may have produced: kept as a finding, never completed into a document.
+        return summary | {"outcome": "DEFECT_SIGNED_WITHOUT_CONSUMPTION"}
     artifact = complete(
         engine, issued, response["result"]["signatureB64"], base64.b64decode(certificate["certificateDerB64"]))
     pdf = (engine.storage / artifact["artifact_ref"]).read_bytes()
@@ -729,26 +732,36 @@ def campaign(work: Path, exchange: Path, official_basis: Path | None = None) -> 
 
 
 def rounds(engine: Engine, hub: Lines, wire: Wire, exchange: Path) -> None:
-    certificate = await_certificate(exchange)
+    certificate = await_certificate(exchange, input)
     print("certificate.json is usable.")
 
     def obtain(command: dict) -> dict:
         (exchange / "command.json").write_text(json.dumps(command), encoding="utf-8")
-        return pasted_response()
+        return pasted_response(input)
 
-    while (choice := input("\n[Enter] new signature, r = revoke before signing, q = quit: ").strip()) != "q":
-        before = wire.consumes()
-        try:
-            summary = campaign_round(engine, hub, certificate, obtain, exchange, revoke=choice == "r")
-        except EOFError:
-            raise
-        except Exception as error:  # noqa: BLE001 - one round failing must not end the campaign
-            print(f"round failed: {type(error).__name__}", file=sys.stderr)
-            continue
-        summary["consume_requests"] = wire.consumes() - before
-        print(json.dumps(summary, indent=2))
-        with (exchange / "summary.jsonl").open("a", encoding="utf-8") as record:
-            record.write(json.dumps(summary) + "\n")
+    try:
+        while (choice := input("\n[Enter] new signature, r = revoke before signing, q = quit: ").strip()) != "q":
+            if choice not in ("", "r"):
+                continue
+            if hub.process.poll() is not None:
+                print("The Hub process ended; start the campaign again.", file=sys.stderr)
+                return
+            before = wire.consumes()
+            try:
+                summary = campaign_round(engine, hub, certificate, obtain, exchange, revoke=choice == "r")
+            except EOFError:
+                raise
+            except Exception as error:  # noqa: BLE001 - one round failing must not end the campaign
+                print(f"round failed: {type(error).__name__}", file=sys.stderr)
+                at = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+                summary = {"at": at, "outcome": "ROUND_FAILED", "error": type(error).__name__}
+            summary["consume_requests"] = wire.consumes() - before
+            print(json.dumps(summary, indent=2))
+            with (exchange / "summary.jsonl").open("a", encoding="utf-8") as record:
+                record.write(json.dumps(summary) + "\n")
+    finally:
+        # Kept between rounds, for the replay experiment; not left behind.
+        (exchange / "command.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

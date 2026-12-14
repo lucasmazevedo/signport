@@ -43,6 +43,7 @@ cache="${XDG_CACHE_HOME:-$HOME/.cache}/signport/composer"
 cache=$(cd "$cache" && pwd -P)
 case "$cache/" in "$root"/*) echo "the Composer cache must be outside the repository" >&2; exit 64 ;; esac
 [[ -O "$cache" ]] || { echo "the Composer cache belongs to another user" >&2; exit 1; }
+chmod 700 "$cache"
 
 work=$(mktemp -d)
 pg="signport-hardware-pg-$$"

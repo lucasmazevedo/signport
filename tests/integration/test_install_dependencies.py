@@ -105,6 +105,7 @@ class ReuseVendorTest(unittest.TestCase):
     def test_a_changed_generated_file_is_refused(self) -> None:
         (self.project / "vendor" / "autoload.php").write_text("<?php exit;\n")
         self.refused("changed autoload.php")
+        self.assertEqual(self.composer_calls(), [])
 
     def test_an_incomplete_tree_is_refused(self) -> None:
         (self.project / "vendor" / "acme" / "thing.php").unlink()

@@ -110,7 +110,7 @@ On another host, tunnel from Windows with `ssh -L 8443:127.0.0.1:8443 -L 8082:12
 
 **Running again.** A second run finds `apps/hub/vendor` and stops. Add `--reuse-vendor`: the tree is checked, before anything of it runs, against both reviewed manifests and `composer.lock`, then Composer's platform, licence and audit checks run as usual. A tree that differs (a changed, missing or extra file, or a new lock file) is refused and left as it is; removing it and installing cleanly is your decision. Composer downloads are kept in `~/.cache/signport/composer` and are not trusted: the installed tree is compared with the manifests whatever its source.
 
-**`certificate.json`** may already be in the exchange directory, or be saved later: the driver says what is wrong with it, without showing its content, and waits. Ctrl-D or Ctrl-C ends the campaign and keeps the directory.
+**`certificate.json`** may already be in the exchange directory, or be saved later: the driver says what is wrong with it, without showing its content, and waits. Ctrl-D or Ctrl-C ends the campaign and keeps the directory. It then holds signed PDFs that name you (`signed/`, `verify/`): keep it private. `command.json` is removed when the campaign ends. A round recorded as `DEFECT_SIGNED_WITHOUT_CONSUMPTION` is a finding to report at once.
 
 **Official policy, needed for VALIDAR.** Provision a directory outside the repository as in plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) §4 and §8, steps `init --online-revocation` and `provision` only (no PFX is needed), on the same day (one CRL lasts about 6 h). Then pass that directory as the second argument of `p2_hardware.sh`.
 

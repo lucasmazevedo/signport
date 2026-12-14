@@ -109,14 +109,17 @@ public sealed class HardwareHarnessTests
             var (exit, output) = Run(HarnessExecutable, ("DOTNET_ROOT", moved));
             Assert.True(exit == 64, $"{exit}: {output}");
 
-            foreach (string file in Directory.GetFiles(Harness))
+            foreach (string file in Directory.GetFiles(Harness, "*", SearchOption.AllDirectories))
             {
-                File.Copy(file, Path.Combine(moved, Path.GetFileName(file)));
+                string copy = Path.Combine(moved, Path.GetRelativePath(Harness, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(file, copy);
             }
 
             // The same files away from the project: the executable finds no runtime, even when told where one is.
             (exit, output) = Run(Path.Combine(moved, "SignPort.HardwareHost.exe"), ("DOTNET_ROOT", pinned));
-            Assert.True(exit != 0 && exit != 64, $"{exit}: {output}");
+            // The apphost's own answer when it finds no runtime to load.
+            Assert.True(exit == unchecked((int)0x80008083), $"0x{exit:X8}: {output}");
         }
         finally
         {
