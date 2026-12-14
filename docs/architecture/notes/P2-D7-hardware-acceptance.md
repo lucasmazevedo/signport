@@ -48,7 +48,8 @@ A second, focused re-review of the Medium finding alone, at `70fb5bb` and by rea
 |---|---|
 | automated campaign behaviour: harness from a browser-style command line, consent window, refusals, probe, preflight (Windows Server 2025), one `campaign_round` (Linux), campaign input handling, vendor reuse | **tested in CI** with synthetic keys and data |
 | `p2_hardware.sh` | run twice by the maintainer up to Hub and Engine initialization (§6); the options added since have **not** run on a workstation |
-| interactive `campaign` mode beyond initialization: signing rounds, `summary.jsonl` | **not executed** on a workstation |
+| interactive `campaign` mode beyond initialization | one round attempted on a workstation; it **failed** before `command.json` (§6). No signature, consent or PDF |
+| `--diagnose` | refusals and the channel **tested in CI** with synthetic certificates; **not executed** on a workstation |
 | official normative-basis mode | **not executed** |
 | test extension in Chrome | `getVersion`, `getCapabilities` and saving `certificate.json` observed (§6); consent and signing **not executed** |
 | test extension in Edge | **not executed** |
@@ -115,6 +116,18 @@ On another host, tunnel from Windows with `ssh -L 8443:127.0.0.1:8443 -L 8082:12
 **Official policy, needed for VALIDAR.** Provision a directory outside the repository as in plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) §4 and §8, steps `init --online-revocation` and `provision` only (no PFX is needed), on the same day (one CRL lasts about 6 h). Then pass that directory as the second argument of `p2_hardware.sh`.
 
 The script prints the issuer, instance id, key id and thumbprint, copies `ca.pem` into the exchange directory and waits for `certificate.json`. Each run creates a new authority and installation; its server certificate lasts one day. **Before provisioning against a new run**, do the steps of *Cleanup* (§4) for the previous one: `trust add` refuses an issuer that is already pinned.
+
+**A round that fails.** `summary.jsonl` records `ROUND_FAILED` with, when the Hub process is what failed, `stage`, `code`, the class name of the exception, the Engine's error code and HTTP status, and the process status: words from this repository only, never a message, a trace or anything from the certificate. The Hub process is stopped then and the campaign ends. `stage` is one of `document_version`, `certificate_inspection`, `attempt_reservation`, `engine_preparation`, `consent`, `authorization_issuance`, `response_serialization`, `status`, `revocation`, or `channel` when the process answered something else or nothing.
+
+**Diagnosis without the workstation.** With the campaign stopped:
+
+```bash
+bash tests/integration/p2_hardware.sh --reuse-vendor --diagnose /mnt/c/Users/<you>/signport-exchange
+```
+
+It reads `certificate.json`, takes it through the same Hub and Engine as far as an authorization, revokes it at once and prints one line, `{"diagnosis": "passed"}` or `{"diagnosis": "failed", ...}` with the fields above. Nothing is signed and nothing is written into the exchange directory; no Windows step, trust or registration is needed. Add the official basis directory as the second argument if the campaign used one. That line can be shared.
+
+A `tls proxy: closed before the TLS handshake ended` line is a connection that was closed without a request, as a port probe does; it does not reach the Hub.
 
 ### 3.3 Trust, registration and extension
 
@@ -245,6 +258,10 @@ Reported by the maintainer; not automated evidence, and not observed by CI or by
 | Native Messaging (Chrome) | first failed with "Error when communicating with the native messaging host"; after setting `DOTNET_ROOT` and `DOTNET_ROOT_X64` and restarting Chrome, `getVersion` and `getCapabilities` succeeded (SHA-256, `RSA_PKCS1_V1_5`, CNG/CAPI, message limit 262144) | cause: runtime discovery, see §2 |
 | Linux side | Ubuntu 26.04 on WSL2, Docker Engine 29.10.2, Compose 5.8.1, uv 0.13.10, Python 3.13.18; Hub and Engine initialized twice; Composer source manifest 11453 entries, with generated files 11464; platform, licence and audit checks passed | |
 | Campaign mode | ended with `FileNotFoundError` when Enter was pressed before `certificate.json` existed | corrected |
+
+**First signing round (13/12/2026), commit `88f8355`.** Vendor reuse, installation checks, Hub and Engine initialization, `certificate.json`, the forwarding of 8443 and 8082 from Windows over IPv4 (IPv6 loopback attempts failed first), the HTTPS preflight (status 200) and `trust add` of the published harness succeeded. The first round printed `tls proxy: SSLEOFError`, then `round failed: JSONDecodeError`, with `consume_requests` 0; no `command.json` prompt appeared and the Hub process had ended.
+
+What is established from the code and reproduced in tests: the Hub driver had no error boundary, so any exception of a command was printed by the framework as console text on the channel and ended the process with status 0, which the Python side read as `JSONDecodeError`. **Which exception it was is not known.** The `tls proxy` line comes from a connection closed before its handshake, on a separate thread from the Hub process. A synthetic chain of three authorities with an ICP-Brasil-like holder passed the Engine's inspection and preparation in a local run (not in CI), so the shape of such a chain alone does not explain the failure. The next step is the diagnosis of §3.2 with the real certificate.
 
 Not observed: consent, consumption, a full signature through the browser, Edge, Windows 11, an official policy, VALIDAR, anything with A3.
 

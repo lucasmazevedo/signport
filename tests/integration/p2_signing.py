@@ -7,6 +7,9 @@
     p2_signing.py campaign <work> <exchange> [<official basis>]
                                plan P2 D7: serves the same Hub and Engine to a hardware workstation and runs
                                one signature at a time, driven by a person (see tests/integration/p2_hardware.sh)
+    p2_signing.py diagnose <work> <exchange> [<official basis>]
+                               takes <exchange>/certificate.json as far as an authorization, revokes it and says
+                               which stage refused; signs nothing and writes nothing into the exchange directory
 
 Run with the Engine's environment (apps/engine, uv). The Hub runs in its reviewed image with the host network
 (SIGNPORT_PHP_IMAGE) against a PostgreSQL on 127.0.0.1; the Desktop is the built test host
@@ -21,6 +24,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -148,7 +152,13 @@ def serve_tls(work: Path, wire: Wire) -> socketserver.ThreadingTCPServer:
     class Handler(socketserver.BaseRequestHandler):
         def handle(self) -> None:
             try:
-                with context.wrap_socket(self.request, server_side=True) as client:
+                secured = context.wrap_socket(self.request, server_side=True)
+            except (OSError, ssl.SSLError) as error:
+                # A port probe does this: it connects and closes. Nothing reached the Hub.
+                print(f"tls proxy: closed before the TLS handshake ended ({type(error).__name__})", file=sys.stderr)
+                return
+            try:
+                with secured as client:
                     request = read_request(client)
                     if not request:
                         return
@@ -195,29 +205,67 @@ def serve_crl(work: Path, wire: Wire) -> http.server.ThreadingHTTPServer:
     return server
 
 
+# What a failure may say: names and codes from this repository's own code, never free text.
+FAILURE_WORDS = ("stage", "code", "exception", "engine_code", "sqlstate")
+FAILURE_WORD = re.compile(r"[A-Za-z0-9_]{1,64}")
+FAILURE_NUMBERS = ("http_status", "child_exit")
+
+
+class HubFailure(RuntimeError):
+    """The Hub process could not answer a command. It holds controlled fields only and the process is stopped."""
+
+    def __init__(self, reported: object, child_exit: int) -> None:
+        reported = reported if isinstance(reported, dict) else {}
+        self.fields: dict = {
+            name: value for name in FAILURE_WORDS
+            if isinstance(value := reported.get(name), str) and FAILURE_WORD.fullmatch(value)
+        }
+        self.fields.update(
+            {name: value for name in FAILURE_NUMBERS if type(value := reported.get(name)) is int and value}
+        )
+        self.fields["child_exit"] = child_exit
+        super().__init__(json.dumps(self.fields))
+
+
 class Lines:
-    """A child process that answers one JSON line per command."""
+    """A child process that answers one JSON line per command. Anything else stops it; its output is never shown."""
 
     def __init__(self, command: list[str]) -> None:
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def read(self) -> dict:
-        line = self.process.stdout.readline()
-        if not line:
-            raise RuntimeError(f"{self.process.args[0]} ended with {self.process.wait()}")
-        return json.loads(line)
+        try:
+            line = self.process.stdout.readline()
+            answer = json.loads(line) if line else None
+        except (ValueError, RecursionError):
+            raise self.failure({"stage": "channel", "code": "invalid_response"}) from None
+        if answer is None and not line:
+            raise self.failure({"stage": "channel", "code": "child_ended"})
+        if not isinstance(answer, dict):
+            raise self.failure({"stage": "channel", "code": "invalid_response"})
+        if "failure" in answer:
+            raise self.failure(answer["failure"])
+        return answer
+
+    def failure(self, reported: object) -> HubFailure:
+        return HubFailure(reported, self.stop())
 
     def ask(self, **command: object) -> dict:
-        self.process.stdin.write(json.dumps(command) + "\n")
-        self.process.stdin.flush()
+        try:
+            self.process.stdin.write(json.dumps(command) + "\n")
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            raise self.failure({"stage": "channel", "code": "child_ended"}) from None
         return self.read()
 
-    def stop(self) -> None:
-        self.process.stdin.close()
+    def stop(self) -> int:
+        with contextlib.suppress(OSError):
+            self.process.stdin.close()
         try:
-            self.process.wait(timeout=30)
+            return self.process.wait(timeout=30)
         except subprocess.TimeoutExpired:
             self.process.kill()
+            return self.process.wait()
 
 
 class Desktop:
@@ -630,16 +678,7 @@ def services(work: Path, official_basis: Path | None = None) -> Iterator[tuple[E
     crl = serve_crl(work, wire)
     proxy = serve_tls(work, wire)
     engine = Engine(work, official_basis)
-    uid = f"{os.getuid()}:{os.getgid()}"
-    hub = Lines([
-        "docker", "run", "-i", "--rm", "--network", "host", "--cap-drop", "ALL", "--security-opt",
-        "no-new-privileges", "--user", uid, "-v", f"{ROOT}:/repo", "-v", f"{work}:{work}", "-w", "/repo/apps/hub",
-        "-e", "HOME=/tmp", "-e", "APP_ENV=testing", "-e", "SIGNPORT_OPERATING_MODE=testing",
-        "-e", "SIGNPORT_TEST_PG_EPHEMERAL=1", "-e", "LOG_LEVEL=emergency", "-e", "DB_HOST=127.0.0.1",
-        "-e", "DB_PORT", "-e", "DB_USERNAME", "-e", "DB_DATABASE", "-e", "DB_PASSWORD",
-        os.environ["SIGNPORT_PHP_IMAGE"], "sh", "-ec",
-        "php artisan package:discover --ansi >&2 && exec php tests/Support/integration-hub.php",
-    ])
+    hub = hub_process(work)
     try:
         yield engine, hub, wire
     finally:
@@ -650,9 +689,56 @@ def services(work: Path, official_basis: Path | None = None) -> Iterator[tuple[E
         shutil.rmtree(work / "engine-state", ignore_errors=True)
 
 
+def hub_process(work: Path) -> Lines:
+    uid = f"{os.getuid()}:{os.getgid()}"
+    return Lines([
+        "docker", "run", "-i", "--rm", "--network", "host", "--cap-drop", "ALL", "--security-opt",
+        "no-new-privileges", "--user", uid, "-v", f"{ROOT}:/repo", "-v", f"{work}:{work}", "-w", "/repo/apps/hub",
+        "-e", "HOME=/tmp", "-e", "APP_ENV=testing", "-e", "SIGNPORT_OPERATING_MODE=testing",
+        "-e", "SIGNPORT_TEST_PG_EPHEMERAL=1", "-e", "LOG_LEVEL=emergency", "-e", "DB_HOST=127.0.0.1",
+        "-e", "DB_PORT", "-e", "DB_USERNAME", "-e", "DB_DATABASE", "-e", "DB_PASSWORD",
+        os.environ["SIGNPORT_PHP_IMAGE"], "sh", "-ec",
+        "php artisan package:discover --ansi >&2 && exec php tests/Support/integration-hub.php",
+    ])
+
+
 def run(work: Path) -> None:
     with services(work) as (engine, hub, wire):
         scenarios(work, engine, hub, wire)
+        hub.stop()
+        refusals(work, engine, wire)
+
+
+def refusals(work: Path, engine: Engine, wire: Wire) -> None:
+    """A certificate refused at each of the two places, through the diagnostic path, each on a fresh Hub."""
+    [authority] = foreign_signer(work)["chainDerB64"]
+    (work / "foreign.key.pem").unlink()
+    cases = {
+        # A DER SEQUENCE that is no certificate passes the Hub's envelope check and is refused by inspection.
+        "inspection refusal": (
+            base64.b64encode(bytes([0x30, 0x03, 0x02, 0x01, 0x01])).decode(),
+            {"stage": "certificate_inspection", "code": "engine_rejected"},
+        ),
+        # An authority's certificate is inspected, reserved and then refused by the Engine's signer rules.
+        "preparation refusal": (
+            authority,
+            {"stage": "engine_preparation", "code": "refused", "engine_code": "CERTIFICATE_INVALID",
+             "http_status": 422},
+        ),
+    }
+    for name, (certificate, expected) in cases.items():
+        hub = hub_process(work)
+        try:
+            setup(engine, hub)
+            before = wire.consumes()
+            result = diagnose_certificate(
+                engine, hub, {"certificateDerB64": certificate, "chainDerB64": []})
+        finally:
+            hub.stop()
+        assert result["diagnosis"] == "failed" and result["child_exit"] == 1, (name, result)
+        assert expected.items() <= result.items(), (name, result)
+        assert wire.consumes() == before
+        print(f"PASS {name}: {json.dumps(result)}")
 
 
 def setup(engine: Engine, hub: Lines) -> list[str]:
@@ -731,6 +817,43 @@ def campaign(work: Path, exchange: Path, official_basis: Path | None = None) -> 
             print("\nCampaign stopped. The exchange directory is kept as it is.")
 
 
+def failed_round(error: str) -> dict:
+    print(f"round failed: {error}", file=sys.stderr)
+    return {"at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), "outcome": "ROUND_FAILED", "error": error}
+
+
+def record_round(exchange: Path, summary: dict, consumes: int) -> None:
+    summary["consume_requests"] = consumes
+    print(json.dumps(summary, indent=2))
+    with (exchange / "summary.jsonl").open("a", encoding="utf-8") as record:
+        record.write(json.dumps(summary) + "\n")
+
+
+def diagnose_certificate(engine: Engine, hub: Lines, certificate: dict) -> dict:
+    """One authorization for the certificate, revoked at once: nothing is signed, consented to by a person or kept."""
+    try:
+        issued = hub.ask(
+            op="authorize", pdf=str(engine.pdf), certificate_b64=certificate["certificateDerB64"],
+            chain_b64=certificate["chainDerB64"], ttl=30,
+        )
+        hub.ask(op="revoke", authorization_id=issued["authorization_id"])
+    except HubFailure as failure:
+        return {"diagnosis": "failed"} | failure.fields
+    return {"diagnosis": "passed"}
+
+
+def diagnose(work: Path, exchange: Path, official_basis: Path | None = None) -> None:
+    certificate = certificate_from(exchange / "certificate.json")
+    if isinstance(certificate, str):
+        sys.exit(certificate)
+    with services(work, official_basis) as (engine, hub, _):
+        setup(engine, hub)
+        result = diagnose_certificate(engine, hub, certificate)
+    print(json.dumps(result))
+    if result["diagnosis"] != "passed":
+        sys.exit(1)
+
+
 def rounds(engine: Engine, hub: Lines, wire: Wire, exchange: Path) -> None:
     certificate = await_certificate(exchange, input)
     print("certificate.json is usable.")
@@ -751,18 +874,22 @@ def rounds(engine: Engine, hub: Lines, wire: Wire, exchange: Path) -> None:
                 summary = campaign_round(engine, hub, certificate, obtain, exchange, revoke=choice == "r")
             except EOFError:
                 raise
+            except HubFailure as failure:
+                # The Hub's state is not to be relied on after this: no further round on it.
+                record_round(exchange, failed_round("HubFailure") | failure.fields, wire.consumes() - before)
+                print("The Hub process was stopped; start the campaign again.", file=sys.stderr)
+                return
             except Exception as error:  # noqa: BLE001 - one round failing must not end the campaign
-                print(f"round failed: {type(error).__name__}", file=sys.stderr)
-                at = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
-                summary = {"at": at, "outcome": "ROUND_FAILED", "error": type(error).__name__}
-            summary["consume_requests"] = wire.consumes() - before
-            print(json.dumps(summary, indent=2))
-            with (exchange / "summary.jsonl").open("a", encoding="utf-8") as record:
-                record.write(json.dumps(summary) + "\n")
+                summary = failed_round(type(error).__name__)
+            record_round(exchange, summary, wire.consumes() - before)
     finally:
         # Kept between rounds, for the replay experiment; not left behind.
         (exchange / "command.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    {"pki": pki, "run": run, "campaign": campaign}[sys.argv[1]](*(Path(a).resolve() for a in sys.argv[2:]))
+    command = {"pki": pki, "run": run, "campaign": campaign, "diagnose": diagnose}[sys.argv[1]]
+    try:
+        command(*(Path(a).resolve() for a in sys.argv[2:]))
+    except HubFailure as failure:
+        sys.exit(f"Hub failure: {failure}")
