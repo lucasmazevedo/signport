@@ -53,6 +53,10 @@ No third-party GPL or AGPL runtime dependency. Development-only tools (`pytest`,
 
 No runtime dependencies. Development dependencies (Redocly CLI, Ajv, Vitest and their transitive packages) are not distributed; `lightningcss` (MPL-2.0) arrives transitively through Vitest as a development tool, and the rest are MIT, ISC, BSD-3-Clause or Apache-2.0 (`pnpm licenses list`).
 
+## Extension (`apps/extension`)
+
+Code bundled into the built extension, all MIT: `wxt` 0.21.5, `@wxt-dev/browser` 0.3.10, `ajv` 8.20.0 (runtime helpers) and `fast-deep-equal` 3.1.3. No extension artifact is distributed; a distributed one must carry their copyright notices. Development dependencies are not distributed, `lightningcss` (MPL-2.0) included. Inventory and provenance gaps: `apps/extension/DEPENDENCIES.md`.
+
 ## Normative and trust artifacts
 
 ICP-Brasil root certificates, LPAs and signature policies are obtained by the operator from official ITI channels and are not included in the repository; their redistribution rights are an open gate (L08).
