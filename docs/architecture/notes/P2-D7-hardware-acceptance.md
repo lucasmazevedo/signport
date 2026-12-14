@@ -607,7 +607,7 @@ Submitted by the maintainer (§3.7). Sanitized observations from the five-page *
 
 The signature date is the date declared in the signature, **not** a trusted timestamp.
 
-**Certification path reported:** the holder's RSA A1 certificate, AC SAFEWEB RFB v5, AC Secretaria da Receita Federal do Brasil v4, Autoridade Certificadora Raiz Brasileira v5. Each reports signature `true` and *Expirado (LCR)* `false`. The source was offline: this is **not** evidence that VALIDAR checked revocation online.
+**Certification path reported:** the holder's RSA A1 certificate, AC SAFEWEB RFB v5, AC Secretaria da Receita Federal do Brasil v4, Autoridade Certificadora Raiz Brasileira v5. Each reports signature `true` and `Expirado (LCR): false`. The source was offline: this is **not** evidence that VALIDAR checked revocation online.
 
 **Three validators, each within its scope:**
 
@@ -615,18 +615,12 @@ The signature date is the date declared in the signature, **not** a trusted time
 |---|---|---|---|
 | signature mathematics | `integrity`, `coverage`, `modifications` passed | raw RSA and CMS verified | cipher and digest approved |
 | certification path | `chain`, `validity_period` passed | to an approved official root | *Aprovado* |
-| revocation | `revocation` passed, online | not checked | LCR, offline source |
+| revocation | `revocation` passed, online | not checked | `Expirado (LCR): false`, offline source |
 | normative policy | `policy`, `key_usage` passed | not checked | structure compliant, attributes approved, AD-RB 1.3 identified |
 
 The results are mutually consistent and positive. This is external conformance evidence for **this one PDF**, produced by the integrated Desktop, Hub and Engine campaign. It is not certification or homologation of SignPort, nor evidence about other configurations.
 
-**Artifact binding:** the file name match is established. The byte-level match (SHA-256 of the local PDF against the report) is **not yet confirmed**. After step 1 of §3.7, this prints only `True` or `False`:
-
-```powershell
-$report = (Read-Host 'SHA-256 shown in the report') -replace '\s', ''
-if ($report -notmatch '^[0-9A-Fa-f]{64}$') { throw 'not a SHA-256' }
-(Get-FileHash $pdf -Algorithm SHA256).Hash -eq $report
-```
+**Artifact binding, confirmed:** the file name matches, and the maintainer compared locally the SHA-256 of the original signed PDF with the one shown in the original report: `True`. Neither value is recorded here.
 
 ## 7. Open items
 
@@ -677,7 +671,7 @@ All observations are from **Windows 10**. D7b is defined on Windows 11 x64 (plan
 | A1-11 disconnect | none | not reported | the whole experiment |
 | A1-12 5 s signing start | none | not observed (conditional) | `host.log` lines, only if it occurs |
 | A1-13 registration and cleanup | maintainer | partial | that the page stops reaching the host after `-Unregister` |
-| A1-14 VALIDAR | ITI report (§6) | approved | byte-level binding. Whether a PDF signed on Windows 11 must also be submitted is the maintainer's decision; it is not assumed waived |
+| A1-14 VALIDAR | ITI report (§6) | approved, byte-level binding confirmed | submit the PDF of a new official-basis campaign on Windows 11 too (decided by the maintainer, 14/12/2026) |
 
 Also not handed back: `host.log`. The D1 focus spike and the focus part of O-4 also need Windows 11. D7b lists no concurrency experiment: replay across processes is automated D6 evidence.
 
