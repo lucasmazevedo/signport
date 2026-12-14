@@ -90,6 +90,10 @@ async function exercise(executablePath, browser) {
   const context = await chromium.launchPersistentContext(profile, {
     executablePath,
     headless: process.env.SIGNPORT_BROWSER_HEADED !== "1",
+    // Playwright adds --no-sandbox unless this is set.
+    chromiumSandbox: true,
+    // Nothing of the caller's environment reaches the browser or the host it starts.
+    env: { HOME: work, PATH: "/usr/bin:/bin", TMPDIR: work },
     ignoreDefaultArgs: ["--disable-extensions"],
     args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
   });
