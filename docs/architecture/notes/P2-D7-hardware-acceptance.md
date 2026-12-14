@@ -7,7 +7,7 @@ Three evidence batches (not roadmap stages):
 | Batch | Content | State |
 |---|---|---|
 | D7a | automated security checks and campaign tooling | **accepted** by the maintainer (13/12/2026), §1 |
-| D7b | Windows 11 x64 and a real A1 | **in progress**: synthetic-policy and official-basis signing observed on Windows 10 (§6, compatibility only); Windows 11, VALIDAR and remaining cases pending (§9) |
+| D7b | Windows 11 x64 and a real A1 | **in progress**: synthetic-policy and official-basis signing observed on Windows 10 (§6, compatibility only), with VALIDAR approval of the official PDF; Windows 11 and remaining cases pending (§9) |
 | D7c | real A3, middleware, PIN, protected PKCS#11 authentication | **pending: no hardware** (§5) |
 
 ## 1. D7a — automated evidence
@@ -287,7 +287,7 @@ Expected: `CMS Verification successful`. The command was checked against a synth
 
 **8. ITI VALIDAR** (A1-14): §3.7, only by the maintainer's separate decision.
 
-### 3.7 ITI VALIDAR (manual, not yet performed)
+### 3.7 ITI VALIDAR (manual; performed once, 14/12/2026, §6)
 
 **Decide first: privacy.** The document text is synthetic (plan §12 asks for synthetic PDFs), but the signature carries the holder's **real certificate**: name, fiscal identifiers, issuer. Submitting it discloses them to ITI. The service states that no information or file is stored in ITI's environments; that is its statement, not verified here, and no privacy policy or retention period was found on the pages read (14/12/2026). Nobody else uploads it, nothing automates it, and a new upload is a new decision.
 
@@ -580,11 +580,53 @@ Reported by the maintainer. Windows 10 Pro x64 (**compatibility environment only
 | certificate path to an approved official root | OpenSSL in the independent check | revocation, signature policy |
 | revocation | Engine (`revocation`), online | an independent second check |
 | ICP-Brasil normative policy (AD-RB 1.3) | Engine (`policy`, `chain`, `validity_period`) | external validation |
-| external validation (ITI VALIDAR) | **not submitted** (§3.7) | |
+| external validation (ITI VALIDAR) | the report below, offline source | a fresh online revocation check |
 
 `openssl_cms` stays "not verified against the supplied chain" because the supplied chain has no root; it does not contradict the check against the provisioned roots.
 
 **Cleanup:** the campaign was left with `q`; the CA was removed (0 remaining); `signport_interop.py cleanup` removed the basis directory, reporting that files were unlinked and storage-level wiping is not guaranteed. The public artifacts remain on the workstation. Unregistration of the hardware host after this campaign **has not been reported**.
+
+### ITI VALIDAR report for the official-basis PDF (14/12/2026 02:35:56 BRT)
+
+Submitted by the maintainer (§3.7). Sanitized observations from the five-page *Relatório de conformidade*, as reported by the maintainer; the report and the PDF stay private and were not seen by the author of this note.
+
+| Field | Reported |
+|---|---|
+| *Verificador de Conformidade* / *Validador de Documentos* | 2.33.2 / 3.5.5 |
+| verification source | **Offline** |
+| document | PDF; signatures 1, anchored 1 |
+| file name | equals the PDF of the official-policy campaign |
+| signature type / status | *Destacada* / *Aprovado* |
+| certification path | *Aprovado* |
+| structure | *Em conformidade com o padrão* |
+| asymmetric cipher / message digest | *Aprovada* / `true` |
+| signature date | 14/12/2026 02:30:36 BRT (05:30:36 UTC; the campaign row is 05:31:10 UTC) |
+| mandatory attributes | *Aprovados*: `IdAaEtsSigPolicyId`, `IdContentType`, `IdAaSigningCertificateV2`, `IdMessageDigest`, `SignatureDictionary`, each *Valid* |
+| alerts | *Nenhuma mensagem de alerta* |
+| signature policy | `PA_PAdES_AD_RB_v1_3.der` (AD-RB 1.3) |
+
+The signature date is the date declared in the signature, **not** a trusted timestamp.
+
+**Certification path reported:** the holder's RSA A1 certificate, AC SAFEWEB RFB v5, AC Secretaria da Receita Federal do Brasil v4, Autoridade Certificadora Raiz Brasileira v5. Each reports signature `true` and *Expirado (LCR)* `false`. The source was offline: this is **not** evidence that VALIDAR checked revocation online.
+
+**Three validators, each within its scope:**
+
+| Property | SignPort Engine | OpenSSL (independent) | ITI VALIDAR |
+|---|---|---|---|
+| signature mathematics | `integrity`, `coverage`, `modifications` passed | raw RSA and CMS verified | cipher and digest approved |
+| certification path | `chain`, `validity_period` passed | to an approved official root | *Aprovado* |
+| revocation | `revocation` passed, online | not checked | LCR, offline source |
+| normative policy | `policy`, `key_usage` passed | not checked | structure compliant, attributes approved, AD-RB 1.3 identified |
+
+The results are mutually consistent and positive. This is external conformance evidence for **this one PDF**, produced by the integrated Desktop, Hub and Engine campaign. It is not certification or homologation of SignPort, nor evidence about other configurations.
+
+**Artifact binding:** the file name match is established. The byte-level match (SHA-256 of the local PDF against the report) is **not yet confirmed**. After step 1 of §3.7, this prints only `True` or `False`:
+
+```powershell
+$report = (Read-Host 'SHA-256 shown in the report') -replace '\s', ''
+if ($report -notmatch '^[0-9A-Fa-f]{64}$') { throw 'not a SHA-256' }
+(Get-FileHash $pdf -Algorithm SHA256).Hash -eq $report
+```
 
 ## 7. Open items
 
@@ -595,7 +637,7 @@ Reported by the maintainer. Windows 10 Pro x64 (**compatibility environment only
 | O-3 | middleware PIN caching across processes | nothing about middleware | **open** (needs A3) |
 | O-4 | consent focus and PIN window parenting from Chrome and Edge | focus, visibility, console flash (A1-07); PIN parenting only if a provider window appears | **open** (focus part can be evidenced with A1) |
 | O-5 | why the Engine refuses the preparation for certificate A (§6) | the A1 case itself; from the code, the candidates are the signer rules at preparation (Key Usage, Extended Key Usage, CA flag, validity period, parsing of the chain) | **deferred**: cause unknown |
-| O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **closed for the tested workstation and certificate**: environmental (missing intermediates); two intermediates recovered, same fingerprint, CMS and path to an official root verified, Engine chain, validity, revocation and policy passed. No certificate provider defect established |
+| O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **closed for the tested workstation and certificate**: environmental (missing intermediates); two intermediates recovered, same fingerprint, CMS and path to an official root verified, Engine chain, validity, revocation and policy passed, VALIDAR certification path approved. No certificate provider defect established |
 | O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **corrected** in the HTTP process and the worker; limits in §6 |
 
 ## 8. Residual risks recorded in D7a
@@ -616,39 +658,47 @@ Reported by the maintainer. Windows 10 Pro x64 (**compatibility environment only
 
 ## 9. Blockers and remaining acceptance
 
-### 9.1 D7b status by experiment (14/12/2026)
+### 9.1 D7b acceptance matrix (14/12/2026)
 
-All observations are from **Windows 10**. D7b is defined on Windows 11 x64 (plan §14.5), so **no experiment is accepted**; every row below still has to be run or repeated there.
+All observations are from **Windows 10**. D7b is defined on Windows 11 x64 (plan §14.5), so **no requirement is formally accepted**: each one still has to be run or repeated there. "Observed" below means on Windows 10 only; the remaining action is in addition to that.
 
-| Id | Observed on Windows 10 | Still missing besides Windows 11 |
-|---|---|---|
-| A1-01 | SDK, runtime and build | the preflight output |
-| A1-02 | RSA 2048 listed as eligible | `listCertificates` in the page; masked names; that no key or PIN window appeared |
-| A1-03 | DER hash equals the fingerprint; two intermediates after remediation | nothing |
-| A1-04 | CNG key, legacy CSP name, export policy `None` | whether a window appeared |
-| A1-05 | acquisition and `SignHash` within milliseconds, verified | windows and repeated prompts |
-| A1-06 | verified with OpenSSL | nothing |
-| A1-07 | Chrome and Edge, page and *service worker*, Chrome delay, window visible | Edge delay outcome; foreground or taskbar; initial focus; console flash; provider window placement |
-| A1-08 | marked done | outcomes of Tab and Space, Esc, Enter and closing |
-| A1-09 | full signature, synthetic and official basis | nothing |
-| A1-10 | `REPLAY`, `AUTHORIZATION_REVOKED`, `AUTHORIZATION_EXPIRED`, `CONSENT_DECLINED` | consume counts for replay and expiry |
-| A1-11 | not reported | the whole experiment |
-| A1-12 | not reported | `host.log` lines, only if it occurs |
-| A1-13 | registration works | that the page stops reaching the host after `-Unregister` |
-| A1-14 | not submitted | §3.7 |
+| Requirement | Evidence source | Status | Remaining action besides Windows 11 |
+|---|---|---|---|
+| A1-01 machine | maintainer report | partial | hand back the preflight output |
+| A1-02 enumeration, validity, compatibility | probe | partial | `listCertificates` in the page; masked names; no key or PIN window |
+| A1-03 fingerprint and DER | probe, `certificate.json` | observed | none |
+| A1-04 provider | probe | partial | whether a window appeared |
+| A1-05 acquisition and `SignHash` | probe | partial | windows and repeated prompts |
+| A1-06 independent raw verification | OpenSSL | observed | none |
+| A1-07 browser-launched consent | maintainer, screenshots | partial | Edge delay outcome; foreground or taskbar; initial focus; console flash; provider window placement |
+| A1-08 keyboard | maintainer | marked done, outcomes not reported | Tab and Space, Esc, Enter, closing |
+| A1-09 full signature | `summary.jsonl`, OpenSSL | observed, synthetic and official basis | none |
+| A1-10 refusals | native responses, Hub summary | partial | consume counts for replay and expiry |
+| A1-11 disconnect | none | not reported | the whole experiment |
+| A1-12 5 s signing start | none | not observed (conditional) | `host.log` lines, only if it occurs |
+| A1-13 registration and cleanup | maintainer | partial | that the page stops reaching the host after `-Unregister` |
+| A1-14 VALIDAR | ITI report (§6) | approved | byte-level binding. Whether a PDF signed on Windows 11 must also be submitted is the maintainer's decision; it is not assumed waived |
 
-Also not handed back: `host.log`. The D1 focus spike and the focus part of O-4 also need Windows 11.
+Also not handed back: `host.log`. The D1 focus spike and the focus part of O-4 also need Windows 11. D7b lists no concurrency experiment: replay across processes is automated D6 evidence.
 
-### 9.2 What has been demonstrated, and what has not
+### 9.2 By kind of evidence
 
-- **Demonstrated (Windows 10, compatibility):** real-A1 interoperability of Desktop, Hub and Engine on the official basis, with one signature the Engine judged `valid`, and CMS and path checked independently.
-- **Not demonstrated:** Windows 11; the browser and interface cases above; external validation; anything with A3; the product HTTP process and worker with a real certificate (the campaign uses a test server).
+| Kind | State |
+|---|---|
+| functional real-A1 interoperability (Desktop, Hub, Engine) | demonstrated on Windows 10 |
+| ICP-Brasil normative validation (Engine, AD-RB 1.3) | `valid`, one signature |
+| external VALIDAR approval | approved, the same PDF, offline source |
+| Windows 10 compatibility | observed, compatibility only |
+| Windows 11 formal acceptance | **not started** |
+| browser and consent interface cases | **partial** (A1-07, A1-08, A1-11) |
+| negative cases | refusals observed (A1-10, partial); disconnect not reported |
+| anything with A3 | none (D7c) |
+| product HTTP process and worker with a real certificate | not exercised (the campaign uses a test server) |
 
 ### 9.3 Blockers
 
 - A Windows 11 x64 machine for D7b (and the D1 spike).
-- The remaining A1 cases of §9.1.
-- ITI VALIDAR (§3.7), by the maintainer's decision.
+- The remaining actions of §9.1.
 - A3 hardware (D7c): blocks formal acceptance of D3, and therefore of D4 and D6, and closing D7.
 - O-5 (certificate A refused at preparation) is deferred, cause unknown.
 - Maintainer review. Then, separately, any decision about operational signing.
