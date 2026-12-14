@@ -12,8 +12,8 @@ patched: only the synthetic ICP-Brasil basis is installed, exactly as the Engine
 ``DIR`` keeps the Engine data, the synthetic PKI and the token across restarts, so a restart test brings the same
 Engine (same idempotency records, same preparations) back. The first line on stdout is a JSON document describing the
 instance once it is listening; everything else goes to stderr. Stderr is read by people and copied into reports, and
-a library may name a certificate holder in a message or a traceback: third-party records are not emitted, as in the
-production worker (``signport_engine/api/worker.py``).
+a library may name a certificate holder in a message or a traceback: only the Engine's own messages are written as they
+are. Of any other record (uvicorn's and Python warnings included) only the logger, level and exception class are.
 """
 
 import argparse
@@ -25,6 +25,15 @@ import os
 import secrets
 import sys
 from pathlib import Path
+
+
+class _ControlledRecords(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        if record.name == "signport_engine" or record.name.startswith("signport_engine."):
+            return f"{record.levelname} {record.name} {record.getMessage()}"  # fixed messages; no traceback
+        kind = record.exc_info[0] if record.exc_info else None
+        suffix = f" ({kind.__name__})" if kind else ""
+        return f"{record.levelname} {record.name} third-party record, content withheld{suffix}"
 
 
 def main() -> int:
@@ -44,8 +53,10 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.CRITICAL, stream=sys.stderr, format="%(levelname)s %(name)s %(message)s")
-    logging.getLogger("signport_engine").setLevel(logging.WARNING)
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(_ControlledRecords())
+    logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
+    logging.captureWarnings(True)
 
     root = Path(os.environ["SIGNPORT_ENGINE_ROOT"]).resolve()
     sys.path.insert(0, str(root / "src"))
@@ -159,7 +170,7 @@ def main() -> int:
 
     config = uvicorn.Config(
         create_app(env), host=args.host, port=args.port, lifespan="on", access_log=False, log_level="warning",
-        server_header=False,
+        server_header=False, log_config=None,
     )
     server = uvicorn.Server(config)
 

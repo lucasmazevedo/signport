@@ -417,7 +417,14 @@ SIGNATURE_ONLY = "verified; certificate path not checked"
 def openssl_signature_only(pdf: bytes, certificate_der: bytes, work: Path) -> str:
     """OpenSSL checks the CMS signature and message digest over the PDF's signed bytes, and that the signer is the
     expected certificate. No issuer, trust, validity, revocation or policy is examined (-noverify). Its messages can
-    name the holder and are never shown."""
+    name the holder and are never shown. A check that cannot run says so: the round it belongs to already happened."""
+    try:
+        return _openssl_signature_only(pdf, certificate_der, work)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"not run: {type(error).__name__}"
+
+
+def _openssl_signature_only(pdf: bytes, certificate_der: bytes, work: Path) -> str:
     work.mkdir(parents=True)
     signature = extract_last_signature(pdf)
     (work / "sig.der").write_bytes(signature.cms_der)
@@ -430,8 +437,9 @@ def openssl_signature_only(pdf: bytes, certificate_der: bytes, work: Path) -> st
     )
     if done.returncode != 0:
         return "not verified"
-    found = x509.load_pem_x509_certificate(signer.read_bytes()).public_bytes(serialization.Encoding.DER)
-    return SIGNATURE_ONLY if found == certificate_der else "verified for another certificate"
+    # Every signer's certificate is written there: exactly one signer, and the expected one.
+    found = [c.public_bytes(serialization.Encoding.DER) for c in x509.load_pem_x509_certificates(signer.read_bytes())]
+    return SIGNATURE_ONLY if found == [certificate_der] else "verified for another certificate"
 
 
 def complete_and_verify(engine: Engine, issued: dict, signature: str, work: Path) -> str:

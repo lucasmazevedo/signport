@@ -51,8 +51,8 @@ A second, focused re-review of the Medium finding alone, at `70fb5bb` and by rea
 | interactive `campaign` mode, synthetic policy | **run by the maintainer** on Windows 10 with a real A1: completed signatures and refusals (§6) |
 | `--diagnose` | its refusals and the channel **tested in CI** with synthetic certificates; the complete command **run by the maintainer** on a workstation, with one refusal and one success (§6). The script option is not run in CI |
 | official normative-basis mode | **not executed** |
-| test extension in Chrome | capabilities, `certificate.json`, consent and signing observed (§6) |
-| test extension in Edge | consent and signing observed (§6) |
+| test extension in Chrome | capabilities, `certificate.json`, consent and signing observed (Windows 10, synthetic policy, maintainer-reported, §6) |
+| test extension in Edge | consent and signing observed (Windows 10, synthetic policy, maintainer-reported; some checks without reported outcomes, §6) |
 | Windows 11 experiments (§4) | **not executed** |
 | `HardwareProbe chain` | **tested in CI** with synthetic certificates; **not executed** on a workstation |
 | `openssl_cms_signature` in a campaign summary | **tested in CI**; **not executed** on a workstation |
@@ -140,7 +140,7 @@ A `tls proxy: the TLS handshake did not complete (...)` line is a connection tha
 | certificate path | `openssl_cms` | OpenSSL also builds a path to the certificates the workstation supplied in `chainDerB64`, which it takes as anchors. `no chain supplied`: this check was **not run**, because that array was empty | that those anchors are trusted by anyone: they come from the workstation |
 | normative | `engine_decision`, `engine_checks` | the Engine's validation against its trust bundle and policy basis | with the synthetic basis, nothing about ICP-Brasil |
 
-`openssl_cms_signature` writes the signed content, the CMS and the signer certificate under `verify-signature/` in the exchange directory: they identify the holder, like `signed/`.
+`openssl_cms_signature` writes the signed content, the CMS and the signer certificate and the verified content under `verify-signature/` in the exchange directory: they identify the holder, like `signed/`.
 
 ### 3.3 Trust, registration and extension
 
@@ -357,15 +357,15 @@ From the code: `readCertificate` collects issuers with the Windows chain engine 
 
 ### Finding: holder identity in Engine logs (O-7)
 
-During the campaign the terminal showed a path-building error of pyHanko with the holder's full distinguished name, fiscal identifiers, the issuer's name and a traceback. The library writes the subject **into the message itself**, so dropping tracebacks is not enough. Reproduced with synthetic canaries:
+During the campaign the terminal showed a path-building error of pyHanko with the holder's full distinguished name, fiscal identifiers, the issuer's name and a traceback. The library writes the subject **into the message itself**, so dropping tracebacks is not enough. Reproduced with synthetic canaries (the first row by a test against the real server process; the other two locally, with the product's formatter class and levels in a script, not through a running HTTP process, with no test in the repository):
 
 | Where | Holder name and number | Issuer and traceback |
 |---|---|---|
 | the campaign's test server (no logging configuration) | written | written |
-| the product HTTP process with `ENGINE_ISOLATION=inline` (refused in production) | **written**, in the JSON `event` | not written |
-| the isolated worker (default, mandatory in production) | not written | not written |
+| the configuration of the product HTTP process, `ENGINE_ISOLATION=inline` (refused in production) | **written**, in the JSON `event` | not written |
+| the configuration of the isolated worker (default, mandatory in production) | not written | not written |
 
-The test server now drops third-party records, as the worker does; a test runs the real server process with a canary certificate. **The `inline` path is product code and is not changed**: the proposed correction awaits approval. Terminal output of the earlier campaign holds personal data: do not share it.
+The test server now writes only the logger, level and exception class of any record that is not the Engine's own, warnings and uvicorn's included; a test runs the real server process with a canary certificate. The worker suppresses third-party records below `CRITICAL`; a `CRITICAL` record or a Python warning would still reach stderr there (none with personal data is known). **The `inline` path is product code and is not changed.** Proposed, awaiting approval: the same rule in `api/__main__.py` (content only for `signport_engine` and `signport_engine.*`; a fixed event with logger, level and exception class for every other record, uvicorn's included, since Starlette hands it a lifespan failure as traceback text), with `logging.captureWarnings(True)`, and a test through `python -m signport_engine.api`. Terminal output of the earlier campaign holds personal data: do not share it.
 
 Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 

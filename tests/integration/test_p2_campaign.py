@@ -13,6 +13,7 @@ import io
 import json
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import time
@@ -350,6 +351,8 @@ class RealEngineTest(unittest.TestCase):
         self.assertEqual(only["checks"]["chain"]["status"], "indeterminate", only["checks"])
         for canary in ("CANARYHOLDER", "99999999999", "CANARYISSUER", "Traceback"):
             self.assertNotIn(canary, written)
+        # The library did write that record: it is here without its content, so the absence above means something.
+        self.assertIn("pyhanko.sign.validation.generic_cms third-party record, content withheld", written)
 
     def test_the_signature_alone_is_verified_without_claiming_a_path(self) -> None:
         signed, der, _, _, work = signed_without_chain(self)
@@ -361,6 +364,11 @@ class RealEngineTest(unittest.TestCase):
         self.assertEqual(
             p2_signing.openssl_signature_only(signed, b"another certificate", work / "other"),
             "verified for another certificate")
+        timeout = subprocess.TimeoutExpired("openssl", 60)
+        with mock.patch.object(p2_signing.subprocess, "run", side_effect=timeout):
+            self.assertEqual(
+                p2_signing.openssl_signature_only(signed, der, work / "slow"), "not run: TimeoutExpired")
+        self.assertEqual(p2_signing.openssl_signature_only(b"not a PDF", der, work / "none"), "not run: ValueError")
 
 
 if __name__ == "__main__":
