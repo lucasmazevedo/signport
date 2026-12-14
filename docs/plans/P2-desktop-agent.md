@@ -512,6 +512,8 @@ A test-only host signs with the maintainer's own certificate under the restricti
 
 Accepted on 13/12/2026: **D7a**. **D7b** is prepared and awaits execution by the maintainer; nothing on Windows 11, in a real browser or in the interactive or official-basis modes has run. **D7c** is blocked: no A3 hardware. D7 is not a completed stage: progress stays 5/10 formally accepted and 8/10 integrated.
 
+Status on 14/12/2026: D7b has run on **Windows 10** only (compatibility evidence), including one real-A1 signature on the official normative basis. Windows 11, VALIDAR and the remaining A1 cases are pending; see [the evidence note](../architecture/notes/P2-D7-hardware-acceptance.md) §9.
+
 ## 15. Blockers and open items
 
 **Blocking the start of D1 and CA-1:** nothing beyond their authorization.

@@ -7,7 +7,7 @@ Three evidence batches (not roadmap stages):
 | Batch | Content | State |
 |---|---|---|
 | D7a | automated security checks and campaign tooling | **accepted** by the maintainer (13/12/2026), §1 |
-| D7b | Windows 11 x64 and a real A1 | **in progress**: synthetic-policy signing observed on Windows 10 (§6, compatibility only); Windows 11 acceptance pending |
+| D7b | Windows 11 x64 and a real A1 | **in progress**: synthetic-policy and official-basis signing observed on Windows 10 (§6, compatibility only); Windows 11, VALIDAR and remaining cases pending (§9) |
 | D7c | real A3, middleware, PIN, protected PKCS#11 authentication | **pending: no hardware** (§5) |
 
 ## 1. D7a — automated evidence
@@ -50,7 +50,7 @@ A second, focused re-review of the Medium finding alone, at `70fb5bb` and by rea
 | `p2_hardware.sh` | run twice by the maintainer up to Hub and Engine initialization (§6); the options added since have **not** run on a workstation |
 | interactive `campaign` mode, synthetic policy | **run by the maintainer** on Windows 10 with a real A1: completed signatures and refusals (§6) |
 | `--diagnose` | its refusals and the channel **tested in CI** with synthetic certificates; the complete command **run by the maintainer** on a workstation, with one refusal and one success (§6). The script option is not run in CI |
-| official normative-basis mode | provisioning **rehearsed** with public artifacts only, and the campaign Engine started on it (§3.6); no authorization or signature through it |
+| official normative-basis mode | rehearsed with public artifacts (§3.6), then **used once** for a real A1 signature on Windows 10 and WSL2 (§6, "Official-basis campaign") |
 | test extension in Chrome | capabilities, `certificate.json`, consent and signing observed (Windows 10, synthetic policy, maintainer-reported, §6) |
 | test extension in Edge | consent and signing observed (Windows 10, synthetic policy, maintainer-reported; some checks without reported outcomes, §6) |
 | Windows 11 experiments (§4) | **not executed** |
@@ -191,11 +191,13 @@ Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -eq 'CN=SignPort syn
 
 `& $probe chain <sha256>` (after building the current commit, §3.1) reports counts and flags only: the number of issuers `readCertificate` would include, intermediates and root found, order, duplicates, the Windows chain build status, and whether a certificate with the issuer's name is in the `CA` or `Root` store of the user or the machine. It opens no private key, prints no name, identifier, serial number or fingerprint, and writes to no store. Windows' own chain engine may apply its automatic root update while building, as it does for `readCertificate`.
 
-### 3.6 Next campaign: official normative basis (prepared, not executed)
+### 3.6 Campaign on the official normative basis
+
+First executed on 14/12/2026 (§6). The maintainer ran these steps through a fail-closed wrapper script, delivered outside the repository (SHA-256 `9af975bd28d81725918834bca78aabe2fda63273a99e51341363ee0b96bed093`), which adds the baseline, freshness and result checks to the commands below.
 
 Reuses plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) and `tools/engine-research/interop/signport_interop.py`. The key stays in Windows: no PKCS#12 is used and no `external_signer.py` step runs.
 
-**Rehearsal (14/12/2026)**, on the macOS development host, public artifacts only, no personal certificate and no signature: the files below were downloaded, the recorded hashes matched, `init --online-revocation` and `provision` succeeded (`lpa_accepted` true, `lpa_sequence` 1, `lpa_next_update` 2027-01-01T00:00:00Z), the campaign's Engine server started on that directory and answered `/v1/capabilities`, and `cleanup` removed it. The same steps have **not** run on WSL2, and no certificate or signature has gone through the campaign on an official basis.
+**Rehearsal (14/12/2026)**, on the macOS development host, public artifacts only, no personal certificate and no signature: the files below were downloaded, the recorded hashes matched, `init --online-revocation` and `provision` succeeded (`lpa_accepted` true, `lpa_sequence` 1, `lpa_next_update` 2027-01-01T00:00:00Z), the campaign's Engine server started on that directory and answered `/v1/capabilities`, and `cleanup` removed it. At that time the steps had not run on WSL2 and no signature had gone through the campaign on an official basis; the campaign of §6 did both.
 
 **Prerequisites and limits.**
 
@@ -283,7 +285,46 @@ Expected: `CMS Verification successful`. The command was checked against a synth
 
 **7. Preserve and clean up.** Keep and share: the `summary.jsonl` line and the output of `provision`. Keep private: `signed/`, `verify/`, `verify-signature/`, `certificate.json`, the probe records. Afterwards: unregister the harness and remove the CA (Windows); `run cleanup "$W"` removes the basis directory with its state key; `$A` holds public files only.
 
-**8. ITI VALIDAR** (A1-14), later and only by the maintainer's separate decision: upload `signed/<attempt>.pdf` by hand at <https://validar.iti.gov.br>. The PDF carries the holder's identity. Transcribe only the indicators without personal data (P1-E8 §10).
+**8. ITI VALIDAR** (A1-14): §3.7, only by the maintainer's separate decision.
+
+### 3.7 ITI VALIDAR (manual, not yet performed)
+
+**Decide first: privacy.** The document text is synthetic (plan §12 asks for synthetic PDFs), but the signature carries the holder's **real certificate**: name, fiscal identifiers, issuer. Submitting it discloses them to ITI. The service states that no information or file is stored in ITI's environments; that is its statement, not verified here, and no privacy policy or retention period was found on the pages read (14/12/2026). Nobody else uploads it, nothing automates it, and a new upload is a new decision.
+
+**1. Select the PDF of the official round** (PowerShell; stops unless exactly one row matches):
+
+```powershell
+$ex = "$env:USERPROFILE\signport-exchange"
+$rows = @(Get-Content "$ex\summary.jsonl" | Where-Object { $_ -match '"at":\s*"2026-12-14T05:31:10\+00:00"' })
+if ($rows.Count -ne 1) { throw "expected 1 row, found $($rows.Count)" }
+$row = $rows[0] | ConvertFrom-Json
+if ($row.outcome -ne 'signed' -or $row.engine_decision -ne 'valid' -or $row.pdf -notmatch '^signed/[0-9a-f-]{36}\.pdf$') { throw 'not the official round' }
+$pdf = Resolve-Path (Join-Path $ex $row.pdf)
+$local = (Get-FileHash $pdf -Algorithm SHA256).Hash
+$pdf
+```
+
+Do not use any other file: earlier rounds in the same directory are synthetic-policy signatures.
+
+**2. Submit** at <https://validar.iti.gov.br> (check the address and the HTTPS certificate): *Escolher arquivo*, select `$pdf`, *Validar*. One PDF only; not the detached-signature field, not `certificate.json`, not `sig.der`. In P1-E8 Chrome failed with a generic error and Safari worked; if it happens, record it and decide before submitting again.
+
+**3. Obtain the *Relatório de Conformidade*** and keep it, with any screenshot, **outside the repository and outside shared folders**.
+
+**4. Expected profile:** one signature, detached, anchored; policy `PA_PAdES_AD_RB_v1_3.der` (AD-RB 1.3, OID 2.16.76.1.7.1.11.1.3); SHA-256 with RSA; no timestamp.
+
+**5. Classify.** Write the literal status text; do not translate it into approval.
+
+| Outcome | Condition |
+|---|---|
+| approved | overall and signature status *Aprovado*, certification path approved, mandatory attributes approved, policy recognized as AD-RB 1.3 |
+| indeterminate | *Assinatura Indeterminada* or any item reported as undetermined or unknown (for example *Assinatura Desconhecida*, an unrecognized anchor) |
+| rejected | the document or signature reported invalid, or any item not approved. The exact wording of a rejection was not found on the public pages: copy what is shown |
+
+Anything other than approved is a **finding**: stop, keep the report, change nothing and do not resubmit to make it pass (P1-E8 §11).
+
+**6. Record** (no name, identifier, serial number, fingerprint, file hash or screenshot): date, time and zone; browser; *Verificador de Conformidade* and *Validador de Documentos* versions; overall status; anchored signatures (n/n); signature type; recognized policy; certification path; structure; asymmetric cipher; message digest; mandatory attributes; warnings (text with identity removed); *Expirado (LCR)*; declared verification source (online or offline); whether the file hash in the report equals `$local` (`True` or `False` only).
+
+The result is evidence, not institutional homologation, and says nothing about revocation at a time or source the report does not state.
 
 ## 4. D7b — experiments
 
@@ -500,7 +541,50 @@ Reported by the maintainer: Windows 10 Pro x64, synthetic policy, real A1, commi
 
 **Logging.** The campaign's Engine server printed `WARNING pyhanko.sign.validation.generic_cms third-party record, content withheld (PathBuildingError)`; the holder's identity, fiscal identifiers and traceback seen before were not in it. This is real-certificate evidence for the logging of the **campaign test server** only. The product HTTP process and worker were not executed with a real certificate; their evidence is the regression tests with synthetic canaries.
 
-**To be confirmed by the maintainer** (not yet reported): the regenerated `certificate.json` has the same certificate fingerprint; it holds exactly two intermediates; no temporary synthetic CA remains installed.
+The fingerprint, the intermediate count and the CA removal were not yet reported for this round; they were confirmed with the campaign below.
+
+### Official-basis campaign (14/12/2026 05:31:10 UTC)
+
+Reported by the maintainer. Windows 10 Pro x64 (**compatibility environment only**) and WSL2, baseline `cc5c878` on both as the procedure prescribes (the WSL wrapper refuses any other `HEAD`; the Windows revision was not reported separately). The first integrated Desktop → Hub → Engine signature with a real A1 on the official ICP-Brasil normative basis; the Engine-only interoperability of P1-E8 is separate, earlier evidence. Eighth successful browser-driven signature with the real A1: seven on the synthetic policy, one on the official policy.
+
+**Workstation:** same certificate fingerprint as before, `True`; intermediates in `certificate.json`, **2**; temporary synthetic TLS CAs remaining after cleanup, **0**.
+
+**Preparation:** the five pinned artifact hashes matched; the path of the AC Presidência da República v5 certificate verified; both CRLs verified (`nextUpdate` 2026-12-14T10:54:00Z and 2026-12-30T14:28:00Z). Composer toolchain and reviewed vendor tree reused (manifest 11464 entries, 125 packages equal to `composer.lock`; platform, licence and audit checks passed). `PREPARE OK` after `{"diagnosis": "passed"}` with the real certificate; the campaign printed `Basis: official`. Provision:
+
+```json
+{"online_revocation": true, "lpa_accepted": true, "lpa_next_update": "2027-01-01T00:00:00+00:00", "lpa_sequence": 1,
+ "lpa_sha256": "ffb2404d4700cedd434ff663c8730c63ef0aa8c9bcea4a47fda50fbaa1583317",
+ "policy_bundle_sha256": "bf82d0a25184f33197d1a310b54251789d82a4cfa4479f1a49174ee4f8f1ff85",
+ "registry_sha256": "596faea9002c8fb4fb39963de8b84017a66e2ff61471cb5da7eb222b952633af",
+ "trust_bundle_sha256": "77d2a8b95c9da2c88eca9ac3e6391ff8299301d01f888ff9af479e3f2cb3100f"}
+```
+
+**Round:**
+
+```json
+{"at": "2026-12-14T05:31:10+00:00", "outcome": "signed", "hub_status": "consumed", "raw_signature": "verified",
+ "openssl_cms_signature": "verified; certificate path not checked",
+ "openssl_cms": "not verified against the supplied chain", "engine_decision": "valid",
+ "engine_checks": {"integrity": "passed", "coverage": "passed", "chain": "passed", "validity_period": "passed",
+   "revocation": "passed", "key_usage": "passed", "policy": "passed", "timestamp": "not_applicable",
+   "modifications": "passed"},
+ "consume_requests": 1}
+```
+
+**Independent check** (no `FINDING`, no `STOP`): `CMS Verification successful`, against the two official roots given explicitly.
+
+| Claim | Established by | Not established by it |
+|---|---|---|
+| raw RSA signature | driver (`raw_signature`) | CMS structure, path |
+| CMS cryptographic verification | `openssl_cms_signature` | certificate path |
+| certificate path to an approved official root | OpenSSL in the independent check | revocation, signature policy |
+| revocation | Engine (`revocation`), online | an independent second check |
+| ICP-Brasil normative policy (AD-RB 1.3) | Engine (`policy`, `chain`, `validity_period`) | external validation |
+| external validation (ITI VALIDAR) | **not submitted** (§3.7) | |
+
+`openssl_cms` stays "not verified against the supplied chain" because the supplied chain has no root; it does not contradict the check against the provisioned roots.
+
+**Cleanup:** the campaign was left with `q`; the CA was removed (0 remaining); `signport_interop.py cleanup` removed the basis directory, reporting that files were unlinked and storage-level wiping is not guaranteed. The public artifacts remain on the workstation. Unregistration of the hardware host after this campaign **has not been reported**.
 
 ## 7. Open items
 
@@ -511,7 +595,7 @@ Reported by the maintainer: Windows 10 Pro x64, synthetic policy, real A1, commi
 | O-3 | middleware PIN caching across processes | nothing about middleware | **open** (needs A3) |
 | O-4 | consent focus and PIN window parenting from Chrome and Edge | focus, visibility, console flash (A1-07); PIN parenting only if a provider window appears | **open** (focus part can be evidenced with A1) |
 | O-5 | why the Engine refuses the preparation for certificate A (§6) | the A1 case itself; from the code, the candidates are the signer rules at preparation (Key Usage, Extended Key Usage, CA flag, validity period, parsing of the chain) | **deferred**: cause unknown |
-| O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **discovery remediated** (intermediates were missing); CMS check succeeded in the smoke round; fingerprint and intermediate count of the new `certificate.json`, and official path validation, **to be confirmed** |
+| O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **closed for the tested workstation and certificate**: environmental (missing intermediates); two intermediates recovered, same fingerprint, CMS and path to an official root verified, Engine chain, validity, revocation and policy passed. No certificate provider defect established |
 | O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **corrected** in the HTTP process and the worker; limits in §6 |
 
 ## 8. Residual risks recorded in D7a
@@ -532,10 +616,41 @@ Reported by the maintainer: Windows 10 Pro x64, synthetic policy, real A1, commi
 
 ## 9. Blockers and remaining acceptance
 
-- A3 hardware (D7c): blocks formal acceptance of D3, and therefore of D4 and D6, and closing D7.
-- Execution of §4 on Windows 11 x64.
-- The official-basis campaign (§3.6), for path, revocation and policy evidence; VALIDAR afterwards, by separate decision.
-- The maintainer's confirmation of the fingerprint, the intermediate count and the CA removal of the smoke round (§6).
-- Maintainer review of the results. Then, separately, any decision about operational signing.
+### 9.1 D7b status by experiment (14/12/2026)
 
-The P1.5 conditions are unchanged; pre-alpha operation and production remain prohibited.
+All observations are from **Windows 10**. D7b is defined on Windows 11 x64 (plan §14.5), so **no experiment is accepted**; every row below still has to be run or repeated there.
+
+| Id | Observed on Windows 10 | Still missing besides Windows 11 |
+|---|---|---|
+| A1-01 | SDK, runtime and build | the preflight output |
+| A1-02 | RSA 2048 listed as eligible | `listCertificates` in the page; masked names; that no key or PIN window appeared |
+| A1-03 | DER hash equals the fingerprint; two intermediates after remediation | nothing |
+| A1-04 | CNG key, legacy CSP name, export policy `None` | whether a window appeared |
+| A1-05 | acquisition and `SignHash` within milliseconds, verified | windows and repeated prompts |
+| A1-06 | verified with OpenSSL | nothing |
+| A1-07 | Chrome and Edge, page and *service worker*, Chrome delay, window visible | Edge delay outcome; foreground or taskbar; initial focus; console flash; provider window placement |
+| A1-08 | marked done | outcomes of Tab and Space, Esc, Enter and closing |
+| A1-09 | full signature, synthetic and official basis | nothing |
+| A1-10 | `REPLAY`, `AUTHORIZATION_REVOKED`, `AUTHORIZATION_EXPIRED`, `CONSENT_DECLINED` | consume counts for replay and expiry |
+| A1-11 | not reported | the whole experiment |
+| A1-12 | not reported | `host.log` lines, only if it occurs |
+| A1-13 | registration works | that the page stops reaching the host after `-Unregister` |
+| A1-14 | not submitted | §3.7 |
+
+Also not handed back: `host.log`. The D1 focus spike and the focus part of O-4 also need Windows 11.
+
+### 9.2 What has been demonstrated, and what has not
+
+- **Demonstrated (Windows 10, compatibility):** real-A1 interoperability of Desktop, Hub and Engine on the official basis, with one signature the Engine judged `valid`, and CMS and path checked independently.
+- **Not demonstrated:** Windows 11; the browser and interface cases above; external validation; anything with A3; the product HTTP process and worker with a real certificate (the campaign uses a test server).
+
+### 9.3 Blockers
+
+- A Windows 11 x64 machine for D7b (and the D1 spike).
+- The remaining A1 cases of §9.1.
+- ITI VALIDAR (§3.7), by the maintainer's decision.
+- A3 hardware (D7c): blocks formal acceptance of D3, and therefore of D4 and D6, and closing D7.
+- O-5 (certificate A refused at preparation) is deferred, cause unknown.
+- Maintainer review. Then, separately, any decision about operational signing.
+
+`OperationalSigning` stays `false` and the module list stays empty. The P1.5 conditions are unchanged; pre-alpha operation and production remain prohibited.
