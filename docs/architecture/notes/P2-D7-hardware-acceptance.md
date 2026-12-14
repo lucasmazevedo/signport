@@ -48,7 +48,9 @@ A second, focused re-review of the Medium finding alone, at `70fb5bb` and by rea
 |---|---|
 | automated campaign behaviour: harness from a browser-style command line, consent window, refusals, probe, preflight (Windows Server 2025), one `campaign_round` (Linux), campaign input handling, vendor reuse | **tested in CI** with synthetic keys and data |
 | `p2_hardware.sh` | run twice by the maintainer up to Hub and Engine initialization (§6); the options added since have **not** run on a workstation |
-| interactive `campaign` mode beyond initialization: signing rounds, `summary.jsonl` | **not executed** on a workstation |
+| interactive `campaign` mode beyond initialization | one round attempted on a workstation; it **failed** before `command.json` (§6). No signature, consent or PDF |
+| consent, consumption and signature with a real key | **not executed** |
+| `--diagnose` | its refusals and the channel **tested in CI** with synthetic certificates; the complete command **run by the maintainer** on a workstation, with one refusal and one success (§6). The script option is not run in CI |
 | official normative-basis mode | **not executed** |
 | test extension in Chrome | `getVersion`, `getCapabilities` and saving `certificate.json` observed (§6); consent and signing **not executed** |
 | test extension in Edge | **not executed** |
@@ -115,6 +117,18 @@ On another host, tunnel from Windows with `ssh -L 8443:127.0.0.1:8443 -L 8082:12
 **Official policy, needed for VALIDAR.** Provision a directory outside the repository as in plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) §4 and §8, steps `init --online-revocation` and `provision` only (no PFX is needed), on the same day (one CRL lasts about 6 h). Then pass that directory as the second argument of `p2_hardware.sh`.
 
 The script prints the issuer, instance id, key id and thumbprint, copies `ca.pem` into the exchange directory and waits for `certificate.json`. Each run creates a new authority and installation; its server certificate lasts one day. **Before provisioning against a new run**, do the steps of *Cleanup* (§4) for the previous one: `trust add` refuses an issuer that is already pinned.
+
+**A round that fails.** `summary.jsonl` records `ROUND_FAILED` with, when the Hub process is what failed, `stage`, `code`, the class name of the exception, the Engine's error code and HTTP status, and the process status: words from this repository only, never a message, a trace or anything from the certificate. The Hub process is stopped then and the campaign ends. `stage` is one of `document_version`, `certificate_inspection`, `attempt_reservation`, `engine_preparation`, `consent`, `authorization_issuance`, `response_serialization`, `status`, `revocation`, `setup`, `command`, or `channel` when the process answered something else or nothing. A database failure adds `sqlstate`.
+
+**Diagnosis without the workstation.** With the campaign stopped:
+
+```bash
+bash tests/integration/p2_hardware.sh --reuse-vendor --diagnose /mnt/c/Users/<you>/signport-exchange
+```
+
+It reads `certificate.json`, takes it through the same Hub and Engine as far as an authorization, revokes it at once and prints `{"diagnosis": "passed"}` or `{"diagnosis": "failed", ...}` with the fields above. If it cannot get that far it says so instead: a fixed sentence about `certificate.json`, or `Hub failure: {...}` (stage `setup`, say). Nothing is signed and nothing is written into the exchange directory; no Windows step, trust or registration is needed. Add the official basis directory as the second argument if the campaign used one. That line can be shared.
+
+A `tls proxy: the TLS handshake did not complete (...)` line is a connection that never reached the Hub. `UNEXPECTED_EOF_WHILE_READING` is a connection closed without a request, as a port probe does; a reason naming a certificate or an alert (`TLSV1_ALERT_UNKNOWN_CA`) means the client refused the server certificate: check which `ca.pem` it trusts.
 
 ### 3.3 Trust, registration and extension
 
@@ -246,7 +260,26 @@ Reported by the maintainer; not automated evidence, and not observed by CI or by
 | Linux side | Ubuntu 26.04 on WSL2, Docker Engine 29.10.2, Compose 5.8.1, uv 0.13.10, Python 3.13.18; Hub and Engine initialized twice; Composer source manifest 11453 entries, with generated files 11464; platform, licence and audit checks passed | |
 | Campaign mode | ended with `FileNotFoundError` when Enter was pressed before `certificate.json` existed | corrected |
 
-Not observed: consent, consumption, a full signature through the browser, Edge, Windows 11, an official policy, VALIDAR, anything with A3.
+**First signing round (13/12/2026), commit `88f8355`.** Vendor reuse, installation checks, Hub and Engine initialization, `certificate.json`, the forwarding of 8443 and 8082 from Windows over IPv4 (IPv6 loopback attempts failed first), the HTTPS preflight (status 200) and `trust add` of the published harness succeeded. The first round printed `tls proxy: SSLEOFError`, then `round failed: JSONDecodeError`, with `consume_requests` 0; no `command.json` prompt appeared and the Hub process had ended.
+
+What is established from the code and reproduced by running the driver of `88f8355`: the Hub driver had no error boundary, so any exception of a command was printed by the framework as console text on the channel and ended the process with status 0, which the Python side read as `JSONDecodeError`. **Which exception it was is not known.** The `tls proxy` line is printed by a separate thread from the Hub process; that it came from a port probe closing before its handshake is inferred (the earlier code used one handler for the handshake and what followed). A synthetic chain of three authorities with an ICP-Brasil-like holder passed the Engine's inspection and preparation in a local run (not in CI), so the shape of such a chain alone does not explain the failure. The diagnosis of §3.2 followed.
+
+**Diagnosis on the workstation (14/12/2026), commit `bc11c85`** (the candidate of PR #72), Windows 10 and WSL2, synthetic policy. The complete command `p2_hardware.sh --reuse-vendor --diagnose` was run twice. Both runs verified the reused vendor tree (manifest 11464 entries, 125 installed packages equal to `composer.lock`), the PHP platform requirements, the licences, the Composer audit and the locked Engine dependencies, and initialized the Hub and the Engine.
+
+| Certificate | Line printed |
+|---|---|
+| A: the initial test certificate | `{"diagnosis": "failed", "stage": "engine_preparation", "code": "refused", "engine_code": "CERTIFICATE_INVALID", "http_status": 422, "child_exit": 1}` |
+| B: a real A1 used earlier in the P1 Engine interoperability, imported into `CurrentUser\My`, selected with the probe, its `certificate.json` saved anew by the test extension | `{"diagnosis": "passed"}` |
+
+The `certificate.json` of A was kept apart.
+
+- With B the integrated flow works up to an authorization on a real certificate: inspection, reservation, Engine preparation, the consent record written by test code and issuance, then revocation. No private key was used and no person consented.
+- With A the Engine refused the preparation. This depends on the certificate or chain supplied; **which rule refused it is not known**. This is neither a finding that the certificate is defective nor evidence of a product defect.
+- If the failed round of 13/12/2026 used A, this refusal explains it; that is an inference, not observed.
+
+The investigation of A is deferred (§7, O-5). No certificate validation, chain processing, revocation or policy rule was changed.
+
+Not observed: consent by a person, consumption, a full signature through the browser, Edge, Windows 11, an official policy, VALIDAR, anything with A3.
 
 ## 7. Open items
 
@@ -256,6 +289,7 @@ Not observed: consent, consumption, a full signature through the browser, Edge, 
 | O-2 | legacy CAPI providers of the real tokens sign SHA-256 | nothing about tokens; the A1 provider is recorded | **open** (needs A3) |
 | O-3 | middleware PIN caching across processes | nothing about middleware | **open** (needs A3) |
 | O-4 | consent focus and PIN window parenting from Chrome and Edge | focus, visibility, console flash (A1-07); PIN parenting only if a provider window appears | **open** (focus part can be evidenced with A1) |
+| O-5 | why the Engine refuses the preparation for certificate A (§6) | the A1 case itself; from the code, the candidates are the signer rules at preparation (Key Usage, Extended Key Usage, CA flag, validity period, parsing of the chain) | **deferred**: cause unknown |
 
 ## 8. Residual risks recorded in D7a
 

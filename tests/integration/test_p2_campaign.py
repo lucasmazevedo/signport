@@ -11,8 +11,11 @@ import datetime as dt
 import hashlib
 import io
 import json
+import socket
+import ssl
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -187,6 +190,96 @@ class CampaignInputTest(unittest.TestCase):
     def test_a_hub_that_ended_stops_the_campaign(self) -> None:
         _, output = self.campaign(self.hub(ended=True), "")
         self.assertIn("The Hub process ended", output)
+
+    def test_a_hub_failure_names_the_stage_and_ends_the_campaign(self) -> None:
+        hub = self.hub()
+        hub.ask.side_effect = p2_signing.HubFailure(
+            {"stage": "engine_preparation", "code": "refused", "engine_code": "CERTIFICATE_INVALID", "http_status": 422}, 1)
+        # One answer only: no second round is offered on a Hub that failed.
+        _, output = self.campaign(hub, "")
+        self.assertIn("start the campaign again", output)
+        self.assertEqual(hub.ask.call_count, 1)
+        [line] = (self.exchange / "summary.jsonl").read_text().splitlines()
+        record = json.loads(line)
+        del record["at"]
+        self.assertEqual(record, {
+            "outcome": "ROUND_FAILED", "error": "HubFailure", "stage": "engine_preparation", "code": "refused",
+            "engine_code": "CERTIFICATE_INVALID", "http_status": 422, "child_exit": 1, "consume_requests": 0,
+        })
+
+    def test_the_diagnosis_revokes_what_it_authorizes_and_writes_nothing(self) -> None:
+        self.save(self.certificate)
+        before = sorted(p.name for p in self.exchange.iterdir())
+        hub = self.hub()
+        engine = mock.Mock(pdf="sample.pdf")
+        self.assertEqual(p2_signing.diagnose_certificate(engine, hub, self.certificate), {"diagnosis": "passed"})
+        self.assertEqual([call.kwargs["op"] for call in hub.ask.call_args_list], ["authorize", "revoke"])
+        hub.ask.side_effect = p2_signing.HubFailure({"stage": "certificate_inspection", "code": "engine_rejected"}, 1)
+        self.assertEqual(
+            p2_signing.diagnose_certificate(engine, hub, self.certificate),
+            {"diagnosis": "failed", "stage": "certificate_inspection", "code": "engine_rejected", "child_exit": 1},
+        )
+        engine.call.assert_not_called()
+        self.assertEqual(sorted(p.name for p in self.exchange.iterdir()), before)
+
+
+SECRET = "SECRET-TOKEN-eyJhbGciOiJFUzI1NiJ9"
+
+
+class HubChannelTest(unittest.TestCase):
+    """The line protocol with the Hub process, against a stand-in that misbehaves."""
+
+    def failure(self, script: str) -> p2_signing.HubFailure:
+        hub = p2_signing.Lines([sys.executable, "-I", "-c", script])
+        self.addCleanup(hub.process.stdout.close)
+        with self.assertRaises(p2_signing.HubFailure) as raised:
+            hub.ask(op="authorize")
+        self.assertIsNotNone(hub.process.poll())
+        self.assertNotIn(SECRET, str(raised.exception))
+        return raised.exception
+
+    def test_what_is_not_an_answer_is_reported_without_being_shown(self) -> None:
+        for output in (f"\n   certificate refused: {SECRET}\n", f"Fatal error {SECRET}\n", f'"{SECRET}"\n', "[1]\n"):
+            failure = self.failure(f"input(); import sys; sys.stdout.write({output!r})")
+            self.assertEqual(failure.fields, {"stage": "channel", "code": "invalid_response", "child_exit": 0}, output)
+
+    def test_a_process_that_ends_is_reported_with_its_status(self) -> None:
+        for script in ("input(); raise SystemExit(3)", "raise SystemExit(3)"):
+            failure = self.failure(script)
+            self.assertEqual(failure.fields, {"stage": "channel", "code": "child_ended", "child_exit": 3})
+
+    def test_only_controlled_words_of_a_failure_are_kept(self) -> None:
+        reported = {
+            "stage": "consent", "code": "conflict", "exception": "DomainRefused", "sqlstate": f"x {SECRET}",
+            "engine_code": "", "http_status": SECRET, "message": SECRET,
+        }
+        failure = self.failure(f"input(); print({json.dumps({'failure': reported})!r}); raise SystemExit(1)")
+        self.assertEqual(
+            failure.fields, {"stage": "consent", "code": "conflict", "exception": "DomainRefused", "child_exit": 1})
+
+    def test_a_connection_closed_before_the_handshake_reaches_nothing(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        work = Path(temporary.name)
+        p2_signing.pki(work)
+        wire = p2_signing.Wire()
+        output = io.StringIO()
+        with mock.patch.object(p2_signing, "TLS_PORT", 0), contextlib.redirect_stderr(output):
+            server = p2_signing.serve_tls(work, wire)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            for _ in range(2):  # the proxy keeps serving after the first
+                socket.create_connection(server.server_address, timeout=10).close()
+            # A client that does not trust the authority is a different reason, not a mere probe.
+            with (socket.create_connection(server.server_address, timeout=10) as raw,
+                  self.assertRaises(ssl.SSLCertVerificationError)):
+                ssl.create_default_context().wrap_socket(raw, server_hostname="localhost")
+            deadline = time.monotonic() + 10
+            while output.getvalue().count("the TLS handshake did not complete") < 3:
+                self.assertLess(time.monotonic(), deadline, output.getvalue())
+                time.sleep(0.01)
+        self.assertIn("UNKNOWN_CA", output.getvalue())
+        self.assertEqual(wire.requests, [])
 
 
 if __name__ == "__main__":

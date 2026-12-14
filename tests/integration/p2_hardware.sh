@@ -7,9 +7,12 @@
 # "integration"; development only, synthetic documents only. Needs Linux x86_64 with Docker Engine (not
 # Docker Desktop: the Hub container uses the host network), uv, curl and openssl.
 #
-# Usage: p2_hardware.sh [--reuse-vendor] EXCHANGE_DIR [OFFICIAL_BASIS_DIR]
+# Usage: p2_hardware.sh [--reuse-vendor] [--diagnose] EXCHANGE_DIR [OFFICIAL_BASIS_DIR]
 #   --reuse-vendor      keep apps/hub/vendor from an earlier run. It is checked against both reviewed
 #                       manifests and the lock file before use; a tree that differs is refused, never changed.
+#   --diagnose          no campaign: takes EXCHANGE_DIR/certificate.json as far as an authorization, revokes
+#                       it and prints which stage refused it, in fixed words. Signs nothing, needs no workstation
+#                       and writes nothing into EXCHANGE_DIR. Stop a running campaign first (same ports).
 #   EXCHANGE_DIR        outside the repository; the workstation reads and writes files there.
 #   OFFICIAL_BASIS_DIR  a directory provisioned with tools/engine-research/interop/signport_interop.py
 #                       (init --online-revocation, provision). Without it the policy is synthetic.
@@ -19,9 +22,11 @@
 # reaches the container, so none is cached.
 set -euo pipefail
 
-usage="usage: p2_hardware.sh [--reuse-vendor] EXCHANGE_DIR [OFFICIAL_BASIS_DIR]"
+usage="usage: p2_hardware.sh [--reuse-vendor] [--diagnose] EXCHANGE_DIR [OFFICIAL_BASIS_DIR]"
 vendor_mode=
 if [[ "${1:-}" == --reuse-vendor ]]; then vendor_mode=--reuse-verified-vendor; shift; fi
+mode=campaign
+if [[ "${1:-}" == --diagnose ]]; then mode=diagnose; shift; fi
 [[ $# -ge 1 && $# -le 2 && "$1" != -* ]] || { echo "$usage" >&2; exit 64; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
 exchange=$(mkdir -p "$1" && cd "$1" && pwd)
@@ -77,4 +82,4 @@ done
 # The key of the throwaway authority is never written; the server key stays in the deleted work directory.
 uv run --locked --project apps/engine python tests/integration/p2_signing.py pki "$work/run"
 DB_PORT=5432 DB_USERNAME=signport_hub DB_DATABASE=signport_hub DB_PASSWORD="$password" SIGNPORT_PHP_IMAGE="$PHP_IMAGE" \
-  uv run --locked --project apps/engine python tests/integration/p2_signing.py campaign "$work/run" "$exchange" ${2:+"$2"}
+  uv run --locked --project apps/engine python tests/integration/p2_signing.py "$mode" "$work/run" "$exchange" ${2:+"$2"}
