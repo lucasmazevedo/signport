@@ -138,6 +138,21 @@ Move-Item "$env:USERPROFILE\Downloads\certificate.json" $ex -Force
 
 For each signature the driver writes `command.json` there: select it in the page, use *signHash* within 120 s, *copy the response line* and paste it into the terminal.
 
+### 3.4 Resuming an existing campaign
+
+Keeps `certificate.json`, `summary.jsonl`, `host.log` and `apps/hub/vendor`. Do the steps in this order: a new run overwrites `ca.pem` in the exchange directory.
+
+1. **Windows, before the new Linux run** (PowerShell, `apps\desktop`, with `$ex` as in §3.1): record the earlier authority if it is installed, then run the *Cleanup* commands of §4 (not the removal of the directory, the extension or the certificate).
+
+```powershell
+$old = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 "$ex\ca.pem").Thumbprint
+$record = "$env:USERPROFILE\signport-campaign-ca.txt"
+if ((Test-Path "Cert:\CurrentUser\Root\$old") -and ($old -notin (Get-Content $record -ErrorAction SilentlyContinue))) { $old | Add-Content $record }
+```
+
+2. **Linux:** update to the commit under test and run `bash tests/integration/p2_hardware.sh --reuse-vendor <exchange>`. The first such run downloads nothing for the Hub's PHP packages: the existing tree is verified and used.
+3. **Windows:** update to the same commit, restore, build and publish (§3.1; the SDK is already installed), remove the runtime variables if you added them (*Cleanup*), then §3.3 with the new values. The fingerprint is in the saved file: `(Get-Content $ex\certificate.json -Raw | ConvertFrom-Json).result.certificateSha256`. Restart the browsers.
+
 ## 4. D7b — experiments
 
 Status: **awaiting execution on Windows 11**; §6 holds the partial Windows 10 observations. A1 results go in §6, never over an A3 requirement.
@@ -172,7 +187,7 @@ if (Get-Content $record | Where-Object { Test-Path "Cert:\CurrentUser\Root\$_" }
 else { Remove-Item $record }
 ```
 
-If a thumbprint was not recorded, `(Get-PfxCertificate $ex\ca.pem).Thumbprint` gives it for the latest run only, before the exchange directory is deleted.
+If a thumbprint was not recorded, `(New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 "$ex\ca.pem").Thumbprint` gives it for the latest run only, before the exchange directory is deleted.
 
 If you set `DOTNET_ROOT` or `DOTNET_ROOT_X64` for your user so that Chrome would start the harness, they are no longer needed. Look, then remove **only the values you added**, and restart the browsers:
 
