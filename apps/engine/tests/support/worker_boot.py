@@ -5,6 +5,7 @@ test-only operations (``SIGNPORT_TEST_WORKER_OPS=1``) simulate pathological work
 allocation, hang, crash, malformed answers); production never has them."""
 
 import sys
+import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the tests directory
@@ -17,6 +18,8 @@ from signport_engine.api import worker
 
 
 def prepare(config: Mapping[str, str]) -> None:
+    if config.get("SIGNPORT_TEST_INIT_WARNING") == "1":
+        warnings.warn("CANARYHOLDER raised while initializing", stacklevel=1)
     normative.install_from_env(config)
     if config.get("SIGNPORT_TEST_WORKER_OPS") == "1":
         from support import worker_ops

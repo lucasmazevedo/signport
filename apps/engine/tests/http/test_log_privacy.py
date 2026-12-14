@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
@@ -26,6 +27,23 @@ from support.engine import service
 from support.http import http_env
 from support.pdfs import synthetic_pdf
 
+TESTS = Path(__file__).resolve().parents[1]
+# The supervisor side, in its own process so that the inherited stderr can be captured whole.
+PARENT = f"""
+import asyncio, json, sys
+sys.path.insert(0, {str(TESTS)!r})
+from support import normative
+from support.http import WORKER_COMMAND, platform_gate
+from signport_engine.api.runtime import EngineRuntime
+env = json.loads(sys.argv[1])
+normative.install_from_env(env)
+with platform_gate():
+    runtime = EngineRuntime(env, worker_command=WORKER_COMMAND)
+    try:
+        print(json.dumps(asyncio.run(runtime.execute("test-diagnostics", {{}}))))
+    finally:
+        runtime.close()
+"""
 BOOT = str(Path(__file__).resolve().parents[1] / "support" / "api_boot.py")
 CANARIES = ("CANARYHOLDER", "99999999999", "CANARYISSUER", "Traceback")
 
@@ -111,7 +129,7 @@ def _canary_certificate() -> tuple[rsa.RSAPrivateKey, bytes]:
     return key, certificate
 
 
-def _sign_and_validate(env: dict[str, str], pdf: bytes) -> None:
+def _sign_and_validate(env: dict[str, str], pdf: bytes) -> list[dict[str, Any]]:
     """A signature by a holder whose issuer is unknown, then its validation: the path cannot be
     built, and pyHanko says so naming the holder."""
     key, certificate = _canary_certificate()
@@ -155,14 +173,21 @@ def _sign_and_validate(env: dict[str, str], pdf: bytes) -> None:
         },
     )
     assert status == 202, accepted
+    path = f"/v1/pdf/validations/{accepted['validation_id']}"
     deadline = time.monotonic() + 60
-    while _call(env, f"/v1/pdf/validations/{accepted['validation_id']}", None)[1]["status"] == ("pending"):
+    while (report := _call(env, path, None)[1])["status"] == "pending":
         assert time.monotonic() < deadline
         time.sleep(0.2)
+    assert report["status"] == "completed", report
+    return report["signatures"]
 
 
-def test_a_library_that_names_the_holder_is_recorded_without_its_content(tmp_path: Path) -> None:
+@pytest.mark.parametrize("isolation", ["inline", "process"])
+def test_a_library_that_names_the_holder_is_recorded_without_its_content(
+    tmp_path: Path, isolation: str
+) -> None:
     env = _environment(tmp_path)
+    env["ENGINE_ISOLATION"] = isolation
     log = tmp_path / "server.log"
     pdf = synthetic_pdf()
     original = Path(env["ENGINE_STORAGE_DIR"]) / "originals" / "canary.pdf"
@@ -173,17 +198,23 @@ def test_a_library_that_names_the_holder_is_recorded_without_its_content(tmp_pat
     process = _server(env, log)
     try:
         _ready(env, process, log)
-        _sign_and_validate(env, pdf)
+        signatures = _sign_and_validate(env, pdf)
     finally:
         process.terminate()
         process.wait(60)
     events = _events(log)
-    # Positive control: the library did name the holder, so the absence above means something.
-    assert "CANARYHOLDER" in witness.read_text()
-    assert any(
-        e["event"] == "third_party_record" and str(e["logger"]).startswith("pyhanko") for e in events
-    ), events
-    assert any(e["event"] == "runtime_ready" for e in events)
+    # The same decision in both modes: an unknown issuer is never a trusted chain.
+    assert [s["checks"]["chain"] for s in signatures] == [
+        {"status": "indeterminate", "code": "CHAIN_NOT_FOUND"}
+    ]
+    if isolation == "inline":
+        # Positive control: the library did name the holder, so the absence above means something.
+        # (The worker does not even create that record: the worker test proves its emission paths.)
+        assert "CANARYHOLDER" in witness.read_text()
+        assert any(
+            e["event"] == "third_party_record" and str(e["logger"]).startswith("pyhanko") for e in events
+        ), events
+    assert any(e["event"] == "runtime_initialized" for e in events)
     assert any(e["event"] == "request" for e in events)
 
 
@@ -216,4 +247,36 @@ def test_uncaught_exceptions_are_reported_by_class_only(tmp_path: Path) -> None:
     log = tmp_path / "server.log"
     assert _server(env, log, "crash").wait(60) != 0
     failed = [e for e in _events(log) if e["event"] == "uncaught_exception"]
-    assert [e["error_type"] for e in failed] == ["ValueError", "ValueError"]  # thread, then main
+    assert [e["error_type"] for e in failed] == ["ValueError", "KeyError", "ValueError"]
+
+
+def test_the_isolated_worker_withholds_every_library_text(tmp_path: Path) -> None:
+    """The real worker process, started by the real supervisor, on its inherited stderr."""
+    script = tmp_path / "parent.py"
+    script.write_text(PARENT)
+    env = _environment(tmp_path)
+    env.update(
+        ENGINE_ISOLATION="process",
+        SIGNPORT_TEST_WORKER_OPS="1",
+        SIGNPORT_TEST_INIT_WARNING="1",
+    )
+    ran = subprocess.run(
+        [sys.executable, "-I", str(script), json.dumps(env)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout) == {"emitted": True}  # the IPC is untouched
+    for canary in (*CANARIES, "Logging error"):
+        assert canary not in ran.stderr
+    events = [json.loads(line) for line in ran.stderr.splitlines() if line.startswith("{")]
+    other = [line for line in ran.stderr.splitlines() if not line.startswith("{")]
+    assert other == ["worker failure: LookupError", "worker failure: KeyError"]
+    seen = [(e["event"], e.get("logger"), e.get("error_type")) for e in events]
+    assert ("third_party_record", "pyhanko.canary", "RuntimeError") in seen
+    assert ("third_party_record", "py.warnings", None) in seen
+    assert ("engine_event_written", None, None) in seen
+    # the initialization warning of the startup probe and of the job's worker, then the job's own
+    assert sum(1 for e in events if e.get("logger") == "py.warnings") == 3

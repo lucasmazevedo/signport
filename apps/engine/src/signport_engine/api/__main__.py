@@ -11,11 +11,9 @@ Server responsibilities kept here, not in the application:
 Startup fails (non-zero exit) on any configuration or integrity error.
 
 Privacy: a library may name a certificate holder inside a message or a traceback. Only the Engine's
-own records are written with their content; of any other record (uvicorn's and Python warnings
-included) only the logger, level and exception class are.
+own records are written with their content (``api/logs.py``, shared with the isolated worker).
 """
 
-import json
 import logging
 import os
 import ssl
@@ -26,37 +24,7 @@ import uvicorn
 
 from signport_engine.api.app import create_app
 from signport_engine.api.config import HttpSettings
-
-
-class _JsonLines(logging.Formatter):
-    FIELDS = (
-        "correlation_id",
-        "method",
-        "route",
-        "status",
-        "duration_ms",
-        "error_code",
-        "error_type",
-        "schema",
-    )
-
-    def format(self, record: logging.LogRecord) -> str:
-        doc: dict[str, object] = {
-            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
-            "level": record.levelname.lower(),
-        }
-        if record.name == "signport_engine" or record.name.startswith("signport_engine."):
-            doc["event"] = record.getMessage()
-            for name in self.FIELDS:
-                if hasattr(record, name):
-                    doc[name] = getattr(record, name)
-        else:
-            # Never read the message, arguments or extras of a record the Engine did not write.
-            doc["event"] = "third_party_record"
-            doc["logger"] = record.name
-            if record.exc_info and record.exc_info[0]:
-                doc["error_type"] = record.exc_info[0].__name__
-        return json.dumps(doc, separators=(",", ":"))
+from signport_engine.api.logs import JsonLines
 
 
 def _report_uncaught(kind: type[BaseException] | None) -> None:
@@ -70,7 +38,7 @@ def main() -> int:
     env = dict(os.environ)
     settings = HttpSettings.from_env(env)  # fail fast, before binding the port
     handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(_JsonLines())
+    handler.setFormatter(JsonLines())
     # Root at WARNING: only the Engine's sanitized request and lifecycle events are emitted at INFO.
     logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
     logging.getLogger("signport_engine.http").setLevel(logging.INFO)

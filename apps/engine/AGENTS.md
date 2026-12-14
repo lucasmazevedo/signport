@@ -110,7 +110,7 @@ Comandos (uv 0.13.10 fixado em `[tool.uv] required-version`):
 - `SIGNPORT_REQUIRE_OPENSSL=1 uv run --locked pytest -ra` (verificação independente via OpenSSL obrigatória)
 
 Regras específicas:
-- Logs (processo HTTP): só registros de `signport_engine` e `signport_engine.*` são escritos com conteúdo; de qualquer outro (bibliotecas, uvicorn, warnings) só logger, nível e classe, porque podem nomear o titular. Mensagens do Engine são eventos fixos, sem dados de certificado, documento ou exceção.
+- Logs (processo HTTP e worker, formato único em `api/logs.py`): só registros de `signport_engine` e `signport_engine.*` são escritos com conteúdo; de qualquer outro (bibliotecas, uvicorn, warnings) só logger, nível e classe, porque podem nomear o titular. Mensagens do Engine são eventos fixos, sem dados de certificado, documento ou exceção.
 - Dependências com versão exata; `exclude-newer` é a política de idade mínima. Avançar a data só em revisão.
 - O digest assinado é `SHA-256(signed_attrs.dump())`; atributos assinados são gerados uma vez e nunca regenerados na finalização.
 - Revogação: nunca usar os modos legados `hard-fail`/`soft-fail` do certvalidator; exigir informação de revogação. Nunca usar raízes padrão (certifi): somente trust bundle explícito.

@@ -379,7 +379,27 @@ During the campaign the terminal showed a path-building error of pyHanko with th
 | the configuration of the product HTTP process, `ENGINE_ISOLATION=inline` (refused in production) | **written**, in the JSON `event` | not written |
 | the configuration of the isolated worker (default, mandatory in production) | not written | not written |
 
-The test server now writes only the logger, level and exception class of any record that is not the Engine's own, warnings and uvicorn's included; a test runs the real server process with a canary certificate. The worker suppresses third-party records below `CRITICAL`; a `CRITICAL` record or a Python warning would still reach stderr there (none with personal data is known). **Product correction (approved and implemented after PR #73)**: `api/__main__.py` writes the content of `signport_engine` and `signport_engine.*` records only; every other record, uvicorn's and Python warnings included, is a `third_party_record` event with logger, level and exception class. A startup failure keeps its class (and Engine error code) in the Engine's own `startup_failed` event, and exceptions the interpreter would print (main thread, library threads, unraisable) are reported by class only. Warnings raised while modules are imported, before logging is configured, are still printed. Tests run the real `main()` in a separate process with synthetic canaries (`tests/http/test_log_privacy.py`). The worker is not changed: the residual above stands.
+The campaign's test server writes only the logger, level and exception class of any record that is not the Engine's own, warnings and uvicorn's included; a test runs the real server process with a canary certificate.
+
+**Product correction (implemented after PR #73)**. `api/logs.py` formats the log records of the HTTP process and of the isolated worker, which share one stderr (the worker's uncaught, thread and unraisable exceptions stay a plain line with the class only): content only for `signport_engine` and `signport_engine.*`; any other record is a `third_party_record` event with logger, level and exception class.
+
+Worker exposure found before the correction, with synthetic canaries on the real worker process:
+
+| Path | Status before | Known to carry holder data with the pinned libraries |
+|---|---|---|
+| third-party record at `CRITICAL` (and the arguments printed when it cannot be formatted) | written in full | no: no `CRITICAL` call was found in them |
+| Python warning, during initialization or a job | written in full | no: the variable one found reports only a length |
+| exception in a library thread, or unraisable | traceback written | not observed |
+| third-party record below `CRITICAL` (pyHanko's path error) | not emitted | |
+
+So these were reachable paths, not an observed leak. After the correction they report class or logger only. The worker's level for third-party records is unchanged (`CRITICAL`), so no diagnostic is newly suppressed. A startup failure of the HTTP process keeps its class (and Engine error code) in `startup_failed`; `runtime_initialized` says the runtime was built, not that the port is listening.
+
+**Not covered** (this is privacy of log records, warnings and uncaught exceptions, not of all process output):
+
+- a library writing straight to stdout or stderr (`print`, or native code) is not intercepted; in the worker such output reaches stderr, never the protocol;
+- warnings raised while the entry modules are imported, before `main()` runs, are printed; no request or certificate exists at that point;
+- a configuration error raised before logging is configured in the HTTP process prints its traceback;
+- the Engine's own records are trusted: a source scan requires fixed messages and listed field names for loggers obtained with `logging.getLogger` in the module; it does not check the values of those fields.
 
 Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 
@@ -393,7 +413,7 @@ Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 | O-4 | consent focus and PIN window parenting from Chrome and Edge | focus, visibility, console flash (A1-07); PIN parenting only if a provider window appears | **open** (focus part can be evidenced with A1) |
 | O-5 | why the Engine refuses the preparation for certificate A (§6) | the A1 case itself; from the code, the candidates are the signer rules at preparation (Key Usage, Extended Key Usage, CA flag, validity period, parsing of the chain) | **deferred**: cause unknown |
 | O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **discovery remediated** (intermediates were missing); regenerated `certificate.json`, CMS check and official path validation **to be confirmed** |
-| O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **corrected** in the HTTP process; worker `CRITICAL` records and warnings remain unformatted |
+| O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **corrected** in the HTTP process and the worker; limits in §6 |
 
 ## 8. Residual risks recorded in D7a
 

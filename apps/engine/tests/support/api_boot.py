@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from support import normative
+from support.http import WORKER_COMMAND
 
 from signport_engine.api import __main__ as entry
 from signport_engine.api import app
@@ -39,6 +40,12 @@ def install_hook(hook: str) -> None:
         thread = threading.Thread(target=failing)
         thread.start()
         thread.join()
+
+        class Finalized:
+            def __del__(self) -> None:
+                raise KeyError(CANARY)
+
+        Finalized()  # unraisable
         raise ValueError(CANARY)  # escapes main()
 
     if witness := os.environ.get("SIGNPORT_TEST_WITNESS"):
@@ -54,7 +61,19 @@ def install_hook(hook: str) -> None:
         app.EngineRuntime = failing
 
 
+def use_test_worker() -> None:
+    """The production worker behind the bootstrap that installs the synthetic normative basis."""
+    runtime: Any = app.EngineRuntime
+
+    def with_test_worker(env: Mapping[str, str], **kwargs: Any) -> Any:
+        return runtime(env, **{**kwargs, "worker_command": WORKER_COMMAND})
+
+    app.EngineRuntime = with_test_worker
+
+
 if __name__ == "__main__":
     normative.install_from_env(dict(os.environ))
+    if os.environ.get("ENGINE_ISOLATION") == "process":
+        use_test_worker()
     install_hook(os.environ.get("SIGNPORT_TEST_LOG_HOOK", ""))
     raise SystemExit(entry.main())
