@@ -50,12 +50,12 @@ A second, focused re-review of the Medium finding alone, at `70fb5bb` and by rea
 | `p2_hardware.sh` | run twice by the maintainer up to Hub and Engine initialization (§6); the options added since have **not** run on a workstation |
 | interactive `campaign` mode, synthetic policy | **run by the maintainer** on Windows 10 with a real A1: completed signatures and refusals (§6) |
 | `--diagnose` | its refusals and the channel **tested in CI** with synthetic certificates; the complete command **run by the maintainer** on a workstation, with one refusal and one success (§6). The script option is not run in CI |
-| official normative-basis mode | **not executed** |
+| official normative-basis mode | provisioning **rehearsed** with public artifacts only, and the campaign Engine started on it (§3.6); no authorization or signature through it |
 | test extension in Chrome | capabilities, `certificate.json`, consent and signing observed (Windows 10, synthetic policy, maintainer-reported, §6) |
 | test extension in Edge | consent and signing observed (Windows 10, synthetic policy, maintainer-reported; some checks without reported outcomes, §6) |
 | Windows 11 experiments (§4) | **not executed** |
 | `HardwareProbe chain` | **tested in CI** with synthetic certificates; **run by the maintainer** on a workstation, before and after importing the intermediates (§6) |
-| `openssl_cms_signature` in a campaign summary | **tested in CI**; **not executed** on a workstation |
+| `openssl_cms_signature` in a campaign summary | **tested in CI**; **observed** in the maintainer's smoke round (§6) |
 | A3 evidence (§5) | **unavailable**: no hardware |
 
 Until PR #70's harness was published instead of built, its executable did not carry the rule that looks for the runtime in the project: the SDK writes it on publish only. The CI test of that time passed because the runner has a machine-wide .NET.
@@ -193,24 +193,97 @@ Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -eq 'CN=SignPort syn
 
 ### 3.6 Next campaign: official normative basis (prepared, not executed)
 
-Reuses plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) and `tools/engine-research/interop/signport_interop.py`. Nothing here has run through the campaign.
+Reuses plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) and `tools/engine-research/interop/signport_interop.py`. The key stays in Windows: no PKCS#12 is used and no `external_signer.py` step runs.
 
-Requirements:
+**Rehearsal (14/12/2026)**, on the macOS development host, public artifacts only, no personal certificate and no signature: the files below were downloaded, the recorded hashes matched, `init --online-revocation` and `provision` succeeded (`lpa_accepted` true, `lpa_sequence` 1, `lpa_next_update` 2027-01-01T00:00:00Z), the campaign's Engine server started on that directory and answered `/v1/capabilities`, and `cleanup` removed it. The same steps have **not** run on WSL2, and no certificate or signature has gone through the campaign on an official basis.
 
-- **Chain.** The Engine never downloads issuers (AIA fetching is refused), so a path exists only if the signature carries the intermediates: `chainDerB64` must not be empty. If `probe chain` reports none, obtain the issuing authorities' certificates from their official repository and import them yourself into `Cert:\CurrentUser\CA` (the intermediate store, which grants no trust; never `Root`), then save `certificate.json` again.
-- **Trust anchors.** Only AC Raiz v5 and v12, pinned by hash in the Engine. A holder chain under another root is not accepted.
-- **Policy.** AD-RB 1.3 with the official LPA, whose `nextUpdate` is **01/01/2027** (P1-E8 §2); after it, a new LPA cycle is needed first.
-- **CRL freshness.** The CRL of the LPA signer's authority lasted about 6 h when observed: download immediately before `provision`, and run the campaign the same day. Holder CRLs are fetched by the Engine (`--online-revocation`), so WSL needs network access to the distribution points.
-- **Directories.** The work and artifact directories are private, on the Linux filesystem (not `/mnt/c`), outside any repository.
+**Prerequisites and limits.**
 
-Steps:
+- Linux (WSL2) at the commit under test, with `curl`, `openssl`, `uv` 0.13.10, Docker Engine, and outbound access to `politicas.icpbrasil.gov.br`, `acraiz.icpbrasil.gov.br`, `repositorio.serpro.gov.br` and the CRL or OCSP points of the holder's chain (the Engine fetches the latter itself).
+- `certificate.json` with a **non-empty** `chainDerB64`: the Engine never fetches issuers (§3.5).
+- **Trust anchors:** AC Raiz v5 and v12 only, pinned by hash in the build. Never add them, or anything else official, to a Windows trust store.
+- **LPA:** `nextUpdate` 01/01/2027. After it, the recorded hashes no longer match the published files and a new cycle has to be reviewed first.
+- **CRL freshness:** the CRL of the LPA signer's authority lasts about 6 h. Download, provision and sign inside that window; a new attempt needs a new download and a new directory.
+- **Stop on any failure** of a download, a hash, `provision` or `--diagnose`: it is a blocker to report, never a reason to skip a check.
 
-1. P1-E8 §4: fetch LPA, PA, LPA signature, both roots, the LPA signer's authority and the two CRLs.
-2. P1-E8 §8, only `init --online-revocation` and `provision`. No PKCS#12 is used here: the key stays in Windows.
-3. Optionally `p2_hardware.sh --reuse-vendor --diagnose <exchange> "$W"`, to find a refusal before provisioning Windows.
-4. `p2_hardware.sh --reuse-vendor <exchange> "$W"`, then §3.3 and one signature.
-5. Record `engine_decision`, every `engine_checks` entry, `openssl_cms_signature` and `openssl_cms`. Anything other than `passed` is a finding to record, not to adjust.
-6. **ITI VALIDAR** (A1-14) is a separate, manual decision of the maintainer: the PDF carries the holder's identity. Transcribe only indicators without personal data (P1-E8 §10).
+**1. Acquire and check** (WSL2, repository root):
+
+```bash
+export A=$HOME/signport-icp-artifacts
+export W=$HOME/signport-icp-basis-$(date -u +%Y%m%d-%H%M)      # must not exist yet
+repo=$PWD
+mkdir -p "$A" && chmod 700 "$A" && cd "$A"
+for u in \
+  http://politicas.icpbrasil.gov.br/LPA_PAdES.der \
+  http://politicas.icpbrasil.gov.br/LPA_PAdES.p7s \
+  http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_3.der \
+  http://repositorio.serpro.gov.br/cadeias/acprv5.p7b \
+  http://repositorio.serpro.gov.br/lcr/acprv5.crl \
+  http://acraiz.icpbrasil.gov.br/LCRacraizv5.crl \
+  https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv5.crt \
+  https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv12.crt
+do curl -sS --fail --max-time 60 -o "$(basename "$u")" "$u" || echo "BLOCKED: $u"; done
+sha256sum -c - <<'EOF'
+ffb2404d4700cedd434ff663c8730c63ef0aa8c9bcea4a47fda50fbaa1583317  LPA_PAdES.der
+9c31f830b154fda25f336dcd52e7f1ce8bbb257d8c28f9e0ee69f3dac71d138b  LPA_PAdES.p7s
+23da544aef71f7a75dc85fa6e17a83875741e4baef41ec178258a5c86ace54dd  PA_PAdES_AD_RB_v1_3.der
+5bd85f219695dabe6cf3d4bd713d9bd8e41b2323194022acf1acd658daef148a  ICP-Brasilv5.crt
+ce6c66c73e41b12881ea8a9b8cb7efef9a482ea012c3cd3b843667e37a7a145c  ICP-Brasilv12.crt
+EOF
+openssl pkcs7 -inform DER -in acprv5.p7b -print_certs |
+  awk '/^subject=.*Presidencia/{f=1} f&&/BEGIN CERTIFICATE/{p=1} p{print} p&&/END CERTIFICATE/{exit}' |
+  openssl x509 -outform DER -out acprv5.der
+for c in acprv5.crl LCRacraizv5.crl; do echo "$c"; openssl crl -inform DER -in "$c" -noout -lastupdate -nextupdate; done
+date -u
+cd "$repo"
+```
+
+All five lines of `sha256sum` must read `OK`. Both CRLs must have `nextUpdate` in the future, `acprv5.crl` with enough margin to finish the signature. The roots come over HTTPS with the system trust store: never `-k`. The intermediate authority and the CRLs have no pinned hash: the Engine verifies their signatures, dates and path to a pinned root. (`fetch_official_artifacts.py` also checks the LPA and PA hashes, but its HTTPS downloads failed certificate verification on the rehearsal host, so it is not used here.)
+
+**2. Provision** (verifies the LPA signature, its signer's identity and path, and both CRLs):
+
+```bash
+(cd apps/engine && uv sync --locked)
+run() { uv run --project apps/engine --locked python -I tools/engine-research/interop/signport_interop.py "$@"; }
+(umask 077
+ run init "$W" --online-revocation &&
+ run provision "$W" --roots "$A/ICP-Brasilv5.crt" "$A/ICP-Brasilv12.crt" \
+   --lpa "$A/LPA_PAdES.der" --lpa-signature "$A/LPA_PAdES.p7s" --pa "$A/PA_PAdES_AD_RB_v1_3.der" \
+   --lpa-chain "$A/acprv5.der" --lpa-crl "$A/acprv5.crl" "$A/LCRacraizv5.crl")
+```
+
+Expected: `"lpa_accepted": true`, `"lpa_next_update": "2027-01-01T00:00:00+00:00"`, `lpa_sha256` equal to the LPA hash above.
+
+**3. Refusal check without Windows**, with the saved `certificate.json` (no key is used, nothing is signed):
+
+```bash
+bash tests/integration/p2_hardware.sh --reuse-vendor --diagnose /mnt/c/Users/<you>/signport-exchange "$W"
+```
+
+Expected: `{"diagnosis": "passed"}`. Anything else stops here; that line can be shared.
+
+**4. Campaign.** `bash tests/integration/p2_hardware.sh --reuse-vendor /mnt/c/Users/<you>/signport-exchange "$W"` must print `Basis: official`. Then the Windows steps of §3.3, with the temporary localhost CA handled as below, and **one** signature. The saved `certificate.json` is reused.
+
+**Temporary localhost CA** (authorized by the maintainer for this campaign, 14/12/2026; it is not an ICP-Brasil anchor): the campaign's synthetic CA only, into `CurrentUser\Root` only, never `LocalMachine`; its subject (`CN=SignPort synthetic integration CA`) checked and its thumbprint recorded before the import; removed afterwards, also after a failure, with the subject checked again. TLS verification is never turned off.
+
+**5. Expected results.** `outcome` `signed`, `hub_status` `consumed`, `consume_requests` 1, `raw_signature` `verified`, `openssl_cms_signature` `verified; certificate path not checked`, `openssl_cms` `not verified against the supplied chain` (the root is not in `chainDerB64`), `engine_decision` `valid`, and every `engine_checks` entry `passed` except `timestamp` `not_applicable`. P1-E8 recorded `valid` for a real A1 through another signer; this path has not produced it yet. Anything else is a finding to record, not to adjust.
+
+**6. Independent path check** (OpenSSL, pinned roots only; no revocation, no policy):
+
+```bash
+EX=/mnt/c/Users/<you>/signport-exchange
+id=$(tail -n 1 "$EX/summary.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["pdf"][7:-4])')
+for v in 5 12; do openssl x509 -in "$A/ICP-Brasilv$v.crt"; done > "$A/roots.pem"
+openssl cms -verify -binary -inform DER -in "$EX/verify-signature/$id/sig.der" \
+  -content "$EX/verify-signature/$id/content.bin" -CAfile "$A/roots.pem" -no-CApath -no-CAstore \
+  -purpose any -out /dev/null
+```
+
+Expected: `CMS Verification successful`. The command was checked against a synthetic chain only.
+
+**7. Preserve and clean up.** Keep and share: the `summary.jsonl` line and the output of `provision`. Keep private: `signed/`, `verify/`, `verify-signature/`, `certificate.json`, the probe records. Afterwards: unregister the harness and remove the CA (Windows); `run cleanup "$W"` removes the basis directory with its state key; `$A` holds public files only.
+
+**8. ITI VALIDAR** (A1-14), later and only by the maintainer's separate decision: upload `signed/<attempt>.pdf` by hand at <https://validar.iti.gov.br>. The PDF carries the holder's identity. Transcribe only the indicators without personal data (P1-E8 §10).
 
 ## 4. D7b — experiments
 
@@ -403,6 +476,32 @@ So these were reachable paths, not an observed leak. After the correction they r
 
 Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 
+### Smoke round after the log privacy correction (14/12/2026 05:02:25 UTC)
+
+Reported by the maintainer: Windows 10 Pro x64, synthetic policy, real A1, commit `66fd929`. One browser-driven round, the seventh completed signature with the real A1 across the two synthetic-policy campaigns:
+
+```json
+{"outcome": "signed", "hub_status": "consumed", "raw_signature": "verified",
+ "openssl_cms_signature": "verified; certificate path not checked",
+ "openssl_cms": "not verified against the supplied chain", "engine_decision": "indeterminate", "consume_requests": 1,
+ "engine_checks": {"integrity": "passed", "coverage": "passed", "chain": "indeterminate",
+   "validity_period": "indeterminate", "revocation": "indeterminate", "key_usage": "passed",
+   "policy": "indeterminate", "timestamp": "not_applicable", "modifications": "passed"}}
+```
+
+| Dimension | State after this round |
+|---|---|
+| chain discovery (O-6) | remediated on the workstation (above). `openssl_cms` was run, so the signature carried a non-empty chain |
+| cryptographic CMS verification | **succeeded** (`openssl_cms_signature`), for the first time with the real A1 |
+| certificate path | **not established**: the OpenSSL check against the supplied chain, which has no root, did not verify, as expected (§3.2). Not a demonstrated product defect |
+| revocation | **not checked** to a conclusion (`indeterminate`) |
+| ICP-Brasil policy | **not checked**: synthetic basis |
+| external validation (VALIDAR) | **not submitted** |
+
+**Logging.** The campaign's Engine server printed `WARNING pyhanko.sign.validation.generic_cms third-party record, content withheld (PathBuildingError)`; the holder's identity, fiscal identifiers and traceback seen before were not in it. This is real-certificate evidence for the logging of the **campaign test server** only. The product HTTP process and worker were not executed with a real certificate; their evidence is the regression tests with synthetic canaries.
+
+**To be confirmed by the maintainer** (not yet reported): the regenerated `certificate.json` has the same certificate fingerprint; it holds exactly two intermediates; no temporary synthetic CA remains installed.
+
 ## 7. Open items
 
 | Id | Question | What A1 can show | State |
@@ -412,7 +511,7 @@ Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 | O-3 | middleware PIN caching across processes | nothing about middleware | **open** (needs A3) |
 | O-4 | consent focus and PIN window parenting from Chrome and Edge | focus, visibility, console flash (A1-07); PIN parenting only if a provider window appears | **open** (focus part can be evidenced with A1) |
 | O-5 | why the Engine refuses the preparation for certificate A (§6) | the A1 case itself; from the code, the candidates are the signer rules at preparation (Key Usage, Extended Key Usage, CA flag, validity period, parsing of the chain) | **deferred**: cause unknown |
-| O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **discovery remediated** (intermediates were missing); regenerated `certificate.json`, CMS check and official path validation **to be confirmed** |
+| O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **discovery remediated** (intermediates were missing); CMS check succeeded in the smoke round; fingerprint and intermediate count of the new `certificate.json`, and official path validation, **to be confirmed** |
 | O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **corrected** in the HTTP process and the worker; limits in §6 |
 
 ## 8. Residual risks recorded in D7a
@@ -435,7 +534,8 @@ Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 
 - A3 hardware (D7c): blocks formal acceptance of D3, and therefore of D4 and D6, and closing D7.
 - Execution of §4 on Windows 11 x64.
-- An official normative basis on the Hub/Engine side, for VALIDAR evidence (§3.6), with the chain confirmed in a new `certificate.json` (O-6).
+- The official-basis campaign (§3.6), for path, revocation and policy evidence; VALIDAR afterwards, by separate decision.
+- The maintainer's confirmation of the fingerprint, the intermediate count and the CA removal of the smoke round (§6).
 - Maintainer review of the results. Then, separately, any decision about operational signing.
 
 The P1.5 conditions are unchanged; pre-alpha operation and production remain prohibited.
