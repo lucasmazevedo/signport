@@ -121,7 +121,8 @@ The script prints the issuer, instance id, key id and thumbprint, copies `ca.pem
 PowerShell, from `apps\desktop`, with the variables of §3.1. The thumbprint of the imported authority is recorded so that cleanup removes exactly that certificate:
 
 ```powershell
-$ca = Import-Certificate -FilePath $ex\ca.pem -CertStoreLocation Cert:\CurrentUser\Root   # confirm the Windows dialog
+Copy-Item "$ex\ca.pem" "$ex\ca.cer" -Force   # the extension Import-Certificate documents; same content
+$ca = Import-Certificate -FilePath "$ex\ca.cer" -CertStoreLocation Cert:\CurrentUser\Root   # confirm the Windows dialog
 $ca.Thumbprint | Add-Content "$env:USERPROFILE\signport-campaign-ca.txt"
 powershell -ExecutionPolicy Bypass -File .\dev\hardware-preflight.ps1 -Issuer https://localhost:8443
 $harness = '.\tests\SignPort.HardwareHost\bin\Release\campaign\SignPort.HardwareHost.exe'
@@ -140,18 +141,25 @@ For each signature the driver writes `command.json` there: select it in the page
 
 ### 3.4 Resuming an existing campaign
 
-Keeps `certificate.json`, `summary.jsonl`, `host.log` and `apps/hub/vendor`. Do the steps in this order: a new run overwrites `ca.pem` in the exchange directory.
+Keeps `certificate.json`, the probe records, `summary.jsonl`, `host.log`, the SDK and `apps/hub/vendor`. Do the steps in this order: the Windows side is prepared first, and a new run overwrites `ca.pem` in the exchange directory.
 
-1. **Windows, before the new Linux run** (PowerShell, `apps\desktop`, with `$ex` as in §3.1): record the earlier authority if it is installed, then run the *Cleanup* commands of §4 (not the removal of the directory, the extension or the certificate).
+1. **Windows** (PowerShell, `apps\desktop`, with `$ex` as in §3.1): record the earlier authority if it is installed, then run the first block of *Cleanup* (§4). Do not remove the directory, the extension or the certificate.
 
 ```powershell
-$old = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 "$ex\ca.pem").Thumbprint
 $record = "$env:USERPROFILE\signport-campaign-ca.txt"
-if ((Test-Path "Cert:\CurrentUser\Root\$old") -and ($old -notin (Get-Content $record -ErrorAction SilentlyContinue))) { $old | Add-Content $record }
+$old = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 "$ex\ca.pem").Thumbprint
+if ($old -and (Test-Path "Cert:\CurrentUser\Root\$old") -and (Get-Item "Cert:\CurrentUser\Root\$old").Subject -eq 'CN=SignPort synthetic integration CA' -and $old -notin @(Get-Content $record -ErrorAction SilentlyContinue)) { Add-Content $record $old }
 ```
 
-2. **Linux:** update to the commit under test and run `bash tests/integration/p2_hardware.sh --reuse-vendor <exchange>`. The first such run downloads nothing for the Hub's PHP packages: the existing tree is verified and used.
-3. **Windows:** update to the same commit, restore, build and publish (§3.1; the SDK is already installed), remove the runtime variables if you added them (*Cleanup*), then §3.3 with the new values. The fingerprint is in the saved file: `(Get-Content $ex\certificate.json -Raw | ConvertFrom-Json).result.certificateSha256`. Restart the browsers.
+Authorities of still earlier runs are not in `ca.pem`. This only lists them; add a thumbprint to the record file if you recognize it as yours:
+
+```powershell
+Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -eq 'CN=SignPort synthetic integration CA' | Format-List Thumbprint, NotBefore
+```
+
+2. **Windows:** update to the commit under test, restore in locked mode, build and publish (§3.1; skip the SDK script), then remove the runtime settings added for this campaign (*Cleanup*, second block) and close the browsers.
+3. **Linux:** update to the same commit and run `bash tests/integration/p2_hardware.sh --reuse-vendor <exchange>`. The existing tree is verified and used; if it is refused, the differences are listed.
+4. **Windows:** §3.3 with the new values. The fingerprint is in the saved file: `(Get-Content $ex\certificate.json -Raw | ConvertFrom-Json).result.certificateSha256`.
 
 ## 4. D7b — experiments
 
@@ -174,28 +182,33 @@ Status: **awaiting execution on Windows 11**; §6 holds the partial Windows 10 o
 | A1-13 | registration and cleanup | `register-hardware-host.ps1`, then `-Unregister` | that the page stops reaching the host |
 | A1-14 | VALIDAR (official policy only) | upload `signed\<attempt>.pdf` to <https://validar.iti.gov.br> | tool versions, verdict, recognized policy, warnings, and whether verification was online. The PDF carries your identity: uploading it is your decision |
 
-Cleanup, from `apps\desktop`. It removes only the authorities whose thumbprints §3.3 recorded; Windows asks for confirmation for each:
+Cleanup, from `apps\desktop`. First block: the registration, and only the authorities whose thumbprints were recorded; Windows asks for confirmation for each.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tests\SignPort.HardwareHost\register-hardware-host.ps1 -Unregister
 $record = "$env:USERPROFILE\signport-campaign-ca.txt"
-foreach ($thumbprint in Get-Content $record) {
+$recorded = @(Get-Content $record -ErrorAction SilentlyContinue | Where-Object { $_ -match '^[0-9A-F]{40}$' })
+foreach ($thumbprint in $recorded) {
     $path = "Cert:\CurrentUser\Root\$thumbprint"
-    if ($thumbprint -match '^[0-9A-F]{40}$' -and (Test-Path $path)) { Get-Item $path | Format-List Subject, Thumbprint, NotAfter; Remove-Item $path }
+    if (Test-Path $path) { Get-Item $path | Format-List Subject, Thumbprint, NotAfter; Remove-Item $path }
 }
-if (Get-Content $record | Where-Object { Test-Path "Cert:\CurrentUser\Root\$_" }) { Write-Warning 'A campaign authority is still installed.' }
-else { Remove-Item $record }
+if ($recorded | Where-Object { Test-Path "Cert:\CurrentUser\Root\$_" }) { Write-Warning 'A campaign authority is still installed.' }
+elseif (Test-Path $record) { Remove-Item $record }
 ```
 
 If a thumbprint was not recorded, `(New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 "$ex\ca.pem").Thumbprint` gives it for the latest run only, before the exchange directory is deleted.
 
-If you set `DOTNET_ROOT` or `DOTNET_ROOT_X64` for your user so that Chrome would start the harness, they are no longer needed. Look, then remove **only the values you added**, and restart the browsers:
+Second block: if `DOTNET_ROOT` or `DOTNET_ROOT_X64` were set for your user so that Chrome would start the harness, they are no longer needed. Only a value that points at this repository's runtime is removed; any other is shown and left.
 
 ```powershell
-foreach ($name in 'DOTNET_ROOT', 'DOTNET_ROOT_X64') { "$name = " + [Environment]::GetEnvironmentVariable($name, 'User') }
-[Environment]::SetEnvironmentVariable('DOTNET_ROOT', $null, 'User')
-[Environment]::SetEnvironmentVariable('DOTNET_ROOT_X64', $null, 'User')
-Remove-Item Env:\DOTNET_ROOT, Env:\DOTNET_ROOT_X64 -ErrorAction SilentlyContinue
+$campaign = [IO.Path]::GetFullPath("$PWD\.dotnet").TrimEnd('\')
+foreach ($name in 'DOTNET_ROOT', 'DOTNET_ROOT_X64') {
+    $value = [Environment]::GetEnvironmentVariable($name, 'User')
+    if (-not $value) { "$name not set for the user" }
+    elseif ([IO.Path]::GetFullPath($value).TrimEnd('\') -ieq $campaign) { [Environment]::SetEnvironmentVariable($name, $null, 'User'); "$name removed" }
+    else { "$name left as it is: $value" }
+}
+Remove-Item Env:\DOTNET_ROOT, Env:\DOTNET_ROOT_X64 -ErrorAction SilentlyContinue   # this console only
 ```
 
 Then remove the extension, the exchange directory, the official basis directory (`signport_interop.py cleanup`) and, if you wish, the A1.
