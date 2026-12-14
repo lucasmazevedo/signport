@@ -6,7 +6,7 @@ Open-source, self-hosted digital signature infrastructure for developers.
 
 [Português (Brasil)](README.pt-BR.md) · [Specification](SPEC.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-> **Pre-alpha — v0.1.0 release candidate (Protocol Foundation & Engine Cryptographic Core), not yet published.** The protocol contracts (P0) and the private signing Engine (P1) are implemented and tested. The end-user platform — Hub, Desktop agent, browser extension, SDKs and installers — is planned, not built. Nothing here is production-ready, homologated by ITI or a claim of universal certificate compatibility; the slogan expresses the project's goal.
+> **Pre-alpha — [v0.1.0](https://github.com/lucasmazevedo/signport/releases/tag/v0.1.0) (Protocol Foundation & Engine Cryptographic Core) is published as a source-only pre-release.** The protocol contracts (P0) and the private signing Engine (P1) are implemented and tested. The end-user platform — Hub, Desktop agent, browser extension, SDKs and installers — is planned, not built. Nothing here is production-ready, homologated by ITI or a claim of universal certificate compatibility; the slogan expresses the project's goal.
 
 ## Why SignPort?
 

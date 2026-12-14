@@ -2,7 +2,7 @@
 
 **Open Source Edition**
 
-**Versão:** 2.3.2 | **Data:** 09/12/2026 (harmonização de contratos e especificação da P1.5; a 2.3.1 é de 27/11/2026, com estado atualizado em 09/12/2026; escopo de licenciamento consolidado no ADR-0001 final, D-R11) | **Estado:** arquitetura e estratégia de licença aprovadas; P0 (Protocol) e P1 (Engine) implementadas e verificadas; release v0.1.0 em preparação, não publicada; P1.5 e fases seguintes não iniciadas; integração cloud e homologação pendentes
+**Versão:** 2.3.2 | **Data:** 09/12/2026 (harmonização de contratos e especificação da P1.5; a 2.3.1 é de 27/11/2026, com estado atualizado em 09/12/2026; escopo de licenciamento consolidado no ADR-0001 final, D-R11) | **Estado:** arquitetura e estratégia de licença aprovadas; P0 (Protocol) e P1 (Engine) implementadas e verificadas; release v0.1.0 publicada em 09/12/2026 como pré-release somente de código-fonte; P1.5 e fases seguintes não iniciadas; integração cloud e homologação pendentes
 
 **Revisão CA-1 da v2.3.2 (13/12/2026):** o payload de `signHash` passa a exigir `origin`, a origem web da página, informada pela extensão (§8.4 e §27.2; plano `docs/plans/P2-desktop-agent.md` §8.1). Protocolo Native Messaging 1 mantido, pois não existia host, extensão ou SDK implementado; pacote de contratos `0.1.0-draft.3`.
 
@@ -672,7 +672,7 @@ CI de PR não recebe segredos de produção nem credenciais Bird ID; builds de r
 
 ## 21. Roadmap público e entregáveis
 
-A versão da especificação (2.3.2) é independente das versões do software (§8.4). Estado em 09/12/2026: P0 e P1 implementadas e verificadas (ROADMAP.md); a release v0.1.0 está preparada e ainda não publicada; nenhuma release posterior foi iniciada. Roadmap abaixo mapeia as fases do ROADMAP.md (seção 13) em releases; pode haver releases locais antes da integração cloud.
+A versão da especificação (2.3.2) é independente das versões do software (§8.4). Estado em 09/12/2026: P0 e P1 implementadas e verificadas (ROADMAP.md); a release v0.1.0 foi publicada em 09/12/2026 como pré-release somente de código-fonte, sem artefatos anexos; nenhuma release posterior foi iniciada. Roadmap abaixo mapeia as fases do ROADMAP.md (seção 13) em releases; pode haver releases locais antes da integração cloud.
 
 | Release | Entrega | Gate |
 |---|---|---|

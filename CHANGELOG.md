@@ -83,9 +83,9 @@ Separately, one targeted Engine conformance hardening (H-01, below). It changes 
 
 C-10 (authorization status endpoint) and C-14 (Engine checkpoint) stay deferred. The final Opis/AJV parity (S-4b) and the other pinned-runtime validations S-1b..S-7b, the PHP implementations and the PostgreSQL single-use evidence (A6a) are later P1.5 stages.
 
-## [0.1.0] — Protocol Foundation & Engine Cryptographic Core (release candidate, pending publication)
+## [0.1.0] — Protocol Foundation & Engine Cryptographic Core — 2026-12-09 (source-only pre-release)
 
-Implementation evidence: `main` at `2c0ed13` (E10 merge). Release preparation is a later commit on `chore/prepare-v0.1.0` (PR #45); the tagged release commit is decided at publication. Not yet published: there is no tag, GitHub release or package until a separate publication authorization, and the publication date will be recorded then. Pre-alpha development milestone covering P0 and P1 only; it is not a complete end-user signing platform and not a production-readiness certification. Release notes draft: `docs/releases/v0.1.0.md` (English) and `docs/releases/v0.1.0.pt-BR.md` (Português).
+Implementation evidence: `main` at `2c0ed13` (E10 merge). Release preparation merged through PR #45 as `efd3bd9`, which the `v0.1.0` tag points to. Published on 2026-12-09 as a [GitHub pre-release](https://github.com/lucasmazevedo/signport/releases/tag/v0.1.0) of source code only, with no asset or package. Pre-alpha development milestone covering P0 and P1 only; it is not a complete end-user signing platform and not a production-readiness certification. Release notes: `docs/releases/v0.1.0.md` (English) and `docs/releases/v0.1.0.pt-BR.md` (Português).
 
 ### Versions
 

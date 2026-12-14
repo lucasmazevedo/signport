@@ -1,5 +1,5 @@
 # ADR-0013 — Authorization Foundation and implementation sequencing
-Status: Accepted (27/11/2026, founder decision). Technical gates open.
+Status: Accepted (27/11/2026, founder decision). Technical gates open. Sequencing amended for P3 only by [ADR-0018](ADR-0018-p3-overlap-with-p2-acceptance.md) (14/12/2026).
 
 ## Context
 The Desktop host (P2) must consume a single-use JWS authorization online at the Hub before any private-key operation (SPEC §§8.5, 27.2). In the previous order the Hub only arrived in P5, so P2 could not be implemented or tested without a fake authorization service, which AGENTS.md forbids ("no stub may return false success"). SPEC §13 and ROADMAP.md also disagreed on phase order.
