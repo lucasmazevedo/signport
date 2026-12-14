@@ -7,7 +7,7 @@ Three evidence batches (not roadmap stages):
 | Batch | Content | State |
 |---|---|---|
 | D7a | automated security checks and campaign tooling | **accepted** by the maintainer (13/12/2026), §1 |
-| D7b | Windows 11 x64 and a real A1 | **in progress**: first observations on Windows 10 (§6); Windows 11 acceptance pending |
+| D7b | Windows 11 x64 and a real A1 | **in progress**: synthetic-policy signing observed on Windows 10 (§6, compatibility only); Windows 11 acceptance pending |
 | D7c | real A3, middleware, PIN, protected PKCS#11 authentication | **pending: no hardware** (§5) |
 
 ## 1. D7a — automated evidence
@@ -48,13 +48,14 @@ A second, focused re-review of the Medium finding alone, at `70fb5bb` and by rea
 |---|---|
 | automated campaign behaviour: harness from a browser-style command line, consent window, refusals, probe, preflight (Windows Server 2025), one `campaign_round` (Linux), campaign input handling, vendor reuse | **tested in CI** with synthetic keys and data |
 | `p2_hardware.sh` | run twice by the maintainer up to Hub and Engine initialization (§6); the options added since have **not** run on a workstation |
-| interactive `campaign` mode beyond initialization | one round attempted on a workstation; it **failed** before `command.json` (§6). No signature, consent or PDF |
-| consent, consumption and signature with a real key | **not executed** |
+| interactive `campaign` mode, synthetic policy | **run by the maintainer** on Windows 10 with a real A1: completed signatures and refusals (§6) |
 | `--diagnose` | its refusals and the channel **tested in CI** with synthetic certificates; the complete command **run by the maintainer** on a workstation, with one refusal and one success (§6). The script option is not run in CI |
 | official normative-basis mode | **not executed** |
-| test extension in Chrome | `getVersion`, `getCapabilities` and saving `certificate.json` observed (§6); consent and signing **not executed** |
-| test extension in Edge | **not executed** |
+| test extension in Chrome | capabilities, `certificate.json`, consent and signing observed (§6) |
+| test extension in Edge | consent and signing observed (§6) |
 | Windows 11 experiments (§4) | **not executed** |
+| `HardwareProbe chain` | **tested in CI** with synthetic certificates; **not executed** on a workstation |
+| `openssl_cms_signature` in a campaign summary | **tested in CI**; **not executed** on a workstation |
 | A3 evidence (§5) | **unavailable**: no hardware |
 
 Until PR #70's harness was published instead of built, its executable did not carry the rule that looks for the runtime in the project: the SDK writes it on publish only. The CI test of that time passed because the runner has a machine-wide .NET.
@@ -130,6 +131,17 @@ It reads `certificate.json`, takes it through the same Hub and Engine as far as 
 
 A `tls proxy: the TLS handshake did not complete (...)` line is a connection that never reached the Hub. `UNEXPECTED_EOF_WHILE_READING` is a connection closed without a request, as a port probe does; a reason naming a certificate or an alert (`TLSV1_ALERT_UNKNOWN_CA`) means the client refused the server certificate: check which `ca.pem` it trusts.
 
+**What each verification means.** They are separate results and none implies the next.
+
+| Level | Summary field | What it establishes | What it does not |
+|---|---|---|---|
+| raw RSA signature | `raw_signature` | the bytes returned by the workstation verify over the authorized digest with the certificate's public key | anything about the CMS or the PDF |
+| CMS signature | `openssl_cms_signature` | OpenSSL verifies the CMS signature and the message digest over the PDF's signed bytes, by the expected certificate (`-noverify`) | **no certificate path**, trust, validity, revocation, policy or signed-attribute rules |
+| certificate path | `openssl_cms` | OpenSSL also builds a path to the certificates the workstation supplied in `chainDerB64`, which it takes as anchors. `no chain supplied`: this check was **not run**, because that array was empty | that those anchors are trusted by anyone: they come from the workstation |
+| normative | `engine_decision`, `engine_checks` | the Engine's validation against its trust bundle and policy basis | with the synthetic basis, nothing about ICP-Brasil |
+
+`openssl_cms_signature` writes the signed content, the CMS and the signer certificate under `verify-signature/` in the exchange directory: they identify the holder, like `signed/`.
+
 ### 3.3 Trust, registration and extension
 
 PowerShell, from `apps\desktop`, with the variables of §3.1. The thumbprint of the imported authority is recorded so that cleanup removes exactly that certificate:
@@ -174,6 +186,31 @@ Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -eq 'CN=SignPort syn
 2. **Windows:** update to the commit under test, restore in locked mode, build and publish (§3.1; skip the SDK script), then remove the runtime settings added for this campaign (*Cleanup*, second block) and close the browsers.
 3. **Linux:** update to the same commit and run `bash tests/integration/p2_hardware.sh --reuse-vendor <exchange>`. The existing tree is verified and used; if it is refused, the differences are listed.
 4. **Windows:** §3.3 with the new values. The fingerprint is in the saved file: `(Get-Content $ex\certificate.json -Raw | ConvertFrom-Json).result.certificateSha256`.
+
+### 3.5 Certificate chain: what the workstation can supply
+
+`& $probe chain <sha256>` (after building the current commit, §3.1) reports counts and flags only: the number of issuers `readCertificate` would include, intermediates and root found, order, duplicates, the Windows chain build status, and whether a certificate with the issuer's name is in the `CA` or `Root` store of the user or the machine. It opens no private key, prints no name, identifier, serial number or fingerprint, and writes to no store. Windows' own chain engine may apply its automatic root update while building, as it does for `readCertificate`.
+
+### 3.6 Next campaign: official normative basis (prepared, not executed)
+
+Reuses plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) and `tools/engine-research/interop/signport_interop.py`. Nothing here has run through the campaign.
+
+Requirements:
+
+- **Chain.** The Engine never downloads issuers (AIA fetching is refused), so a path exists only if the signature carries the intermediates: `chainDerB64` must not be empty. If `probe chain` reports none, obtain the issuing authorities' certificates from their official repository and import them yourself into `Cert:\CurrentUser\CA` (the intermediate store, which grants no trust; never `Root`), then save `certificate.json` again.
+- **Trust anchors.** Only AC Raiz v5 and v12, pinned by hash in the Engine. A holder chain under another root is not accepted.
+- **Policy.** AD-RB 1.3 with the official LPA, whose `nextUpdate` is **01/01/2027** (P1-E8 §2); after it, a new LPA cycle is needed first.
+- **CRL freshness.** The CRL of the LPA signer's authority lasted about 6 h when observed: download immediately before `provision`, and run the campaign the same day. Holder CRLs are fetched by the Engine (`--online-revocation`), so WSL needs network access to the distribution points.
+- **Directories.** The work and artifact directories are private, on the Linux filesystem (not `/mnt/c`), outside any repository.
+
+Steps:
+
+1. P1-E8 §4: fetch LPA, PA, LPA signature, both roots, the LPA signer's authority and the two CRLs.
+2. P1-E8 §8, only `init --online-revocation` and `provision`. No PKCS#12 is used here: the key stays in Windows.
+3. Optionally `p2_hardware.sh --reuse-vendor --diagnose <exchange> "$W"`, to find a refusal before provisioning Windows.
+4. `p2_hardware.sh --reuse-vendor <exchange> "$W"`, then §3.3 and one signature.
+5. Record `engine_decision`, every `engine_checks` entry, `openssl_cms_signature` and `openssl_cms`. Anything other than `passed` is a finding to record, not to adjust.
+6. **ITI VALIDAR** (A1-14) is a separate, manual decision of the maintainer: the PDF carries the holder's identity. Transcribe only indicators without personal data (P1-E8 §10).
 
 ## 4. D7b — experiments
 
@@ -279,7 +316,58 @@ The `certificate.json` of A was kept apart.
 
 The investigation of A is deferred (§7, O-5). No certificate validation, chain processing, revocation or policy rule was changed.
 
-Not observed: consent by a person, consumption, a full signature through the browser, Edge, Windows 11, an official policy, VALIDAR, anything with A3.
+Not observed at that point: consent by a person, consumption or a full signature (both followed, below).
+
+### Synthetic-policy signing campaign (14/12/2026 UTC)
+
+Reported by the maintainer. Windows 10 Pro x64 build 19045, interactive non-elevated session; .NET SDK 10.0.116, runtime and WindowsDesktop runtime 10.0.16; Chrome 158.0.8127.109; Edge 159.0.4402.55; harness published at `88f8355` (Desktop inputs unchanged since), with no machine-wide .NET runtime needed. Linux: Ubuntu 26.04 on WSL2, Docker Engine 29.10.2, Compose 5.8.1, Python 3.13.18, uv 0.13.10, the vendor tree verified and reused as above. 8443 and 8082 reached from Windows over IPv4 (IPv6 loopback failed first); the TLS preflight returned 200; `trust add` succeeded. Certificate B.
+
+Six completed rounds, at 03:14:41, 03:18:08, 03:26:56, 03:27:36, 03:30:46 and 03:31:37, each with:
+
+```json
+{"outcome": "signed", "hub_status": "consumed", "raw_signature": "verified", "openssl_cms": "no chain supplied",
+ "engine_decision": "indeterminate", "consume_requests": 1,
+ "engine_checks": {"integrity": "passed", "coverage": "passed", "chain": "indeterminate",
+   "validity_period": "indeterminate", "revocation": "indeterminate", "key_usage": "passed",
+   "policy": "indeterminate", "timestamp": "not_applicable", "modifications": "passed"}}
+```
+
+Exercised: the extension page and the service worker in Chrome, the service worker with the 5 s delay in Chrome, and the extension page and service worker in Edge. The maintainer confirmed that the consent window was visible in these. Screenshots, not reproduced here, showed the window in Edge for both origins with: the trusted installation section, the pinned issuer and installation identifier, document purpose, version and SHA-256, installation-supplied information kept apart from the local certificate's, masked fiscal identifiers, the authorization expiry, and Sign and Cancel.
+
+Also marked done by the maintainer, **without reported outcomes**: the Edge service worker with delay, Enter with the initial focus, the Cancel button, closing the window, and watching for provider windows and unexpected consoles.
+
+Refusals:
+
+| Case | Native response | Hub summary |
+|---|---|---|
+| cancellation | `CONSENT_DECLINED` | `issued`, 0 consume requests (03:22:46) |
+| revocation | `AUTHORIZATION_REVOKED` | `revoked`, 1 consume request (03:23:33) |
+| replay | `REPLAY` | none supplied |
+| expiry | `AUTHORIZATION_EXPIRED` | none supplied |
+
+All four responses had `success` false and `retryable` false. For replay and expiry, no Hub-side count was supplied. Two earlier rounds in which no response line was submitted ended `NO_RESPONSE`: one `issued` with 0 consume requests, one `revoked` with 1. They are not signature rounds and establish nothing more.
+
+Not established by these rounds: independent CMS verification (`openssl_cms` was not run), a certificate path, normative validity, Windows 11, an official policy, VALIDAR, anything with A3.
+
+### Finding: empty certificate chain (O-6)
+
+The saved `certificate.json` of B had `chainDerB64` empty (read-only inspection by the maintainer), and the Engine could not build a path for lack of the intermediate.
+
+From the code: `readCertificate` collects issuers with the Windows chain engine over the local user and machine stores, with downloads and revocation off; the result of the build is ignored, so issuers are **not** discarded for lack of trust or revocation data; the certificate itself is left out and at most ten are returned. An empty array is valid in the protocol. The Engine embeds in the CMS exactly the chain it was given, and does not fetch issuers. The most direct explanation is that Windows found no issuer locally (for instance a PFX imported without its chain): **inferred, not observed**, until `probe chain` (§3.5) is run. No product defect is established and no behaviour was changed.
+
+### Finding: holder identity in Engine logs (O-7)
+
+During the campaign the terminal showed a path-building error of pyHanko with the holder's full distinguished name, fiscal identifiers, the issuer's name and a traceback. The library writes the subject **into the message itself**, so dropping tracebacks is not enough. Reproduced with synthetic canaries:
+
+| Where | Holder name and number | Issuer and traceback |
+|---|---|---|
+| the campaign's test server (no logging configuration) | written | written |
+| the product HTTP process with `ENGINE_ISOLATION=inline` (refused in production) | **written**, in the JSON `event` | not written |
+| the isolated worker (default, mandatory in production) | not written | not written |
+
+The test server now drops third-party records, as the worker does; a test runs the real server process with a canary certificate. **The `inline` path is product code and is not changed**: the proposed correction awaits approval. Terminal output of the earlier campaign holds personal data: do not share it.
+
+Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 
 ## 7. Open items
 
@@ -290,6 +378,8 @@ Not observed: consent by a person, consumption, a full signature through the bro
 | O-3 | middleware PIN caching across processes | nothing about middleware | **open** (needs A3) |
 | O-4 | consent focus and PIN window parenting from Chrome and Edge | focus, visibility, console flash (A1-07); PIN parenting only if a provider window appears | **open** (focus part can be evidenced with A1) |
 | O-5 | why the Engine refuses the preparation for certificate A (§6) | the A1 case itself; from the code, the candidates are the signer rules at preparation (Key Usage, Extended Key Usage, CA flag, validity period, parsing of the chain) | **deferred**: cause unknown |
+| O-6 | why `chainDerB64` is empty on the workstation (§6) | the A1 case: `probe chain` | **open**: cause inferred, not observed |
+| O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **open**: product correction awaits approval |
 
 ## 8. Residual risks recorded in D7a
 
@@ -311,7 +401,8 @@ Not observed: consent by a person, consumption, a full signature through the bro
 
 - A3 hardware (D7c): blocks formal acceptance of D3, and therefore of D4 and D6, and closing D7.
 - Execution of §4 on Windows 11 x64.
-- An official normative basis on the Hub/Engine side, for VALIDAR evidence.
+- An official normative basis on the Hub/Engine side, for VALIDAR evidence (§3.6), and a non-empty chain for it (O-6).
+- The Engine log correction (O-7).
 - Maintainer review of the results. Then, separately, any decision about operational signing.
 
 The P1.5 conditions are unchanged; pre-alpha operation and production remain prohibited.

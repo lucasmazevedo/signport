@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Manual experiment tool for plan P2 D3 and D7 (O-1, O-2, O-3), run by a person on their own machine with a
-// certificate they are authorized to use. Never referenced by src/ and never part of the host. It signs one
+// certificate they are authorized to use. Never referenced by src/ and never part of the host. "chain" opens no
+// key and reports counts and flags only. "sign" signs one
 // fixed synthetic digest and prints no name and no identifier. It never exports a private key; with a
 // directory argument it writes public material only, for an independent check.
 using System.Diagnostics;
@@ -47,10 +48,16 @@ if (args is ["list"])
     return 0;
 }
 
-if (args is not (["provider", _] or ["sign", _] or ["sign", _, _]) || catalog.Find(args[1]) is not { } certificate)
+if (args is not (["provider", _] or ["chain", _] or ["sign", _] or ["sign", _, _]) || catalog.Find(args[1]) is not { } certificate)
 {
-    Console.WriteLine("usage: SignPort.HardwareProbe list | provider <sha256> | sign <sha256> [output directory]");
+    Console.WriteLine("usage: SignPort.HardwareProbe list | provider <sha256> | chain <sha256> | sign <sha256> [output directory]");
     return 64;
+}
+
+if (args[0] == "chain")
+{
+    DescribeChain(certificate, catalog.Chain(certificate));
+    return 0;
 }
 
 string fingerprint = args[1];
@@ -94,6 +101,46 @@ catch (CryptographicException exception)
 {
     Console.WriteLine($"{ProviderErrors.Code(exception.HResult)} 0x{exception.HResult:X8} after {clock.ElapsedMilliseconds} ms");
     return 1;
+}
+
+// Structural facts about the chain: no name, identifier, serial number, fingerprint or certificate byte.
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static void DescribeChain(PublicCertificate wanted, IReadOnlyList<byte[]> included)
+{
+    using X509Certificate2 leaf = X509CertificateLoader.LoadCertificate(wanted.Der);
+    using var chain = new X509Chain();
+    // The settings of the product's chain collection: nothing is downloaded and nothing is decided here.
+    chain.ChainPolicy.DisableCertificateDownloads = true;
+    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+    chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllFlags;
+    chain.Build(leaf);
+    X509Certificate2[] path = [.. chain.ChainElements.Select(element => element.Certificate)];
+    Func<X509Certificate2, bool> selfIssued = c => c.SubjectName.RawData.AsSpan().SequenceEqual(c.IssuerName.RawData);
+    bool ordered = path.Zip(path.Skip(1)).All(pair => pair.First.IssuerName.RawData.AsSpan().SequenceEqual(pair.Second.SubjectName.RawData));
+    string[] status = [.. chain.ChainStatus.Select(s => s.Status.ToString()).Distinct().Order(StringComparer.Ordinal)];
+
+    Console.WriteLine($"included in readCertificate: {included.Count}");
+    Console.WriteLine($"intermediates found: {path.Skip(1).Count(c => !selfIssued(c))}");
+    Console.WriteLine($"root found: {path.Skip(1).Any(selfIssued)}");
+    Console.WriteLine($"ordered: {ordered}");
+    Console.WriteLine($"duplicates: {included.Count - included.Select(Convert.ToBase64String).Distinct().Count()}");
+    Console.WriteLine($"build status: {(status.Length == 0 ? "none" : string.Join(", ", status))}");
+    foreach (StoreLocation location in new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
+    {
+        foreach (StoreName name in new[] { StoreName.CertificateAuthority, StoreName.Root })
+        {
+            using var store = new X509Store(name, location);
+            store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+            // By name only: a certificate with the issuer's name, not proof that it issued this one.
+            bool present = store.Certificates.Any(c => c.SubjectName.RawData.AsSpan().SequenceEqual(leaf.IssuerName.RawData));
+            Console.WriteLine($"issuer name in {location}/{(name == StoreName.Root ? "Root" : "CA")}: {present}");
+        }
+    }
+
+    foreach (X509Certificate2 element in path)
+    {
+        element.Dispose();
+    }
 }
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]

@@ -11,13 +11,16 @@ patched: only the synthetic ICP-Brasil basis is installed, exactly as the Engine
 
 ``DIR`` keeps the Engine data, the synthetic PKI and the token across restarts, so a restart test brings the same
 Engine (same idempotency records, same preparations) back. The first line on stdout is a JSON document describing the
-instance once it is listening; everything else goes to stderr.
+instance once it is listening; everything else goes to stderr. Stderr is read by people and copied into reports, and
+a library may name a certificate holder in a message or a traceback: third-party records are not emitted, as in the
+production worker (``signport_engine/api/worker.py``).
 """
 
 import argparse
 import asyncio
 import base64
 import json
+import logging
 import os
 import secrets
 import sys
@@ -40,6 +43,9 @@ def main() -> int:
         help="use the official normative basis provisioned by the E8 interop harness in this directory (manual only)",
     )
     args = parser.parse_args()
+
+    logging.basicConfig(level=logging.CRITICAL, stream=sys.stderr, format="%(levelname)s %(name)s %(message)s")
+    logging.getLogger("signport_engine").setLevel(logging.WARNING)
 
     root = Path(os.environ["SIGNPORT_ENGINE_ROOT"]).resolve()
     sys.path.insert(0, str(root / "src"))

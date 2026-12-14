@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows.Automation;
@@ -171,6 +173,53 @@ public sealed class HardwareHarnessTests
             {
                 Directory.Delete(output, recursive: true);
             }
+        }
+    }
+
+    /// <summary>
+    /// An issuer found only in the user's intermediate store, under no trusted root, is still collected: the
+    /// chain is material for someone else to judge. A certificate with no local issuer has none.
+    /// </summary>
+    [Fact]
+    public void The_probe_describes_the_chain_without_naming_anyone()
+    {
+        SyntheticKey.RequireUserStore();
+        string probe = Tool("SignPort.HardwareProbe", "net10.0");
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        using RSA authorityKey = RSA.Create(2048);
+        var authorityRequest = new CertificateRequest(
+            $"CN=SIGNPORT SINTETICO CA {Guid.NewGuid():N}", authorityKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        authorityRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        authorityRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using X509Certificate2 authority = authorityRequest.CreateSelfSigned(now.AddDays(-2), now.AddDays(2));
+        using X509Certificate2 published = X509CertificateLoader.LoadCertificate(authority.RawData);
+        using var intermediates = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+        intermediates.Open(OpenFlags.ReadWrite);
+        using SyntheticKey alone = SyntheticKey.Cng();
+        using SyntheticKey issued = SyntheticKey.Cng(key =>
+        {
+            var request = new CertificateRequest(
+                "CN=SIGNPORT SINTETICO:00000000000", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using X509Certificate2 certificate = request.Create(authority, now.AddDays(-1), now.AddDays(1), [1, 2, 3]);
+            return certificate.CopyWithPrivateKey(key);
+        });
+        try
+        {
+            intermediates.Add(published);
+
+            var (aloneExit, none) = Run(probe, "chain", alone.Sha256);
+            var (issuedExit, one) = Run(probe, "chain", issued.Sha256);
+
+            Assert.True(aloneExit == 0 && none.Contains("included in readCertificate: 0", StringComparison.Ordinal), none);
+            Assert.True(issuedExit == 0 && one.Contains("included in readCertificate: 1", StringComparison.Ordinal), one);
+            Assert.Contains("UntrustedRoot", one, StringComparison.Ordinal);
+            Assert.Contains("issuer name in CurrentUser/CA: True", one, StringComparison.Ordinal);
+            Assert.DoesNotContain("SINTETICO", none + one, StringComparison.Ordinal);
+            Assert.DoesNotContain(issued.Sha256, one, StringComparison.Ordinal);
+        }
+        finally
+        {
+            intermediates.Remove(published);
         }
     }
 
