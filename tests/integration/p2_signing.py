@@ -154,8 +154,10 @@ def serve_tls(work: Path, wire: Wire) -> socketserver.ThreadingTCPServer:
             try:
                 secured = context.wrap_socket(self.request, server_side=True)
             except (OSError, ssl.SSLError) as error:
-                # A port probe does this: it connects and closes. Nothing reached the Hub.
-                print(f"tls proxy: closed before the TLS handshake ended ({type(error).__name__})", file=sys.stderr)
+                # A port probe does this, and so does a client that refuses the server certificate. Nothing reached
+                # the Hub. The reason is OpenSSL's fixed identifier (TLSV1_ALERT_UNKNOWN_CA, for one), never text.
+                reason = getattr(error, "reason", None) or type(error).__name__
+                print(f"tls proxy: the TLS handshake did not complete ({reason})", file=sys.stderr)
                 return
             try:
                 with secured as client:

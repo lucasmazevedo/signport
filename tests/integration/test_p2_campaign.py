@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import socket
+import ssl
 import sys
 import tempfile
 import time
@@ -269,10 +270,15 @@ class HubChannelTest(unittest.TestCase):
             self.addCleanup(server.shutdown)
             for _ in range(2):  # the proxy keeps serving after the first
                 socket.create_connection(server.server_address, timeout=10).close()
+            # A client that does not trust the authority is a different reason, not a mere probe.
+            with (socket.create_connection(server.server_address, timeout=10) as raw,
+                  self.assertRaises(ssl.SSLCertVerificationError)):
+                ssl.create_default_context().wrap_socket(raw, server_hostname="localhost")
             deadline = time.monotonic() + 10
-            while output.getvalue().count("before the TLS handshake ended") < 2:
+            while output.getvalue().count("the TLS handshake did not complete") < 3:
                 self.assertLess(time.monotonic(), deadline, output.getvalue())
                 time.sleep(0.01)
+        self.assertIn("UNKNOWN_CA", output.getvalue())
         self.assertEqual(wire.requests, [])
 
 
