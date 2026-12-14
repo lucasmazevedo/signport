@@ -371,7 +371,7 @@ The cause was environmental: the workstation lacked the intermediates. No defect
 
 ### Finding: holder identity in Engine logs (O-7)
 
-During the campaign the terminal showed a path-building error of pyHanko with the holder's full distinguished name, fiscal identifiers, the issuer's name and a traceback. The library writes the subject **into the message itself**, so dropping tracebacks is not enough. Reproduced with synthetic canaries (the first row by a test against the real server process; the other two locally, with the product's formatter class and levels in a script, not through a running HTTP process, with no test in the repository):
+During the campaign the terminal showed a path-building error of pyHanko with the holder's full distinguished name, fiscal identifiers, the issuer's name and a traceback. The library writes the subject **into the message itself**, so dropping tracebacks is not enough. Reproduced with synthetic canaries (before any correction; the first row by a test against the real server process, the other two locally with the product's formatter class and levels in a script):
 
 | Where | Holder name and number | Issuer and traceback |
 |---|---|---|
@@ -379,7 +379,27 @@ During the campaign the terminal showed a path-building error of pyHanko with th
 | the configuration of the product HTTP process, `ENGINE_ISOLATION=inline` (refused in production) | **written**, in the JSON `event` | not written |
 | the configuration of the isolated worker (default, mandatory in production) | not written | not written |
 
-The test server now writes only the logger, level and exception class of any record that is not the Engine's own, warnings and uvicorn's included; a test runs the real server process with a canary certificate. The worker suppresses third-party records below `CRITICAL`; a `CRITICAL` record or a Python warning would still reach stderr there (none with personal data is known). **The `inline` path is product code and is not changed.** Proposed, awaiting approval: the same rule in `api/__main__.py` (content only for `signport_engine` and `signport_engine.*`; a fixed event with logger, level and exception class for every other record, uvicorn's included, since Starlette hands it a lifespan failure as traceback text), with `logging.captureWarnings(True)`, and a test through `python -m signport_engine.api`. Terminal output of the earlier campaign holds personal data: do not share it.
+The campaign's test server writes only the logger, level and exception class of any record that is not the Engine's own, warnings and uvicorn's included; a test runs the real server process with a canary certificate.
+
+**Product correction (implemented after PR #73)**. `api/logs.py` formats the log records of the HTTP process and of the isolated worker, which share one stderr (the worker's uncaught, thread and unraisable exceptions stay a plain line with the class only): content only for `signport_engine` and `signport_engine.*`; any other record is a `third_party_record` event with logger, level and exception class.
+
+Worker exposure found before the correction, with synthetic canaries on the real worker process:
+
+| Path | Status before | Known to carry holder data with the pinned libraries |
+|---|---|---|
+| third-party record at `CRITICAL` (and the arguments printed when it cannot be formatted) | written in full | no: no `CRITICAL` call was found in them |
+| Python warning, during initialization or a job | written in full | no: the variable one found reports only a length |
+| exception in a library thread, or unraisable | traceback written | not observed |
+| third-party record below `CRITICAL` (pyHanko's path error) | not emitted | |
+
+So these were reachable paths, not an observed leak. After the correction they report class or logger only. The worker's level for third-party records is unchanged (`CRITICAL`), so no diagnostic is newly suppressed. A startup failure of the HTTP process keeps its class (and Engine error code) in `startup_failed`; `runtime_initialized` says the runtime was built, not that the port is listening.
+
+**Not covered** (this is privacy of log records, warnings and uncaught exceptions, not of all process output):
+
+- a library writing straight to stdout or stderr (`print`, or native code) is not intercepted; in the worker such output reaches stderr, never the protocol;
+- warnings raised while the entry modules are imported, before `main()` runs, are printed; no request or certificate exists at that point;
+- a configuration error raised before logging is configured in the HTTP process prints its traceback;
+- the Engine's own records are trusted: a source scan requires fixed messages and listed field names for loggers obtained with `logging.getLogger` in the module; it does not check the values of those fields.
 
 Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 
@@ -393,7 +413,7 @@ Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 | O-4 | consent focus and PIN window parenting from Chrome and Edge | focus, visibility, console flash (A1-07); PIN parenting only if a provider window appears | **open** (focus part can be evidenced with A1) |
 | O-5 | why the Engine refuses the preparation for certificate A (§6) | the A1 case itself; from the code, the candidates are the signer rules at preparation (Key Usage, Extended Key Usage, CA flag, validity period, parsing of the chain) | **deferred**: cause unknown |
 | O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **discovery remediated** (intermediates were missing); regenerated `certificate.json`, CMS check and official path validation **to be confirmed** |
-| O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **open**: product correction awaits approval |
+| O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **corrected** in the HTTP process and the worker; limits in §6 |
 
 ## 8. Residual risks recorded in D7a
 
@@ -416,7 +436,6 @@ Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 - A3 hardware (D7c): blocks formal acceptance of D3, and therefore of D4 and D6, and closing D7.
 - Execution of §4 on Windows 11 x64.
 - An official normative basis on the Hub/Engine side, for VALIDAR evidence (§3.6), with the chain confirmed in a new `certificate.json` (O-6).
-- The Engine log correction (O-7).
 - Maintainer review of the results. Then, separately, any decision about operational signing.
 
 The P1.5 conditions are unchanged; pre-alpha operation and production remain prohibited.

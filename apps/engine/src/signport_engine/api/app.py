@@ -317,8 +317,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
-        runtime = EngineRuntime(env, clock=clock, worker_command=worker_command)
+        try:
+            runtime = EngineRuntime(env, clock=clock, worker_command=worker_command)
+        except Exception as error:
+            # uvicorn receives a startup failure as traceback text, which the server withholds.
+            kind = type(error).__name__
+            if isinstance(error, EngineError):
+                log.error("startup_failed", extra={"error_type": kind, "error_code": error.code})
+            else:
+                log.error("startup_failed", extra={"error_type": kind})
+            raise
         holder["runtime"] = runtime
+        log.info("runtime_initialized")  # not availability: the port is bound afterwards
         try:
             yield
         finally:

@@ -95,6 +95,42 @@ def noisy(_: Services, payload: Mapping[str, Any]) -> dict[str, object]:
     return {"logged": True}
 
 
+CANARY = "CANARYHOLDER:99999999999"
+
+
+def diagnostics(_: Services, __: Mapping[str, Any]) -> dict[str, object]:
+    """Every way a library's text can reach the worker's stderr, carrying a personal-data canary."""
+    import logging
+    import threading
+    import warnings
+
+    library = logging.getLogger("pyhanko.canary")
+    try:
+        try:
+            raise ValueError(CANARY)
+        except ValueError as inner:
+            raise RuntimeError(CANARY) from inner
+    except RuntimeError:
+        library.critical("subject %s", CANARY, exc_info=True, stack_info=True)
+    library.critical("%d", CANARY)  # unformattable: logging prints the arguments of those
+    warnings.warn(f"subject {CANARY}", stacklevel=1)
+
+    def fail() -> None:
+        raise LookupError(CANARY)
+
+    thread = threading.Thread(target=fail)
+    thread.start()
+    thread.join()
+
+    class Finalized:
+        def __del__(self) -> None:
+            raise KeyError(CANARY)
+
+    Finalized()
+    logging.getLogger("signport_engine.validation").warning("engine_event_written")
+    return {"emitted": True}
+
+
 def ok(_: Services, payload: Mapping[str, Any]) -> dict[str, object]:
     return {"echo": payload.get("value")}
 
@@ -150,6 +186,7 @@ TEST_OPERATIONS = {
     "test-env": environment,
     "test-limits": limits,
     "test-noisy": noisy,
+    "test-diagnostics": diagnostics,
     "test-hang-at": hang_at,
 }
 
