@@ -15,6 +15,7 @@ The host already implements protocol 1 as far as `getVersion`, `getCapabilities`
 3. P3 is not formally accepted, as a phase or stage by stage, before P2 is formally accepted.
 4. The exception covers P3 only. Overlap of P4–P9 needs a separate assessment and approval.
 5. The decision changes the permitted order of work. It waives, weakens, replaces and satisfies no security, hardware, interoperability, operational or release requirement.
+6. **P2-D6 browser-launched trust restriction.** P2-D6 (plan P2 §6.5) allows trust to be changed only from the command line; a browser-launched host cannot. **That control is in force and no behaviour change is authorized.** The maintainer approves only *designing* a narrow exception: removal of one exact trusted installation, confirmed in a native window. Implementing it needs its own authorization, which must state the replacement security properties (plan P3 §6.2) and re-establish the affected accepted evidence. Enrollment stays command-line only; arbitrary key registration or replacement stays prohibited; no general trust administration is permitted. Only this exception, once so authorized, is outside the "weakened P2 control" condition below; it waives no other control or condition.
 
 Stages and their gates: [plan P3](../plans/P3-browser-extension.md).
 
@@ -34,8 +35,9 @@ No gate moves. `StageGates.OperationalSigning` stays `false`; the operational PK
 - Reintegration: when the P2 campaigns run, their findings are applied to P3, and the affected P3 tests are repeated before any P3 acceptance.
 
 The exception lapses, and dependent P3 work stops for a new maintainer decision, if:
-- a P2 finding requires an incompatible change to protocol 1, the authorization contracts or the host trust model;
+- a P2 finding, or P3 work itself, requires an incompatible change to protocol 1, the authorization contracts or the host trust model;
 - a P3 stage would need operational signing, a listed module, a real certificate or a weakened P2 control;
+- P3 work introduces a security regression, or a replacement property required by decision 6 cannot be met;
 - P2 is abandoned or its architecture is replaced.
 
 ## Validation evidence
