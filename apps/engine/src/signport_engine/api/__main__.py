@@ -9,6 +9,10 @@ Server responsibilities kept here, not in the application:
 - no ``Server`` header, no uvicorn access log (the application logs a sanitized line per
   request), bounded header size, bounded connection count.
 Startup fails (non-zero exit) on any configuration or integrity error.
+
+Privacy: a library may name a certificate holder inside a message or a traceback. Only the Engine's
+own records are written with their content; of any other record (uvicorn's and Python warnings
+included) only the logger, level and exception class are.
 """
 
 import json
@@ -16,6 +20,7 @@ import logging
 import os
 import ssl
 import sys
+import threading
 
 import uvicorn
 
@@ -39,12 +44,26 @@ class _JsonLines(logging.Formatter):
         doc: dict[str, object] = {
             "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
             "level": record.levelname.lower(),
-            "event": record.getMessage(),
         }
-        for name in self.FIELDS:
-            if hasattr(record, name):
-                doc[name] = getattr(record, name)
+        if record.name == "signport_engine" or record.name.startswith("signport_engine."):
+            doc["event"] = record.getMessage()
+            for name in self.FIELDS:
+                if hasattr(record, name):
+                    doc[name] = getattr(record, name)
+        else:
+            # Never read the message, arguments or extras of a record the Engine did not write.
+            doc["event"] = "third_party_record"
+            doc["logger"] = record.name
+            if record.exc_info and record.exc_info[0]:
+                doc["error_type"] = record.exc_info[0].__name__
         return json.dumps(doc, separators=(",", ":"))
+
+
+def _report_uncaught(kind: type[BaseException] | None) -> None:
+    """A traceback printed by the interpreter would bypass the formatter: the class only."""
+    logging.getLogger("signport_engine.http").error(
+        "uncaught_exception", extra={"error_type": kind.__name__ if kind else "unknown"}
+    )
 
 
 def main() -> int:
@@ -52,11 +71,13 @@ def main() -> int:
     settings = HttpSettings.from_env(env)  # fail fast, before binding the port
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(_JsonLines())
-    # Root at WARNING: third-party INFO (pyHanko, aiohttp) may name certificates or URLs. Only the
-    # Engine's sanitized request log and uvicorn's lifecycle messages are emitted at INFO.
+    # Root at WARNING: only the Engine's sanitized request and lifecycle events are emitted at INFO.
     logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
-    for name in ("signport_engine.http", "uvicorn.error"):
-        logging.getLogger(name).setLevel(logging.INFO)
+    logging.getLogger("signport_engine.http").setLevel(logging.INFO)
+    logging.captureWarnings(True)  # otherwise printed to stderr outside the formatter
+    sys.excepthook = lambda kind, _value, _tb: _report_uncaught(kind)
+    threading.excepthook = lambda failed: _report_uncaught(failed.exc_type)
+    sys.unraisablehook = lambda failed: _report_uncaught(failed.exc_type)
     config = uvicorn.Config(
         create_app(env),
         host=settings.host,
