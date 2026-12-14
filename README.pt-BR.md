@@ -6,7 +6,7 @@ Infraestrutura aberta e self-hosted para assinaturas digitais, voltada a desenvo
 
 [English](README.md) · [Especificação](SPEC.md) · [Roadmap](ROADMAP.md) · [Contribuição](CONTRIBUTING.md) · [Segurança](SECURITY.md)
 
-> **Pré-alpha — candidata à v0.1.0 (Protocol Foundation & Engine Cryptographic Core), ainda não publicada.** Os contratos do protocolo (P0) e o Engine privado de assinatura (P1) estão implementados e testados. A plataforma para o usuário final — Hub, agente Desktop, extensão de navegador, SDKs e instaladores — está planejada, não construída. Nada aqui está pronto para produção, homologado pelo ITI ou garante compatibilidade universal de certificados; o slogan expressa o objetivo do projeto.
+> **Pré-alpha — a [v0.1.0](https://github.com/lucasmazevedo/signport/releases/tag/v0.1.0) (Protocol Foundation & Engine Cryptographic Core) está publicada como pré-release somente de código-fonte.** Os contratos do protocolo (P0) e o Engine privado de assinatura (P1) estão implementados e testados. A plataforma para o usuário final — Hub, agente Desktop, extensão de navegador, SDKs e instaladores — está planejada, não construída. Nada aqui está pronto para produção, homologado pelo ITI ou garante compatibilidade universal de certificados; o slogan expressa o objetivo do projeto.
 
 ## O que é e o que resolve?
 

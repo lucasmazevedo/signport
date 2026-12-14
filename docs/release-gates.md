@@ -16,6 +16,8 @@ Maintainer decisions of 09/12/2026: D-R01 ownership, D-R02 formal grants, D-R03 
 
 ## A. Source-only v0.1.0 publication (GitHub pre-release of source code)
 
+> Recorded on 14/12/2026: the [v0.1.0 pre-release](https://github.com/lucasmazevedo/signport/releases/tag/v0.1.0) was published on 09/12/2026 (tag on `efd3bd9`, no assets). The checklist below is the state at preparation and is not updated retroactively: the repository holds no record of the separate publication authorization, so that item stays unticked. This publication authorizes no further release.
+
 - [x] **Ownership (L01).** On 09/12/2026 the maintainer, Lucas Azevedo, confirmed that he holds the rights over his original contributions (decision D-R01). The declaration is `Copyright (c) 2026 Lucas Azevedo` in `LICENSE` and `NOTICE`. At the audit the Git history had a single author: 97 commits, all `Lucas Azevedo`, no co-author trailers. This is the rights holder's declaration, not a legal opinion.
 - [x] **Formal license grants (L02).** On 09/12/2026 the maintainer authorized the formal grants under the approved strategy (decision D-R02). They are recorded in `LICENSE` (per-path index), `NOTICE` and `REUSE.toml`, and consolidated in [ADR-0001](architecture/ADR-0001-license.md). No component was relicensed, and third-party material is excluded. Component `README`/`AGENTS` files state the granted license, and package metadata agrees: `apps/engine/pyproject.toml` AGPL-3.0-or-later, `packages/protocol/package.json` Apache-2.0. SPDX headers: 159 AGPL-3.0-or-later (Engine, tools, including `tools/ci/install-node.sh`) and 13 Apache-2.0 (Protocol).
 - [x] **Contribution model (L10).** DCO 1.1 sign-off, no CLA and no copyright assignment (`CONTRIBUTING.md`, `GOVERNANCE.md`, ADR-0001).
