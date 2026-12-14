@@ -39,9 +39,9 @@ The extension transports and restricts. It never authorizes a signature, holds n
 
 **Connection and negotiation.** The host keeps no negotiation state: it requires no `getVersion` before another command, and each `runtime.connectNative` port starts a new host process, possibly a newly installed version. Negotiation is therefore **per connection**. For interactive operations the worker opens one port per operation (`getVersion`, then the command, then disconnect). This follows the host lifecycle: closing a port cancels only that operation's pending consent, a caller that outruns the queue ends only its own session, and no state crosses operations. One message is in flight per port; `signHash` is serialized; other operations have a small fixed concurrency and the excess is refused, not queued. Chrome keeps a worker alive while a native port is open.
 
-`getVersion` uses `protocol: 1`. Choose the highest value of `supportedProtocolVersions` that the client itself supports (only 1 until P3-D2); none means `VERSION_UNSUPPORTED` with both lists. An action absent from `capabilities` is not sent, and a capability string never enables an operation by itself.
+`getVersion` uses `protocol: 1`. A `VERSION_UNSUPPORTED` failure in a protocol 1 envelope is a conforming answer to a pending request (§6.5). Choose the highest value of `supportedProtocolVersions` that the client itself supports (only 1 until P3-D2); none means `VERSION_UNSUPPORTED` with both lists. An action absent from `capabilities` is not sent, and a capability string never enables an operation by itself.
 
-**Diagnostics.** SPEC §8.3 names `sendNativeMessage` for short diagnostics and `connectNative` for interactive operations. The popup status therefore sends `getVersion` with `sendNativeMessage`. The port transport for interactive operations is built in P3-D1 and tested with `getVersion` and `getCapabilities`.
+**Diagnostics.** SPEC §8.3 names `sendNativeMessage` for short diagnostics and `connectNative` for interactive operations. The popup asks the service worker, the only owner of native transport, which sends a one-shot protocol 1 `getVersion` with `sendNativeMessage`; it needs no prior negotiation state. Operations that need negotiated protocol 2 state or native consent use a native port. The port transport for interactive operations is built in P3-D1 and tested with `getVersion` and `getCapabilities`.
 
 **Side effects of the first two commands.** In the current host, `getVersion` and `getCapabilities` answer from constants. Process start-up sets the error-reporting mode, reads `host.json`, constructs the certificate and key providers without enumerating or opening anything, and writes one log record to stderr. No certificate store, key, trust store or PKCS#11 module is accessed while the signing gate is closed and no module is listed. D1 does not rely on more than this.
 
@@ -55,7 +55,7 @@ The extension transports and restricts. It never authorizes a signature, holds n
 | host forbids this extension | `ORIGIN_DENIED` |
 | port closed, host exited, unrecognized browser error | `NATIVE_DISCONNECTED` |
 | malformed, unsolicited or mismatched response | `INVALID_MESSAGE` |
-| no common protocol | `VERSION_UNSUPPORTED` |
+| no common protocol, or the host's `VERSION_UNSUPPORTED` failure for the pending request | `VERSION_UNSUPPORTED` |
 | known action the host does not offer | `DRIVER_UNAVAILABLE` (current host) |
 | deadline passed | `TIMEOUT` |
 
@@ -67,7 +67,7 @@ Chrome's error strings are not a contract, so unknown text falls to `NATIVE_DISC
 
 **Validators.** Ajv standalone code generated at build time from the canonical schemas, not committed. No runtime compilation, `eval` or `new Function`. Runtime helpers of Ajv and `ajv-formats` are bundled. The browser delivers parsed objects, so duplicate JSON members can only be refused by the host.
 
-**Storage.** `storage.local` holds only approved origin, instance ID and approval time. No authorization, digest, signature or certificate is persisted. Tampered storage cannot create trust: the host checks its own store and `claims.origin`.
+**Storage.** `storage.local` holds only approved origin, issuer (equal to the origin in the current deployment model, §6.1), instance ID and approval time. No authorization, digest, signature or certificate is persisted. Tampered storage cannot create trust: the host checks its own store and `claims.origin`.
 
 **Logging.** Event codes, action names and durations. No payloads, origins, certificate data or identifiers.
 
@@ -101,7 +101,7 @@ The options page requests from a user gesture, never because of a page message. 
 - Registrations persist by default, and unregistering does not remove a script already injected: revocation is enforced in the worker, which also rejects orphaned scripts.
 - The user inspects and revokes approvals in the options page and can change site access in the browser.
 - Scripts are registered for the main frame only; a frame inherits nothing.
-- Entered origins must satisfy the `HttpsOrigin` schema and `new URL(x).origin === x`, otherwise they are refused; international names are shown as punycode; `HttpsOrigin` cannot express IPv6. *Proposal* for P3-D3: refuse IP literals and loopback outside development builds.
+- Entered origins must satisfy the `HttpsOrigin` schema and `new URL(x).origin === x`, otherwise they are refused; international names are shown as punycode; `HttpsOrigin` cannot express IPv6. SPEC §27.1.1 limits `localhost` to development builds. Whether other loopback addresses and IP literals are accepted in production builds is **not decided** (P3-Q13): no prohibition is approved, P3-D2 contracts introduce none, no HTTP or TLS exception is added, and it is decided before P3-D3 implements origin entry or permission grants.
 
 **Experiments required before P3-D3 is accepted**, in Chrome and in Edge: default port, explicit `:443`, other HTTPS ports (grant and injection separately), subdomains, cross-origin frames, navigation, redirects, permission removal and re-grant, browser restart, service worker restart, extension update, dynamic registration and exact `sender.origin` enforcement.
 
@@ -161,7 +161,7 @@ Origin checks do not protect against script running on the approved origin (XSS 
 | Option | Content | Assessment |
 |---|---|---|
 | A | no contract change; native trust only by CLI | keeps P2-D6; §27.1.4 needs a manual step |
-| **B (approved direction)** | `getTrustStatus {origin}` and `removeTrust {origin, instanceId}` with native confirmation, in a negotiated **protocol 2**; enrollment stays CLI | meets §27.1; only reduces trust; narrow exception to P2-D6 |
+| **B (approved direction)** | `getTrustStatus {issuer}` and `removeTrust {issuer, instanceId}` with native confirmation, in a negotiated **protocol 2**; enrollment stays CLI | meets §27.1; only reduces trust; narrow exception to P2-D6 |
 | C | B plus enrollment from the browser | rejected: no browser enrollment, key registration or replacement, store editing or first-use trust |
 | D | user-launched Desktop trust UI | keeps P2-D6; needs a user step outside the browser; new UI |
 | E | separate management native host with its own name, allow-list and binary | keeps the signing host's P2-D6 intact; second registration and attack surface; still needs a native confirmation |
@@ -170,14 +170,27 @@ The approval covers the direction only. ADR-0018 decision 6 records the exceptio
 
 **Revocation order.** Stop new requests, disconnect pending ports, unregister the script and remove the permission, call `removeTrust`. If the host is unreachable or the user declines, the extension side stays revoked and says that the native record remains.
 
-### 6.1 Host issuer-origin rule (approved to specify and implement in P3-D2)
+### 6.1 Host issuer-origin check — restriction of the current deployment model; permanence open, P3-Q12
+
+**Current restriction, not a permanent requirement.** The development Hub issues `claims.origin` equal to its issuer origin, and the host compares it with the command and consent origins. The host does not itself require it to equal the issuer. An application on another origin therefore cannot request signatures directly through this Hub today. SPEC §27.2 binds issuer and page origin as separate items; the maintainer does not approve their equality as a universal invariant.
+
+**Proposed check.** P3-D2 may evaluate it as protection for the current model and implements it only under its own authorization:
 
 - **Rule:** `claims.origin` equals the matched trusted record's issuer, by ordinal equality, before consent; otherwise `ORIGIN_DENIED` and nothing is consumed.
 - **Representation:** both sides are already `HttpsOrigin` (C-12, SPEC §8.5): `https` in every mode, lowercase host, IDNA A-labels, port written only when not 443, no path, query or fragment. No development exception exists (EXC-01 concerns only the Hub to Engine link).
 - **Issuers with other components:** the claims schema, trust store loading and provisioning all require `HttpsOrigin`, so no arbitrary URL is ever compared and conforming stored records need no migration.
 - **Existing vectors:** the only one with a different origin and issuer is the negative "untrusted issuer" case, whose current outcome must not change.
-- **Consequence:** a client application on an origin other than the issuer stays unable to request a signature; a future need for that requires a new contract decision. If any supported configuration is found to need different origins, stop and present the conflict before implementing.
+- **Replaceable:** it is recorded as a restriction of the current model that a reviewed contract decision can replace. It must not be written into schemas, the trust store format or evidence in a way that settles P3-Q12. If a supported configuration needs different origins, stop and present the conflict.
 - **Tests:** issuer B with `origin` A rejected (accepted today); other port, explicit 443, uppercase and trailing-dot variants; `consent.instance.origin`; a Hub test pinning `origin` to `iss`; verifier and pipeline suites rerun.
+
+**P3-Q12 — application origin distinct from the issuer.** Resolved before the definitive P4 JavaScript SDK design, and so before P5 relies on it. D0 adds no external-origin support. Candidate properties, not protocol requirements; representation and storage are not fixed:
+
+- origins authorized for one installation through trusted CLI configuration, never supplied by a page, the extension or the authorization itself;
+- per-tenant application registration, enforced by the Hub when it issues;
+- Desktop enforcement of the trusted origin set, against the sender origin the browser provides;
+- consent that shows issuer and application origin separately;
+- browser approval and revocation for each origin;
+- prevention of cross-origin and cross-installation substitution and of a confused deputy.
 
 ### 6.2 Requirements for the two trust actions (P3-D2)
 
@@ -185,8 +198,8 @@ The host enforces all of these without trusting the extension.
 
 | Subject | Requirement |
 |---|---|
-| Target | the window opens only when exactly one record matches issuer **and** `instance_id` (today `TrustProvisioner.Remove` matches `instance_id` only); whole instance, never a key |
-| Requesting origin | asserted by the extension and **not authenticated by the host**, as in `signHash` |
+| Target | identified by trusted `issuer` **and** `instance_id`, never by a page origin; the window opens only when exactly one record matches both (today `TrustProvisioner.Remove` matches `instance_id` only); whole instance, never a key |
+| Requester input | the `issuer` value is asserted by the extension and **not authenticated by the host**; it only selects a stored record |
 | Caller | the existing allow-list |
 | Status disclosure | trusted or not, `instance_id` when trusted; no listing, keys or thumbprints; an unreadable store is an error, never "untrusted" |
 | Confirmation | native window with a distinct title and text taken from the **stored** record; focus on Cancel; accept enabled after a delay |
@@ -210,7 +223,7 @@ Residual: a compromised allow-listed extension can probe or cause confirmation f
 
 Also changed: a browser-launched process would read the trust store even while signing is closed, and would be able to show a window.
 
-**Evidence to re-establish.** Accepted evidence affected: P2 D1 (dispatcher, strict validation), CA-1 (contracts), P2 D2 (trust store, provisioning, pipeline). P2 D6 is **not** accepted. Rerun: Protocol suite and `validate-golden.mjs`; Desktop `TrustStoreTests`, `ProvisioningTests`, `VerifierTests`, `PipelineTests`, `ArchitectureTests`, `CallerPolicyTests`, `SessionTests`, `ProtocolTests`, `SchemaParityTests`, `NativeHostTests`, `FocusSpikeTests` (new window); `eng/negative-controls.sh`; the `eng/mutate.py` entries on store, provisioner, verifier, dispatcher and caller policy; `tests/integration/p2_signing.py`. New negatives and mutations: confirmation bypass, issuer match, instance match, re-match under the lock, issuer-origin rule.
+**Evidence to re-establish.** Accepted evidence affected: P2 D1 (dispatcher, strict validation), CA-1 (contracts), P2 D2 (trust store, provisioning, pipeline). P2 D6 is **not** accepted. Rerun: Protocol suite and `validate-golden.mjs`; Desktop `TrustStoreTests`, `ProvisioningTests`, `VerifierTests`, `PipelineTests`, `ArchitectureTests`, `CallerPolicyTests`, `SessionTests`, `ProtocolTests`, `SchemaParityTests`, `NativeHostTests`, `FocusSpikeTests` (new window); `apps/desktop/eng/negative-controls.sh`; the existing `apps/desktop/eng/mutate.py` entries on the trust store, provisioner, verifier and any other touched target; `tests/integration/p2_signing.py`. **New** mutation entries, because none exist today: dispatcher routing of the trust actions and caller policy. New negatives and mutations: confirmation bypass, issuer match, instance match, re-match under the lock and, if implemented, the §6.1 check.
 
 ### 6.4 Revocation of in-flight operations (P3-Q9, slice P3-D2b)
 
@@ -233,7 +246,7 @@ Also changed: a browser-launched process would read the trust store even while s
 - whether release is serialized with removal by a short critical section covering only the final comparison and hand-off; signals between processes may speed cancellation but guarantee nothing;
 - behaviour on write failure, crash and cancellation, and a bounded store read that fits the sign deadline.
 
-No lock is held across consent, PIN entry, consumption, provider calls or signing. If a stronger guarantee needs that, report the trade-off for separate approval. Single consumption is unchanged: a consumed authorization stays consumed however the operation ends.
+The host already holds a cross-process signing turn (a per-session mutex, P2 plan §6.4) from before consent until the signature ends. It stays unchanged unless a separately authorized design changes it, and P3-D2b analyses how it interacts with any trust generation or release check. P3 adds no broad trust-store or revocation lock across consent, network operations, PIN entry, provider interaction or long-running cryptography, and `removeTrust` must not wait on the signing turn. If a stronger guarantee needs otherwise, report the trade-off for separate approval. Single consumption is unchanged: a consumed authorization stays consumed however the operation ends.
 
 **Required tests** (deterministic barriers, one mutation or negative control per material check): removal before consent, during consent, before, during and after consumption, during key opening, during provider or PIN interaction, immediately before `SignHash`, during it, after signature creation and around release; removal then re-enrollment; two-process signing and mutation; concurrent revocation; store write failure; process crash; cancellation; no authorization reuse after an abort; no result disclosed by an operation invalidated before the release point. All are synthetic except the real Windows PIN and provider windows and A3 behaviour (cancellability, protected path), which need Windows and A3 hardware.
 
@@ -250,9 +263,9 @@ Preferred direction. **Protocol 1 does not change**: its schemas, capability lis
 | existing client, dual-version host | picks 1; nothing changes |
 | new client, existing host | host advertises `[1]`; trust actions reported unavailable, never emulated (no downgrade path) |
 | new client, dual-version host | picks 2; reads protocol 2 capabilities with a protocol 2 request |
-| protocol 2 request to existing host | `VERSION_UNSUPPORTED` in a protocol 1 envelope |
+| protocol 2 request to existing host | the SPEC §8.4 answer: a protocol 1 failure with `VERSION_UNSUPPORTED`, `supportedProtocolVersions` and the request's `requestId`; the client validates it strictly, reports the incompatibility with both lists, closes the port and does not retry |
 | version-specific validation | a protocol 2 action in a protocol 1 request is `INVALID_MESSAGE` |
-| cross-version confusion | the client pins the version per connection; a response with another `protocol` is `INVALID_MESSAGE` |
+| cross-version confusion | the client pins the version per connection; a response with another `protocol` is `INVALID_MESSAGE`, except the conforming `VERSION_UNSUPPORTED` failure above |
 | known but unavailable action | `DRIVER_UNAVAILABLE` |
 | unknown operation | refused, `INVALID_MESSAGE` |
 | duplicate capability | rejected |
@@ -280,7 +293,7 @@ No stage before D7 produces formal acceptance, and D7 cannot before P2 is accept
 |---|---|---|
 | D0 | this plan and ADR-0018 | — |
 | D1 | scaffold and native transport | D0 |
-| D2 | contracts and host trust: page envelope, protocol 2, trust actions, issuer-origin rule | D1 |
+| D2 | contracts and host trust: page envelope, protocol 2, trust actions, evaluation of the issuer-origin check | D1 |
 | D2b | revocation of in-flight operations (signing pipeline) | D2 |
 | D3 | onboarding and revocation in the extension | D2 |
 | D4 | page bridge and content script, no signing | D3 |
@@ -296,15 +309,22 @@ CI for the extension (§10) reaches `main` with or before D1.
 - **Files:** `apps/extension/**`, the CI workflows. **Protocol:** current protocol 1, unmodified, read-only.
 - **Invariants:** unvalidated data is never used; fail closed; no retry of an unanswered command; no runtime code evaluation.
 - **Unit/negative:** fake port replaying `fixtures/v1/native`; the validators over the host's golden responses (`apps/desktop/tests/golden/responses.jsonl`); wrong ID; unexpected, late and duplicate responses; oversize; timeout; disconnect at each step; exactly one settlement and no listener left; each browser error string and an unknown one; no common version; an external message is ignored.
-- **Built-bundle execution:** the production Chrome and Edge outputs are inspected, and each is loaded and run in a real Chromium service worker; the canonical positive and negative native fixtures pass through the built validators, through a seam that does not ship (for example a synthetic native host). Node tests of sources do not satisfy this. Real Edge and Windows execution belongs to later acceptance. The browser binary and driver are named in the authorization (P3-Q10); no dependency beyond §11 is approved.
-- **Artifact checks:** §10, with negative controls. **Dependencies:** §11 complete, with provenance disposition.
+- **Built-bundle execution:** the Chrome-targeted and Edge-targeted outputs are inspected and run in a real service worker of Playwright Chromium (§11); the canonical positive and negative native fixtures pass through the built validators. Node tests of sources do not satisfy this. Running an Edge or Chrome build in Chromium does not test the branded browser: real Chrome, real Edge and Windows 11 remain later acceptance obligations.
+- **Synthetic native host:** test-only, never an operational signing host, answering from fixtures alone. *Proposal* to keep it apart from a real installation: it has a dedicated test-only name, and the builds that talk to it differ from the production outputs only in that name (checked on the artifacts; production outputs never contain it, and the test builds are never shipped). Required:
+  - a temporary browser profile, **plus** demonstrated isolation of host discovery and registration on that browser and platform, since a temporary profile alone does not prove it;
+  - no change to, and no interaction with, any existing SignPort host manifest or registration;
+  - no real certificates, trust material or authorization credentials;
+  - deterministic removal of the temporary registration, also on failure, and a before/after check that the environment is unchanged.
+
+  If isolation cannot be demonstrated, stop the browser experiment and report it; never fall back to overwriting a registration.
+- **Artifact checks:** §10, with negative controls. **Dependencies and browser binary:** §11 complete, with provenance disposition.
 - **Integration:** none with the product host. **Mutations:** correlation match, validator call, version selection, timeout handling, sender check.
 - **Review:** one focused security review of the diff.
 - **Synthetically validated when:** all of the above passes in CI and the browser floor and targets are confirmed from the artifacts (P3-Q8).
 - **Hardware:** none.
 
 ### D2 — contracts and host trust
-- **Scope:** page envelope schema and fixtures; protocol 2 design and schemas; the two trust actions of §6.2 with native confirmation; the issuer-origin rule of §6.1; registry codes; compatibility verification of §6.5.
+- **Scope:** page envelope schema and fixtures; protocol 2 design and schemas; the two trust actions of §6.2 with native confirmation; evaluation and, only if authorized, implementation of the §6.1 check; registry codes; compatibility verification of §6.5.
 - **Excludes:** extension UI; any change to authorization claims, consumption or the signing sequence (D2b).
 - **Files:** `packages/protocol/**` (new protocol 2 files, protocol 1 unchanged), `apps/desktop/**` limited to the named trust and verifier work and its tests.
 - **Invariants:** §6.1, §6.2; browser mode can only reduce trust; no key material in output; no change to Local Authorization, consent, enrollment, replay protection, consumption or `OperationalSigning`.
@@ -324,7 +344,7 @@ CI for the extension (§10) reaches `main` with or before D1.
 ### D3 — onboarding and revocation
 - **Scope:** options page; exact origin entry; permission request on gesture; dynamic content script registration (inert); storage; reconciliation; revocation order of §6.
 - **Excludes:** page operations. **Files:** `apps/extension/**`. **Protocol:** protocol 2 trust actions.
-- **Invariants:** exact origin; no wildcard, credentials or redirect; denial enables nothing; localhost only in development builds; sender rule of §5.
+- **Invariants:** exact origin; no wildcard, credentials or redirect; denial enables nothing; localhost only in development builds; other IP and loopback origins as decided under P3-Q13; sender rule of §5.
 - **Tests:** EXT-05 (two installations), EXT-06 origin cases, §4 experiments in Chrome and Edge, permission removed outside the extension, host unreachable during revocation. **Mutations:** origin equality including port, revocation order, reconciliation.
 - **Review:** required. **Synthetically validated when:** those pass; a grant-granularity mismatch stops the stage.
 - **Hardware:** none beyond Chrome and Edge.
@@ -385,7 +405,6 @@ Assets: signing authority, authorization JWS, digest, certificate identity data,
 | T-13 | compromised dependency or remote code | pins, lockfile, artifact inspection (D1) | publisher provenance partly unverified (D-R13 is limited to v0.1.0) | artifact checks |
 | T-14 | another extension | no external listeners, no `externally_connectable`, host allow-list (D1) | — | bundle check, external-message negative |
 | T-15 | hostile site asks for trust removal | options page only, native confirmation (D2, D3) | — | page-call negative |
-
 | T-16 | trust removed by another process during signing | P3-D2b; today not prevented | a delivered signature cannot be revoked | §6.4 |
 | T-17 | development build starts the campaign test host, whose allow-list has the same development ID | no P3 development build in the campaign profile, or a separate key; the bundle names only `org.signport.nativehost` (D1) | — | artifact check |
 
@@ -393,7 +412,12 @@ Assets: signing authority, authorization JWS, digest, certificate identity data,
 
 ## 10. CI and validation
 
-- New `extension` job in `scaffold.yml`; Quick CI runs it when `apps/extension/`, `packages/protocol/` or the workflows change; new Targeted scope `extension`; included in full mode. The `desktop` and `integration` jobs keep their own triggers. No unrelated Hub, Engine or Desktop suite is rerun on purpose.
+- A new `extension` job, **not** part of full mode. P2 M3 runs "everything once" through Full Milestone CI (P2 plan §9.2), and P3 failures do not become P2 M3 gates without explicit approval. Proposal for the P3-D1 authorization, none of which exists today:
+  - `scaffold.yml` `scope` job: a new `extension` output for `apps/extension/`, `packages/protocol/`, `apps/desktop/tests/golden/`, `tools/ci/` and the workflows;
+  - `targeted:extension` in the scope allow-list and in `targeted-ci.yml`;
+  - job condition: Quick with that output, or Targeted `extension`.
+- Existing jobs and triggers are unchanged. A shared-contract change keeps running every affected component, the extension included: that is affected-component validation, not an M3 criterion. No unrelated Hub, Engine or Desktop suite is rerun on purpose.
+- P3 formal acceptance has its own complete validation (D7). A P3 milestone run, or any combined P2 and P3 gate, needs separate authorization.
 - Steps: frozen install; `tsc --noEmit`; Biome; Vitest; Chrome build; Edge build; artifact checks; browser execution of the built worker; licence report.
 - **Artifact checks** on the generated output of both browsers, not the source config: the whole manifest equals an expected snapshot per browser and mode (so no `host_permissions`, `optional_permissions`, `content_scripts`, `externally_connectable`, `web_accessible_resources`, `content_security_policy`, `sandbox`, `update_url` or production `key` beyond what is expected); an allow-list of output files by name and type; no residual `require(`, Node built-in, runtime schema compilation, `eval`, `Function` constructor or remote script or import; Vite's module preload polyfill accounted for or disabled.
 - Text scanning misses indirect evaluation: combine it with syntax-tree checks and the browser execution.
@@ -407,7 +431,7 @@ Assets: signing authority, authorization JWS, digest, certificate identity data,
 
 ## 11. Dependencies (approved for planning; installation needs P3-D1)
 
-Direct versions approved on 14/12/2026. Metadata read from the npm registry that day; nothing installed. New `apps/extension/package.json` and its own `pnpm-lock.yaml`, `"packageManager": "pnpm@12.4.2"`, Node 22.19.0, exact versions; a version changes only with a justification.
+Direct versions approved for planning on 14/12/2026, `playwright-core` as a direction after the focused review. Metadata read from the npm registry that day; nothing installed. New `apps/extension/package.json` and its own `pnpm-lock.yaml`, `"packageManager": "pnpm@12.4.2"`, Node 22.19.0, exact versions; a version changes only with a justification.
 
 | Package | Version | Licence | Kind | Purpose | Node | npm provenance |
 |---|---|---|---|---|---|---|
@@ -418,18 +442,22 @@ Direct versions approved on 14/12/2026. Metadata read from the npm registry that
 | `ajv` | 8.20.0 | MIT | direct (helpers bundled) | validator generation; Protocol pin | — | no |
 | `ajv-formats` | 3.0.1 | MIT | direct (bundled) | `date-time`, `uri`; Protocol pin | — | no |
 | `@biomejs/biome` | 2.5.15 | MIT OR Apache-2.0 | direct, dev | lint and format, one tool | >=14.21 | yes |
+| `playwright-core` | 1.64.1 | Apache-2.0 | direct, dev | drive Chromium to run the built worker; Vitest stays the runner | >=20 | yes |
 
-Browser types: none direct; WXT brings `@wxt-dev/browser`. `@playwright/test` is a D6 decision. All packages have registry signatures.
+Browser types: none direct; WXT brings `@wxt-dev/browser`. `@playwright/test` is not needed; adding it would be a separate decision. The seven packages of the first decision have registry signatures; the signature of `playwright-core` is to be checked.
+
+**Browser for execution** (P3-Q10). Playwright Chromium, revision 1248 (Chrome for Testing 156.0.8078.4), the revision `playwright-core` 1.64.1 expects and one already cached on the development workstation. Branded Chrome and Edge no longer load unpacked extensions from the command line (Playwright documentation). Before adoption in D1, verify: package metadata, licence, integrity and lifecycle scripts; fit with the pinned Node and pnpm; the expected revision and the actual executable version; provenance, integrity mechanism and licence terms of the browser binary; Linux CI, unpacked MV3 loading, persistent context and service worker execution. A hash of a cached binary of unknown origin does not establish provenance. If the cached browser cannot be authenticated or does not match, report the download or alternative for approval; never move to a newer package or browser on one's own.
 
 Supply chain: the direct dependencies of `wxt` declare MIT, ISC (`linkedom`, `@topcli/prompts`) or BSD-3-Clause (`filesize`). They include a store upload tool (`publish-browser-extension`) and a template downloader (`giget`); neither is invoked and CI holds no store credential. `wxt` requires `@wxt-dev/browser` with an unbounded range, so the lockfile is its only pin.
 
 **P3-D1 dependency assessment** (nothing is assessed until a lockfile exists):
 
-- **Lockfile structure.** pnpm 12 lockfiles in this repository hold two YAML documents: `packageManagerDependencies` (pnpm itself), then the project (`importers`, `packages`, `snapshots`). Read **every** document.
+- **Lockfile structure.** pnpm 12 lockfiles in this repository hold two YAML documents, each with `importers`, `packages` and `snapshots`: the first for pnpm itself (`packageManagerDependencies`, including `@pnpm/exe` native executables), the second for the project (also `settings`). Read **every** document and section.
 - **Coverage.** One row per `packages` key (name, version, integrity), with edges from `snapshots`; licences from package metadata, including platform-specific optional packages not installed on the runner. The row count equals the key count of each document, is not zero and contains the direct dependencies. A negative control shows that reading one document fails.
-- **Classification.** Toolchain, build-time, and bundled or runtime, the last determined from the build output, not from the dependency type.
+- **Sources and rewrites.** `bundledDependencies` inside packages, Git and tarball sources, `configDependencies`, overrides and patches (lockfile, manifests and workspace file), and integrity for every resolution; an entry without it is reported.
+- **Classification.** Licence inventory; toolchain, build-time, and bundled or runtime, the last determined from the build output, not from the dependency type.
 - **Scripts and binaries.** Lifecycle scripts, an explicit `allowBuilds` list, native binaries, peer and engine checks, frozen-lockfile install, duplicates.
-- **Provenance.** Record available attestations, what was actually verified, what is missing, compensating controls and residual risk. Presence is not verification. On 14/12/2026 `typescript`, `ajv` and `ajv-formats` had none; `ajv` and `ajv-formats` contribute code to the bundle. Residual risk needing acceptance is returned to the maintainer in P3-D1; none is accepted here, and the v0.1.0 decision (D-R13) covers that source-only pre-release only.
+- **Provenance.** Covers the browser binary and its licence as well as packages. Record available attestations, what was actually verified, what is missing, compensating controls and residual risk. Presence is not verification. On 14/12/2026 `typescript`, `ajv` and `ajv-formats` had none; `ajv` and `ajv-formats` contribute code to the bundle. Residual risk needing acceptance is returned to the maintainer in P3-D1; none is accepted here, and the v0.1.0 decision (D-R13) covers that source-only pre-release only.
 
 ## 12. Hardware reintegration
 
@@ -443,9 +471,9 @@ After the campaigns: map each finding to stages D1, D2b, D5 and D6; rerun the af
 
 ## 13. Decisions
 
-An independent review of the first D0 candidate (14/12/2026) returned "accept with conditions"; this text addresses it and has not been reviewed again. No browser, Windows or product test was run.
+An independent review of the first D0 candidate (14/12/2026) returned "accept with conditions". A focused independent review of the remediated candidate returned "remediation required"; this text addresses those findings and the corrections have not been independently verified. No browser, Windows or product test was run.
 
-**Approved (14/12/2026):** ADR-0018 and its ADR-0013 cross-reference; the D1 scope; certificate enumeration as a later, off-by-default, per-origin capability (P3-Q4); narrow Desktop trust work while P2 is open (P3-Q5); the dependency versions of §11 for planning (P3-Q6); bounded request handling as a direction; a negotiated **protocol 2** with protocol 1 unchanged (P3-Q2, superseding the earlier tolerance of unknown capabilities in protocol 1); a host issuer-origin rule, to specify and implement in P3-D2; revocation of in-flight operations as the separately authorized security slice P3-D2b (P3-Q9).
+**Approved (14/12/2026):** ADR-0018 and its ADR-0013 cross-reference; the D1 scope; certificate enumeration as a later, off-by-default, per-origin capability (P3-Q4); narrow Desktop trust work while P2 is open (P3-Q5); the dependency versions of §11 for planning (P3-Q6); bounded request handling as a direction; a negotiated **protocol 2** with protocol 1 unchanged (P3-Q2, superseding the earlier tolerance of unknown capabilities in protocol 1); a host issuer-origin check for the current deployment model, which P3-D2 may evaluate and implements only under its authorization, without making equality permanent (P3-Q12); `playwright-core` 1.64.1 with Playwright Chromium and Vitest as the direction for D1; the amended ADR-0018, including decision 6, as architecture direction; revocation of in-flight operations as the separately authorized security slice P3-D2b (P3-Q9).
 
 **Approved as a direction, with conditions:**
 
@@ -461,7 +489,9 @@ An independent review of the first D0 candidate (14/12/2026) returned "accept wi
 | ID | Question | When |
 |---|---|---|
 | P3-Q9 | revocation guarantee, linearization point and entry identity | P3-D2b design |
-| P3-Q10 | browser binary and driver for executing the built worker, without an unapproved dependency | P3-D1 authorization |
-| P3-Q11 | disposition of missing or unverified provenance | P3-D1 |
+| P3-Q10 | provenance, integrity, licence and fit of the browser binary for the approved driver direction (§11) | P3-D1 authorization |
+| P3-Q11 | disposition of missing or unverified provenance, packages and browser binary | P3-D1 |
+| P3-Q12 | application origin distinct from the Hub issuer origin (§6.1) | before the definitive P4 SDK design |
+| P3-Q13 | IP-address and loopback origins (§4) | before P3-D3 implements origin entry or permission grants |
 
-No stage is authorized by this section.
+Approval of a direction is not acceptance of this candidate, a merge, authorization to implement trust changes or formal acceptance of P3. No stage is authorized by this section.

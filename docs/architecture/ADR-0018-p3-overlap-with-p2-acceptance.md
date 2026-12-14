@@ -1,6 +1,6 @@
 # ADR-0018 — P3 implementation may overlap outstanding P2 physical acceptance
 
-Status: Accepted (14/12/2026, maintainer decision). Takes effect in the repository when this record is merged. Amends the sequencing of [ADR-0013](ADR-0013-authorization-foundation-and-sequencing.md) for P3 only.
+Status: Accepted (14/12/2026, maintainer decision; the maintainer ratified the amended direction, including decision 6). Takes effect in the repository when this record is merged. This is not acceptance of the P3-D0 plan, authorization to implement trust changes or acceptance of P3. Amends the sequencing of [ADR-0013](ADR-0013-authorization-foundation-and-sequencing.md) for P3 only.
 
 ## Context
 ADR-0013 (decision 1) makes `ROADMAP.md` the canonical implementation order, with P3 after P2, and `ROADMAP.md` states that "Each phase is implemented incrementally and reviewed before the next." SPEC §13 and §28 list the exit evidence of each phase and follow that order.
