@@ -4,6 +4,8 @@ All notable changes to SignPort are recorded here. Repository releases follow th
 
 ## [Unreleased]
 
+P2 D7b campaign tooling fixes: verified reuse of an installed Hub vendor tree, a Composer download cache, tolerant campaign input, and a published hardware harness that finds the project runtime without environment variables.
+
 P2 D7a and D7b preparation (D7 not complete; D3, D4 and D6 not accepted): the process error mode is restored after every request and a PKCS#11 library that failed to load is not loaded again; Windows checks of module access control, restricted library search, consent with CNG/CAPI under it; test-only hardware harness, probe, preflight and Hub/Engine campaign mode. No operational signing and no listed module.
 
 P2 D5 (accepted on automated evidence) and D6 (integrated on synthetic evidence, not formally accepted): PKCS#11 provider with a module allow-list that lists no module, login only with a null PIN on a protected authentication path (new product dependency Pkcs11Interop 5.3.0); refusal before consent of a certificate that cannot be signed with; read-only `signport:installation:show`; integration of the Desktop pipeline with the real Hub and Engine over TLS, with replay across processes. Operational `signHash` stays closed. No contract changed.
