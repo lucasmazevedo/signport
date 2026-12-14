@@ -13,16 +13,18 @@ import io
 import json
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
 from cryptography.x509.oid import NameOID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -280,6 +282,93 @@ class HubChannelTest(unittest.TestCase):
                 time.sleep(0.01)
         self.assertIn("UNKNOWN_CA", output.getvalue())
         self.assertEqual(wire.requests, [])
+
+
+def signed_without_chain(test: unittest.TestCase) -> tuple[bytes, bytes, dict, str, Path]:
+    """One signature through a real Engine server process for a certificate with no chain and an unknown issuer,
+    as in the campaign: the signed PDF, the certificate, the validation report, the process's stderr, a work
+    directory."""
+    temporary = tempfile.TemporaryDirectory()
+    test.addCleanup(temporary.cleanup)
+    work = Path(temporary.name)
+    now = dt.datetime.now(dt.UTC)
+
+    def named(value: str) -> x509.Name:
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, value)])
+
+    authority = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    der = (
+        x509.CertificateBuilder().subject_name(named("CANARYHOLDER:99999999999"))
+        .issuer_name(named("CANARYISSUER")).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(hours=1))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.KeyUsage(True, True, False, False, False, False, False, False, False), critical=True)
+        .sign(authority, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+    )
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    log = work / "engine.log"
+    with mock.patch.object(p2_signing, "ENGINE_PORT", port), log.open("wb") as sink:
+        engine = p2_signing.Engine(work, log=sink)
+        try:
+            pdf = engine.pdf.read_bytes()
+            (engine.storage / "originals").mkdir()
+            (engine.storage / "originals" / "canary.pdf").write_bytes(pdf)
+            created = engine.call("/v1/pdf/preparations", {
+                "document_version_id": str(uuid.uuid4()), "storage_ref": "originals/canary.pdf",
+                "document_sha256": hashlib.sha256(pdf).hexdigest(),
+                "certificate_der_b64": base64.b64encode(der).decode(), "chain_der_b64": [],
+                "policy": "icpbr-pades-rb", "digest_algorithm": "SHA-256", "signature_algorithm": "RSA_PKCS1_V1_5",
+                "expires_at": (now + dt.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            })
+            signature = key.sign(
+                base64.b64decode(created["signed_attributes_digest_b64"]), padding.PKCS1v15(),
+                utils.Prehashed(hashes.SHA256()))
+            issued = {
+                "preparation_id": created["preparation_id"], "attempt_id": str(uuid.uuid4()),
+                "signed_attributes_digest_b64": created["signed_attributes_digest_b64"],
+                "certificate_sha256": created["certificate_sha256"],
+            }
+            artifact = p2_signing.complete(engine, issued, base64.b64encode(signature).decode(), der)
+            report = p2_signing.validate(engine, issued, artifact)
+            signed = (engine.storage / artifact["artifact_ref"]).read_bytes()
+        finally:
+            engine.process.terminate()
+            engine.process.wait(timeout=60)
+            engine.process.stdout.close()
+    return signed, der, report, log.read_bytes().decode("utf-8", "replace"), work
+
+
+class RealEngineTest(unittest.TestCase):
+    """The campaign's Engine as a real server process, and the checks made on what it signs."""
+
+    def test_a_certificate_whose_issuer_is_unknown_is_not_named_in_the_log(self) -> None:
+        _, _, report, written, _ = signed_without_chain(self)
+        [only] = report["signatures"]
+        # The path could not be built: the case in which the library names the holder.
+        self.assertEqual(only["checks"]["chain"]["status"], "indeterminate", only["checks"])
+        for canary in ("CANARYHOLDER", "99999999999", "CANARYISSUER", "Traceback"):
+            self.assertNotIn(canary, written)
+        # The library did write that record: it is here without its content, so the absence above means something.
+        self.assertIn("pyhanko.sign.validation.generic_cms third-party record, content withheld", written)
+
+    def test_the_signature_alone_is_verified_without_claiming_a_path(self) -> None:
+        signed, der, _, _, work = signed_without_chain(self)
+        self.assertEqual(
+            p2_signing.openssl_signature_only(signed, der, work / "good"), "verified; certificate path not checked")
+        altered = bytearray(signed)
+        altered[10] ^= 1  # inside the signed bytes, outside the signature
+        self.assertEqual(p2_signing.openssl_signature_only(bytes(altered), der, work / "altered"), "not verified")
+        self.assertEqual(
+            p2_signing.openssl_signature_only(signed, b"another certificate", work / "other"),
+            "verified for another certificate")
+        timeout = subprocess.TimeoutExpired("openssl", 60)
+        with mock.patch.object(p2_signing.subprocess, "run", side_effect=timeout):
+            self.assertEqual(
+                p2_signing.openssl_signature_only(signed, der, work / "slow"), "not run: TimeoutExpired")
+        self.assertEqual(p2_signing.openssl_signature_only(b"not a PDF", der, work / "none"), "not run: ValueError")
 
 
 if __name__ == "__main__":

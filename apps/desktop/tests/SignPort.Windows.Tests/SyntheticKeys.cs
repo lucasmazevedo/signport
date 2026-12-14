@@ -38,14 +38,15 @@ internal sealed class SyntheticKey : IDisposable
         }
     }
 
-    public static SyntheticKey Cng()
+    /// <param name="certify">The certificate for the new key; self-signed by default.</param>
+    public static SyntheticKey Cng(Func<RSA, X509Certificate2>? certify = null)
     {
         string name = $"signport-test-{Guid.NewGuid():N}";
         var parameters = new CngKeyCreationParameters { ExportPolicy = CngExportPolicies.None };
         parameters.Parameters.Add(new CngProperty("Length", BitConverter.GetBytes(2048), CngPropertyOptions.None));
         using CngKey key = CngKey.Create(CngAlgorithm.Rsa, name, parameters);
         using var rsa = new RSACng(key);
-        return new SyntheticKey(SelfSigned(rsa), () => CngKey.Open(name).Delete());
+        return new SyntheticKey((certify ?? SelfSigned)(rsa), () => CngKey.Open(name).Delete());
     }
 
     /// <summary>A legacy CSP key (PROV_RSA_AES).</summary>

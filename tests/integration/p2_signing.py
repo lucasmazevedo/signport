@@ -38,6 +38,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import IO
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -47,7 +48,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "apps" / "engine" / "tests"))
 
-from support.openssl import openssl_cms_verify  # noqa: E402
+from support.openssl import extract_last_signature, openssl_cms_verify  # noqa: E402
 
 TLS_PORT, HUB_PORT, ENGINE_PORT, CRL_PORT = 8443, 8080, 8081, 8082
 ISSUER = f"https://localhost:{TLS_PORT}"
@@ -329,7 +330,7 @@ def command_of(issued: dict) -> dict:
 
 
 class Engine:
-    def __init__(self, work: Path, official_basis: Path | None = None) -> None:
+    def __init__(self, work: Path, official_basis: Path | None = None, log: IO[bytes] | None = None) -> None:
         self.url = f"http://127.0.0.1:{ENGINE_PORT}"
         self.storage = work / "engine-storage"
         self.storage.mkdir(mode=0o750, exist_ok=True)
@@ -342,6 +343,7 @@ class Engine:
              "--lease", "100", "--sample-pdf", str(self.pdf),
              *(["--official-basis", str(official_basis)] if official_basis else [])],
             stdout=subprocess.PIPE,
+            stderr=log,
             env=environment,
             text=True,
         )
@@ -407,6 +409,39 @@ def openssl_verifies(pdf: bytes, chain: list[bytes], work: Path) -> subprocess.C
     return openssl_cms_verify(pdf, anchors, work)
 
 
+# What openssl_signature_only reports when it succeeds. It says what was not done, so that the line cannot be read
+# as path or policy validation.
+SIGNATURE_ONLY = "verified; certificate path not checked"
+
+
+def openssl_signature_only(pdf: bytes, certificate_der: bytes, work: Path) -> str:
+    """OpenSSL checks the CMS signature and message digest over the PDF's signed bytes, and that the signer is the
+    expected certificate. No issuer, trust, validity, revocation or policy is examined (-noverify). Its messages can
+    name the holder and are never shown. A check that cannot run says so: the round it belongs to already happened."""
+    try:
+        return _openssl_signature_only(pdf, certificate_der, work)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"not run: {type(error).__name__}"
+
+
+def _openssl_signature_only(pdf: bytes, certificate_der: bytes, work: Path) -> str:
+    work.mkdir(parents=True)
+    signature = extract_last_signature(pdf)
+    (work / "sig.der").write_bytes(signature.cms_der)
+    (work / "content.bin").write_bytes(signature.signed_content)
+    signer = work / "signer.pem"
+    done = subprocess.run(
+        ["openssl", "cms", "-verify", "-noverify", "-binary", "-inform", "DER", "-in", str(work / "sig.der"),
+         "-content", str(work / "content.bin"), "-signer", str(signer), "-out", str(work / "verified.out")],
+        capture_output=True, check=False, timeout=60,
+    )
+    if done.returncode != 0:
+        return "not verified"
+    # Every signer's certificate is written there: exactly one signer, and the expected one.
+    found = [c.public_bytes(serialization.Encoding.DER) for c in x509.load_pem_x509_certificates(signer.read_bytes())]
+    return SIGNATURE_ONLY if found == [certificate_der] else "verified for another certificate"
+
+
 def complete_and_verify(engine: Engine, issued: dict, signature: str, work: Path) -> str:
     """The Engine finalizes and both it and OpenSSL verify."""
     artifact = complete(engine, issued, signature, base64.b64decode(engine.info["signer_der_b64"]))
@@ -450,8 +485,8 @@ def campaign_round(
     if revoke or summary["hub_status"] != "consumed":
         # A signature nobody may have produced: kept as a finding, never completed into a document.
         return summary | {"outcome": "DEFECT_SIGNED_WITHOUT_CONSUMPTION"}
-    artifact = complete(
-        engine, issued, response["result"]["signatureB64"], base64.b64decode(certificate["certificateDerB64"]))
+    leaf_der = base64.b64decode(certificate["certificateDerB64"])
+    artifact = complete(engine, issued, response["result"]["signatureB64"], leaf_der)
     pdf = (engine.storage / artifact["artifact_ref"]).read_bytes()
     signed = work / "signed"
     signed.mkdir(exist_ok=True)
@@ -462,6 +497,7 @@ def campaign_round(
     [only] = report["signatures"]
     return summary | {
         "raw_signature": "verified",
+        "openssl_cms_signature": openssl_signature_only(pdf, leaf_der, work / "verify-signature" / issued["attempt_id"]),
         "openssl_cms": "no chain supplied" if checked is None else
         "verified" if checked.returncode == 0 else "not verified against the supplied chain",
         "engine_decision": report["decision"],
@@ -653,6 +689,7 @@ def scenarios(work: Path, engine: Engine, hub: Lines, wire: Wire) -> None:
         print(f"campaign round: {json.dumps(summary)}")
         assert summary["outcome"] == "signed" and summary["hub_status"] == "consumed", summary
         assert summary["openssl_cms"] == "verified", summary
+        assert summary["openssl_cms_signature"] == SIGNATURE_ONLY, summary
         assert summary["engine_checks"]["integrity"] == "passed" and summary["engine_checks"]["coverage"] == "passed"
 
     case("campaign round with a signer outside the Engine's PKI", 1, foreign)
