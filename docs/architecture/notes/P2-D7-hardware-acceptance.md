@@ -54,7 +54,7 @@ A second, focused re-review of the Medium finding alone, at `70fb5bb` and by rea
 | test extension in Chrome | capabilities, `certificate.json`, consent and signing observed (Windows 10, synthetic policy, maintainer-reported, §6) |
 | test extension in Edge | consent and signing observed (Windows 10, synthetic policy, maintainer-reported; some checks without reported outcomes, §6) |
 | Windows 11 experiments (§4) | **not executed** |
-| `HardwareProbe chain` | **tested in CI** with synthetic certificates; **not executed** on a workstation |
+| `HardwareProbe chain` | **tested in CI** with synthetic certificates; **run by the maintainer** on a workstation, before and after importing the intermediates (§6) |
 | `openssl_cms_signature` in a campaign summary | **tested in CI**; **not executed** on a workstation |
 | A3 evidence (§5) | **unavailable**: no hardware |
 
@@ -137,7 +137,7 @@ A `tls proxy: the TLS handshake did not complete (...)` line is a connection tha
 |---|---|---|---|
 | raw RSA signature | `raw_signature` | the bytes returned by the workstation verify over the authorized digest with the certificate's public key | anything about the CMS or the PDF |
 | CMS signature | `openssl_cms_signature` | OpenSSL verifies the CMS signature and the message digest over the PDF's signed bytes, by the expected certificate (`-noverify`) | **no certificate path**, trust, validity, revocation, policy or signed-attribute rules |
-| certificate path | `openssl_cms` | OpenSSL also builds a path to the certificates the workstation supplied in `chainDerB64`, which it takes as anchors. `no chain supplied`: this check was **not run**, because that array was empty | that those anchors are trusted by anyone: they come from the workstation |
+| certificate path | `openssl_cms` | OpenSSL also builds a path to the certificates the workstation supplied in `chainDerB64`, which it takes as anchors. `no chain supplied`: this check was **not run**, because that array was empty | that those anchors are trusted by anyone: they come from the workstation. OpenSSL requires a self-issued anchor by default, so a chain without the root reads `not verified against the supplied chain` although the signature is good |
 | normative | `engine_decision`, `engine_checks` | the Engine's validation against its trust bundle and policy basis | with the synthetic basis, nothing about ICP-Brasil |
 
 `openssl_cms_signature` writes the signed content, the CMS and the signer certificate and the verified content under `verify-signature/` in the exchange directory: they identify the holder, like `signed/`.
@@ -355,6 +355,20 @@ The saved `certificate.json` of B had `chainDerB64` empty (read-only inspection 
 
 From the code: `readCertificate` collects issuers with the Windows chain engine over the local user and machine stores, with downloads and revocation off; the result of the build is ignored, so issuers are **not** discarded for lack of trust or revocation data; the certificate itself is left out and at most ten are returned. An empty array is valid in the protocol. The Engine embeds in the CMS exactly the chain it was given, and does not fetch issuers. The most direct explanation is that Windows found no issuer locally (for instance a PFX imported without its chain): **inferred, not observed**, until `probe chain` (§3.5) is run. No product defect is established and no behaviour was changed.
 
+**Remediation observed on the workstation** (reported by the maintainer). The maintainer obtained the matching official ICP-Brasil intermediate certificates and imported them **only** into `Cert:\CurrentUser\CA`; no root was installed. `probe chain` then reported:
+
+| Fact | Before | After |
+|---|---|---|
+| included in `readCertificate` | 0 | 2 |
+| intermediates found | 0 | 2 |
+| root found | no | no |
+| ordered, duplicates | | yes, 0 |
+| build status | | `PartialChain` |
+| issuer name in CurrentUser/CA | no | yes |
+| issuer name in CurrentUser/Root, LocalMachine/CA, LocalMachine/Root | no | no |
+
+The cause was environmental: the workstation lacked the intermediates. No defect of the Windows certificate provider is established. `PartialChain` is consistent with no root being available locally; the trust store is not to be changed for it and no validation is to be relaxed. The Engine judges the supplied intermediates against its own official trust basis. **Still to be confirmed**: a regenerated `certificate.json`, the CMS signature check, and path validation under the official basis.
+
 ### Finding: holder identity in Engine logs (O-7)
 
 During the campaign the terminal showed a path-building error of pyHanko with the holder's full distinguished name, fiscal identifiers, the issuer's name and a traceback. The library writes the subject **into the message itself**, so dropping tracebacks is not enough. Reproduced with synthetic canaries (the first row by a test against the real server process; the other two locally, with the product's formatter class and levels in a script, not through a running HTTP process, with no test in the repository):
@@ -378,7 +392,7 @@ Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 | O-3 | middleware PIN caching across processes | nothing about middleware | **open** (needs A3) |
 | O-4 | consent focus and PIN window parenting from Chrome and Edge | focus, visibility, console flash (A1-07); PIN parenting only if a provider window appears | **open** (focus part can be evidenced with A1) |
 | O-5 | why the Engine refuses the preparation for certificate A (§6) | the A1 case itself; from the code, the candidates are the signer rules at preparation (Key Usage, Extended Key Usage, CA flag, validity period, parsing of the chain) | **deferred**: cause unknown |
-| O-6 | why `chainDerB64` is empty on the workstation (§6) | the A1 case: `probe chain` | **open**: cause inferred, not observed |
+| O-6 | why `chainDerB64` was empty on the workstation (§6) | the A1 case: `probe chain` | **discovery remediated** (intermediates were missing); regenerated `certificate.json`, CMS check and official path validation **to be confirmed** |
 | O-7 | holder identity in Engine logs with `ENGINE_ISOLATION=inline` (§6) | reproduced with synthetic data | **open**: product correction awaits approval |
 
 ## 8. Residual risks recorded in D7a
@@ -401,7 +415,7 @@ Not observed: an official policy, VALIDAR, Windows 11, anything with A3.
 
 - A3 hardware (D7c): blocks formal acceptance of D3, and therefore of D4 and D6, and closing D7.
 - Execution of §4 on Windows 11 x64.
-- An official normative basis on the Hub/Engine side, for VALIDAR evidence (§3.6), and a non-empty chain for it (O-6).
+- An official normative basis on the Hub/Engine side, for VALIDAR evidence (§3.6), with the chain confirmed in a new `certificate.json` (O-6).
 - The Engine log correction (O-7).
 - Maintainer review of the results. Then, separately, any decision about operational signing.
 
