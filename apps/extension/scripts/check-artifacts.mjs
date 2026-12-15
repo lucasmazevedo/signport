@@ -3,11 +3,12 @@
 // each material check must refuse a copy of the real artifact that violates it.
 //
 //   node scripts/check-artifacts.mjs [directory holding candidate/ and synthetic/]   (default .output)
-import { readdir, readFile } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAst } from "vite";
 import { ARTIFACTS, BROWSERS } from "./artifacts.mjs";
+import { readFiles } from "./inventory.mjs";
 
 const root = new URL("../", import.meta.url);
 
@@ -37,6 +38,9 @@ const FORBIDDEN_NAMES = new Set([
   "fetch",
   "XMLHttpRequest",
   "WebSocket",
+  "WebAssembly",
+  "Worker",
+  "SharedWorker",
   "onMessageExternal",
   "onConnectExternal",
   "onConnect",
@@ -51,19 +55,68 @@ function walk(node, visit) {
   }
 }
 
-function checkScript(path, text, failures) {
+/** The value of a node that is a string known at build time: a literal, a plain template, or a "+" of those. */
+function staticString(node) {
+  if (!node) return undefined;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) return node.quasis[0]?.value.cooked ?? "";
+  if (node.type === "BinaryExpression" && node.operator === "+") {
+    const left = staticString(node.left);
+    const right = staticString(node.right);
+    return left !== undefined && right !== undefined ? left + right : undefined;
+  }
+  return undefined;
+}
+
+/** A first argument that is, or is built from, text: it would be compiled as code by the timer functions. */
+function isTextual(node) {
+  if (!node) return false;
+  return (
+    staticString(node) !== undefined ||
+    node.type === "TemplateLiteral" ||
+    (node.type === "BinaryExpression" && node.operator === "+" && (isTextual(node.left) || isTextual(node.right)))
+  );
+}
+
+/** `setTimeout`, `globalThis.setTimeout`, `self["setTimeout"]`, `window[`set${"Timeout"}`]`: the called name when static. */
+function calleeName(callee) {
+  if (callee?.type === "Identifier") return callee.name;
+  if (callee?.type === "MemberExpression") {
+    return callee.computed ? staticString(callee.property) : callee.property?.name;
+  }
+  return undefined;
+}
+
+/**
+ * Static checks of one script. They are a tripwire, not a proof: a name computed at run time, or code that is
+ * obfuscated enough, is not recognized here. The barrier is the Manifest V3 extension-page CSP, which forbids
+ * eval, remote code and inline script, together with the restricted manifest and the file allow-list.
+ */
+function checkScript(path, text, failures, host) {
   if (text.replace(INERT_REQUIRE, "").includes("require(")) failures.push(`${path}: residual require(`);
   walk(parseAst(text), (node) => {
-    // A forbidden name anywhere, as a reference, a member or a computed string key.
+    // A forbidden name anywhere, as a reference, a member, or a computed key known at build time.
     if (node.type === "Identifier" && FORBIDDEN_NAMES.has(node.name)) failures.push(`${path}: uses ${node.name}`);
-    if (node.type === "MemberExpression" && node.computed && FORBIDDEN_NAMES.has(node.property?.value)) {
-      failures.push(`${path}: uses ${node.property.value}`);
+    if (node.type === "MemberExpression" && node.computed) {
+      const key = staticString(node.property);
+      if (key !== undefined && FORBIDDEN_NAMES.has(key)) failures.push(`${path}: uses ${key}`);
     }
     if (node.type === "ImportExpression") failures.push(`${path}: dynamic import`);
     const source = /^(Import|Export)\w*Declaration$/.test(node.type) ? node.source?.value : undefined;
-    if (source !== undefined && !/^\.{0,2}\//.test(source)) failures.push(`${path}: imports ${source}`);
-    const called = node.type === "CallExpression" && /^set(Timeout|Interval)$/.test(node.callee?.name ?? "");
-    if (called && typeof node.arguments[0]?.value === "string") failures.push(`${path}: timer evaluates a string`);
+    // Relative ("./x", "../x") or root-absolute with a single slash. "//host/x" is protocol-relative: remote.
+    if (source !== undefined && !/^(?:\.{1,2}\/|\/(?!\/))/.test(source)) failures.push(`${path}: imports ${source}`);
+    if (node.type === "CallExpression" || node.type === "NewExpression") {
+      const name = calleeName(node.callee);
+      if (/^set(Timeout|Interval)$/.test(name ?? "") && isTextual(node.arguments[0])) {
+        failures.push(`${path}: timer evaluates a string`);
+      }
+    }
+    // Any string that names a SignPort native host must be exactly the one this artifact is allowed.
+    const literal =
+      node.type === "Literal" ? node.value : node.type === "TemplateElement" ? node.value.cooked : undefined;
+    if (typeof literal === "string" && literal.includes("org.signport.") && literal !== host) {
+      failures.push(`native host: string "${literal.slice(0, 60)}" is not ${host}`);
+    }
   });
 }
 
@@ -74,13 +127,38 @@ function checkPage(path, text, failures) {
     else if (!/^\/(?!\/)/.test(source)) failures.push(`${path}: remote or relative script ${source}`);
   }
   if (/\son[a-z]+\s*=/i.test(text)) failures.push(`${path}: inline event handler`);
-  if (/<(link|iframe|object|embed|base|form)\b/i.test(text)) failures.push(`${path}: unexpected element`);
-  if (/(?:src|href)\s*=\s*["']?\s*(?:https?:)?\/\//i.test(text)) failures.push(`${path}: remote resource`);
+  if (/<(link|iframe|object|embed|base|form|img|video|audio|source|track|svg|math)\b/i.test(text)) {
+    failures.push(`${path}: unexpected element`);
+  }
+  // Only the two inert meta elements of the popup: the character set and the viewport.
+  for (const [meta] of text.matchAll(/<meta\b[^>]*>/gi)) {
+    if (!/^<meta (?:charset="utf-8"|name="viewport" content="[\w=,. -]*")\s*\/?>$/i.test(meta)) {
+      failures.push(`${path}: meta http-equiv (refresh or policy) or unexpected meta`);
+    }
+  }
+  if (/(?:src|href|action|formaction|poster|srcset|ping|data)\s*=\s*["']?\s*(?:https?:)?\/\//i.test(text)) {
+    failures.push(`${path}: remote resource`);
+  }
+  if (/(?:src|href|action|formaction|poster|srcset|data)\s*=\s*["']?\s*(?:javascript|vbscript|data):/i.test(text)) {
+    failures.push(`${path}: script or data URL`);
+  }
+  if (/url\(\s*["']?\s*(?:https?:)?\/\//i.test(text) || /@import\b/i.test(text)) failures.push(`${path}: remote style`);
 }
 
-/** `files` maps a relative path to its text. Returns every failure; an empty list is a pass. */
-export function checkArtifact(files, { artifact, version }) {
+const strict = new TextDecoder("utf-8", { fatal: true });
+const textOf = (content) => (typeof content === "string" ? content : strict.decode(content));
+
+/** `files` maps a relative path to its bytes (or text). Returns every failure; an empty list is a pass. */
+export function checkArtifact(input, { artifact, version }) {
   const failures = [];
+  const files = new Map();
+  for (const [path, content] of input) {
+    try {
+      files.set(path, textOf(content));
+    } catch {
+      failures.push(`${path}: not valid UTF-8`);
+    }
+  }
   for (const path of files.keys()) {
     if (!ALLOWED_FILES.some((allowed) => allowed.test(path))) failures.push(`${path}: unexpected file`);
   }
@@ -94,14 +172,20 @@ export function checkArtifact(files, { artifact, version }) {
       failures.push(`manifest.json: unexpected ${key}`);
     }
   }
+  const host = ARTIFACTS[artifact];
+  // The whole token around every occurrence, so a prefix or a suffix cannot pass as the exact name.
   const hosts = new Set();
   for (const [path, text] of files) {
-    for (const [name] of text.matchAll(/org\.signport\.[a-z]+/g)) hosts.add(name);
-    if (path.endsWith(".js")) checkScript(path, text, failures);
+    for (const [token] of text.matchAll(/[A-Za-z0-9_.-]*org\.signport\.[A-Za-z0-9_.-]*/g)) hosts.add(token);
+    if (path.endsWith(".js")) checkScript(path, text, failures, host);
     if (path.endsWith(".html")) checkPage(path, text, failures);
   }
-  const host = ARTIFACTS[artifact];
   if (hosts.size !== 1 || !hosts.has(host)) failures.push(`native host: expected only ${host}, found ${[...hosts]}`);
+  for (const other of Object.values(ARTIFACTS)) {
+    if (other !== host && [...files.values()].some((text) => text.includes(other))) {
+      failures.push(`native host: ${other} belongs to the other artifact mode`);
+    }
+  }
   return [...new Set(failures)];
 }
 
@@ -127,7 +211,32 @@ export const CONTROLS = [
   ["development key", /unexpected key/, key("key", "MIIB")],
   ["update url", /unexpected update_url/, key("update_url", "https://example.invalid/u")],
   ["unexpected file", /extra\.js: unexpected file/, (files) => files.set("extra.js", "1;")],
-  ["remote script", /remote resource/, append("popup.html", '<script src="https://example.invalid/a.js"></script>')],
+  [
+    "remote script",
+    /remote or relative script/,
+    append("popup.html", '<script src="https://example.invalid/a.js"></script>'),
+  ],
+  [
+    "protocol-relative script",
+    /remote or relative script/,
+    append("popup.html", '<script src="//example.invalid/a.js"></script>'),
+  ],
+  ["remote image", /remote resource/, append("popup.html", '<p src="https://example.invalid/a.png"></p>')],
+  ["image element", /unexpected element/, append("popup.html", "<img>")],
+  [
+    "meta refresh",
+    /meta http-equiv/,
+    append("popup.html", '<meta http-equiv="refresh" content="0;url=https://example.invalid">'),
+  ],
+  ["remote srcset", /remote resource/, append("popup.html", '<p srcset="//example.invalid/a.png 1x"></p>')],
+  ["javascript URL", /script or data URL/, append("popup.html", '<p href="javascript:alert(1)"></p>')],
+  [
+    "remote style",
+    /remote style/,
+    append("popup.html", "<p>x</p>\n<!-- -->@import url(https://example.invalid/a.css);"),
+  ],
+  ["remote style url", /remote style/, append("popup.html", "<p>url(//example.invalid/a.png)</p>")],
+  ["protocol-relative import", /imports \/\/example/, append("background.js", 'import "//example.invalid/a.js";')],
   ["inline script", /inline script/, append("popup.html", "<script>1</script>")],
   ["remote import", /imports https/, append("background.js", 'import "https://example.invalid/a.js";')],
   ["dynamic import", /dynamic import/, append("background.js", 'import("https://example.invalid/a.js");')],
@@ -137,6 +246,17 @@ export const CONTROLS = [
   ["computed eval", /uses eval/, append("background.js", 'globalThis["eval"]("1");')],
   ["Function constructor", /uses Function/, append("background.js", 'new Function("return 1");')],
   ["string timer", /timer evaluates/, append("background.js", 'setTimeout("x()", 1);')],
+  ["string interval", /timer evaluates/, append("background.js", 'setInterval("x()", 1);')],
+  ["template literal timer", /timer evaluates/, append("background.js", "setTimeout(`x()`, 1);")],
+  ["member timer", /timer evaluates/, append("background.js", 'globalThis.setTimeout("x()", 1);')],
+  ["computed member timer", /timer evaluates/, append("background.js", 'self["setTimeout"]("x()", 1);')],
+  ["concatenated timer", /timer evaluates/, append("background.js", 'setTimeout("x" + "()", 1);')],
+  ["template timer with a value", /timer evaluates/, append("background.js", "setTimeout(`x$" + "{1}`, 1);")],
+  ["template computed eval", /uses eval/, append("background.js", "globalThis[`eval`]('1');")],
+  ["concatenated computed eval", /uses eval/, append("background.js", 'globalThis["ev" + "al"]("1");')],
+  ["WebAssembly", /uses WebAssembly/, append("background.js", "WebAssembly.compile(new Uint8Array());")],
+  ["WebAssembly by key", /uses WebAssembly/, append("background.js", 'globalThis["WebAssembly"];')],
+  ["worker", /uses Worker/, append("background.js", 'new Worker("x.js");')],
   ["network", /uses fetch/, append("background.js", 'fetch("/a");')],
   ["external listener", /uses onMessageExternal/, append("background.js", "chrome.runtime.onMessageExternal;")],
   [
@@ -144,18 +264,42 @@ export const CONTROLS = [
     /native host: expected only/,
     append("background.js", 'const other = "org.signport.hardwareacceptance";'),
   ],
+  ["host suffix", /native host/, (files) => files.set("background.js", suffixed(files, "background.js", ".dev"))],
+  ["host prefix", /native host/, (files) => files.set("background.js", suffixed(files, "background.js", "", "x"))],
+  [
+    "host with a longer last label",
+    /native host/,
+    (files) => files.set("background.js", suffixed(files, "background.js", "_x")),
+  ],
+  [
+    "second host identity",
+    /native host: expected only/,
+    append("background.js", 'const second = "org.signport.second";'),
+  ],
+  [
+    "other mode's host identity",
+    /native host/,
+    (files, artifact) =>
+      files.set("background.js", `${files.get("background.js")}\nconst o = "${otherHost(artifact)}";`),
+  ],
+  [
+    "invalid UTF-8",
+    /not valid UTF-8/,
+    (files) =>
+      files.set("background.js", Buffer.concat([Buffer.from(files.get("background.js")), Buffer.from([0xff, 0xfe])])),
+  ],
 ];
 
-export async function readArtifact(directory) {
-  const files = new Map();
-  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
-    if (entry.isDirectory()) continue;
-    if (!entry.isFile()) throw new Error(`${entry.name}: not a regular file`);
-    const path = join(entry.parentPath, entry.name);
-    files.set(relative(directory, path).split(sep).join("/"), await readFile(path, "utf8"));
-  }
-  return new Map([...files].sort(([a], [b]) => (a < b ? -1 : 1)));
+const otherHost = (artifact) => Object.values(ARTIFACTS).find((name) => name !== ARTIFACTS[artifact]);
+/** The artifact's own host name with extra text before or after it, wherever it occurs. */
+function suffixed(files, path, after = "", before = "") {
+  const text = Buffer.from(files.get(path)).toString("utf8");
+  const host = [...text.matchAll(/org\.signport\.[a-z]+/g)][0]?.[0];
+  return text.replaceAll(host, `${before}${host}${after}`);
 }
+
+/** The bytes of every file of an artifact directory (not decoded). */
+export const readArtifact = readFiles;
 
 export async function version() {
   return JSON.parse(await readFile(new URL("package.json", root), "utf8")).version;
@@ -172,7 +316,7 @@ async function main(base) {
       let rejected = 0;
       for (const [control, message, change] of CONTROLS) {
         const copy = new Map(files);
-        change(copy);
+        change(copy, artifact);
         if (checkArtifact(copy, { artifact, version: expected }).some((failure) => message.test(failure))) rejected++;
         else failures.push(`negative control not rejected: ${control}`);
       }

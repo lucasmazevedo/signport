@@ -3,16 +3,15 @@
 // be identical, and a synthetic artifact may differ from its candidate only by the native host name and what
 // the build derives from it (chunk names). Prints the inventories and writes .output/evidence.json.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ARTIFACTS, BROWSERS, BUNDLED } from "./artifacts.mjs";
+import { ARTIFACTS, BROWSERS, BUILD_TARGETS, BUNDLED } from "./artifacts.mjs";
 import { readArtifact } from "./check-artifacts.mjs";
 import { generateValidators } from "./gen-validators.mjs";
+import { inventory, inventoryDigest } from "./inventory.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 function build(artifact, browser, out, extra = {}) {
   const run = spawnSync(join(root, "node_modules/.bin/wxt"), ["build", "-b", browser, "--mv3"], {
@@ -23,20 +22,49 @@ function build(artifact, browser, out, extra = {}) {
   if (run.status !== 0) throw new Error(`build ${artifact} ${browser} failed:\n${run.stdout}\n${run.stderr}`);
 }
 
-const inventory = (files) => Object.fromEntries([...files].map(([path, text]) => [path, sha256(text)]));
-const digest = (hashes) =>
-  sha256(
-    Object.entries(hashes)
-      .map(([path, hash]) => `${hash}  ${path}\n`)
-      .join(""),
-  );
+/**
+ * Candidate against synthetic, file by file. The two must have the same paths and bytes, except that the
+ * synthetic native host name stands where the candidate's does. No path is normalized: if a build derived
+ * file names from the host, that appears here as a missing and an extra file and fails, instead of being
+ * collapsed into one key (review B-07). Returns the differing paths and every unexplained difference.
+ */
+export function compareModes(candidate, synthetic) {
+  const unexplained = [];
+  const differing = [];
+  for (const path of candidate.keys()) {
+    if (!synthetic.has(path)) unexplained.push(`${path}: only in candidate`);
+  }
+  for (const [path, bytes] of synthetic) {
+    if (!candidate.has(path)) {
+      unexplained.push(`${path}: only in synthetic`);
+      continue;
+    }
+    const mine = Buffer.from(bytes);
+    const theirs = Buffer.from(candidate.get(path));
+    if (mine.equals(theirs)) continue;
+    differing.push(path);
+    const restored = Buffer.from(mine.toString("utf8").replaceAll(ARTIFACTS.synthetic, ARTIFACTS.candidate), "utf8");
+    if (!restored.equals(theirs)) unexplained.push(`${path}: differs beyond the host name`);
+    if (!mine.includes(ARTIFACTS.synthetic)) unexplained.push(`${path}: differs without the synthetic host name`);
+  }
+  return { differing: differing.sort(), unexplained: unexplained.sort() };
+}
 
-/** A synthetic file with the test host name and derived chunk names put back to the candidate's. */
-function asCandidate(files) {
-  const chunk = (name) => name.replace(/chunks\/popup-[\w-]{8}\.js/g, "chunks/popup-HASH.js");
-  return new Map(
-    [...files].map(([path, text]) => [chunk(path), chunk(text).replaceAll(ARTIFACTS.synthetic, ARTIFACTS.candidate)]),
-  );
+/** Intended browser and targets against what Vite resolved, for every build of one run. */
+export function checkConfigReports(lines, browser) {
+  const failures = [];
+  const reports = lines.map((line) => JSON.parse(line));
+  if (reports.length === 0) failures.push(`${browser}: no resolved configuration was reported`);
+  for (const report of reports) {
+    if (report.browser !== browser) failures.push(`${browser}: build resolved for ${report.browser}`);
+    if (report.manifestVersion !== 3) failures.push(`${browser}: manifest version ${report.manifestVersion}`);
+    if (JSON.stringify(report.target) !== JSON.stringify(BUILD_TARGETS)) {
+      failures.push(
+        `${browser}: resolved target ${JSON.stringify(report.target)}, expected ${JSON.stringify(BUILD_TARGETS)}`,
+      );
+    }
+  }
+  return failures;
 }
 
 /** Third-party packages inside the output, read from the source maps of a build that is then discarded. */
@@ -57,7 +85,12 @@ async function bundledPackages(browser) {
 
 export function differences(left, right) {
   const paths = new Set([...left.keys(), ...right.keys()]);
-  return [...paths].filter((path) => left.get(path) !== right.get(path)).sort();
+  return [...paths]
+    .filter(
+      (path) =>
+        !left.has(path) || !right.has(path) || !Buffer.from(left.get(path)).equals(Buffer.from(right.get(path))),
+    )
+    .sort();
 }
 
 async function main() {
@@ -78,18 +111,23 @@ async function main() {
       built[artifact] = first;
       const files = inventory(first);
       report.artifacts[`${artifact}/${browser}-mv3`] = {
-        digest: digest(files),
+        digest: inventoryDigest(files),
         files,
         repeatIdentical: !changed.length,
       };
     }
-    // Chunk names are normalized on both sides; after that only the host name may have differed.
-    const remaining = differences(asCandidate(built.candidate), asCandidate(built.synthetic));
-    if (remaining.length) failures.push(`${browser}: synthetic differs from candidate beyond the host: ${remaining}`);
-    report[`equivalence-${browser}`] = {
-      differingFiles: differences(built.candidate, built.synthetic),
-      unexplained: remaining,
-    };
+    // Same paths and bytes, except the native host name.
+    const equivalence = compareModes(built.candidate, built.synthetic);
+    if (equivalence.unexplained.length) {
+      failures.push(`${browser}: synthetic differs from candidate beyond the host: ${equivalence.unexplained}`);
+    }
+    report[`equivalence-${browser}`] = { differingFiles: equivalence.differing, unexplained: equivalence.unexplained };
+    // What Vite resolved for this browser, from a build that is then discarded.
+    const reportFile = join(root, `.output/config-${browser}.jsonl`);
+    build("candidate", browser, `.output/config-${browser}`, { SIGNPORT_CONFIG_REPORT: reportFile });
+    const reported = (await readFile(reportFile, "utf8")).split("\n").filter(Boolean);
+    failures.push(...checkConfigReports(reported, browser));
+    report[`resolvedConfig-${browser}`] = reported.map((line) => JSON.parse(line));
     const bundled = await bundledPackages(browser);
     if (bundled.join() !== BUNDLED.join()) failures.push(`${browser}: unexpected bundled packages: ${bundled}`);
     report[`bundled-${browser}`] = bundled;

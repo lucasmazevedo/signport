@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { defineConfig } from "wxt";
 import { ARTIFACTS, BUILD_TARGETS, outputDirectory } from "./scripts/artifacts.mjs";
 
@@ -21,8 +21,24 @@ export default defineConfig({
     // P2-D10: only development builds carry the fixed development identity.
     ...(mode === "development" ? { key: readFileSync("../desktop/dev/extension-key.pub.b64", "utf8").trim() } : {}),
   }),
-  vite: () => ({
+  vite: (env) => ({
     define: { __NATIVE_HOST__: JSON.stringify(host) },
     build: { target: BUILD_TARGETS, modulePreload: false, sourcemap: process.env.SIGNPORT_SOURCEMAP === "1" },
+    plugins: [
+      {
+        // Records the configuration Vite actually resolved for each build of this run, when asked to. It
+        // changes no output: the evidence build compares it with the intended browser and targets (review B-10).
+        name: "signport-config-report",
+        configResolved(config) {
+          const report = process.env.SIGNPORT_CONFIG_REPORT;
+          if (!report) return;
+          const target = config.build.target;
+          appendFileSync(
+            report,
+            `${JSON.stringify({ browser: env.browser, manifestVersion: env.manifestVersion, target: Array.isArray(target) ? target : [target] })}\n`,
+          );
+        },
+      },
+    ],
   }),
 });
