@@ -3,9 +3,9 @@
 // replay is driven here through the real transport code with a fake native API, and compared with the
 // expectation derived from the canonical schemas. This is NOT browser coverage: no browser is involved.
 import { describe, expect, it } from "vitest";
-import { selectVersion } from "../../src/lib/protocol";
+import { runDiagnostics } from "../../src/lib/popup";
 import { diagnose, readCapabilities } from "../../src/lib/transport";
-import { buildScenarios, counts, fixtureDigests, simulate } from "../browser/fixtures.mjs";
+import { buildScenarios, counts, EMPTY, fixtureDigests, simulate } from "../browser/fixtures.mjs";
 import { adapt, CAPABILITIES, VERSION } from "../host/host.mjs";
 import { FakeApi, type Request } from "./fake";
 
@@ -20,7 +20,7 @@ function answerFor(step: Step | undefined, request: Request): unknown {
   return adapt(step.respond, request.requestId);
 }
 
-/** The popup's flow over the real transport: diagnose, then the port when the diagnostic succeeded. */
+/** The real popup flow (runDiagnostics) over the real transport, with a fake native API. */
 async function drive(processes: Step[][]) {
   const api = new FakeApi();
   const traces: string[][] = [];
@@ -30,18 +30,26 @@ async function drive(processes: Step[][]) {
     oneshot.push(message.action);
     return answerFor(processes[0]?.[0], message);
   };
-  const first = await diagnose({ api, host: "org.signport.extensiontest" });
-  if (!first.ok) return { code: first.code, traces };
-  if (!selectVersion(first.value.supportedProtocolVersions).ok) return { code: "VERSION_UNSUPPORTED", traces };
-  const port: string[] = [];
-  traces.push(port);
   let index = 0;
+  const port: string[] = [];
   api.port.answer = (message, p) => {
+    if (!traces.includes(port)) traces.push(port);
     port.push(message.action);
     p.emit(answerFor(processes[1]?.[index++], message));
   };
-  const second = await readCapabilities({ api, host: "org.signport.extensiontest" });
-  return { code: second.ok ? null : second.code, traces, protocol: second.ok ? second.value.protocolVersion : null };
+  const transport = { api, host: "org.signport.extensiontest" };
+  const shown: Record<string, string> = Object.fromEntries(EMPTY.concat(["error", "source"]).map((id) => [id, "—"]));
+  const sent: string[] = [];
+  await runDiagnostics(
+    async (message) => {
+      sent.push(message.type);
+      return message.type === "diagnose" ? diagnose(transport) : readCapabilities(transport);
+    },
+    (id, text) => {
+      shown[id] = text;
+    },
+  );
+  return { shown, traces, sent };
 }
 
 describe("fixture scenarios of the browser runner, driven in Node", () => {
@@ -66,14 +74,13 @@ describe("fixture scenarios of the browser runner, driven in Node", () => {
   });
   it.each(plan.scenarios.map((scenario) => [scenario.id, scenario] as const))("%s", async (_id, scenario) => {
     const driven = await drive(scenario.processes as unknown as Step[][]);
-    const error = scenario.texts.error as string;
-    if (error === "^—$") {
-      expect(driven.code).toBeNull();
-      expect(driven.protocol).toBe(1);
-    } else {
-      const expected = /^\^([A-Z_]+):/.exec(error)?.[1];
-      expect(driven.code).toBe(expected);
+    // Everything the popup shows, including the source of a failure, against the canonical-schema oracle.
+    for (const [id, pattern] of Object.entries(scenario.texts)) {
+      expect(driven.shown[id], `#${id}`).toMatch(new RegExp(pattern as string));
     }
+    // A failed diagnose ends the run; fields that must stay empty did.
+    for (const id of scenario.empty) expect(driven.shown[id]).toBe("—");
+    if ((scenario.texts.status as string) === "^Not available$") expect(driven.sent).toEqual(["diagnose"]);
     // No retry, no other operation, and the sequence of the specified flow.
     expect(driven.traces).toEqual(scenario.trace);
     expect(

@@ -28,3 +28,4 @@ export function counts(plan: Plan): {
 };
 export function fixtureDigests(): Record<string, string>;
 export function simulate(processes: unknown[][]): { texts: Record<string, string>; trace: string[][]; empty: string[] };
+export const EMPTY: readonly string[];

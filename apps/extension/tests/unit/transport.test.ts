@@ -51,7 +51,12 @@ describe("reading a response", () => {
   });
   it("gives a fixed text to a registry code it does not list", () => {
     const outcome = interpret("getVersion", ID, refused(request, "REPLAY"));
-    expect(outcome).toEqual({ ok: false, code: "REPLAY", message: "The SignPort host refused the request." });
+    expect(outcome).toEqual({
+      ok: false,
+      code: "REPLAY",
+      message: "The SignPort host refused the request.",
+      source: "host",
+    });
   });
   it("reports both lists of a conforming VERSION_UNSUPPORTED", () => {
     const response = refused(request, "VERSION_UNSUPPORTED", { supportedProtocolVersions: [2, 3] });

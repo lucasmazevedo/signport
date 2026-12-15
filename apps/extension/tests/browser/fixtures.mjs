@@ -76,15 +76,16 @@ const adapted = (step, action) => (step === "default" ? defaultResponse(action) 
 
 /** What the popup must show for a response to one operation: a failure code, or the result. */
 function outcome(response, operation) {
-  if (!validators.validateResponse(response)) return { code: "INVALID_MESSAGE" };
-  if (response.requestId !== REQUEST_ID) return { code: "INVALID_MESSAGE" };
+  // `source` is what the popup must show: "host" only for an error of a valid, correlated host response.
+  if (!validators.validateResponse(response)) return { code: "INVALID_MESSAGE", source: "extension" };
+  if (response.requestId !== REQUEST_ID) return { code: "INVALID_MESSAGE", source: "extension" };
   if (!response.success) {
     const { code, supportedProtocolVersions } = response.error;
-    return { code, host: code === "VERSION_UNSUPPORTED" ? supportedProtocolVersions : undefined };
+    return { code, host: code === "VERSION_UNSUPPORTED" ? supportedProtocolVersions : undefined, source: "host" };
   }
   const valid =
     operation === "getVersion" ? validators.validateGetVersionResult : validators.validateGetCapabilitiesResult;
-  return valid(response.result) ? { result: response.result } : { code: "INVALID_MESSAGE" };
+  return valid(response.result) ? { result: response.result } : { code: "INVALID_MESSAGE", source: "extension" };
 }
 
 const failureText = ({ code, host }) =>
@@ -96,11 +97,14 @@ export function simulate(processes) {
   const first = outcome(adapted(processes[0][0], "getVersion"), "getVersion");
   trace.push(["getVersion"]);
   if (first.code || !first.result.supportedProtocolVersions.includes(1)) {
-    const failed = first.code ? first : { code: "VERSION_UNSUPPORTED", host: first.result.supportedProtocolVersions };
+    const failed = first.code
+      ? first
+      : { code: "VERSION_UNSUPPORTED", host: first.result.supportedProtocolVersions, source: "extension" };
     return {
       texts: {
         status: "^Not available$",
         error: failureText(failed),
+        source: `^${failed.source}$`,
         ...Object.fromEntries(EMPTY.map((id) => [id, "^—$"])),
       },
       trace,
@@ -120,8 +124,9 @@ export function simulate(processes) {
     ? version
     : needsCapability
       ? null
-      : { code: "VERSION_UNSUPPORTED", host: version.result.supportedProtocolVersions };
-  if (!failed && !version.result.capabilities.includes("getCapabilities")) failed = { code: "DRIVER_UNAVAILABLE" };
+      : { code: "VERSION_UNSUPPORTED", host: version.result.supportedProtocolVersions, source: "extension" };
+  if (!failed && !version.result.capabilities.includes("getCapabilities"))
+    failed = { code: "DRIVER_UNAVAILABLE", source: "extension" };
   if (!failed) {
     port[0].push("getCapabilities");
     const capabilities = outcome(adapted(processes[1][1], "getCapabilities"), "getCapabilities");
@@ -135,6 +140,7 @@ export function simulate(processes) {
           algorithms: `^${escapeText([...digestAlgorithms, ...signatureAlgorithms].join(", "))}$`,
           providers: `^${escapeText(keyProviders.join(", ") || "none")}$`,
           error: "^—$",
+          source: "^—$",
         },
         trace,
         empty: [],
@@ -142,7 +148,14 @@ export function simulate(processes) {
     }
   }
   return {
-    texts: { ...shown, error: failureText(failed), protocol: "^—$", algorithms: "^—$", providers: "^—$" },
+    texts: {
+      ...shown,
+      error: failureText(failed),
+      source: `^${failed.source}$`,
+      protocol: "^—$",
+      algorithms: "^—$",
+      providers: "^—$",
+    },
     trace,
     empty: ["protocol", "algorithms", "providers"],
   };

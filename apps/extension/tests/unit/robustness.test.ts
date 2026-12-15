@@ -34,7 +34,12 @@ describe("the interpreter is total over untrusted input", () => {
   it.each([1000, 5000, 20_000, 200_000])("refuses %i levels of nesting with a fixed code", (levels) => {
     expect(() => tooLarge(deep(levels))).not.toThrow();
     const outcome = interpret("getVersion", ID, deep(levels));
-    expect(outcome).toEqual({ ok: false, code: "INVALID_MESSAGE", message: expect.any(String) });
+    expect(outcome).toEqual({
+      ok: false,
+      code: "INVALID_MESSAGE",
+      message: expect.any(String),
+      source: "extension",
+    });
   });
   it("treats a value that cannot be serialized as too large instead of throwing", () => {
     const cycle: Record<string, unknown> = {};
@@ -86,13 +91,13 @@ describe("the interpreter is total over untrusted input", () => {
     expect(api.port.disconnects).toBe(1);
     expect(listenersOf(api)).toBe(0);
   });
-  it("answers INTERNAL_ERROR, with a fixed text, if the port setup itself fails unexpectedly", async () => {
+  it("answers NATIVE_DISCONNECTED, with a fixed text, if connectNative throws", async () => {
     api.connectNative = () => {
       throw new Error("secret detail");
     };
     const outcome = await readCapabilities(transport());
     expect(JSON.stringify(outcome)).not.toContain("secret detail");
-    expect(outcome.ok).toBe(false);
+    expect(outcome).toMatchObject({ ok: false, code: "NATIVE_DISCONNECTED", source: "extension" });
   });
 });
 

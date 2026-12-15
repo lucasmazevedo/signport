@@ -99,9 +99,14 @@ function readEnvelope<K extends Operation>(operation: K, requestId: string, resp
   if (!envelope.success) {
     const error = envelope.error as { code: string; supportedProtocolVersions?: number[] };
     if (error.code === "VERSION_UNSUPPORTED") {
-      return failure(error.code, { client: CLIENT_PROTOCOL_VERSIONS, host: error.supportedProtocolVersions ?? [] });
+      return failure(
+        error.code,
+        { client: CLIENT_PROTOCOL_VERSIONS, host: error.supportedProtocolVersions ?? [] },
+        "host",
+      );
     }
-    return failure(error.code);
+    // The only place a failure is attributed to the host: the envelope passed the schema and the correlation.
+    return failure(error.code, undefined, "host");
   }
   if (!RESULT_VALIDATORS[operation](envelope.result)) return failure("INVALID_MESSAGE");
   return { ok: true, value: envelope.result as Results[K] };
