@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Eight clean builds (plan P3 §7, D1): candidate and synthetic, Chrome and Edge, twice each. Each pair must
-// be identical, and a synthetic artifact may differ from its candidate only by the native host name and what
-// the build derives from it (chunk names). Prints the inventories and writes .output/evidence.json.
+// be identical, and a synthetic artifact may differ from its candidate only by the native host name,
+// nothing else (no path is normalized). Prints the inventories and writes .output/evidence.json.
 import { spawnSync } from "node:child_process";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ARTIFACTS, BROWSERS, BUILD_TARGETS, BUNDLED } from "./artifacts.mjs";
+import { ARTIFACTS, BROWSERS, BUILD_TARGETS, BUNDLED, INJECTED_RUNTIME } from "./artifacts.mjs";
 import { readArtifact } from "./check-artifacts.mjs";
 import { generateValidators } from "./gen-validators.mjs";
 import { inventory, inventoryDigest } from "./inventory.mjs";
@@ -131,6 +131,13 @@ async function main() {
     const bundled = await bundledPackages(browser);
     if (bundled.join() !== BUNDLED.join()) failures.push(`${browser}: unexpected bundled packages: ${bundled}`);
     report[`bundled-${browser}`] = bundled;
+    // The bundler's own helpers are in every output though no package of the graph contributes them.
+    const worker = Buffer.from(built.candidate.get("background.js")).toString("utf8");
+    const helpers =
+      /Object\.getOwnPropertyNames/.test(worker) && /__esModule/.test(worker) && /Object\.getPrototypeOf/.test(worker);
+    if (!helpers)
+      failures.push(`${browser}: the Rolldown runtime helpers were not found where the notices say they are`);
+    report[`injectedRuntime-${browser}`] = { present: helpers, components: INJECTED_RUNTIME };
   }
   await writeFile(join(root, ".output/evidence.json"), `${JSON.stringify(report, null, 1)}\n`);
   console.log(JSON.stringify(report, null, 1));

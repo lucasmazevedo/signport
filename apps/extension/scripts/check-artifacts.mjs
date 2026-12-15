@@ -181,11 +181,6 @@ export function checkArtifact(input, { artifact, version }) {
     if (path.endsWith(".html")) checkPage(path, text, failures);
   }
   if (hosts.size !== 1 || !hosts.has(host)) failures.push(`native host: expected only ${host}, found ${[...hosts]}`);
-  for (const other of Object.values(ARTIFACTS)) {
-    if (other !== host && [...files.values()].some((text) => text.includes(other))) {
-      failures.push(`native host: ${other} belongs to the other artifact mode`);
-    }
-  }
   return [...new Set(failures)];
 }
 
@@ -270,6 +265,12 @@ export const CONTROLS = [
     "host with a longer last label",
     /native host/,
     (files) => files.set("background.js", suffixed(files, "background.js", "_x")),
+  ],
+  ["host prefix in a comment", /native host: expected only/, append("background.js", "// xorg.signport.nativehost")],
+  [
+    "host suffix in the page",
+    /native host: expected only/,
+    append("popup.html", "<!-- org.signport.nativehost.dev -->"),
   ],
   [
     "second host identity",

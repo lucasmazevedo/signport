@@ -1,0 +1,4 @@
+{
+  "comment": "Approved browser identities for the synthetic browser runs (plan P3, P3-Q10). EMPTY ON PURPOSE: an entry is added only by the maintainer, after the authorized acquisition and its review, with the archive SHA-256 verified before extraction and the digest of the extracted tree. The runner refuses to launch anything that has no complete entry here. No placeholder digest is valid.",
+  "approved": []
+}

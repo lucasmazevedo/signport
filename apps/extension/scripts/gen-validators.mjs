@@ -41,7 +41,10 @@ function toModule(code) {
     if (!imports.has(key)) imports.set(key, { id, specifier, member });
     return imports.get(key).id;
   });
-  // A CommonJS helper is seen as its exports object by Node and as its default export by the bundler.
+  // The Ajv runtime helpers are CommonJS modules whose export is `exports.default`. Depending on the loader
+  // (Node's ESM interop in the tests, the bundler's interop in the worker) the namespace holds that value as
+  // `default` or `default.default`, so the expression takes `namespace.default.default` when it exists, else `namespace.default`.
+  // It resolves in Node and in the built worker bundle (read from the output); the worker was not run in a browser.
   const header = [...imports.values()].map(
     ({ id, specifier, member }) =>
       `import * as ${id}Module from "${specifier}.js";\n` +

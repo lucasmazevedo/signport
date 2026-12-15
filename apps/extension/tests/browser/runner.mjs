@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Orchestration of a synthetic browser run (plan P3 §7, D1). Everything that touches the world arrives through
+// `deps` (browser driver, file system, process signals, hashing), so this control flow is tested without a
+// browser. The checks and their order:
+//
+//   1. no approved identity, no browser path, no verified tree: the run is BLOCKED or NOT RUN and nothing launches;
+//   2. the browser tree and executable, and the artifacts, are verified against their approved digests BEFORE the
+//      first launch, and the artifacts again AFTER the last one;
+//   3. discovery isolation: one profile that registers the synthetic host and a second, independent profile
+//      that does not, both with the same test-only host name;
+//   4. the basic scenarios and the canonical fixture scenarios in each browser-targeted artifact;
+//   5. cleanup, idempotent and bounded, also on SIGINT and SIGTERM.
+//
+// Only the target BUILD of an artifact is Chrome or Edge here: the browser that runs it is whatever approved
+// identity is verified (Chrome for Testing). The labels say so and nothing here is branded Chrome or Edge.
+import { isAbsolute, join, relative } from "node:path";
+
+export const STATUS = Object.freeze({ NOT_RUN: "NOT_RUN", BLOCKED: "BLOCKED", PASSED: "PASSED", FAILED: "FAILED" });
+export const EXIT = Object.freeze({ PASSED: 0, FAILED: 1, NOT_RUN: 2, BLOCKED: 3, SIGINT: 130, SIGTERM: 143 });
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const LABEL = (target) =>
+  `${target[0].toUpperCase()}${target.slice(1)}-targeted synthetic artifact executed in Chrome for Testing`;
+export const WORK_PREFIX = "signport-extension-";
+
+/** Runs the disposers once, newest first, each bounded; a failure is reported, never thrown. */
+export function createCleanup(timeoutMs, clock = { setTimeout, clearTimeout }) {
+  const stack = [];
+  let finished = null;
+  return {
+    add: (label, dispose) => {
+      if (finished) {
+        // A late registration (a launch that finished after the run was released) is released at once.
+        Promise.resolve()
+          .then(dispose)
+          .catch(() => {});
+        return;
+      }
+      stack.push({ label, dispose });
+    },
+    run() {
+      finished ??= (async () => {
+        const results = [];
+        for (const { label, dispose } of stack.splice(0).reverse()) {
+          let timer;
+          try {
+            await Promise.race([
+              Promise.resolve().then(dispose),
+              new Promise((_resolve, reject) => {
+                timer = clock.setTimeout(() => reject(new Error("timed out")), timeoutMs);
+              }),
+            ]);
+            results.push({ label, ok: true });
+          } catch (error) {
+            results.push({ label, ok: false, error: String(error?.message ?? error).slice(0, 120) });
+          } finally {
+            clock.clearTimeout(timer);
+          }
+        }
+        return results;
+      })();
+      return finished;
+    },
+  };
+}
+
+/** The trace lines as one list of actions per host process, in start order. */
+export function groupTrace(lines) {
+  const byProcess = new Map();
+  for (const line of lines) {
+    if (!byProcess.has(line.process)) byProcess.set(line.process, []);
+    byProcess.get(line.process).push(line.action);
+  }
+  return [...byProcess.keys()].sort((a, b) => a - b).map((key) => byProcess.get(key));
+}
+
+/** Request ids must be UUIDs, distinct (no retry) and only the operations of D1. */
+export function checkTrace(lines, expected) {
+  const failures = [];
+  const grouped = groupTrace(lines);
+  if (JSON.stringify(grouped) !== JSON.stringify(expected)) {
+    failures.push(`requests ${JSON.stringify(grouped)}, expected ${JSON.stringify(expected)}`);
+  }
+  const ids = lines.map((line) => line.requestId);
+  if (ids.some((id) => typeof id !== "string" || !UUID.test(id))) failures.push("a request id is not a UUID");
+  if (new Set(ids).size !== ids.length) failures.push("a request id was reused (retry)");
+  if (lines.some((line) => line.action !== "getVersion" && line.action !== "getCapabilities"))
+    failures.push("an operation outside D1 was requested");
+  return failures;
+}
+
+export function checkTexts(texts, patterns) {
+  return Object.entries(patterns)
+    .filter(([id, pattern]) => !new RegExp(pattern).test(texts[id] ?? ""))
+    .map(([id, pattern]) => `#${id} is ${JSON.stringify(texts[id] ?? null)}, expected ${pattern}`);
+}
+
+const BASIC = (otherId) => [
+  {
+    id: "host absent",
+    registration: "none",
+    processes: [],
+    texts: { status: "^Not available$", error: "^HOST_MISSING:" },
+    trace: [],
+  },
+  {
+    id: "origin refused",
+    registration: "wrong",
+    processes: [],
+    texts: { status: "^Not available$", error: "^ORIGIN_DENIED:" },
+    trace: [],
+  },
+  {
+    id: "disconnect",
+    processes: [[{ exit: true }]],
+    texts: { status: "^Not available$", error: "^NATIVE_DISCONNECTED:" },
+    trace: [["getVersion"]],
+  },
+  {
+    id: "wrong request id",
+    processes: [[{ default: true, requestId: otherId }]],
+    texts: { error: "^INVALID_MESSAGE:" },
+    trace: [["getVersion"]],
+  },
+  { id: "timeout", processes: [[{ silent: true }]], texts: { error: "^TIMEOUT:" }, trace: [["getVersion"]] },
+];
+
+/** Names, hashes of every file of each artifact: what is compared before and after the run. */
+async function artifactDigests(deps, targets) {
+  const out = {};
+  for (const target of targets) {
+    const files = await deps.artifacts.read(`synthetic/${target}-mv3`);
+    out[`synthetic/${target}-mv3`] = deps.artifacts.digest(deps.artifacts.inventory(files));
+  }
+  return out;
+}
+
+export async function run(deps) {
+  const { env, log } = deps;
+  const evidence = {
+    schema: 1,
+    status: STATUS.NOT_RUN,
+    executed: false,
+    reasons: [],
+    browser: {
+      platform: deps.platform,
+      version: deps.pin.version,
+      revision: deps.pin.revision,
+      driver: deps.driver.name,
+    },
+    buildMode: "synthetic",
+    launch: null,
+    artifacts: { expected: {}, before: {}, after: {}, labels: {} },
+    fixtures: {
+      digests: deps.plan.fixtureDigests,
+      scenarios: deps.plan.scenarios.length,
+      cases: deps.plan.matrix.length,
+    },
+    isolation: { status: "not run" },
+    scenarios: [],
+    counts: { passed: 0, failed: 0, skipped: 0, blocked: 0 },
+    cleanup: { results: [], ok: null },
+  };
+  const planned = deps.targets.length * (BASIC("").length + deps.plan.scenarios.length);
+  const finish = (status, exitCode) => {
+    evidence.status = status;
+    for (const scenario of evidence.scenarios) evidence.counts[scenario.status] += 1;
+    // Scenarios that did not run are counted, never dropped: skipped when nothing was executed or the run was
+    // interrupted, blocked when a precondition or the isolation experiment stopped it.
+    const unrun = planned - evidence.scenarios.length;
+    const kind =
+      evidence.status === STATUS.NOT_RUN || evidence.reasons.some((reason) => reason.startsWith("interrupted"))
+        ? "skipped"
+        : "blocked";
+    if (unrun > 0) evidence.counts[kind] += unrun;
+    return { exitCode, evidence };
+  };
+  const stop = (status, reason, exitCode) => {
+    evidence.reasons.push(reason);
+    log(`browser execution ${status}: ${reason}`);
+    return finish(status, exitCode);
+  };
+
+  // 1. Nothing is launched without a complete approved identity, a path and a verified tree.
+  if (!env.SIGNPORT_BROWSER_PATH || !env.SIGNPORT_BROWSER_DIR) {
+    return stop(
+      STATUS.NOT_RUN,
+      "SIGNPORT_BROWSER_PATH and SIGNPORT_BROWSER_DIR are not set (no browser is downloaded here)",
+      EXIT.NOT_RUN,
+    );
+  }
+  const selected = deps.identity.selectApproved(deps.approvedList, { platform: deps.platform, ...deps.pin });
+  if (!selected.entry) return stop(STATUS.BLOCKED, selected.failures.join("; "), EXIT.BLOCKED);
+  const entry = selected.entry;
+  Object.assign(evidence.browser, {
+    archiveSha256: entry.archiveSha256,
+    treeDigest: entry.treeDigest,
+    executable: entry.executable,
+    archiveVerifiedByThisRun: false,
+  });
+  if (env.SIGNPORT_BROWSER_ARCHIVE) {
+    const archive = await deps.identity.verifyArchive(env.SIGNPORT_BROWSER_ARCHIVE, entry);
+    evidence.browser.archiveVerifiedByThisRun = archive.failures.length === 0;
+    if (archive.failures.length > 0) return stop(STATUS.BLOCKED, archive.failures.join("; "), EXIT.BLOCKED);
+  }
+  const tree = await deps.identity.verifyTree(env.SIGNPORT_BROWSER_DIR, env.SIGNPORT_BROWSER_PATH, entry);
+  if (tree.failures.length > 0) return stop(STATUS.BLOCKED, tree.failures.join("; "), EXIT.BLOCKED);
+  evidence.browser.fileCount = tree.fileCount;
+
+  const targets = deps.targets;
+  for (const target of targets) {
+    evidence.artifacts.labels[target] = LABEL(target);
+    evidence.artifacts.expected[`synthetic/${target}-mv3`] =
+      deps.artifacts.evidence[`synthetic/${target}-mv3`]?.digest ?? null;
+  }
+  try {
+    evidence.artifacts.before = await artifactDigests(deps, targets);
+  } catch (error) {
+    return stop(STATUS.BLOCKED, `artifacts cannot be read: ${error.message}`, EXIT.BLOCKED);
+  }
+  const mismatched = Object.entries(evidence.artifacts.before).filter(
+    ([name, digest]) => digest !== evidence.artifacts.expected[name],
+  );
+  if (mismatched.length > 0) {
+    return stop(
+      STATUS.BLOCKED,
+      `artifact digest differs from the evidence build: ${mismatched.map(([name]) => name)}`,
+      EXIT.BLOCKED,
+    );
+  }
+
+  // 2. From here a browser may be launched, and everything is released in `finally`, on error or on a signal.
+  const cleanup = createCleanup(deps.shutdownMs, deps.clock);
+  const registrationsBefore = await deps.fs.snapshot();
+  for (const [directory, names] of Object.entries(registrationsBefore)) {
+    if (names?.some((name) => name.startsWith(`${deps.host}.`))) {
+      return stop(
+        STATUS.BLOCKED,
+        `${directory} already registers ${deps.host}; isolation cannot be established`,
+        EXIT.BLOCKED,
+      );
+    }
+  }
+  let interrupted = null;
+  let wake = () => {};
+  const interrupt = new Promise((resolve) => {
+    wake = resolve;
+  });
+  const handlers = ["SIGINT", "SIGTERM"].map((signal) => {
+    const handler = () => {
+      interrupted ??= signal;
+      wake();
+    };
+    deps.proc.on(signal, handler);
+    return [signal, handler];
+  });
+  evidence.executed = true;
+  const record = (scenario, failures, extra = {}) => {
+    evidence.scenarios.push({ ...scenario, ...extra, status: failures.length === 0 ? "passed" : "failed", failures });
+  };
+  const work = async () => {
+    const launchOptions = (profile, extension) => ({
+      executablePath: env.SIGNPORT_BROWSER_PATH,
+      profileDir: profile,
+      extensionDir: extension,
+      headless: env.SIGNPORT_BROWSER_HEADED !== "1",
+      sandbox: true,
+      // Nothing of the caller's environment reaches the browser or the host it starts.
+      env: (home) => ({ HOME: home, PATH: "/usr/bin:/bin", TMPDIR: home }),
+    });
+    evidence.launch = {
+      sandbox: true,
+      headless: env.SIGNPORT_BROWSER_HEADED !== "1",
+      ...deps.driver.describeLaunch(),
+      note: "As passed to the driver. playwright-core adds --no-sandbox unless chromiumSandbox is true; it is true.",
+    };
+    const open = async (name, target) => {
+      const dir = await deps.fs.mkdtemp(WORK_PREFIX);
+      cleanup.add(`remove ${name} directory`, () => deps.fs.rmOwned(dir));
+      const space = {
+        dir,
+        profile: join(dir, "profile"),
+        state: join(dir, "state"),
+        registrations: join(dir, "profile/NativeMessagingHosts"),
+      };
+      await deps.fs.mkdir(space.registrations);
+      await deps.fs.mkdir(space.state);
+      await deps.fs.writeHostWrapper(space);
+      const session = await deps.driver.launch({
+        ...launchOptions(space.profile, deps.artifacts.directory(`synthetic/${target}-mv3`)),
+        env: { HOME: dir, PATH: "/usr/bin:/bin", TMPDIR: dir },
+      });
+      cleanup.add(`close ${name}`, () => session.close());
+      const version = await session.version();
+      if (version !== deps.pin.version) throw new Error(`browser reports ${version}, expected ${deps.pin.version}`);
+      const origin = await session.origin();
+      return {
+        session,
+        space,
+        origin,
+        register: (allowed) => deps.fs.writeRegistration(space, allowed ?? [`${origin}/`]),
+      };
+    };
+    const popup = async (opened, scenario) => {
+      await deps.fs.resetState(opened.space, scenario.processes ?? [], scenario.id);
+      const { texts, errors } = await opened.session.runPopup({
+        timeoutMs: scenario.timeoutMs ?? 25_000,
+        scenarioId: scenario.id,
+      });
+      const lines = await deps.fs.readTrace(opened.space, scenario.id);
+      const failures = [...checkTexts(texts, scenario.texts), ...checkTrace(lines, scenario.trace ?? [])];
+      // Fields that must stay empty are in `texts` as ^—$, so a leaked value fails the text check above.
+      if (errors.length > 0) failures.push(`console errors: ${errors.length}`);
+      return { failures, lines };
+    };
+
+    // 3. Discovery isolation: the same host name, registered in one profile and absent from another that exists at once.
+    const first = targets[0];
+    const registered = await open("isolation profile A", first);
+    await registered.register();
+    const positive = await popup(registered, {
+      id: "isolation: registered profile",
+      processes: [[{ default: true }], [{ default: true }, { default: true }]],
+      texts: { status: "^Connected$", error: "^—$" },
+      trace: [["getVersion"], ["getVersion", "getCapabilities"]],
+    });
+    const unregistered = await open("isolation profile B", first);
+    const stateBefore = (await deps.fs.readTrace(registered.space)).length;
+    const negative = await popup(unregistered, {
+      id: "isolation: unregistered profile",
+      texts: { status: "^Not available$", error: "^HOST_MISSING:" },
+      trace: [],
+      processes: [],
+    });
+    const stateAfter = (await deps.fs.readTrace(registered.space)).length;
+    const separate =
+      registered.space.profile !== unregistered.space.profile && registered.space.state !== unregistered.space.state;
+    evidence.isolation = {
+      status:
+        positive.failures.length + negative.failures.length === 0 && stateBefore === stateAfter && separate
+          ? "passed"
+          : "failed",
+      property:
+        "registration discovery of one temporary profile is not visible to another independent temporary profile with the same host name",
+      notClaimed: "this is not an operating-system security boundary; the isolated runner provides that",
+      registeredProfile: { failures: positive.failures, launchedProcesses: positive.lines.length },
+      unregisteredProfile: { failures: negative.failures, launchedProcesses: 0 },
+      registeredTraceUnchangedByOtherProfile: stateBefore === stateAfter,
+      separateDirectories: separate,
+    };
+    if (evidence.isolation.status !== "passed") return;
+
+    // 4. Per target, in a fresh profile each: the basic scenarios, then every canonical fixture scenario.
+    for (const target of targets) {
+      const opened = await open(`${target} profile`, target);
+      const label = LABEL(target);
+      for (const scenario of BASIC(deps.otherId)) {
+        if (scenario.registration === "none") await deps.fs.clearRegistration(opened.space);
+        else if (scenario.registration === "wrong")
+          await opened.register(["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]);
+        else await opened.register();
+        const result = await popup(opened, scenario);
+        record({ id: `${target}: ${scenario.id}`, group: "basic", target, label }, result.failures);
+      }
+      await opened.register();
+      for (const scenario of deps.plan.scenarios) {
+        if (interrupted) break;
+        const result = await popup(opened, { ...scenario, processes: scenario.processes });
+        record({ id: `${target}: ${scenario.id}`, group: "fixture", target, label }, result.failures);
+      }
+      await opened.session.close();
+    }
+  };
+
+  let code = EXIT.PASSED;
+  let running = Promise.resolve();
+  try {
+    running = work();
+    running.catch(() => {}); // after an interruption its failure is the consequence of the cleanup, not news
+    await Promise.race([running, interrupt]);
+    if (interrupted) {
+      evidence.reasons.push(`interrupted by ${interrupted}`);
+      code = interrupted === "SIGINT" ? EXIT.SIGINT : EXIT.SIGTERM;
+    }
+  } catch (error) {
+    evidence.reasons.push(`run stopped: ${String(error?.message ?? error).slice(0, 200)}`);
+    code = EXIT.FAILED;
+  } finally {
+    for (const [signal, handler] of handlers) deps.proc.off(signal, handler);
+    evidence.cleanup.results = await cleanup.run();
+    evidence.cleanup.ok = evidence.cleanup.results.every((result) => result.ok);
+    // Let a launch that was still in flight finish into the (already released) cleanup, bounded.
+    let timer;
+    await Promise.race([
+      running.catch(() => {}),
+      new Promise((resolve) => {
+        timer = deps.clock.setTimeout(resolve, deps.shutdownMs);
+      }),
+    ]);
+    deps.clock.clearTimeout(timer);
+  }
+  // After the last launch: the artifacts are still the ones that were verified, and no registration moved.
+  try {
+    evidence.artifacts.after = await artifactDigests(deps, targets);
+    for (const [name, digest] of Object.entries(evidence.artifacts.after)) {
+      if (digest !== evidence.artifacts.before[name]) {
+        evidence.reasons.push(`artifact changed during the run: ${name}`);
+        code = code || EXIT.FAILED;
+      }
+    }
+    evidence.registrationsUnchanged = JSON.stringify(await deps.fs.snapshot()) === JSON.stringify(registrationsBefore);
+    if (!evidence.registrationsUnchanged) {
+      evidence.reasons.push("a registration outside the temporary profiles changed");
+      code = code || EXIT.FAILED;
+    }
+  } catch (error) {
+    evidence.reasons.push(`artifacts cannot be re-read: ${error.message}`);
+    code = code || EXIT.FAILED;
+  }
+  if (evidence.cleanup.ok === false) {
+    evidence.reasons.push("cleanup incomplete");
+    code = code || EXIT.FAILED;
+  }
+  if (evidence.isolation.status === "failed") code = code || EXIT.FAILED;
+  if (evidence.scenarios.some((scenario) => scenario.status === "failed")) code = code || EXIT.FAILED;
+  if (!interrupted && evidence.scenarios.length === 0 && code === EXIT.PASSED) {
+    evidence.reasons.push("no scenario ran");
+    code = EXIT.FAILED;
+  }
+  const status = interrupted || code !== EXIT.PASSED ? STATUS.FAILED : STATUS.PASSED;
+  return finish(status, code);
+}
+
+/** The directory a runner-owned removal may touch: inside the temporary directory, under the work prefix. */
+export function isOwnedDirectory(path, temporary) {
+  const inside = relative(temporary, path);
+  return (
+    !isAbsolute(inside) &&
+    !inside.startsWith("..") &&
+    inside.split("/")[0].startsWith(WORK_PREFIX) &&
+    inside.split("/").length === 1
+  );
+}
