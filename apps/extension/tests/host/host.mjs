@@ -117,6 +117,8 @@ function main(scenarioFile, traceFile) {
         const { action, requestId } = request;
         const line = { process: process_, action: typeof action === "string" ? action.slice(0, 40) : null };
         line.requestId = typeof requestId === "string" ? requestId.slice(0, 40) : null;
+        // Whether the request passed the canonical request schema. Nothing of an invalid request is recorded.
+        line.valid = validateRequest(request) === true;
         appendFileSync(traceFile, `${JSON.stringify(line)}\n`);
       }
       const reply = answer(steps[handled], request);

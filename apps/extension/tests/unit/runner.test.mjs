@@ -45,6 +45,7 @@ const BASIC_IDS = {
   "wrong request id": ["Not available", "INVALID_MESSAGE: x", [["getVersion"]]],
   timeout: ["Not available", "TIMEOUT: x", [["getVersion"]]],
 };
+const SCENARIOS_PER_TARGET = 5 + PLAN.scenarios.length;
 
 /** A world that behaves as a correct browser and host would; `tweak` changes one thing. */
 function world(tweak = {}) {
@@ -55,6 +56,9 @@ function world(tweak = {}) {
   const clock = { setTimeout, clearTimeout };
   const proc = new EventEmitter();
   let current = null;
+  const events = [];
+  const busySessions = new Set(); // sessions whose worker still has an unresolved native call
+  let treeCalls = 0;
   let leak = 0;
   let snapshotCalls = 0;
   let digestCalls = 0;
@@ -69,7 +73,12 @@ function world(tweak = {}) {
         : []);
     let n = 0;
     return expected.flatMap((actions, index) =>
-      actions.map((action) => ({ process: index + 1, action, requestId: UUID(100 + ++n + created.length * 1000) })),
+      actions.map((action) => ({
+        process: index + 1,
+        action,
+        requestId: UUID(100 + ++n + created.length * 1000),
+        valid: !tweak.invalidRequests,
+      })),
     );
   };
   const deps = {
@@ -80,7 +89,10 @@ function world(tweak = {}) {
     identity: {
       selectApproved: realIdentity.selectApproved,
       verifyArchive: async () => ({ failures: tweak.archive ?? [] }),
-      verifyTree: async () => ({ digest: SHA("b"), fileCount: 3, failures: tweak.tree ?? [] }),
+      verifyTree: async () => {
+        treeCalls += 1;
+        return { digest: SHA("b"), fileCount: 3, failures: (treeCalls === 1 ? tweak.tree : tweak.treeAfter) ?? [] };
+      },
     },
     plan: PLAN,
     targets: ["chrome", "edge"],
@@ -117,21 +129,30 @@ function world(tweak = {}) {
           async runPopup({ scenarioId }) {
             if (tweak.popup) await tweak.popup(scenarioId, proc);
             const key = scenarioId.replace(/^[a-z]+: /, "");
+            const timedOut = key === "timeout";
             current = scenarioId;
             const found = BASIC_IDS[key];
             const planned = PLAN.scenarios.find((scenario) => scenarioId.endsWith(scenario.id));
             let texts = found
-              ? { status: found[0], error: found[1] }
+              ? { status: found[0], error: found[1], source: "extension" }
               : planned
                 ? Object.fromEntries(Object.entries(planned.texts).map(([k, v]) => [k, plain(v)]))
                 : scenarioId.includes("unregistered")
-                  ? { status: "Not available", error: "HOST_MISSING: x" }
+                  ? { status: "Not available", error: "HOST_MISSING: x", source: "extension" }
                   : { status: "Connected", error: "—" };
+            // The transport refuses a diagnostic while an earlier native call is unresolved (RATE_LIMITED), and the
+            // timeout scenario leaves one unresolved in its worker. Only a fresh session is free of it.
+            if (busySessions.has(id) && !timedOut)
+              texts = { ...texts, status: "Not available", error: "RATE_LIMITED: x" };
+            if (timedOut) busySessions.add(id);
             if (tweak.texts) texts = tweak.texts(scenarioId, texts);
             return { texts, errors: [] };
           },
           async close() {
-            if (!closed.includes(id)) closed.push(id); // the real driver's close is idempotent too
+            if (!closed.includes(id)) {
+              closed.push(id); // the real driver's close is idempotent too
+              events.push(`close-${id}`);
+            }
           },
         };
       },
@@ -158,6 +179,7 @@ function world(tweak = {}) {
       async rmOwned(dir) {
         if (tweak.rmFails) throw new Error("busy");
         removed.push(dir);
+        events.push(`remove-${dir}`);
       },
       async snapshot() {
         snapshotCalls += 1;
@@ -171,6 +193,7 @@ function world(tweak = {}) {
     removed,
     launches,
     closed,
+    events,
     proc,
     get current() {
       return current;
@@ -180,10 +203,10 @@ function world(tweak = {}) {
 
 describe("fails closed before any launch", () => {
   it("is NOT RUN, counting every scenario as skipped, when no browser is named", async () => {
-    const w = world({ env: { SIGNPORT_BROWSER_PATH: "", SIGNPORT_BROWSER_DIR: "" } });
+    const w = world({ env: { SIGNPORT_BROWSER_PATH: undefined, SIGNPORT_BROWSER_DIR: undefined } });
     const { exitCode, evidence } = await run(w.deps);
     expect([exitCode, evidence.status, evidence.executed]).toEqual([EXIT.NOT_RUN, STATUS.NOT_RUN, false]);
-    expect(evidence.counts).toEqual({ passed: 0, failed: 0, skipped: 2 * (5 + PLAN.scenarios.length), blocked: 0 });
+    expect(evidence.counts).toEqual({ passed: 0, failed: 0, skipped: 2 * SCENARIOS_PER_TARGET, blocked: 0 });
     expect(w.launches).toHaveLength(0);
   });
   it.each([
@@ -249,7 +272,7 @@ describe("a complete run", () => {
     const { exitCode, evidence } = await run(w.deps);
     expect(evidence.reasons).toEqual([]);
     expect([exitCode, evidence.status, evidence.executed]).toEqual([EXIT.PASSED, STATUS.PASSED, true]);
-    expect(w.launches.length).toBe(4); // two isolation profiles, then one per target
+    expect(w.launches.length).toBe(6); // two isolation profiles, then per target one profile and one for timeout
     for (const launch of w.launches) {
       expect(launch.sandbox).toBe(true);
       expect(launch.executablePath).toBe("/tree/chrome-linux64/chrome");
@@ -260,7 +283,7 @@ describe("a complete run", () => {
     expect(evidence.launch.args).not.toContain("--no-sandbox");
     expect(evidence.launch.chromiumSandbox).toBe(true);
     expect(evidence.launch.sandbox).toBe(true);
-    expect(new Set(w.launches.map((launch) => launch.profileDir)).size).toBe(4);
+    expect(new Set(w.launches.map((launch) => launch.profileDir)).size).toBe(6);
     expect(evidence.browser).toMatchObject({
       platform: "linux64",
       version: "156.0.8078.4",
@@ -279,7 +302,7 @@ describe("a complete run", () => {
           scenario.group === undefined,
       ),
     ).toBe(true);
-    expect(evidence.counts).toEqual({ passed: 2 * (5 + PLAN.scenarios.length), failed: 0, skipped: 0, blocked: 0 });
+    expect(evidence.counts).toEqual({ passed: 2 * SCENARIOS_PER_TARGET, failed: 0, skipped: 0, blocked: 0 });
     expect(evidence.isolation).toMatchObject({
       status: "passed",
       separateDirectories: true,
@@ -288,7 +311,7 @@ describe("a complete run", () => {
     expect(evidence.registrationsUnchanged).toBe(true);
     expect(evidence.cleanup.ok).toBe(true);
     expect(w.removed.sort()).toEqual(w.created.sort());
-    expect(w.closed.length).toBe(4);
+    expect(w.closed.length).toBe(6);
   });
   it("reports a version that is not the pinned one as a failure and cleans up", async () => {
     const w = world({ version: "157.0.0.0" });
@@ -296,7 +319,7 @@ describe("a complete run", () => {
     expect([exitCode, evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
     expect(evidence.reasons.join()).toMatch(/browser reports 157/);
     expect(w.removed.sort()).toEqual(w.created.sort());
-    expect(evidence.counts.blocked).toBe(2 * (5 + PLAN.scenarios.length));
+    expect(evidence.counts.blocked).toBe(2 * SCENARIOS_PER_TARGET);
   });
 });
 
@@ -377,7 +400,7 @@ describe("failure handling and cleanup", () => {
     const { exitCode, evidence } = await run(w.deps);
     expect([exitCode, evidence.isolation.status]).toEqual([EXIT.FAILED, "failed"]);
     expect(evidence.scenarios).toHaveLength(0);
-    expect(evidence.counts.blocked).toBe(2 * (5 + PLAN.scenarios.length));
+    expect(evidence.counts.blocked).toBe(2 * SCENARIOS_PER_TARGET);
     expect(w.removed.sort()).toEqual(w.created.sort());
   });
   it("fails when an artifact changed during the run", async () => {
@@ -423,6 +446,178 @@ describe("interruption", () => {
     expect(evidence.counts.skipped).toBeGreaterThan(0);
     expect(w.proc.listenerCount("SIGINT") + w.proc.listenerCount("SIGTERM")).toBe(0);
     expect(evidence.cleanup.ok).toBe(true);
+  });
+});
+
+describe("partial browser configuration (F5)", () => {
+  it.each([
+    ["only the browser path", { SIGNPORT_BROWSER_PATH: "/tree/chrome", SIGNPORT_BROWSER_DIR: undefined }],
+    ["only the browser directory", { SIGNPORT_BROWSER_PATH: undefined, SIGNPORT_BROWSER_DIR: "/tree" }],
+    [
+      "only the archive",
+      { SIGNPORT_BROWSER_PATH: undefined, SIGNPORT_BROWSER_DIR: undefined, SIGNPORT_BROWSER_ARCHIVE: "/a.zip" },
+    ],
+    ["an empty path", { SIGNPORT_BROWSER_PATH: "", SIGNPORT_BROWSER_DIR: "/tree" }],
+    ["an empty directory", { SIGNPORT_BROWSER_PATH: "/tree/chrome", SIGNPORT_BROWSER_DIR: "" }],
+  ])("is BLOCKED, not an intentional skip, with %s", async (_name, env) => {
+    const w = world({ env });
+    const { exitCode, evidence } = await run(w.deps);
+    expect([exitCode, evidence.status, evidence.executed]).toEqual([EXIT.BLOCKED, STATUS.BLOCKED, false]);
+    expect(evidence.reasons.join()).toMatch(/was requested/);
+    expect(evidence.counts.blocked).toBe(2 * SCENARIOS_PER_TARGET);
+    expect(evidence.counts.skipped).toBe(0);
+    expect(w.launches).toHaveLength(0);
+  });
+  it("is NOT RUN only with no browser configuration at all, and the headed switch alone does not request one", async () => {
+    const w = world({
+      env: { SIGNPORT_BROWSER_PATH: undefined, SIGNPORT_BROWSER_DIR: undefined, SIGNPORT_BROWSER_HEADED: "1" },
+    });
+    const { exitCode, evidence } = await run(w.deps);
+    expect([exitCode, evidence.status]).toEqual([EXIT.NOT_RUN, STATUS.NOT_RUN]);
+  });
+  it("keeps a missing approved identity BLOCKED when a full configuration is supplied", async () => {
+    const { exitCode } = await run(world({ approved: [] }).deps);
+    expect(exitCode).toBe(EXIT.BLOCKED);
+  });
+});
+
+describe("scenario isolation (F1)", () => {
+  it("runs the timeout scenario last, alone, in its own profile, and nothing inherits its state", async () => {
+    const w = world();
+    const { exitCode, evidence } = await run(w.deps);
+    expect(evidence.reasons).toEqual([]);
+    expect(exitCode).toBe(EXIT.PASSED);
+    for (const target of ["chrome", "edge"]) {
+      const ids = evidence.scenarios.filter((scenario) => scenario.target === target).map((scenario) => scenario.id);
+      expect(ids.at(-1)).toBe(`${target}: timeout`);
+      expect(ids).toHaveLength(SCENARIOS_PER_TARGET);
+    }
+    // 2 isolation + per target 1 main + 1 timeout profile, each with its own directory and its own close.
+    expect(w.launches).toHaveLength(6);
+    expect(new Set(w.launches.map((launch) => launch.profileDir)).size).toBe(6);
+  });
+  it("the fake worker really refuses a diagnostic after a timeout in the same session (so the order matters)", async () => {
+    const w = world();
+    const session = await w.deps.driver.launch({ profileDir: "/p", extensionDir: "/e", executablePath: "/x", env: {} });
+    await session.runPopup({ scenarioId: "chrome: timeout" });
+    const next = await session.runPopup({ scenarioId: "chrome: disconnect" });
+    expect(next.texts.error).toMatch(/^RATE_LIMITED/);
+    const fresh = await w.deps.driver.launch({ profileDir: "/q", extensionDir: "/e", executablePath: "/x", env: {} });
+    expect((await fresh.runPopup({ scenarioId: "chrome: disconnect" })).texts.error).toMatch(/^NATIVE_DISCONNECTED/);
+  });
+});
+
+describe("partial launch and interruption (F3)", () => {
+  it("closes a browser that finishes starting after the run was interrupted, before removing its directory", async () => {
+    const w = world({
+      launch: async (n, _options) => {
+        if (n === 1) {
+          w.proc.emit("SIGINT");
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+      },
+    });
+    const { exitCode, evidence } = await run(w.deps);
+    expect(exitCode).toBe(EXIT.SIGINT);
+    expect(evidence.cleanup.ok).toBe(true);
+    expect(w.closed).toEqual([1]);
+    const close = w.events.indexOf("close-1");
+    const remove = w.events.findIndex((event) => event.startsWith("remove-"));
+    expect(close).toBeGreaterThanOrEqual(0);
+    expect(close).toBeLessThan(remove);
+  });
+  it("reports, and still closes later, a browser that does not finish starting within the shutdown bound", async () => {
+    const w = world({
+      launch: async (n) => {
+        if (n === 1) {
+          w.proc.emit("SIGTERM");
+          await new Promise((resolve) => setTimeout(resolve, 400)); // longer than shutdownMs (200)
+        }
+      },
+    });
+    const { exitCode, evidence } = await run(w.deps);
+    expect(exitCode).toBe(EXIT.SIGTERM);
+    expect(evidence.cleanup.ok).toBe(false);
+    expect(evidence.cleanup.results.some((result) => !result.ok && /^close /.test(result.label))).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(w.closed).toEqual([1]); // it was not abandoned: it is closed once it finishes starting
+  });
+  it("creates nothing further once interrupted", async () => {
+    const w = world({
+      popup: async (id, proc) => {
+        if (id.includes("isolation: registered")) proc.emit("SIGINT");
+      },
+    });
+    const { exitCode } = await run(w.deps);
+    expect(exitCode).toBe(EXIT.SIGINT);
+    expect(w.launches.length).toBeLessThanOrEqual(2);
+    expect(w.removed.sort()).toEqual(w.created.sort());
+  });
+  it("starts no browser when the interruption arrives while the profile is being prepared", async () => {
+    const w = world();
+    const original = w.deps.fs.writeHostWrapper;
+    w.deps.fs.writeHostWrapper = async (space) => {
+      w.proc.emit("SIGINT");
+      return original(space);
+    };
+    const { exitCode } = await run(w.deps);
+    expect(exitCode).toBe(EXIT.SIGINT);
+    expect(w.launches).toHaveLength(0);
+    expect(w.removed.sort()).toEqual(w.created.sort());
+  });
+  it("creates no further directory once the interruption arrived during an earlier launch", async () => {
+    const w = world({
+      launch: async (n) => {
+        if (n === 1) w.proc.emit("SIGINT");
+      },
+    });
+    const { exitCode } = await run(w.deps);
+    expect(exitCode).toBe(EXIT.SIGINT);
+    expect(w.created).toHaveLength(1);
+    expect(w.launches).toHaveLength(1);
+    expect(w.removed.sort()).toEqual(w.created.sort());
+  });
+  it("closes the browser when its version cannot be read", async () => {
+    const w = world();
+    const original = w.deps.driver.launch;
+    w.deps.driver.launch = async (options) => {
+      const session = await original(options);
+      session.version = async () => {
+        throw new Error("no version");
+      };
+      return session;
+    };
+    const { exitCode, evidence } = await run(w.deps);
+    expect(exitCode).toBe(EXIT.FAILED);
+    expect(evidence.reasons.join()).toMatch(/no version/);
+    expect(w.closed).toEqual([1]);
+    expect(w.removed.sort()).toEqual(w.created.sort());
+  });
+});
+
+describe("browser tree after the run (F7)", () => {
+  it("is verified again, and a change invalidates the evidence", async () => {
+    const w = world({ treeAfter: ["extracted tree digest differs from the approved digest"] });
+    const { exitCode, evidence } = await run(w.deps);
+    expect([exitCode, evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(evidence.browser.treeVerifiedAfterRun).toBe(false);
+    expect(evidence.invalidated).toBe(true);
+    expect(evidence.reasons.join()).toMatch(/browser tree changed during the run/);
+  });
+  it("records a clean second verification", async () => {
+    const { evidence } = await run(world().deps);
+    expect(evidence.browser.treeVerifiedAfterRun).toBe(true);
+    expect(evidence.invalidated).toBeUndefined();
+  });
+});
+
+describe("the request schema of every host request (F6)", () => {
+  it("fails a scenario whose trace shows an invalid request from the extension", async () => {
+    const { exitCode, evidence } = await run(world({ invalidRequests: true }).deps);
+    expect(exitCode).toBe(EXIT.FAILED);
+    // The very first scenario is the isolation experiment, and it already rejects the invalid request.
+    expect(evidence.isolation.status).toBe("failed");
+    expect(evidence.isolation.registeredProfile.failures.join()).toMatch(/request schema/);
   });
 });
 
@@ -484,7 +679,7 @@ describe("ownership of directories", () => {
 });
 
 describe("trace and text checks", () => {
-  const line = (process, action, n) => ({ process, action, requestId: UUID(n) });
+  const line = (process, action, n) => ({ process, action, requestId: UUID(n), valid: true });
   it("groups requests by process", () => {
     expect(groupTrace([line(2, "getVersion", 3), line(1, "getVersion", 1), line(2, "getCapabilities", 4)])).toEqual([
       ["getVersion"],
@@ -496,6 +691,16 @@ describe("trace and text checks", () => {
     ["a repeated request id", [line(1, "getVersion", 1), line(2, "getVersion", 1)], [["getVersion"], ["getVersion"]]],
     ["a request id that is not a UUID", [{ process: 1, action: "getVersion", requestId: "x" }], [["getVersion"]]],
     ["an excluded operation", [line(1, "signHash", 1)], [["signHash"]]],
+    [
+      "a request that did not pass the request schema",
+      [{ ...line(1, "getVersion", 1), valid: false }],
+      [["getVersion"]],
+    ],
+    [
+      "a request without a validity record",
+      [{ process: 1, action: "getVersion", requestId: UUID(1) }],
+      [["getVersion"]],
+    ],
   ])("rejects %s", (_name, lines, expected) => {
     expect(checkTrace(lines, expected).length).toBeGreaterThan(0);
   });

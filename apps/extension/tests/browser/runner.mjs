@@ -80,6 +80,7 @@ export function checkTrace(lines, expected) {
   if (JSON.stringify(grouped) !== JSON.stringify(expected)) {
     failures.push(`requests ${JSON.stringify(grouped)}, expected ${JSON.stringify(expected)}`);
   }
+  if (lines.some((line) => line.valid !== true)) failures.push("a request did not pass the request schema");
   const ids = lines.map((line) => line.requestId);
   if (ids.some((id) => typeof id !== "string" || !UUID.test(id))) failures.push("a request id is not a UUID");
   if (new Set(ids).size !== ids.length) failures.push("a request id was reused (retry)");
@@ -99,29 +100,43 @@ const BASIC = (otherId) => [
     id: "host absent",
     registration: "none",
     processes: [],
-    texts: { status: "^Not available$", error: "^HOST_MISSING:" },
+    texts: { status: "^Not available$", error: "^HOST_MISSING:", source: "^extension$" },
     trace: [],
   },
   {
     id: "origin refused",
     registration: "wrong",
     processes: [],
-    texts: { status: "^Not available$", error: "^ORIGIN_DENIED:" },
+    texts: { status: "^Not available$", error: "^ORIGIN_DENIED:", source: "^extension$" },
     trace: [],
   },
   {
     id: "disconnect",
     processes: [[{ exit: true }]],
-    texts: { status: "^Not available$", error: "^NATIVE_DISCONNECTED:" },
+    texts: { status: "^Not available$", error: "^NATIVE_DISCONNECTED:", source: "^extension$" },
     trace: [["getVersion"]],
   },
   {
     id: "wrong request id",
     processes: [[{ default: true, requestId: otherId }]],
-    texts: { error: "^INVALID_MESSAGE:" },
+    texts: { error: "^INVALID_MESSAGE:", source: "^extension$" },
     trace: [["getVersion"]],
   },
-  { id: "timeout", processes: [[{ silent: true }]], texts: { error: "^TIMEOUT:" }, trace: [["getVersion"]] },
+];
+
+/**
+ * The timeout scenario leaves one unresolved native call in the worker (the silent host answers nothing and the
+ * browser call settles only when that host ends), and the transport refuses further diagnostics while it is
+ * unresolved. It therefore runs LAST, alone, in its own profile, and that profile is closed afterwards; no other
+ * scenario can inherit its state, and the transport is not altered to hide it.
+ */
+const DEDICATED = [
+  {
+    id: "timeout",
+    processes: [[{ silent: true }]],
+    texts: { error: "^TIMEOUT:", source: "^extension$" },
+    trace: [["getVersion"]],
+  },
 ];
 
 /** Names, hashes of every file of each artifact: what is compared before and after the run. */
@@ -146,6 +161,7 @@ export async function run(deps) {
       version: deps.pin.version,
       revision: deps.pin.revision,
       driver: deps.driver.name,
+      treeVerifiedAfterRun: null,
     },
     buildMode: "synthetic",
     launch: null,
@@ -160,7 +176,7 @@ export async function run(deps) {
     counts: { passed: 0, failed: 0, skipped: 0, blocked: 0 },
     cleanup: { results: [], ok: null },
   };
-  const planned = deps.targets.length * (BASIC("").length + deps.plan.scenarios.length);
+  const planned = deps.targets.length * (BASIC("").length + DEDICATED.length + deps.plan.scenarios.length);
   const finish = (status, exitCode) => {
     evidence.status = status;
     for (const scenario of evidence.scenarios) evidence.counts[scenario.status] += 1;
@@ -181,11 +197,23 @@ export async function run(deps) {
   };
 
   // 1. Nothing is launched without a complete approved identity, a path and a verified tree.
-  if (!env.SIGNPORT_BROWSER_PATH || !env.SIGNPORT_BROWSER_DIR) {
+  // NOT RUN only when no browser configuration was supplied at all. A partial one (a path without a tree, a tree
+  // without a path, an archive alone) is a requested run that cannot start: BLOCKED, never an intentional skip.
+  const supplied = ["SIGNPORT_BROWSER_PATH", "SIGNPORT_BROWSER_DIR", "SIGNPORT_BROWSER_ARCHIVE"].filter(
+    (name) => env[name] !== undefined,
+  );
+  if (supplied.length === 0) {
     return stop(
       STATUS.NOT_RUN,
       "SIGNPORT_BROWSER_PATH and SIGNPORT_BROWSER_DIR are not set (no browser is downloaded here)",
       EXIT.NOT_RUN,
+    );
+  }
+  if (!env.SIGNPORT_BROWSER_PATH || !env.SIGNPORT_BROWSER_DIR) {
+    return stop(
+      STATUS.BLOCKED,
+      `browser execution was requested (${supplied.join(", ")}) but SIGNPORT_BROWSER_PATH and SIGNPORT_BROWSER_DIR are not both set`,
+      EXIT.BLOCKED,
     );
   }
   const selected = deps.identity.selectApproved(deps.approvedList, { platform: deps.platform, ...deps.pin });
@@ -274,6 +302,8 @@ export async function run(deps) {
       note: "As passed to the driver. playwright-core adds --no-sandbox unless chromiumSandbox is true; it is true.",
     };
     const open = async (name, target) => {
+      // An interrupted run creates nothing further: no directory, no browser.
+      if (interrupted) throw new Error("interrupted before a profile was created");
       const dir = await deps.fs.mkdtemp(WORK_PREFIX);
       cleanup.add(`remove ${name} directory`, () => deps.fs.rmOwned(dir));
       const space = {
@@ -285,11 +315,20 @@ export async function run(deps) {
       await deps.fs.mkdir(space.registrations);
       await deps.fs.mkdir(space.state);
       await deps.fs.writeHostWrapper(space);
-      const session = await deps.driver.launch({
+      if (interrupted) throw new Error("interrupted before the browser was started");
+      // The launch is owned from the moment it starts: the disposer waits for it, so a browser that finishes
+      // starting after an interruption is closed (and the directory is only removed after that, or the failure to
+      // close it in time is reported). It is registered after the directory disposer, so it runs before it.
+      const launching = deps.driver.launch({
         ...launchOptions(space.profile, deps.artifacts.directory(`synthetic/${target}-mv3`)),
         env: { HOME: dir, PATH: "/usr/bin:/bin", TMPDIR: dir },
       });
-      cleanup.add(`close ${name}`, () => session.close());
+      launching.catch(() => {}); // a failed launch is reported by the await below
+      cleanup.add(`close ${name}`, async () => {
+        const started = await launching.catch(() => null);
+        await started?.close();
+      });
+      const session = await launching;
       const version = await session.version();
       if (version !== deps.pin.version) throw new Error(`browser reports ${version}, expected ${deps.pin.version}`);
       const origin = await session.origin();
@@ -327,7 +366,7 @@ export async function run(deps) {
     const stateBefore = (await deps.fs.readTrace(registered.space)).length;
     const negative = await popup(unregistered, {
       id: "isolation: unregistered profile",
-      texts: { status: "^Not available$", error: "^HOST_MISSING:" },
+      texts: { status: "^Not available$", error: "^HOST_MISSING:", source: "^extension$" },
       trace: [],
       processes: [],
     });
@@ -354,6 +393,7 @@ export async function run(deps) {
       const opened = await open(`${target} profile`, target);
       const label = LABEL(target);
       for (const scenario of BASIC(deps.otherId)) {
+        if (interrupted) break;
         if (scenario.registration === "none") await deps.fs.clearRegistration(opened.space);
         else if (scenario.registration === "wrong")
           await opened.register(["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]);
@@ -368,6 +408,15 @@ export async function run(deps) {
         record({ id: `${target}: ${scenario.id}`, group: "fixture", target, label }, result.failures);
       }
       await opened.session.close();
+      // The scenarios that leave the worker with an unresolved native call run last, each in a profile of its own.
+      for (const scenario of DEDICATED) {
+        if (interrupted) break;
+        const dedicated = await open(`${target} ${scenario.id} profile`, target);
+        await dedicated.register();
+        const result = await popup(dedicated, scenario);
+        record({ id: `${target}: ${scenario.id}`, group: "basic", target, label }, result.failures);
+        await dedicated.session.close();
+      }
     }
   };
 
@@ -406,6 +455,17 @@ export async function run(deps) {
         evidence.reasons.push(`artifact changed during the run: ${name}`);
         code = code || EXIT.FAILED;
       }
+    }
+    // The browser tree again: a change during the run invalidates the evidence of the run. This narrows, and does not
+    // remove, the time-of-check/time-of-use window; the isolated ephemeral runner is the machine-level boundary.
+    const treeAfter = await deps.identity.verifyTree(env.SIGNPORT_BROWSER_DIR, env.SIGNPORT_BROWSER_PATH, entry);
+    evidence.browser.treeVerifiedAfterRun = treeAfter.failures.length === 0;
+    if (treeAfter.failures.length > 0) {
+      evidence.reasons.push(
+        `the browser tree changed during the run; the evidence is invalid: ${treeAfter.failures.join("; ")}`,
+      );
+      evidence.invalidated = true;
+      code = code || EXIT.FAILED;
     }
     evidence.registrationsUnchanged = JSON.stringify(await deps.fs.snapshot()) === JSON.stringify(registrationsBefore);
     if (!evidence.registrationsUnchanged) {

@@ -166,8 +166,16 @@ describe("scenarios, replay and trace", () => {
     const scenario = { processes: [[{ respond: { protocol: 1, requestId: FIXTURE_ID, success: true } }]] };
     const first = serve(frame(request("getVersion")), scenario);
     expect(unframe(first.run.stdout)).toEqual({ protocol: 1, requestId: ID, success: true });
-    expect(first.trace).toEqual([{ process: 1, action: "getVersion", requestId: ID }]);
+    expect(first.trace).toEqual([{ process: 1, action: "getVersion", requestId: ID, valid: true }]);
     expect(first.run.stderr.length).toBe(0);
+  });
+  it("records whether each request passed the request schema, and nothing of an invalid one", () => {
+    const scenario = { processes: [[{ default: true }, { default: true }]] };
+    const bad = { protocol: 1, requestId: ID, action: "getVersion", payload: { secret: "do-not-log" } };
+    const both = serve(Buffer.concat([frame(request("getVersion")), frame(bad)]), scenario);
+    expect(both.trace.map((line) => line.valid)).toEqual([true, false]);
+    expect(JSON.stringify(both.trace)).not.toContain("do-not-log");
+    expect(both.run.stderr.toString()).not.toContain("do-not-log");
   });
   it("numbers successive processes in one state directory", () => {
     const work = mkdtempSync(join(tmpdir(), "signport-host-test-"));
