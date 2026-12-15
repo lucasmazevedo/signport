@@ -1,0 +1,7 @@
+{
+  "decision": "P3-Q11 (maintainer, conditional): residual provenance for exactly this graph, solely for local synthetic development and ephemeral isolated CI. Not distribution, store, operational or production use. Any change to the lockfile or inventory requires a new decision.",
+  "packages": 198,
+  "documents": [15, 183],
+  "lockfileSha256": "b6cb81bd6cb4a8d9b431baf270dea69f0063037780d407354ae71419d54fd12f",
+  "inventoryCanonicalSha256": "6ef3d008100f3cea092acab521a36a579f5849c1945a37d60cb9d862aa9bf6b5"
+}

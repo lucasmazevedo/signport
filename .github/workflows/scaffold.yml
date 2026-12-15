@@ -64,7 +64,9 @@ jobs:
       - name: Detect component-relevant changes
         id: changes
         if: inputs.mode == 'quick'
-        run: git diff --name-only HEAD^1 HEAD | bash tools/ci/classify-changes.sh >> "$GITHUB_OUTPUT"
+        # Fail closed: classify-diff.sh validates both refs and the classifier output; explicit pipefail shell.
+        shell: bash -eo pipefail {0}
+        run: bash tools/ci/classify-diff.sh HEAD^1 HEAD >> "$GITHUB_OUTPUT"
   check:
     needs: scope
     if: inputs.mode != 'targeted' || inputs.scope == 'governance'
@@ -422,8 +424,6 @@ jobs:
       - name: Targeted mutations of the authorization decisions
         if: runner.os == 'Linux' && inputs.mode != 'quick'
         run: . eng/env.sh && python3 -I eng/mutate.py
-  # P2 D6 (plan §9): the Desktop pipeline against the real Hub and Engine over TLS, with SoftHSM and synthetic
-  # keys. Test infrastructure performs what P5 will expose. It is no evidence about Windows or real hardware.
   # P3 browser extension (plan P3 §10): Quick CI when relevant, or Targeted `extension`. Not part of Full
   # Milestone CI, which belongs to P2.
   extension:
@@ -432,6 +432,9 @@ jobs:
       (inputs.mode == 'quick' && needs.scope.outputs.extension == 'true') ||
       (inputs.mode == 'targeted' && inputs.scope == 'extension')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: apps/extension
@@ -469,6 +472,8 @@ jobs:
           message="Real-browser execution is NOT RUN: the browser artifact needs maintainer approval (plan P3, P3-Q10). D1 is not fully validated."
           echo "::warning title=Browser execution NOT RUN::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
+  # P2 D6 (plan §9): the Desktop pipeline against the real Hub and Engine over TLS, with SoftHSM and synthetic
+  # keys. Test infrastructure performs what P5 will expose. It is no evidence about Windows or real hardware.
   integration:
     needs: scope
     if: >-
