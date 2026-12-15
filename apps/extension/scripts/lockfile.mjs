@@ -2,7 +2,7 @@
 // Strict reader for the pnpm lockfile, without a YAML dependency (plan P3 §11).
 //
 // It accepts only the subset of YAML that pnpm 12 writes for lockfileVersion 9.0: block mappings with
-// even indentation, `key: scalar`, `key: {flow}`, `key: [flow]` and `- scalar` lists. Every line must be
+// even indentation (every level is exactly two spaces deeper), `key: scalar`, `key: {flow}`, `key: [flow]` and `- scalar` lists. Every line must be
 // consumed. Comments, tabs, CRLF, anchors, multi-line scalars, unknown section headers, unknown package
 // or snapshot fields, duplicate keys and unresolved references stop the run with an error. Nothing is
 // skipped: the previous reader let a column-zero comment open an ignored "section".
@@ -52,7 +52,6 @@ function readTree(document, label) {
     const match = LINE.exec(raw);
     if (!match) throw new Error(`lockfile: ${where}: unsupported line: ${raw.trim().slice(0, 60)}`);
     const indent = match[1].length;
-    if (indent % 2 !== 0) throw new Error(`lockfile: ${where}: odd indentation`);
     while (stack.length > 1 && indent <= stack.at(-1).indent) stack.pop();
     const parent = stack.at(-1);
     if (indent !== parent.indent + 2) throw new Error(`lockfile: ${where}: unexpected indentation`);

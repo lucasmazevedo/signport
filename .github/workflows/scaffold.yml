@@ -467,8 +467,15 @@ jobs:
         run: pnpm run evidence
       - name: Artifact checks and negative controls
         run: pnpm run check:artifacts
-      - name: Browser execution is NOT RUN
+      - name: Browser execution is NOT RUN (the runner must refuse to start)
         run: |
+          # No browser is named here, so the runner has to report NOT RUN with exit code 2. Any other result,
+          # in particular one that launched something, fails this step.
+          set +e
+          node tests/browser/run.mjs
+          code=$?
+          set -e
+          test "$code" = 2
           message="Real-browser execution is NOT RUN: the browser artifact needs maintainer approval (plan P3, P3-Q10). D1 is not fully validated."
           echo "::warning title=Browser execution NOT RUN::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"

@@ -80,8 +80,9 @@ class DiffClassification(unittest.TestCase):
         return git(self.repo, "rev-parse", "HEAD")
 
     def run_diff(self, base, head, script="tools/ci/classify-diff.sh"):
+        # No shell flags from the caller: the script must fail closed on its own, as `bash script` in the step.
         return subprocess.run(
-            ["bash", "-eo", "pipefail", str(self.repo / script), base, head],
+            ["bash", str(self.repo / script), base, head],
             cwd=self.repo, env=GIT_ENV, capture_output=True, text=True,
         )
 

@@ -74,8 +74,7 @@ export function check(lockText, inventory, manifest, workspaceText = "", approva
     if (policy.allowBuilds.get(splitKey(name).name) !== false)
       failures.push(`${name}: build not denied in allowBuilds`);
   }
-  for (const [name, allowed] of policy.allowBuilds) {
-    if (allowed) failures.push(`allowBuilds permits ${name}`);
+  for (const name of policy.allowBuilds.keys()) {
     if (![...NEVER_RUN].some((key) => splitKey(key).name === name))
       failures.push(`allowBuilds lists unapproved ${name}`);
   }
@@ -87,9 +86,8 @@ export function check(lockText, inventory, manifest, workspaceText = "", approva
     const byKey = new Map();
     for (const row of rows) {
       const key = `${row.name}@${row.version}`;
-      if (byKey.has(key)) failures.push(`${key}: duplicate inventory row`);
+      // Equal counts and a row for every package leave neither an extra nor a duplicate row.
       byKey.set(key, row);
-      if (!document.packages.has(key)) failures.push(`${key}: inventory row without a lockfile package`);
     }
     for (const [key, entry] of document.packages) {
       const row = byKey.get(key);

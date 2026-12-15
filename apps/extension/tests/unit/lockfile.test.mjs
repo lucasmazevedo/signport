@@ -12,8 +12,15 @@ const inventory = JSON.parse(read("dependencies.json"));
 const manifest = JSON.parse(read("package.json"));
 const workspace = read("pnpm-workspace.yaml");
 const approval = JSON.parse(read("graph-approval.json"));
+// `approval: null` isolates a single check: the approved-graph comparison would otherwise also fail on any change.
 const gate = (text, over = {}) =>
-  check(text, over.inventory ?? inventory, over.manifest ?? manifest, over.workspace ?? workspace, approval);
+  check(
+    text,
+    over.inventory ?? inventory,
+    over.manifest ?? manifest,
+    over.workspace ?? workspace,
+    "approval" in over ? over.approval : approval,
+  );
 const PKG = "  evil@1.0.0:\n    resolution: {integrity: sha512-AAAAAAAA}\n\n";
 const SNAP = "  evil@1.0.0: {}\n\n";
 const inject = (text, anchor, addition) => {
@@ -22,6 +29,44 @@ const inject = (text, anchor, addition) => {
   return text.slice(0, at) + addition + text.slice(at);
 };
 const secondDocument = lock.slice(lock.lastIndexOf("---\nlockfileVersion"));
+
+// What each refusal must say: a case that fails for another reason than the one it names proves nothing.
+const WHY = {
+  "a column-zero comment": /unsupported line/,
+  "an indented comment": /unsupported line/,
+  "an unexpected section header": /unexpected top-level key extra/,
+  "an unexpected top-level scalar": /unexpected top-level key foo/,
+  "sections out of order": /sections out of order/,
+  "a different lockfile version": /lockfileVersion is not 9.0/,
+  "a tab": /tab or carriage return/,
+  "a carriage return inside a document": /tab or carriage return/,
+  "carriage returns": /must start with a document marker/, // CRLF breaks the very first line
+  "odd indentation": /unexpected indentation/,
+  "a byte-order mark": /must start with a document marker/,
+  "a missing leading document marker": /must start with a document marker/,
+  "trailing blank lines": /exactly one newline/,
+  "no final newline": /exactly one newline/,
+  "unexpected trailing content": /unsupported line/,
+  "a malformed document boundary": /document marker|malformed document boundary/,
+  "a document-end marker": /malformed document boundary/,
+  "an empty document": /is empty/,
+  "an unknown package field": /unknown field scripts/,
+  "a git source": /unexpected source or rewrite/,
+  "a git+ reference": /unexpected source or rewrite/,
+  "an override block": /unexpected source or rewrite/,
+  "a patchedDependencies block": /unexpected source or rewrite/,
+  "a catalogs block": /unexpected source or rewrite/,
+  "an unknown snapshot field": /unknown field surprise/,
+  "a duplicate package entry": /duplicate key/,
+  "a package without a snapshot": /package without snapshot/,
+  "a snapshot without a package": /snapshot without package/,
+  "a dependency on an unlocked package": /depends on unlocked ghost/,
+  "an alias dependency": /not a registry version/,
+  "a changed importer version": /resolves to unlocked/,
+  "a configDependencies entry": /resolves to unlocked/,
+  "a package with no integrity": /unexpected source or rewrite/,
+  "an unknown importer section": /unknown section mystery/,
+};
 
 describe("strict lockfile reader", () => {
   it("reads the real lockfile completely", () => {
@@ -55,6 +100,7 @@ describe("strict lockfile reader", () => {
     ["a different lockfile version", (t) => t.replace("lockfileVersion: '9.0'", "lockfileVersion: '10.0'")],
     ["a tab", (t) => t.replace("\n    resolution", "\n\tresolution")],
     ["carriage returns", (t) => t.replaceAll("\n", "\r\n")],
+    ["a carriage return inside a document", (t) => t.replace("\nimporters:\n", "\nimporters:\r\n")],
     ["odd indentation", (t) => t.replace("\n    cpu: [arm64]", "\n   cpu: [arm64]")],
     ["a byte-order mark", (t) => `\ufeff${t}`],
     ["a missing leading document marker", (t) => t.slice(4)],
@@ -80,7 +126,7 @@ describe("strict lockfile reader", () => {
       (t) => inject(t, "snapshots:\n", "  '@1natsu/wait-element@5.0.0':\n    resolution: {integrity: sha512-AAAA}\n\n"),
     ],
     ["a package without a snapshot", (t) => inject(t, "snapshots:\n", PKG)],
-    ["a snapshot without a package", (t) => `${t.slice(0, -1)}${SNAP}`],
+    ["a snapshot without a package", (t) => `${t}  evil@1.0.0: {}\n`],
     [
       "a dependency on an unlocked package",
       (t) => t.replace("      defu: 6.1.7\n", "      defu: 6.1.7\n      ghost: 1.0.0\n"),
@@ -104,10 +150,11 @@ describe("strict lockfile reader", () => {
           "\n    mystery:\n      a:\n        specifier: 1\n        version: 1.0.0\n    devDependencies:",
         ),
     ],
-  ])("refuses %s", (_name, change) => {
+  ])("refuses %s", (name, change) => {
     const attack = change(lock);
     expect(attack).not.toBe(lock);
-    expect(() => parseLockfile(attack)).toThrow(/lockfile/);
+    expect(WHY[name], `no expected reason for ${name}`).toBeInstanceOf(RegExp);
+    expect(() => parseLockfile(attack)).toThrow(WHY[name]);
   });
 
   it("refuses an injected package placed after a comment in the second document too", () => {
@@ -151,7 +198,7 @@ describe("dependency policy gate", () => {
   const mutateRow = (change) => {
     const altered = structuredClone(inventory);
     change(altered.documents[1][0], altered.documents[1]);
-    return gate(lock, { inventory: altered });
+    return gate(lock, { inventory: altered, approval: null });
   };
   it.each([
     ["a licence that was not accepted", (row) => Object.assign(row, { licence: "GPL-2.0-only" })],
@@ -172,7 +219,7 @@ describe("dependency policy gate", () => {
     const altered = structuredClone(inventory);
     const row = altered.documents[1].find((entry) => entry.name === "esbuild" || entry.name === "vite");
     row.lifecycle = ["install"];
-    expect(gate(lock, { inventory: altered }).join("\n")).toMatch(/lifecycle script install/);
+    expect(gate(lock, { inventory: altered, approval: null }).join("\n")).toMatch(/lifecycle script install/);
   });
 
   describe("workspace policy (allowBuilds)", () => {
@@ -190,7 +237,7 @@ describe("dependency policy gate", () => {
       ["configDependencies in the workspace", `${workspace}configDependencies:\n  a: 1.0.0\n`],
       ["an unreadable line", `${workspace}  this is not a rule\n`],
     ])("fails on %s", (_name, text) => {
-      expect(gate(lock, { workspace: text }).length).toBeGreaterThan(0);
+      expect(gate(lock, { workspace: text, approval: null }).length).toBeGreaterThan(0);
     });
   });
 
@@ -198,7 +245,7 @@ describe("dependency policy gate", () => {
     const withManifest = (change) => {
       const altered = structuredClone(manifest);
       change(altered);
-      return gate(lock, { manifest: altered });
+      return gate(lock, { manifest: altered, approval: null });
     };
     it.each([
       ["a range instead of an exact version", (m) => (m.devDependencies.ajv = "^8.20.0")],

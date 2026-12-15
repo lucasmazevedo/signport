@@ -4,7 +4,35 @@ Assessed on 14/12/2026 against `pnpm-lock.yaml` and `dependencies.json`. Not a l
 
 ## Coverage
 
-The pnpm 12 lockfile has two YAML documents and both are read: pnpm itself (15 packages) and the project (183 packages), 198 rows. Platform packages not installed on the machine are included. `tests/unit/dependencies.test.mjs` shows that reading either document alone fails the check. No Git or tarball source, override, patch or `bundledDependencies`; every resolution has a sha512 integrity.
+The pnpm 12 lockfile has two YAML documents and both are read by a strict reader (`scripts/lockfile.mjs`): pnpm itself (15 packages) and the project (183 packages), 198 rows. It accepts only the subset of YAML pnpm writes for lockfileVersion 9.0 and consumes every line: comments, unknown sections or fields, duplicate keys, a package without a snapshot, a snapshot or dependency without a package, an importer entry that resolves to nothing, a different document boundary or trailing content stop the run. (The previous reader let a column-zero comment open an ignored section, which hid an injected package from the gate.) Platform packages not installed on the machine are included. No Git or tarball source, override, patch or `bundledDependencies` appears in the lockfile or in the recorded inventory; every resolution has a sha512 integrity.
+
+## What the offline check proves, and what it does not
+
+`pnpm run deps:check` (`scripts/dependencies.mjs check`) prints: *Recorded evidence checked for consistency; publisher signatures and attestations were not cryptographically reverified during this run.* It is a consistency check. Distinguish:
+
+| Statement | Established by | Fresh in this run |
+|---|---|---|
+| Lockfile structure, sources, integrity values, platform fields, direct dependencies, importers | the lockfile itself | yes |
+| Every lockfile package has an inventory row and no row is extra; integrity and platform fields equal | lockfile against `dependencies.json` | yes |
+| `package.json`: exact versions, no runtime dependencies, no overrides or pnpm settings, `packageManager` equals the pnpm document | manifest against lockfile | yes |
+| `pnpm-workspace.yaml`: only `allowBuilds` with `fsevents: false`; nothing may build | workspace policy file | yes |
+| Licence, lifecycle scripts, `bundledDependencies`, registry signature state | **recorded** from the registry by `write` (network), not re-read | no |
+| Registry signatures: 198 of 198 | recorded by `write` against the registry keys fetched from the same registry; key expiry not evaluated | no |
+| Provenance attestations: 94 of 198 | verified once, locally, with `sigstore` 3.1.0 (certificate chain, SCT, transparency log, subject sha512 equal to the integrity). The signer identity (repository, workflow) was **not** compared with anything. Not repeated by any script or CI | no |
+| Package integrity | enforced by `pnpm install --frozen-lockfile` | at install |
+| The graph is the approved one | `graph-approval.json` | yes |
+
+Absent metadata does not prove absence: "no `bundledDependencies`" means none was recorded, and package contents were not scanned. No online verification mode exists; adding one needs a network dependency decision.
+
+## Approved graph (P3-Q11, scoped, development only)
+
+`graph-approval.json` binds the maintainer's decision to this exact graph: 198 packages (15 + 183), lockfile SHA-256 `b6cb81bd6cb4a8d9b431baf270dea69f0063037780d407354ae71419d54fd12f`, inventory (`dependencies.json` canonical JSON) SHA-256 `6ef3d008100f3cea092acab521a36a579f5849c1945a37d60cb9d862aa9bf6b5`. Any change to either makes `deps:check` fail until a new decision is recorded.
+
+The maintainer conditionally accepts the residual missing or incomplete provenance of this graph **solely** for (A) local synthetic development and (B) ephemeral isolated CI, on: the strict reader, the policy checks and accurate wording above; a frozen lockfile and verified integrity; no new lifecycle execution; a complete inventory and the actual bundled notices; reassessment on any material graph change. It acknowledges that 104 packages have no attestation; that recorded registry signatures do not show source-to-artifact correspondence; that attestation presence does not show the expected signer; that some unattested code runs during build and test (on the developer's machine in case A); and that some unattested code is embedded in the extension. It is **not** accepted for distribution, store publication, operational deployment or production, for any other dependency, for new lifecycle scripts or for unverified browser binaries (separate policy below). The v0.1.0 source-only decision is not its basis. Missing provenance is not restored by this record.
+
+Before any distribution: stronger attestation identity verification (expected repository and workflow), a source review of the bundled `ajv` and `fast-deep-equal`, complete notices, an SBOM, the browser evidence of this stage, and a separate maintainer decision.
+
+Unattested packages that matter most: `ajv` 8.20.0 and `fast-deep-equal` 3.1.3 (code in the shipped bundle); `json-schema-traverse` and `require-from-string` (validator generation, shape the generated code); `jiti` 2.7.0 (loads `wxt.config.ts`, so it can influence the manifest); `typescript` 6.0.3 and `ajv-formats` 3.0.1 (build and tests, not bundled: no product validator uses a format); `lightningcss` and its platform binaries and `fsevents` 2.3.3 (native code at build time; `fsevents` build denied). Compensating controls: exact lock, integrity, recorded registry signature, no lifecycle script, artifact allow-list and static checks, notices.
 
 ## Licences (declared by the registry)
 
@@ -20,30 +48,23 @@ MIT 146, BSD-2-Clause 13, MPL-2.0 12, MIT OR Apache-2.0 9, ISC 9, Apache-2.0 5, 
 
 `ajv-formats` was expected in the bundle by the plan; no schema compiled into the D1 worker needs it.
 
-The bundled code is MIT: a distributed artifact must carry those copyright notices. D1 distributes nothing and the artifacts hold no notice file; packaging must add it.
+The bundled code is MIT: a distributed artifact must carry those copyright notices. D1 distributes nothing and the artifacts hold no notice file; packaging must add it. The bundler also injects its own runtime helpers into every output (Rolldown 1.3.4, MIT, esbuild-derived); they are in `THIRD_PARTY_NOTICES.md`, found by the evidence build and not part of the source-map package scan. The `wxt` package ships no LICENSE file; MIT is its declared licence only.
 
 ## Scripts and native binaries
 
 Two packages declare lifecycle scripts and neither ran: the pnpm self-management entry (the pinned pnpm already runs) and `fsevents` 2.3.3 (denied in `pnpm-workspace.yaml`; it ships a prebuilt binary that is loaded on macOS). Prebuilt native binaries used on macOS arm64: `fsevents`, `lightningcss`, `@biomejs/cli`, `@rolldown/binding`.
 
-## What was verified
+## Limits of this assessment (C-06, C-07)
 
-- Registry signatures: 198 of 198 (`node scripts/dependencies.mjs write`).
-- Provenance attestations: 94 of 198 packages have one; all 94 were verified once, locally, with `sigstore` 3.1.0 from the npm 10.9.3 of the verified Node.js (GitHub Actions issuer; subject sha512 equal to the lockfile integrity). This verification is not repeated by CI or by any script in the repository.
-- Integrity: enforced on each `pnpm install --frozen-lockfile`.
+- **Peer dependencies**: 11 packages declare peers; the lockfile resolves them (`autoInstallPeers`). Not evaluated further.
+- **Engines**: 118 packages declare `engines.node`; none has a simple `>=` bound above 22.19.0. Complex ranges were not evaluated.
+- **Duplicate resolved versions** (8 names): `confbox`, `dom-serializer`, `domelementtype`, `domhandler`, `domutils`, `entities`, `picomatch`, `pkg-types`.
+- **Platform packages in the graph**: 51 (23 Linux, 9 macOS, 9 Windows, the rest Android, FreeBSD and others) across `@pnpm/exe`, `@biomejs/cli`, `@rolldown/binding`, `fsevents`, `lightningcss` and `napi-windows-process-start-time`. They are **resolved** in the graph; only the ones matching a machine are installed there. Linux native binaries were not executed or verified on this macOS machine. Prebuilt native code runs at build and test time. `lightningcss-linux-x64-gnu` has no attestation.
+- **WASM**: `@rolldown/binding-wasm32-wasi` 1.3.4 is in the graph; not installed or executed here.
+- **Attestation identities**: the 94 attestation identities were not pinned to expected source repositories or publisher workflows. Registry signatures were not re-derived by the reviewers; the saved evidence was used.
+- **Bundled code actually in the output**: `wxt`, `@wxt-dev/browser`, `ajv` helpers, `fast-deep-equal` and the bundler runtime helpers. **Executable exposure**: the service worker and popup script only.
 
-## What is missing (P3-Q11)
-
-104 packages have no npm provenance attestation. Those that matter most:
-
-| Package | Why it matters | Compensating controls |
-|---|---|---|
-| `ajv` 8.20.0, `fast-deep-equal` 3.1.3 | code in the shipped bundle | exact lock, integrity, registry signature; bundled set pinned by the evidence build; artifact syntax checks |
-| `typescript` 6.0.3 | build toolchain | exact lock, integrity, registry signature |
-| `ajv-formats` 3.0.1 | validator generation | same |
-| `fsevents` 2.3.3, `lightningcss` 1.33.0 and platform binaries | native code executed at build time | same; no lifecycle script |
-
-A registry signature shows that the registry served what it recorded, not who built it or from which source. Residual risk is **not accepted** here; D-R13 covers only the v0.1.0 source pre-release.
+A stronger source-to-artifact provenance assessment is a future obligation. It has not been performed.
 
 ## Browser binary (P3-Q10) — macOS archive downloaded and rejected, never executed
 
@@ -60,3 +81,17 @@ A registry signature shows that the registry served what it recorded, not who bu
 The approval to use this archive depended on signature and identity verification, so it was not executed. Google publishes no signed checksum or attestation for it; MD5 and CRC32C only detect transfer errors. Licence: the archive points to the Google Chrome terms (`chrome://terms`); no licence specific to Chrome for Testing was found; its stated purpose is browser automation and testing; it is not redistributed. The bundled Widevine module carries its own restrictive notice and no test uses it.
 
 The mandatory browser evidence of D1 does not exist, on macOS or on Linux.
+
+## Linux browser policy (P3-Q10) — decided direction, nothing acquired
+
+The maintainer approved the direction and a narrowly scoped residual-risk policy for **Chrome for Testing 156.0.8078.4, Playwright revision 1248, linux64, driver `playwright-core` 1.64.1, on an ephemeral GitHub-hosted `ubuntu-24.04` runner**, solely for the isolated synthetic development test. The absence of a publisher-signed Linux binary is conditionally accepted for that use. HTTPS authenticates the endpoint; MD5 and CRC32C only detect transfer errors; a SHA-256 taken from a first acquisition is identity pinning, and repeated matching downloads corroborate it without being publisher authentication. No publisher signature or build attestation is established. The expected size (200345244 bytes) and the official URL are unverified until re-read from raw authoritative metadata.
+
+Required before any execution, none yet done: (1) exact-version official metadata verified; (2) an explicitly authorized first acquisition, outside the executing job; (3) size and transfer-integrity checks; (4) SHA-256; (5) corroboration by a second authorized acquisition or equivalent independent evidence; (6) review of the procedure; (7) the exact digest committed in `tests/browser/approved-browser.json` by the maintainer, never a placeholder; (8) archive verified against it **before extraction**; (9) safe extraction; (10) digest of the extracted tree verified before execution (`tests/browser/identity.mjs`: every file, regular files only); (11) sandbox on; (12) the discovery isolation experiment of `run.mjs` passing; (13) no production credentials; (14) network restricted during execution, **demonstrated** and not only documented; (15) honest evidence. The runner implements 8, 10, 11, 12 and 15 and fails closed without the approved entry. The rejected macOS archive must not be executed.
+
+### Ubuntu sandbox (unverified)
+
+Ubuntu 23.10+ can restrict unprivileged user namespaces through AppArmor, which can prevent the Chromium sandbox from starting on `ubuntu-24.04`. Not verified for the hosted runner. Do not use `--no-sandbox`, do not disable the sandbox, AppArmor or kernel protections. If needed, propose a narrow AppArmor profile for the exact extracted executable path, reviewed and separately authorized before use. If the sandbox and the isolation cannot coexist, stop the browser experiment and use another approved route (a different VM or runner).
+
+### Isolated execution job (proposal, not enabled)
+
+A separate job, never in the static job: `permissions: contents: read` or less; no repository or environment secrets; `actions/checkout` with `persist-credentials: false` and no token reaching the step that starts the browser (the token is not trusted merely because no secret is referenced: the step environment must be shown to hold none); no `pull_request_target`; no Docker socket, no home mounts, no operational host registration; the browser pinned as above; no cache, artifact or image-layer copy of the browser; synthetic fixtures only; evidence uploaded without any browser file. Whether the hosted runner alone gives the required isolation, and how the network is restricted during execution, is **not established** and must be shown (for example by a failing outbound probe from inside the job) before the job counts. Sequence: static Quick CI on the PR (done on every change, always green means static checks only) → the maintainer commits the approved identity → a separately authorized run of the isolated job; a `workflow_dispatch` scope must already exist on `main`, so the first evidence run, if wanted earlier, would use the PR workflow with an explicit trigger that the next authorization must specify.

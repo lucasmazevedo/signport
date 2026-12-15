@@ -55,7 +55,17 @@ No runtime dependencies. Development dependencies (Redocly CLI, Ajv, Vitest and 
 
 ## Extension (`apps/extension`)
 
-Code bundled into the built extension, all MIT: `wxt` 0.21.5, `@wxt-dev/browser` 0.3.10, `ajv` 8.20.0 (runtime helpers) and `fast-deep-equal` 3.1.3. No extension artifact is distributed; a distributed one must carry their copyright notices. Development dependencies are not distributed, `lightningcss` (MPL-2.0) included. Inventory and provenance gaps: `apps/extension/DEPENDENCIES.md`.
+Code inside the built extension (P3-D1 candidate and synthetic artifacts):
+
+| Component | Version | Licence | Kind |
+|---|---|---|---|
+| `wxt` | 0.21.5 | MIT (declared; the package ships no LICENSE file) | package code, small runtime parts |
+| `@wxt-dev/browser` | 0.3.10 | MIT (LICENSE shipped) | package code |
+| `ajv` | 8.20.0 | MIT (Evgeny Poberezkin) | runtime helpers; generated validator code is derived from the SignPort schemas through Ajv |
+| `fast-deep-equal` | 3.1.3 | MIT (Evgeny Poberezkin) | package code |
+| Rolldown runtime helpers | from `rolldown` 1.3.4 | MIT (Copyright (c) 2024-present VoidZero Inc. & Contributors) | bundler-injected code in every output: the CommonJS wrapper, property copying and ESM interop helpers, derived from esbuild (MIT, Copyright (c) 2020 Evan Wallace, listed in Rolldown's THIRD-PARTY-LICENSE) |
+
+The Rolldown helpers belong to no lockfile package that the source-map scan reports; they are present in `background.js` of every output and the evidence build checks that they are found there. A distributed artifact must carry all of these copyright and permission notices; no extension artifact is distributed and none of this changes a licence grant. `lightningcss` (MPL-2.0) and the other development dependencies are not bundled. Inventory, provenance gaps and the scoped development-only decision: `apps/extension/DEPENDENCIES.md`.
 
 ## Normative and trust artifacts
 
