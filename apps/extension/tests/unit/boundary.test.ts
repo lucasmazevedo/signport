@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it, vi } from "vitest";
-import { coalesce, internalOperation } from "../../src/lib/internal";
+import { coalesce, internalOperation, MAX_CALLERS } from "../../src/lib/internal";
 
 const own = { id: "extension", popupUrl: "chrome-extension://extension/popup.html" };
 const popup = { id: own.id, url: own.popupUrl };
@@ -69,5 +69,41 @@ describe("service worker", () => {
     expect(listener?.({ type: "signHash" }, popup, reply)).toBe(false);
     expect(native).not.toHaveBeenCalled();
     expect(reply).not.toHaveBeenCalled();
+  });
+
+  it("refuses excess callers through the listener and answers every accepted caller once", async () => {
+    vi.useFakeTimers();
+    try {
+      native.mockImplementation(() => new Promise(() => {}));
+      const { default: background } = await import("../../src/entrypoints/background");
+      listeners.length = 0;
+      background.main();
+      const [listener] = listeners;
+      const replies: { code: string }[][] = [];
+      for (let i = 0; i < MAX_CALLERS + 2; i += 1) {
+        const mine: { code: string }[] = [];
+        replies.push(mine);
+        expect(listener?.({ type: "diagnose" }, popup, (value) => mine.push(value as { code: string }))).toBe(true);
+      }
+      // Excess callers are answered at once, never queued.
+      expect(replies.slice(MAX_CALLERS).map((mine) => mine.map((reply) => reply.code))).toEqual([
+        ["RATE_LIMITED"],
+        ["RATE_LIMITED"],
+      ]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(replies.slice(0, MAX_CALLERS).map((mine) => mine.map((reply) => reply.code))).toEqual(
+        Array(MAX_CALLERS).fill(["TIMEOUT"]),
+      );
+      // The browser call is still unresolved: the next diagnostic is refused without a second native call.
+      const callsBefore = native.mock.calls.length;
+      const again: { code: string }[] = [];
+      listener?.({ type: "diagnose" }, popup, (value) => again.push(value as { code: string }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(again.map((reply) => reply.code)).toEqual(["RATE_LIMITED"]);
+      expect(native.mock.calls.length).toBe(callsBefore);
+    } finally {
+      vi.useRealTimers();
+      native.mockImplementation(async () => undefined);
+    }
   });
 });

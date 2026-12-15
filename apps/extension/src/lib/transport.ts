@@ -24,37 +24,63 @@ export interface NativeApi {
   lastError(): string | undefined;
 }
 
+/**
+ * Whether a one-shot sendNativeMessage call is still unresolved. A deadline settles the CALLER, not the
+ * browser call: sendNativeMessage cannot be cancelled and the host process lives as long as the browser keeps
+ * it. While `busy`, no further one-shot call is started, so timed-out calls cannot accumulate.
+ */
+export interface Outstanding {
+  busy: boolean;
+}
+
 export interface TransportOptions {
   api: NativeApi;
   host: string;
   requestId?: () => string;
   timeoutMs?: number;
+  outstanding?: Outstanding;
 }
 
-function options(given: TransportOptions): Required<TransportOptions> {
+function options(
+  given: TransportOptions,
+): Required<Omit<TransportOptions, "outstanding">> & Pick<TransportOptions, "outstanding"> {
   return { requestId: () => crypto.randomUUID(), timeoutMs: REQUEST_TIMEOUT_MS, ...given };
 }
 
 /** A short diagnostic without negotiation state: one getVersion with sendNativeMessage. */
 export async function diagnose(given: TransportOptions): Promise<Outcome<Results["getVersion"]>> {
-  const { api, host, requestId, timeoutMs } = options(given);
-  const request = buildRequest("getVersion", requestId());
+  const { api, host, requestId, timeoutMs, outstanding } = options(given);
+  if (outstanding?.busy) return failure("RATE_LIMITED");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const request = buildRequest("getVersion", requestId());
+    let sent: Promise<unknown>;
+    try {
+      sent = api.sendNativeMessage(host, request);
+    } catch {
+      return failure("NATIVE_DISCONNECTED");
+    }
+    if (outstanding) outstanding.busy = true;
+    // Settles when the browser call settles, whatever the deadline did. Both branches are handled here, so a
+    // rejection after the deadline is never left unhandled and the outstanding flag is always released.
+    const answer: Promise<Outcome<Results["getVersion"]>> = Promise.resolve(sent)
+      .then(
+        (response) => interpret("getVersion", request.requestId, response),
+        (error: unknown) => failure(browserErrorCode(error instanceof Error ? error.message : undefined)),
+      )
+      .catch(() => failure("INTERNAL_ERROR"))
+      .finally(() => {
+        if (outstanding) outstanding.busy = false;
+      });
     const deadline = new Promise<Outcome<Results["getVersion"]>>((resolve) => {
       timer = setTimeout(() => resolve(failure("TIMEOUT")), timeoutMs);
     });
-    // Both branches are handled here, so a rejection after the deadline is not left unhandled.
-    const answer = api.sendNativeMessage(host, request).then(
-      (response) => interpret("getVersion", request.requestId, response),
-      (error: unknown) => failure(browserErrorCode(error instanceof Error ? error.message : undefined)),
-    );
     const outcome = await Promise.race([answer, deadline]);
     if (!outcome.ok) return outcome;
     const version = selectVersion(outcome.value.supportedProtocolVersions);
     return version.ok ? outcome : version;
   } catch {
-    return failure("NATIVE_DISCONNECTED");
+    return failure("INTERNAL_ERROR");
   } finally {
     clearTimeout(timer);
   }
@@ -151,6 +177,8 @@ export async function readCapabilities(given: TransportOptions): Promise<Outcome
         capabilities: capabilities.value,
       },
     };
+  } catch {
+    return failure("INTERNAL_ERROR");
   } finally {
     session.close();
   }

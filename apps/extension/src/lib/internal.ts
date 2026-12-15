@@ -2,6 +2,8 @@
 // The only internal boundary of this stage: the diagnostic popup asks the service worker. The sender is what
 // the browser says it is; the message selects one of two fixed operations and carries nothing else.
 
+import { type Failure, failure } from "./errors";
+
 export type InternalOperation = "diagnose" | "capabilities";
 
 export interface Sender {
@@ -23,16 +25,52 @@ export function internalOperation(message: unknown, sender: Sender, own: Own): I
   return type === "diagnose" || type === "capabilities" ? type : null;
 }
 
+/** Callers that may share one exchange of one operation, the first included. Further callers are refused. */
+export const MAX_CALLERS = 4;
+
 /**
- * At most one native exchange per operation: callers arriving while it runs share its outcome. So at most two
- * host processes exist at a time, with no queue and no retry.
+ * Bounded sharing of a PARAMETERLESS diagnostic exchange (plan P3 §4, maintainer decision of P3-D1
+ * remediation): callers of the same operation arriving while it runs share its outcome. Each operation owns
+ * its own state, nothing settled is reused, and nothing is queued or retried. Beyond MAX_CALLERS the call
+ * is refused (null). Never use it for an operation with parameters, consent or a signature.
+ *
+ * This bounds the callers and the exchanges the extension starts for one operation. It does not bound host
+ * processes: see Outstanding in transport.ts for the one-shot call that outlives its deadline.
  */
-export function coalesce<T>(run: () => Promise<T>): () => Promise<T> {
+export function coalesce<T>(run: () => Promise<T>, limit = MAX_CALLERS): () => Promise<T> | null {
   let running: Promise<T> | null = null;
+  let callers = 0;
   return () => {
-    running ??= run().finally(() => {
+    if (running) {
+      if (callers >= limit) return null;
+      callers += 1;
+      return running;
+    }
+    callers = 1;
+    running = new Promise<T>((resolve) => resolve(run())).finally(() => {
       running = null;
+      callers = 0;
     });
     return running;
   };
+}
+
+/** Replies to one caller exactly once: with the outcome, a refusal, or a fixed error if the exchange throws. */
+export function serve<T>(start: () => Promise<T> | null, reply: (value: T | Failure) => void): void {
+  let replied = false;
+  const once = (value: T | Failure): void => {
+    if (replied) return;
+    replied = true;
+    try {
+      reply(value);
+    } catch {
+      // The caller (the popup) is gone and there is nobody left to inform; nothing else depends on the reply.
+    }
+  };
+  const pending = start();
+  if (pending === null) {
+    once(failure("RATE_LIMITED"));
+    return;
+  }
+  pending.then(once, () => once(failure("INTERNAL_ERROR")));
 }

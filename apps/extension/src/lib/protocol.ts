@@ -53,9 +53,21 @@ export function buildRequest(action: Operation, requestId: string): NativeReques
   return request;
 }
 
-/** The browser limit is larger than the protocol's (SPEC §8.4). Schema strings are bounded too. */
+/**
+ * Whether a message delivered by the browser exceeds the protocol limit (SPEC §8.4). What is measured is the
+ * UTF-8 length of the message RE-SERIALIZED here with JSON.stringify, not the bytes of the native frame: the
+ * browser API hands over a parsed value and exposes no frame length. It is total: a value that cannot be
+ * serialized (nesting deep enough to overflow the stack, a cycle, a BigInt) is treated as too large, never
+ * thrown. It is a guard that runs before any schema validator (a deeply nested value costs the validators
+ * nothing), not a proof of the frame size; the browser enforces its own larger frame limit.
+ */
 export function tooLarge(response: unknown): boolean {
-  const text = JSON.stringify(response);
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(response);
+  } catch {
+    return true;
+  }
   return text === undefined || new TextEncoder().encode(text).length > MAX_MESSAGE_BYTES;
 }
 
@@ -64,7 +76,18 @@ export function interpret<K extends Operation>(
   requestId: string,
   response: unknown,
 ): Outcome<Results[K]> {
-  if (tooLarge(response) || !validateResponse(response)) return failure("INVALID_MESSAGE");
+  // The size guard runs first, so an oversized value never reaches a schema validator.
+  if (tooLarge(response)) return failure("INVALID_MESSAGE");
+  try {
+    return readEnvelope(operation, requestId, response);
+  } catch {
+    // Total over untrusted input: a response that makes validation itself throw is an invalid response.
+    return failure("INVALID_MESSAGE");
+  }
+}
+
+function readEnvelope<K extends Operation>(operation: K, requestId: string, response: unknown): Outcome<Results[K]> {
+  if (!validateResponse(response)) return failure("INVALID_MESSAGE");
   const envelope = response as {
     requestId: string | null;
     success: boolean;

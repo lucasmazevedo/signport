@@ -4,8 +4,8 @@
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import { NATIVE_HOST } from "../lib/config";
-import { coalesce, internalOperation } from "../lib/internal";
-import { diagnose, type NativeApi, readCapabilities } from "../lib/transport";
+import { coalesce, internalOperation, serve } from "../lib/internal";
+import { diagnose, type NativeApi, type Outstanding, readCapabilities } from "../lib/transport";
 
 export default defineBackground(() => {
   const api: NativeApi = {
@@ -14,8 +14,10 @@ export default defineBackground(() => {
     lastError: () => browser.runtime.lastError?.message,
   };
   const transport = { api, host: NATIVE_HOST };
+  // Lives and dies with the worker: a restarted worker forgets an unresolved call (plan P3 D6).
+  const outstanding: Outstanding = { busy: false };
   const operations = {
-    diagnose: coalesce(() => diagnose(transport)),
+    diagnose: coalesce(() => diagnose({ ...transport, outstanding })),
     capabilities: coalesce(() => readCapabilities(transport)),
   };
   browser.runtime.onMessage.addListener((message: unknown, sender, reply) => {
@@ -24,7 +26,7 @@ export default defineBackground(() => {
       popupUrl: browser.runtime.getURL("/popup.html"),
     });
     if (operation === null) return false;
-    void operations[operation]().then(reply);
+    serve(operations[operation], reply);
     return true;
   });
 });

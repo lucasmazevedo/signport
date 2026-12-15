@@ -10,7 +10,10 @@ export const ERROR_MESSAGES = {
   VERSION_UNSUPPORTED: "The SignPort host and this extension have no protocol version in common.",
   DRIVER_UNAVAILABLE: "The SignPort host does not offer this operation.",
   TIMEOUT: "The SignPort host did not answer in time.",
-  INTERNAL_ERROR: "The SignPort host reported a failure.",
+  // Also the fixed answer for an unexpected failure inside the extension: no raw error text is ever shown.
+  INTERNAL_ERROR: "The request failed with an internal error.",
+  // Internal refusal of an excess diagnostic caller, or of a call while an earlier native call is unresolved.
+  RATE_LIMITED: "Too many diagnostic requests are in progress. Try again later.",
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES;
