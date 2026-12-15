@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ARTIFACTS, BROWSERS, BUILD_TARGETS, BUNDLED, INJECTED_RUNTIME } from "./artifacts.mjs";
 import { readArtifact } from "./check-artifacts.mjs";
+import { isMain } from "./entry.mjs";
 import { generateValidators } from "./gen-validators.mjs";
 import { inventory, inventoryDigest } from "./inventory.mjs";
 
@@ -147,4 +148,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (isMain(import.meta.url)) await main();

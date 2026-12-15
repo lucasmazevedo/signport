@@ -140,10 +140,13 @@ describe("static checks of a minimal artifact", () => {
     background: { service_worker: "background.js" },
     action: { default_title: "SignPort diagnostics", default_popup: "popup.html" },
   };
+  /** The shape the build emits: one constant, handed on as the `host` option, and calls that pass it through. */
+  const background = (artifact, extra = "") =>
+    `const host = "${ARTIFACTS[artifact]}"; const config = { api: { connectNative: (h) => chrome.runtime.connectNative(h) }, host: host }; ${extra}`;
   const base = (artifact) =>
     new Map([
       ["manifest.json", Buffer.from(JSON.stringify(manifest))],
-      ["background.js", Buffer.from(`const host = "${ARTIFACTS[artifact]}";`)],
+      ["background.js", Buffer.from(background(artifact))],
       [
         "popup.html",
         Buffer.from(
@@ -173,7 +176,10 @@ describe("static checks of a minimal artifact", () => {
     ["an uppercase variant", (host) => host.replace("signport", "signPort")],
   ])("does not accept %s of the host name", (_name, alter) => {
     const files = base("candidate");
-    files.set("background.js", Buffer.from(`const host = "${alter(ARTIFACTS.candidate)}";`));
+    files.set(
+      "background.js",
+      Buffer.from(background("candidate").replace(ARTIFACTS.candidate, alter(ARTIFACTS.candidate))),
+    );
     expect(checkArtifact(files, { artifact: "candidate", version: "0.0.1" })).not.toEqual([]);
   });
   it("does not accept the other mode's host, in either direction", () => {
@@ -182,7 +188,7 @@ describe("static checks of a minimal artifact", () => {
       ["synthetic", "candidate"],
     ]) {
       const files = base(artifact);
-      files.set("background.js", Buffer.from(`const host = "${ARTIFACTS[other]}";`));
+      files.set("background.js", Buffer.from(background(artifact).replace(ARTIFACTS[artifact], ARTIFACTS[other])));
       expect(checkArtifact(files, { artifact, version: "0.0.1" })).not.toEqual([]);
     }
   });
@@ -190,10 +196,37 @@ describe("static checks of a minimal artifact", () => {
     const files = base("candidate");
     files.set(
       "background.js",
-      Buffer.from(
-        `const host = "${ARTIFACTS.candidate}"; const note = "call setTimeout(\\"x\\") later"; setTimeout(() => 1, 1);`,
-      ),
+      Buffer.from(background("candidate", 'const note = "call setTimeout(\\"x\\") later"; setTimeout(() => 1, 1);')),
     );
     expect(checkArtifact(files, { artifact: "candidate", version: "0.0.1" })).toEqual([]);
+  });
+  it("accepts a native call that passes a parameter or the approved name through", () => {
+    const files = base("synthetic");
+    files.set(
+      "background.js",
+      Buffer.from(
+        background(
+          "synthetic",
+          `chrome.runtime.sendNativeMessage("${ARTIFACTS.synthetic}", {}); chrome.runtime.connectNative(host);`,
+        ),
+      ),
+    );
+    expect(checkArtifact(files, { artifact: "synthetic", version: "0.0.1" })).toEqual([]);
+  });
+  it("rejects a call to another host even when the approved name appears elsewhere in the file", () => {
+    for (const artifact of Object.keys(ARTIFACTS)) {
+      const files = base(artifact);
+      files.set("background.js", Buffer.from(background(artifact, 'chrome.runtime.connectNative("com.other.host");')));
+      const failures = checkArtifact(files, { artifact, version: "0.0.1" });
+      expect(failures.join()).toMatch(/connectNative is called with com\.other\.host/);
+    }
+  });
+  it("rejects a native API reference that is not a direct call, and a missing host constant", () => {
+    const aliased = base("candidate");
+    aliased.set("background.js", Buffer.from(background("candidate", "const f = chrome.runtime.sendNativeMessage;")));
+    expect(checkArtifact(aliased, { artifact: "candidate", version: "0.0.1" }).join()).toMatch(/without a direct call/);
+    const bare = base("candidate");
+    bare.set("background.js", Buffer.from(`const host = "${ARTIFACTS.candidate}"; connect({ api: {}, host: "x" });`));
+    expect(checkArtifact(bare, { artifact: "candidate", version: "0.0.1" }).join()).toMatch(/host option must be/);
   });
 });

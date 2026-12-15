@@ -6,6 +6,8 @@ Extensão SignPort para Chrome e Edge (WXT, Manifest V3, TypeScript). Licença: 
 
 Fundação apenas: service worker, popup de diagnóstico e transporte Native Messaging com `getVersion` e `getCapabilities` (protocolo 1). Não há content script, ponte de página, permissão de host, acesso a certificados, assinatura, confiança de instância nem publicação em loja. O manifesto pede só `nativeMessaging`.
 
+Contrato de erro do popup: cada falha mostra o código do registro, a mensagem fixa e a **origem** (`host` ou `extension`). A origem é derivada só na fronteira confiável do transporte (resposta do host que passou no schema e na correlação de `requestId`); nunca vem de campo enviado pelo host ou pela página. `RATE_LIMITED` e o `INTERNAL_ERROR` local são resultados locais popup↔worker: não são `NativeError` canônicos, não são encaminhados a nenhuma página e a decisão de como o D2 os exporia ainda não foi tomada.
+
 Execução em navegador real **não realizada**: o Chrome for Testing para macOS arm64 foi reprovado na verificação de assinatura e o binário Linux não tem aprovação (P3-Q10, ver DEPENDENCIES.md). D1 não está totalmente validada. Edge real não foi testado. Compatibilidade com Chromium 111 é declarada no manifesto e nos alvos de build, sem verificação empírica.
 
 ## Pré-requisitos e comandos
@@ -42,11 +44,19 @@ Os validadores são gerados dos schemas de `packages/protocol` em `src/generated
 
 Antes do primeiro launch o runner exige, tudo falhando fechado: entrada aprovada completa (plataforma, versão, revisão, SHA-256 do arquivo, tamanho, digest da árvore extraída, executável), árvore extraída com digest igual ao aprovado (todos os arquivos, não só o executável; só arquivos regulares), `SIGNPORT_BROWSER_PATH` dentro dessa árvore e os artefatos sintéticos com o digest do `pnpm run evidence`. Os artefatos são verificados de novo depois da última execução. Um digest vindo de um primeiro download é fixação de identidade, não autenticação do publicador.
 
+Política de configuração: sem nenhuma variável de navegador o runner termina com 2 (NÃO EXECUTADO); qualquer configuração parcial (só `SIGNPORT_BROWSER_PATH`, só `SIGNPORT_BROWSER_DIR`, valor vazio, só `SIGNPORT_BROWSER_ARCHIVE`) é uma execução pedida que não pode começar: termina com 3 (BLOQUEADO), nunca como pulo intencional. O cenário `timeout` deixa uma chamada nativa sem resolução no worker (o transporte então recusa diagnósticos com `RATE_LIMITED`); por isso roda por último, sozinho, em perfil próprio que é fechado depois. O driver desliga os manipuladores de sinal do Playwright (`handleSIGINT/SIGTERM/SIGHUP: false`): quem trata sinais e a limpeza é o runner, que registra o descarte do navegador antes de aguardar o launch (um navegador que termina de subir depois de uma interrupção é fechado antes de remover o diretório; se não terminar no prazo, a falha é reportada). A versão vem de `context.browser()?.version()`. A árvore do navegador é verificada de novo depois da execução; mudança invalida a evidência. O trace do host sintético registra, por requisição, só ação, `requestId` e `valid` (passou no schema de requisição); `valid` diferente de `true` reprova o cenário.
+
+Contagem planejada: 68 cenários Node (fixtures) e 66 linhas de matriz (28 aplicáveis, 38 excluídas); por alvo 5 básicos + 68 = 73; 146 cenários de navegador planejados (2 alvos × 73), **0 executados**.
+
 Cenários: 5 básicos mais os cenários dos fixtures canônicos (`tests/browser/fixtures.mjs`, matriz de aplicabilidade em `buildScenarios().matrix`) por alvo de build. Cobertura em Node desses mesmos cenários: `tests/unit/fixture-replay.test.ts`. Cobertura em navegador: zero até a execução autorizada. Os rótulos são "artefato com alvo Chrome (ou Edge) executado no Chrome for Testing": não são aceitação de Chrome nem de Edge de marca.
 
 Isolamento de descoberta: dois perfis temporários independentes e simultâneos, o mesmo nome de host de teste, registro só em um; o outro deve dar `HOST_MISSING` e o host registrado não pode ser tocado. Isso mostra apenas essa propriedade, não é fronteira de segurança do sistema operacional: essa fronteira vem da máquina efêmera. O runner lista (somente leitura) os diretórios de registro dos navegadores instalados antes e depois. Limpeza: idempotente e limitada em tempo, também em SIGINT e SIGTERM; não há garantia após SIGKILL ou queda da máquina, que uma máquina efêmera cobre. Evidência: `.output/browser-evidence.json` (plataforma, versão, digests, argumentos de launch, resultados, isolamento, limpeza, contagens de passou, falhou, ignorado e bloqueado).
 
 O launch usa `chromiumSandbox: true`; `--no-sandbox` é condição de parada. O ambiente do navegador é só `HOME`, `PATH` e `TMPDIR`.
+
+## Verificação de artefatos
+
+`check:artifacts` aplica 75 controles negativos por artefato (53 anteriores + 22 novos). Além das listas anteriores, recusa `sendBeacon`, `EventSource`, `WebTransport`, `RTCPeerConnection`, `Image`, elementos de rede por `createElement`, `window.open`, atribuição a `location`, `Function` por `constructor`, e cadeias de texto em temporizadores via `call`/`apply`/`Reflect.apply`. Verifica os **pontos de chamada**: o primeiro argumento de `connectNative`/`sendNativeMessage` deve ser o nome aprovado do artefato (candidate `org.signport.nativehost`, synthetic `org.signport.extensiontest`) ou um identificador repassado; literal diferente, valor calculado ou ausente reprova; a API nativa referenciada sem chamada direta reprova; a opção `host` do transporte deve ser a única constante aprovada. Limite: análise estática é tripwire, não prova; nomes montados em tempo de execução ou código ofuscado não são reconhecidos. A barreira real é a CSP do MV3, o manifesto restrito e a lista de arquivos.
 
 ## Limites
 

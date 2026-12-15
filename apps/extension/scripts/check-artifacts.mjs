@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAst } from "vite";
 import { ARTIFACTS, BROWSERS } from "./artifacts.mjs";
+import { isMain } from "./entry.mjs";
 import { readFiles } from "./inventory.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -26,6 +27,10 @@ export function expectedManifest(version) {
   };
 }
 
+const NATIVE_CALLS = new Set(["connectNative", "sendNativeMessage"]);
+const WINDOW_OBJECTS = new Set(["window", "self", "globalThis", "top", "parent", "opener"]);
+const NETWORK_ELEMENTS = /^(img|script|iframe|link|object|embed|video|audio|source|track|image|frame)$/i;
+
 const ALLOWED_FILES = [/^manifest\.json$/, /^background\.js$/, /^popup\.html$/, /^chunks\/popup-[\w-]{8}\.js$/];
 /** Ajv keeps, as data, the source text of its two runtime helpers. Nothing else may spell require(. */
 const INERT_REQUIRE = /`require\("ajv\/dist\/runtime\/(?:ucs2length|equal)"\)\.default`/g;
@@ -41,6 +46,13 @@ const FORBIDDEN_NAMES = new Set([
   "WebAssembly",
   "Worker",
   "SharedWorker",
+  // Network-capable APIs beyond fetch: the extension has no use for any of them. The default MV3 CSP does not
+  // restrict connect-src or img-src, so this list, not the CSP, is what keeps them out.
+  "sendBeacon",
+  "EventSource",
+  "WebTransport",
+  "RTCPeerConnection",
+  "Image",
   "onMessageExternal",
   "onConnectExternal",
   "onConnect",
@@ -94,6 +106,9 @@ function calleeName(callee) {
  */
 function checkScript(path, text, failures, host) {
   if (text.replace(INERT_REQUIRE, "").includes("require(")) failures.push(`${path}: residual require(`);
+  const callees = new WeakSet();
+  const hostConstants = []; // identifiers declared with exactly the approved host name
+  const hostOptions = []; // `host: value` of an object expression
   walk(parseAst(text), (node) => {
     // A forbidden name anywhere, as a reference, a member, or a computed key known at build time.
     if (node.type === "Identifier" && FORBIDDEN_NAMES.has(node.name)) failures.push(`${path}: uses ${node.name}`);
@@ -105,10 +120,29 @@ function checkScript(path, text, failures, host) {
     const source = /^(Import|Export)\w*Declaration$/.test(node.type) ? node.source?.value : undefined;
     // Relative ("./x", "../x") or root-absolute with a single slash. "//host/x" is protocol-relative: remote.
     if (source !== undefined && !/^(?:\.{1,2}\/|\/(?!\/))/.test(source)) failures.push(`${path}: imports ${source}`);
-    if (node.type === "CallExpression" || node.type === "NewExpression") {
-      const name = calleeName(node.callee);
-      if (/^set(Timeout|Interval)$/.test(name ?? "") && isTextual(node.arguments[0])) {
-        failures.push(`${path}: timer evaluates a string`);
+    if (node.type === "CallExpression" || node.type === "NewExpression") checkCall(path, node, failures, host, callees);
+    // A native API read without being called directly (`const f = runtime.connectNative`) hides its argument.
+    if (node.type === "MemberExpression" && !callees.has(node)) {
+      const member = node.computed ? staticString(node.property) : node.property?.name;
+      if (NATIVE_CALLS.has(member ?? "")) failures.push(`${path}: native API referenced without a direct call`);
+    }
+    // Navigation: assigning to the location moves the page or the worker to an arbitrary address.
+    if (node.type === "AssignmentExpression") {
+      const target = node.left;
+      const base = target.type === "MemberExpression" ? target.object : target;
+      const name = base.type === "Identifier" ? base.name : base.type === "MemberExpression" ? calleeName(base) : "";
+      if (name === "location") failures.push(`${path}: assigns the location`);
+    }
+    // The host name: one constant of the approved name, handed on as the one `host` option.
+    if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && staticString(node.init) === host) {
+      hostConstants.push(node.id.name);
+    }
+    // The transport configuration: the object that carries both the `api` and the `host` option.
+    if (node.type === "ObjectExpression") {
+      const keyOf = (property) =>
+        property.type === "Property" && !property.computed ? (property.key?.name ?? property.key?.value) : undefined;
+      if (node.properties.some((property) => keyOf(property) === "api")) {
+        for (const property of node.properties) if (keyOf(property) === "host") hostOptions.push(property);
       }
     }
     // Any string that names a SignPort native host must be exactly the one this artifact is allowed.
@@ -118,6 +152,64 @@ function checkScript(path, text, failures, host) {
       failures.push(`native host: string "${literal.slice(0, 60)}" is not ${host}`);
     }
   });
+  if (path === "background.js") {
+    // The approved name enters the transport only as `{ api, host: <constant> }`, exactly once.
+    const [option] = hostOptions.map((property) => property.value);
+    if (
+      hostConstants.length !== 1 ||
+      hostOptions.length !== 1 ||
+      option?.type !== "Identifier" ||
+      option.name !== hostConstants[0]
+    ) {
+      failures.push(`native host: the host option must be the single constant ${host}`);
+    }
+  }
+}
+
+/** Calls and constructions: timers given text, the Function constructor, network elements, native API calls. */
+function checkCall(path, node, failures, host, callees) {
+  callees.add(node.callee);
+  const name = calleeName(node.callee);
+  const [first, second, third] = node.arguments;
+  const isTimer = (candidate) => /^set(Timeout|Interval)$/.test(calleeName(candidate) ?? "");
+  if (isTimer(node.callee) && isTextual(first)) failures.push(`${path}: timer evaluates a string`);
+  // The same timers through call, apply or Reflect.apply.
+  if (name === "call" && isTimer(node.callee.object) && isTextual(second)) {
+    failures.push(`${path}: timer evaluates a string (call)`);
+  }
+  if (name === "apply" && node.callee.type === "MemberExpression") {
+    const list = (array) => array?.type === "ArrayExpression" && isTextual(array.elements[0]);
+    if (isTimer(node.callee.object) && list(second)) failures.push(`${path}: timer evaluates a string (apply)`);
+    if (node.callee.object?.name === "Reflect" && isTimer(first) && list(third)) {
+      failures.push(`${path}: timer evaluates a string (Reflect.apply)`);
+    }
+  }
+  // `(function () {}).constructor("code")`, `x.constructor.constructor("code")`, `.constructor("code")`: Function.
+  if (name === "constructor" && node.callee.type === "MemberExpression" && node.arguments.length > 0) {
+    const object = node.callee.object;
+    const viaFunction =
+      object?.type === "FunctionExpression" ||
+      object?.type === "ArrowFunctionExpression" ||
+      (object?.type === "MemberExpression" && calleeName(object) === "constructor");
+    if (viaFunction || isTextual(first)) failures.push(`${path}: Function constructor through constructor`);
+  }
+  // Network-capable elements and navigation.
+  if (name === "createElement" && NETWORK_ELEMENTS.test(staticString(first) ?? "")) {
+    failures.push(`${path}: creates a network-capable element`);
+  }
+  if (name === "open" && (node.callee.type === "Identifier" || WINDOW_OBJECTS.has(node.callee.object?.name))) {
+    failures.push(`${path}: opens a window`);
+  }
+  // Every call of the native API names the approved host: a string literal must equal it, anything else must be
+  // a plain identifier (a pass-through parameter or the host option), never a computed or missing value.
+  if (NATIVE_CALLS.has(name ?? "")) {
+    const given = staticString(first);
+    if (given !== undefined) {
+      if (given !== host) failures.push(`native host: ${name} is called with ${given.slice(0, 60)}, not ${host}`);
+    } else if (first?.type !== "Identifier") {
+      failures.push(`native host: ${name} is called with a computed or missing host`);
+    }
+  }
 }
 
 function checkPage(path, text, failures) {
@@ -189,7 +281,7 @@ const manifestControl = (change) => (files) => {
   change(manifest);
   files.set("manifest.json", JSON.stringify(manifest));
 };
-const append = (path, text) => (files) => files.set(path, `${files.get(path)}\n${text}`);
+const append = (path, text) => (files) => files.set(path, `${Buffer.from(files.get(path)).toString("utf8")}\n${text}`);
 const key = (name, value) => manifestControl((manifest) => Object.assign(manifest, { [name]: value }));
 
 /** [name, expected failure, change]. */
@@ -273,6 +365,96 @@ export const CONTROLS = [
     append("popup.html", "<!-- org.signport.nativehost.dev -->"),
   ],
   [
+    "native call to another host",
+    /native host: connectNative is called with com\.evil\.host/,
+    append("background.js", 'chrome.runtime.connectNative("com.evil.host");'),
+  ],
+  [
+    "native message to another host",
+    /native host: sendNativeMessage is called with com\.evil\.host/,
+    append("background.js", 'chrome.runtime.sendNativeMessage("com.evil.host", {});'),
+  ],
+  [
+    "native call with the other mode's host",
+    /native host: connectNative is called with/,
+    (files, artifact) => append("background.js", `chrome.runtime.connectNative("${otherHost(artifact)}");`)(files),
+  ],
+  [
+    "native call with a computed host",
+    /connectNative is called with a computed or missing host/,
+    append("background.js", "chrome.runtime.connectNative(location.hash);"),
+  ],
+  [
+    "native call with a concatenated host",
+    /sendNativeMessage is called with a computed or missing host/,
+    append("background.js", 'chrome.runtime.sendNativeMessage("org.signport." + suffix, {});'),
+  ],
+  [
+    "native call without a host",
+    /connectNative is called with a computed or missing host/,
+    append("background.js", "chrome.runtime.connectNative();"),
+  ],
+  [
+    "native API aliased",
+    /native API referenced without a direct call/,
+    append("background.js", 'const alias = chrome.runtime.connectNative; alias("x");'),
+  ],
+  [
+    "host option from another value",
+    /the host option must be the single constant/,
+    (files) => {
+      const before = Buffer.from(files.get("background.js")).toString("utf8");
+      const name = /(?:var|let|const)\s+([\w$]+)\s*=\s*[`"']org\.signport\./.exec(before)?.[1];
+      const after = name
+        ? before.replace(new RegExp(`host:\\s*${name.replace("$", "\\$")}(\\s*[,}])`), "host:`org.other`$1")
+        : before;
+      if (after === before) throw new Error("control: the host option was not found");
+      files.set("background.js", after);
+    },
+  ],
+  [
+    "second host constant",
+    /the host option must be the single constant/,
+    (files, artifact) => append("background.js", `const spare = "${ARTIFACTS[artifact]}";`)(files),
+  ],
+  ["sendBeacon", /uses sendBeacon/, append("background.js", 'navigator.sendBeacon("x", "");')],
+  ["EventSource", /uses EventSource/, append("background.js", 'new EventSource("x");')],
+  ["WebTransport", /uses WebTransport/, append("background.js", 'new WebTransport("x");')],
+  ["RTCPeerConnection", /uses RTCPeerConnection/, append("background.js", "new RTCPeerConnection();")],
+  ["Image request", /uses Image/, append("background.js", 'new Image().src = "x";')],
+  [
+    "network element by createElement",
+    /creates a network-capable element/,
+    append("background.js", 'document.createElement("img");'),
+  ],
+  ["window.open", /opens a window/, append("background.js", 'window.open("x");')],
+  ["location assignment", /assigns the location/, append("background.js", 'location.href = "x";')],
+  [
+    "Function constructor from a function",
+    /Function constructor through constructor/,
+    append("background.js", '(function () {}).constructor("return 1")();'),
+  ],
+  [
+    "Function constructor from constructor.constructor",
+    /Function constructor through constructor/,
+    append("background.js", '[].constructor.constructor("return 1")();'),
+  ],
+  [
+    "timer string through call",
+    /timer evaluates a string \(call\)/,
+    append("background.js", 'setTimeout.call(null, "x()");'),
+  ],
+  [
+    "timer string through apply",
+    /timer evaluates a string \(apply\)/,
+    append("background.js", 'globalThis.setTimeout.apply(null, ["x()"]);'),
+  ],
+  [
+    "timer string through Reflect.apply",
+    /timer evaluates a string \(Reflect\.apply\)/,
+    append("background.js", 'Reflect.apply(setInterval, null, ["x()"]);'),
+  ],
+  [
     "second host identity",
     /native host: expected only/,
     append("background.js", 'const second = "org.signport.second";'),
@@ -329,6 +511,6 @@ async function main(base) {
   if (failed) process.exit(1);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   await main(resolve(process.argv[2] ?? fileURLToPath(new URL(".output", root))));
 }
