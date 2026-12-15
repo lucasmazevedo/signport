@@ -2,11 +2,11 @@
 // Ajv standalone validators generated from the canonical protocol 1 schemas (plan P3 §4). Nothing compiles a
 // schema at run time. The schemas are read, never changed.
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { _ } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import addFormats from "ajv-formats";
+import { isMain } from "./entry.mjs";
 
 const root = new URL("../", import.meta.url);
 const schemas = new URL("../../../packages/protocol/schemas/", import.meta.url);
@@ -81,4 +81,4 @@ export async function generateValidators() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await generateValidators();
+if (isMain(import.meta.url)) await generateValidators();

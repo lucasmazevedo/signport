@@ -17,6 +17,11 @@ const LINE = new RegExp(String.raw`^( *)(?:- (${SCALAR})|(${KEY}):(?: (${SCALAR}
 const FOREIGN =
   /resolution: \{(?!integrity: sha512-[A-Za-z0-9+/=]+\}$)|git\+|^\s*(patchedDependencies|overrides|catalogs|pnpmfileChecksum|ignoredOptionalDependencies):/;
 
+// A package key is `name@x.y.z[-pre][+build]`: registry-style ASCII names only (no other characters, so no
+// look-alike names and no second `@` that would make the identity ambiguous), anchored at both ends.
+const PACKAGE_KEY = /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
+
 const TOP_LEVEL = ["lockfileVersion", "settings", "importers", "packages", "snapshots"];
 const PACKAGE_FIELDS = new Set([
   "resolution",
@@ -138,12 +143,12 @@ function readDocument(text, index) {
   for (const [key, fields] of section(tree, "packages", label)) {
     const where = `${label} package ${key}`;
     if (!(fields instanceof Map)) throw new Error(`lockfile: ${where}: not a mapping`);
-    if (!/^(?:@[^/@]+\/)?[^/@]+@\d/.test(key)) throw new Error(`lockfile: ${where}: unreadable key`);
+    if (!PACKAGE_KEY.test(key)) throw new Error(`lockfile: ${where}: unreadable key`);
     for (const field of fields.keys()) {
       if (!PACKAGE_FIELDS.has(field)) throw new Error(`lockfile: ${where}: unknown field ${field}`);
     }
     const resolution = flowMap(fields.get("resolution"), where);
-    if (Object.keys(resolution).join() !== "integrity" || !/^sha512-[A-Za-z0-9+/=]+$/.test(resolution.integrity)) {
+    if (Object.keys(resolution).join() !== "integrity" || !INTEGRITY.test(resolution.integrity)) {
       throw new Error(`lockfile: ${where}: resolution is not a registry integrity`);
     }
     const platform = (field) => (fields.has(field) ? flowList(fields.get(field), where).join(", ") : null);
