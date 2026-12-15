@@ -21,8 +21,8 @@ pnpm run typecheck
 pnpm run lint
 pnpm test                # Vitest: transporte, fronteira interna, fixtures e golden, host sintético, runner (sem navegador), gate de dependências
 pnpm run build           # artefatos candidate (.output/candidate)
-pnpm run evidence        # oito builds: determinismo, equivalência candidate/synthetic, pacotes embutidos
-pnpm run check:artifacts # depois de evidence: verificações e controles negativos nos quatro artefatos
+pnpm run evidence        # oito builds: determinismo, equivalência candidate/synthetic, pacotes embutidos; deixa só .output/evidence-pending.json
+pnpm run check:artifacts # depois de evidence: verificações e controles negativos nos quatro artefatos; só se tudo passar publica .output/evidence.json
 ```
 
 Quando dependências mudarem, `node scripts/dependencies.mjs write` (usa rede) regenera o inventário.
@@ -56,7 +56,11 @@ O launch usa `chromiumSandbox: true`; `--no-sandbox` é condição de parada. O 
 
 ## Verificação de artefatos
 
-`check:artifacts` aplica 75 controles negativos por artefato (53 anteriores + 22 novos). Além das listas anteriores, recusa `sendBeacon`, `EventSource`, `WebTransport`, `RTCPeerConnection`, `Image`, elementos de rede por `createElement`, `window.open`, atribuição a `location`, `Function` por `constructor`, e cadeias de texto em temporizadores via `call`/`apply`/`Reflect.apply`. Verifica os **pontos de chamada**: o primeiro argumento de `connectNative`/`sendNativeMessage` deve ser o nome aprovado do artefato (candidate `org.signport.nativehost`, synthetic `org.signport.extensiontest`) ou um identificador repassado; literal diferente, valor calculado ou ausente reprova; a API nativa referenciada sem chamada direta reprova; a opção `host` do transporte deve ser a única constante aprovada. Limite: análise estática é tripwire, não prova; nomes montados em tempo de execução ou código ofuscado não são reconhecidos. A barreira real é a CSP do MV3, o manifesto restrito e a lista de arquivos.
+`check:artifacts` aplica 81 controles negativos por artefato (53 + 22 + 6 desta rodada). Além das listas anteriores, recusa `sendBeacon`, `EventSource`, `WebTransport`, `RTCPeerConnection`, `Image`, elementos de rede por `createElement`, `window.open`, atribuição a `location`, `Function` por `constructor`, e cadeias de texto em temporizadores via `call`/`apply`/`Reflect.apply`. Verifica os **pontos de chamada**: o primeiro argumento de `connectNative`/`sendNativeMessage` deve ser o nome aprovado do artefato (candidate `org.signport.nativehost`, synthetic `org.signport.extensiontest`) ou um identificador repassado; literal diferente, valor calculado ou ausente reprova; a API nativa referenciada sem chamada direta reprova; a opção `host` do transporte deve ser a única constante aprovada. Um argumento identificador só é aceito se resolver (escopo de função e de bloco, com sombreamento) para a constante do host aprovado, para a opção `host` do transporte ou para o primeiro parâmetro do adaptador `connectNative`/`sendNativeMessage`; um `const h = "com.evil"`, um parâmetro qualquer ou um global não resolvido reprovam. Uma propriedade `host` ao lado de `...spread`, ou com texto literal, reprova. Não é analisador de fluxo de dados. Limite: análise estática é tripwire, não prova; nomes montados em tempo de execução ou código ofuscado não são reconhecidos. A barreira real é a CSP do MV3, o manifesto restrito e a lista de arquivos.
+
+## Evidência de build
+
+`evidence.json` só existe depois de campanha de build completa **e** verificação de artefatos aprovada (`status: "complete"`, com `artifactChecks` por artefato). Uma campanha ou verificação que falha (ou que cai) remove `evidence.json` e `evidence-pending.json`; evidência de execução anterior nunca sobrevive. O runner de navegador só usa um registro completo e válido; qualquer outro é tratado como ausente (todos os digests de artefato aparecem como divergentes). O digest sozinho não prova que a campanha terminou: o registro como um todo é validado (`scripts/evidence.mjs`). Os testes de ciclo que dependem de `.output` são ignorados quando ele não existe (por exemplo no CI antes do `pnpm run evidence`).
 
 ## Limites
 
@@ -66,4 +70,4 @@ O launch usa `chromiumSandbox: true`; `--no-sandbox` é condição de parada. O 
 
 ## CI
 
-Job `extension` de `scaffold.yml`: Quick CI quando mudam `apps/extension/`, `packages/protocol/`, `apps/desktop/tests/golden/`, `tools/ci/` ou workflows; ou Targeted CI com escopo `extension` (só depois que o workflow estiver em `main`). Fora do Full Milestone CI. O step de navegador roda `tests/browser/run.mjs` sem navegador e exige o código 2 (NOT RUN): CI verde significa verificações estáticas, nunca validação de D1. A classificação do Quick CI falha fechada (`tools/ci/classify-diff.sh`). Execução em navegador numa máquina efêmera: ver DEPENDENCIES.md (proposta, não habilitada).
+Job `extension` de `scaffold.yml`: Quick CI quando mudam `apps/extension/`, `packages/protocol/`, `apps/desktop/tests/golden/`, `tools/ci/` ou workflows; ou Targeted CI com escopo `extension` (só depois que o workflow estiver em `main`). Fora do Full Milestone CI. O step `deps:check` exige o código de saída 0 **e** a linha de conclusão exata (`tools/ci/require-completion.sh`): protege só contra um gate que sai 0 sem executar; não autentica nada. O step de navegador roda `tests/browser/run.mjs` sem navegador e exige o código 2 (NOT RUN): CI verde significa verificações estáticas, nunca validação de D1. A classificação do Quick CI falha fechada (`tools/ci/classify-diff.sh`). Execução em navegador numa máquina efêmera: ver DEPENDENCIES.md (proposta, não habilitada).

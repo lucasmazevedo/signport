@@ -206,13 +206,38 @@ class DiffClassification(unittest.TestCase):
                 self.assertEqual(self.run_diff(self.base, head).stdout, FALSE_EXCEPT("extension"))
 
     def test_filename_with_a_line_break_fails_closed(self):
-        # A name such as "docs/x\napps/extension/y" cannot be classified safely as a line list.
-        for name in ("docs/x\napps/extension/y.ts", "docs/carriage\rreturn.md"):
+        # A name such as "docs/x\napps/extension/y" cannot be classified safely as a line list. Each name is
+        # committed on its own, against the unchanged base, so one name cannot mask another.
+        for name, message in (
+            ("docs/x\napps/extension/y.ts", "Ambiguous path"),
+            ("docs/carriage\rreturn.md", "Ambiguous path"),
+            ("apps/extension/carriage\rreturn.ts", "Ambiguous path"),
+        ):
             with self.subTest(name=name):
                 head = self.commit(name)
                 run = self.run_diff(self.base, head)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertEqual(run.stdout, "")
+                self.assertIn(message, run.stderr)
+                git(self.repo, "checkout", "-q", "--detach", self.base)  # the next name starts from the same base
+
+    def test_carriage_return_alone_is_rejected_by_classify_diff(self):
+        """The CR clause is the only control for this name: classify-changes accepts it (documented here)."""
+        head = self.commit("docs/carriage\rreturn.md")
+        run = self.run_diff(self.base, head)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        direct = subprocess.run(
+            ["bash", str(self.repo / "tools/ci/classify-changes.sh")],
+            input="docs/carriage\rreturn.md\n", cwd=self.repo, env=GIT_ENV, capture_output=True, text=True,
+        )
+        self.assertEqual(direct.returncode, 0)
+
+    def test_valid_names_are_not_affected_by_the_line_break_controls(self):
+        for name in ("apps/extension/\u00e9.ts", "apps/extension/a b.ts", 'apps/extension/q"uote.ts'):
+            with self.subTest(name=name):
+                head = self.commit(name)
+                self.assertEqual(self.run_diff(self.base, head).stdout, FALSE_EXCEPT("extension"))
+                git(self.repo, "checkout", "-q", "--detach", self.base)
 
     def test_old_listing_form_missed_a_rename_and_quoted_names(self):
         """Documents the reproduced defects of the previous form (rename detection and core.quotePath)."""
@@ -276,6 +301,53 @@ class Wiring(unittest.TestCase):
         self.assertIn("needs.scope.outputs.extension == 'true'", job)
         self.assertIn("inputs.scope == 'extension'", job)
         self.assertNotIn("full", job)
+
+class RequireCompletion(unittest.TestCase):
+    """require-completion.sh: exit status AND the expected whole line; a silent exit 0 is a failure."""
+
+    LINE = "Recorded evidence checked for consistency; ok."
+
+    def run_guard(self, script, line=None):
+        return subprocess.run(
+            ["bash", str(ROOT / "tools/ci/require-completion.sh"), line or self.LINE, "bash", "-c", script],
+            capture_output=True, text=True,
+        )
+
+    def test_success_with_the_line_is_accepted(self):
+        run = self.run_guard(f"echo 'x'; echo '{self.LINE}'")
+        self.assertEqual(run.returncode, 0)
+        self.assertIn(self.LINE, run.stdout)
+
+    def test_exit_zero_without_the_line_is_rejected(self):
+        run = self.run_guard("echo 'nothing ran'; exit 0")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("without the expected completion line", run.stderr)
+
+    def test_silent_exit_zero_is_rejected(self):
+        self.assertEqual(self.run_guard("exit 0").returncode, 1)
+
+    def test_failure_stays_a_failure_even_with_the_line(self):
+        run = self.run_guard(f"echo '{self.LINE}'; exit 3")
+        self.assertEqual(run.returncode, 3)
+
+    def test_malformed_or_partial_output_is_rejected(self):
+        for output in (self.LINE[:-4], f"prefix {self.LINE}", f"{self.LINE} suffix", self.LINE.upper(), ""):
+            with self.subTest(output=output):
+                self.assertEqual(self.run_guard(f"printf '%s\\n' '{output}'").returncode, 1)
+
+    def test_usage_errors(self):
+        for args in ([], ["only-a-line"], ["", "true"]):
+            with self.subTest(args=args):
+                run = subprocess.run(["bash", str(ROOT / "tools/ci/require-completion.sh"), *args], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 2)
+
+    def test_the_workflow_uses_it_with_the_gate_line(self):
+        workflow = (ROOT / ".github/workflows/scaffold.yml").read_text()
+        gate = (ROOT / "apps/extension/scripts/dependencies.mjs").read_text()
+        line = "Recorded evidence checked for consistency; publisher signatures and attestations were not cryptographically reverified during this run."
+        self.assertIn("require-completion.sh", workflow)
+        self.assertIn(line, workflow)
+        self.assertIn(line, gate)
 
 
 if __name__ == "__main__":

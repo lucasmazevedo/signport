@@ -229,4 +229,45 @@ describe("static checks of a minimal artifact", () => {
     bare.set("background.js", Buffer.from(`const host = "${ARTIFACTS.candidate}"; connect({ api: {}, host: "x" });`));
     expect(checkArtifact(bare, { artifact: "candidate", version: "0.0.1" }).join()).toMatch(/host option must be/);
   });
+  describe("binding of the native host argument", () => {
+    const check = (extra, artifact = "synthetic") => {
+      const files = base(artifact);
+      files.set("background.js", Buffer.from(background(artifact, extra)));
+      return checkArtifact(files, { artifact, version: "0.0.1" }).join("\n");
+    };
+    it("rejects an unrelated string binding even when the approved name is present", () => {
+      expect(check('const h = "com.evil"; chrome.runtime.connectNative(h);')).toMatch(/connectNative is called with h/);
+    });
+    it("rejects an unrelated parameter and an unresolved global", () => {
+      expect(check("function f(h) { chrome.runtime.sendNativeMessage(h, {}); }")).toMatch(
+        /sendNativeMessage is called with h/,
+      );
+      expect(check("chrome.runtime.connectNative(someGlobal);")).toMatch(/someGlobal/);
+    });
+    it("rejects an arrow function parameter that is not the adapter", () => {
+      expect(check("const f = (h) => chrome.runtime.connectNative(h);")).toMatch(/connectNative is called with h/);
+    });
+    it("accepts the approved constant, the host option and the adapter parameter", () => {
+      expect(check("chrome.runtime.connectNative(host);")).toBe("");
+      expect(check("async function t({ api, host: n }) { return api.connectNative(n); }")).toBe("");
+    });
+    it("is not confused by the same minified name in another function or block", () => {
+      expect(
+        check(
+          'function a() { const n = "x"; return n; } function b({ host: n }) { return chrome.runtime.connectNative(n); }',
+        ),
+      ).toBe("");
+      expect(check('function b({ host: n }) { { const m = "x"; } return chrome.runtime.connectNative(n); }')).toBe("");
+    });
+    it("sees a shadowing that makes the name another binding", () => {
+      expect(check('function b({ host: n }) { { const n = "com.evil"; chrome.runtime.connectNative(n); } }')).toMatch(
+        /called with n/,
+      );
+    });
+    it("rejects a spread override and text in a host property, and accepts a plain pass-through", () => {
+      expect(check('f({ ...opts, host: "com.evil" });')).toMatch(/next to a spread/);
+      expect(check('f({ host: "com.evil" });')).toMatch(/is the text/);
+      expect(check("f({ client: 1, host: someVersions });")).toBe("");
+    });
+  });
 });

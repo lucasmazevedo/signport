@@ -10,6 +10,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { BROWSERS } from "../../scripts/artifacts.mjs";
+import { loadEvidence } from "../../scripts/evidence.mjs";
 import { inventory, inventoryDigest, readFiles } from "../../scripts/inventory.mjs";
 import { driver } from "./driver.mjs";
 import { buildScenarios, counts, fixtureDigests } from "./fixtures.mjs";
@@ -27,12 +28,11 @@ const chromium = browsers.browsers.find((entry) => entry.name === "chromium");
 const plan = buildScenarios();
 plan.fixtureDigests = fixtureDigests();
 plan.counts = counts(plan);
-let evidenceBuild = {};
-try {
-  evidenceBuild = JSON.parse(await readFile(`${root}.output/evidence.json`, "utf8")).artifacts;
-} catch {
-  // Left empty: the run then reports every artifact digest as differing from the evidence build.
-}
+// Only a complete record (campaign and artifact verification) is evidence; anything else counts as absent, and every
+// artifact digest is then reported as differing from the evidence build.
+const loaded = await loadEvidence(`${root}.output`);
+if (loaded.problems.length > 0) console.error(`build evidence ignored: ${loaded.problems.join("; ")}`);
+const evidenceBuild = loaded.artifacts;
 
 const { exitCode, evidence } = await run({
   env: process.env,

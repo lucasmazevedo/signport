@@ -459,7 +459,11 @@ jobs:
       - name: Package scripts resolve the verified runtime
         run: test "$(pnpm exec node -p 'process.execPath')" = "$(readlink -f "$RUNNER_TEMP/node-v22.19.0/bin/node")"
       - name: Dependency and licence inventory
-        run: pnpm run deps:check
+        # Exit status AND the positive completion line: a gate that exits 0 without running is a failure.
+        run: >-
+          bash ../../tools/ci/require-completion.sh
+          'Recorded evidence checked for consistency; publisher signatures and attestations were not cryptographically reverified during this run.'
+          pnpm run deps:check
       - run: pnpm run typecheck
       - run: pnpm run lint
       - run: pnpm test

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseAst } from "vite";
 import { ARTIFACTS, BROWSERS } from "./artifacts.mjs";
 import { isMain } from "./entry.mjs";
+import { PENDING, publish, withdraw } from "./evidence.mjs";
 import { readFiles } from "./inventory.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -109,7 +110,8 @@ function checkScript(path, text, failures, host) {
   const callees = new WeakSet();
   const hostConstants = []; // identifiers declared with exactly the approved host name
   const hostOptions = []; // `host: value` of an object expression
-  walk(parseAst(text), (node) => {
+  const parsed = parseAst(text);
+  walk(parsed, (node) => {
     // A forbidden name anywhere, as a reference, a member, or a computed key known at build time.
     if (node.type === "Identifier" && FORBIDDEN_NAMES.has(node.name)) failures.push(`${path}: uses ${node.name}`);
     if (node.type === "MemberExpression" && node.computed) {
@@ -152,6 +154,7 @@ function checkScript(path, text, failures, host) {
       failures.push(`native host: string "${literal.slice(0, 60)}" is not ${host}`);
     }
   });
+  scopedChecks(parsed, host, failures);
   if (path === "background.js") {
     // The approved name enters the transport only as `{ api, host: <constant> }`, exactly once.
     const [option] = hostOptions.map((property) => property.value);
@@ -210,6 +213,170 @@ function checkCall(path, node, failures, host, callees) {
       failures.push(`native host: ${name} is called with a computed or missing host`);
     }
   }
+}
+
+// ---- Scoped binding checks -------------------------------------------------------------------------------------
+// A small, bounded resolver (not a data-flow analyzer). It answers one question for the call sites that matter:
+// where does this identifier come from? Declarations are registered in their enclosing function scope (a
+// deliberate over-approximation of block scoping) and lookups walk outward, so a minified name reused in another
+// function is not confused with this one. Kinds:
+//   hostConst     `const x = "<the approved host>"`
+//   hostOption    `{ host: x } = options` (the transport's host option)
+//   adapterParam  the first parameter of the function given as `connectNative` / `sendNativeMessage` in an object
+//                 (the thin adapter over the browser API, whose callers are checked at their own call sites)
+//   param         any other parameter
+//   string        a variable initialised with a different string
+//   other         everything else
+const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
+const propertyName = (property) =>
+  property?.type === "Property" && !property.computed ? (property.key?.name ?? property.key?.value) : undefined;
+
+function declare(scope, name, kind) {
+  if (!scope.has(name)) scope.set(name, new Set());
+  scope.get(name).add(kind);
+}
+
+function bindPattern(scope, pattern, kind, host) {
+  if (!pattern) return;
+  if (pattern.type === "Identifier") return declare(scope, pattern.name, kind);
+  if (pattern.type === "ObjectPattern") {
+    for (const property of pattern.properties) {
+      if (property.type === "RestElement") bindPattern(scope, property.argument, "other", host);
+      else if (propertyName(property) === "host" && property.value?.type === "Identifier") {
+        declare(scope, property.value.name, "hostOption");
+      } else bindPattern(scope, property.value, "other", host);
+    }
+  } else if (pattern.type === "ArrayPattern") {
+    for (const element of pattern.elements) bindPattern(scope, element, "other", host);
+  } else if (pattern.type === "AssignmentPattern") bindPattern(scope, pattern.left, "other", host);
+  else if (pattern.type === "RestElement") bindPattern(scope, pattern.argument, "other", host);
+}
+
+function declareDeclarator(scope, node, host) {
+  const init = staticString(node.init);
+  const kind =
+    node.id.type === "Identifier" ? (init === undefined ? "other" : init === host ? "hostConst" : "string") : "other";
+  bindPattern(scope, node.id, kind, host);
+}
+
+/** `var` declarations of one function (hoisted through blocks), not descending into nested functions. */
+function hoistVars(node, scope, host) {
+  if (Array.isArray(node)) {
+    for (const item of node) hoistVars(item, scope, host);
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  if (FUNCTIONS.has(node.type)) return;
+  if (node.type === "VariableDeclaration" && node.kind === "var") {
+    for (const declarator of node.declarations) declareDeclarator(scope, declarator, host);
+  }
+  for (const value of Object.values(node)) hoistVars(value, scope, host);
+}
+
+/** The block-scoped names declared directly by a list of statements. */
+function declareBlock(statements, scope, host) {
+  for (const statement of statements ?? []) {
+    if (statement.type === "VariableDeclaration" && statement.kind !== "var") {
+      for (const declarator of statement.declarations) declareDeclarator(scope, declarator, host);
+    } else if ((statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") && statement.id) {
+      declare(scope, statement.id.name, "other");
+    }
+  }
+}
+
+function lookup(chain, name) {
+  for (let index = chain.length - 1; index >= 0; index--) if (chain[index].has(name)) return chain[index].get(name);
+  return undefined; // a global or an unresolved name
+}
+
+function scopedChecks(ast, host, failures) {
+  const adapters = new WeakSet();
+  const accepted = new Set(["hostConst", "hostOption", "adapterParam"]);
+  const visit = (node, chain) => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, chain);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    let here = chain;
+    if (typeof node.type === "string") {
+      if (node.type === "Program") {
+        here = [...chain, new Map()];
+        hoistVars(node.body, here.at(-1), host);
+        declareBlock(node.body, here.at(-1), host);
+      }
+      if (node.type === "BlockStatement" || node.type === "StaticBlock") {
+        here = [...chain, new Map()];
+        declareBlock(node.body, here.at(-1), host);
+      }
+      if (/^For(In|Of)?Statement$/.test(node.type)) {
+        here = [...chain, new Map()];
+        declareBlock(
+          [node.init ?? node.left].filter((item) => item?.type === "VariableDeclaration"),
+          here.at(-1),
+          host,
+        );
+      }
+      if (node.type === "SwitchStatement") {
+        here = [...chain, new Map()];
+        declareBlock(
+          node.cases.flatMap((entry) => entry.consequent),
+          here.at(-1),
+          host,
+        );
+      }
+      if (node.type === "CatchClause") {
+        here = [...chain, new Map()];
+        bindPattern(here.at(-1), node.param, "other", host);
+      }
+      if (node.type === "Property" && FUNCTIONS.has(node.value?.type) && NATIVE_CALLS.has(propertyName(node) ?? "")) {
+        adapters.add(node.value);
+      }
+      if (FUNCTIONS.has(node.type)) {
+        const scope = new Map();
+        here = [...chain, scope];
+        node.params.forEach((param, index) => {
+          bindPattern(
+            scope,
+            param,
+            param.type === "Identifier" ? (adapters.has(node) && index === 0 ? "adapterParam" : "param") : "other",
+            host,
+          );
+        });
+        if (node.type === "FunctionExpression" && node.id) declare(scope, node.id.name, "other");
+        hoistVars(node.body, scope, host);
+      }
+      if (node.type === "CallExpression" && NATIVE_CALLS.has(calleeName(node.callee) ?? "")) {
+        const first = node.arguments[0];
+        if (first?.type === "Identifier") {
+          const kinds = lookup(here, first.name);
+          if (!kinds || ![...kinds].every((kind) => accepted.has(kind))) {
+            failures.push(
+              `native host: ${calleeName(node.callee)} is called with ${first.name}, which is not the approved host constant, the host option or the adapter parameter`,
+            );
+          }
+        }
+      }
+      if (node.type === "ObjectExpression") {
+        const hosts = node.properties.filter((property) => propertyName(property) === "host");
+        if (hosts.length > 0 && node.properties.some((property) => property.type === "SpreadElement")) {
+          failures.push(`native host: a host property next to a spread element could override the approved host`);
+        }
+        for (const property of hosts) {
+          if (staticString(property.value) !== undefined || isTextual(property.value)) {
+            failures.push(
+              `native host: a host property is the text ${(staticString(property.value) ?? "").slice(0, 60)}`,
+            );
+          } else if (property.value?.type === "Identifier") {
+            const kinds = lookup(here, property.value.name);
+            if (kinds?.has("string")) failures.push(`native host: the host property is a variable holding other text`);
+          }
+        }
+      }
+    }
+    for (const value of Object.values(node)) visit(value, here);
+  };
+  visit(ast, []);
 }
 
 function checkPage(path, text, failures) {
@@ -417,6 +584,36 @@ export const CONTROLS = [
     /the host option must be the single constant/,
     (files, artifact) => append("background.js", `const spare = "${ARTIFACTS[artifact]}";`)(files),
   ],
+  [
+    "native call with an unrelated string binding",
+    /connectNative is called with hh, which is not/,
+    append("background.js", 'const hh = "com.evil"; chrome.runtime.connectNative(hh);'),
+  ],
+  [
+    "native message with an unrelated parameter",
+    /sendNativeMessage is called with hh, which is not/,
+    append("background.js", "function spare(hh) { chrome.runtime.sendNativeMessage(hh, {}); }"),
+  ],
+  [
+    "native call with an unresolved global",
+    /connectNative is called with hostGlobal, which is not/,
+    append("background.js", "chrome.runtime.connectNative(hostGlobal);"),
+  ],
+  [
+    "host overridden next to a spread",
+    /a host property next to a spread element/,
+    append("background.js", 'configure({ ...options, host: "com.evil" });'),
+  ],
+  [
+    "host given as text outside the transport configuration",
+    /a host property is the text/,
+    append("background.js", 'configure({ host: "com.evil" });'),
+  ],
+  [
+    "host property holding other text through a variable",
+    /the host property is a variable holding other text/,
+    append("background.js", 'const other = "com.evil"; configure({ host: other });'),
+  ],
   ["sendBeacon", /uses sendBeacon/, append("background.js", 'navigator.sendBeacon("x", "");')],
   ["EventSource", /uses EventSource/, append("background.js", 'new EventSource("x");')],
   ["WebTransport", /uses WebTransport/, append("background.js", 'new WebTransport("x");')],
@@ -491,6 +688,7 @@ export async function version() {
 async function main(base) {
   const expected = await version();
   let failed = false;
+  const checks = {};
   for (const artifact of Object.keys(ARTIFACTS)) {
     for (const browser of BROWSERS) {
       const name = `${artifact}/${browser}-mv3`;
@@ -506,11 +704,33 @@ async function main(base) {
       console.log(`${name}: ${files.size} files, ${rejected}/${CONTROLS.length} negative controls rejected`);
       for (const failure of failures) console.error(`  ${failure}`);
       failed ||= failures.length > 0;
+      checks[name] = { controls: CONTROLS.length, rejected };
     }
   }
-  if (failed) process.exit(1);
+  // The evidence of the build campaign becomes eligible only when this verification passed as well.
+  if (failed) {
+    await withdraw(base);
+    process.exit(1);
+  }
+  try {
+    const pending = JSON.parse(await readFile(join(base, PENDING), "utf8"));
+    await publish(base, pending, checks);
+    console.log("build evidence published after a successful campaign and artifact verification");
+  } catch (error) {
+    await withdraw(base);
+    console.error(`no build evidence published: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 }
 
 if (isMain(import.meta.url)) {
-  await main(resolve(process.argv[2] ?? fileURLToPath(new URL(".output", root))));
+  const base = resolve(process.argv[2] ?? fileURLToPath(new URL(".output", root)));
+  try {
+    await main(base);
+  } catch (error) {
+    // A verification that could not complete is a failed verification: no build evidence stays eligible.
+    await withdraw(base);
+    console.error(`artifact verification did not complete: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 }

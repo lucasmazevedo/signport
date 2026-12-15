@@ -117,7 +117,8 @@ function main(scenarioFile, traceFile) {
         const { action, requestId } = request;
         const line = { process: process_, action: typeof action === "string" ? action.slice(0, 40) : null };
         line.requestId = typeof requestId === "string" ? requestId.slice(0, 40) : null;
-        // Whether the request passed the canonical request schema. Nothing of an invalid request is recorded.
+        // Bounded synthetic metadata only: the action and requestId (each cut to 40 characters) and whether the
+        // request passed the canonical request schema. No payload, and never a raw invalid request, is recorded.
         line.valid = validateRequest(request) === true;
         appendFileSync(traceFile, `${JSON.stringify(line)}\n`);
       }

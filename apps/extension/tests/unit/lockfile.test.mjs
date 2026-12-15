@@ -6,7 +6,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { check, checkPolicy, readWorkspacePolicy, sha256 } from "../../scripts/dependencies.mjs";
+import { COMPLETION, check, checkPolicy, readWorkspacePolicy, sha256 } from "../../scripts/dependencies.mjs";
 import { parseLockfile } from "../../scripts/lockfile.mjs";
 
 const read = (name) => readFileSync(new URL(`../../${name}`, import.meta.url), "utf8");
@@ -384,7 +384,10 @@ describe("dependency policy gate", () => {
     it("passes with the real approval record", () => {
       const dir = copy(read("graph-approval.json"));
       try {
-        expect(run(dir).status).toBe(0);
+        const result = run(dir);
+        expect(result.status).toBe(0);
+        // The positive completion line CI requires next to the exit status.
+        expect(result.stdout.split("\n")).toContain(COMPLETION);
       } finally {
         rmSync(dir, { recursive: true });
       }
@@ -397,7 +400,8 @@ describe("dependency policy gate", () => {
       try {
         const result = run(link);
         expect(result.status).toBe(1);
-        expect(result.stdout).toMatch(/Recorded evidence checked/);
+        expect(result.stderr).toMatch(/graph-approval\.json/); // the gate really ran
+        expect(result.stdout.split("\n")).not.toContain(COMPLETION);
       } finally {
         rmSync(link);
         rmSync(dir, { recursive: true });
@@ -416,6 +420,7 @@ describe("dependency policy gate", () => {
         const result = run(dir);
         expect(result.status).toBe(1);
         expect(result.stderr).toMatch(/graph-approval\.json/);
+        expect(result.stdout.split("\n")).not.toContain(COMPLETION); // never printed on a failed gate
       } finally {
         rmSync(dir, { recursive: true });
       }

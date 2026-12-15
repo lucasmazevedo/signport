@@ -249,6 +249,10 @@ export function check(lockText, inventory, manifest, workspaceText, approval, in
   return failures;
 }
 
+/** The line a passing `check` ends with. It states what was done: a consistency check of recorded evidence. */
+export const COMPLETION =
+  "Recorded evidence checked for consistency; publisher signatures and attestations were not cryptographically reverified during this run.";
+
 export function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -353,13 +357,12 @@ async function main(mode) {
       licences,
     }),
   );
-  console.log(
-    "Recorded evidence checked for consistency; publisher signatures and attestations were not cryptographically reverified during this run.",
-  );
   if (failures.length > 0) {
     console.error(failures.join("\n"));
     process.exit(1);
   }
+  // Printed only after every check passed: CI requires this exact line in addition to the exit status.
+  console.log(COMPLETION);
 }
 
 if (isMain(import.meta.url)) {

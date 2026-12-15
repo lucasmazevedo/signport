@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Eight clean builds (plan P3 §7, D1): candidate and synthetic, Chrome and Edge, twice each. Each pair must
 // be identical, and a synthetic artifact may differ from its candidate only by the native host name,
-// nothing else (no path is normalized). Prints the inventories and writes .output/evidence.json.
+// nothing else (no path is normalized). Prints the inventories and leaves .output/evidence-pending.json; the
+// artifact verification (check-artifacts) publishes .output/evidence.json, and nothing else does (evidence.mjs).
 import { spawnSync } from "node:child_process";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ARTIFACTS, BROWSERS, BUILD_TARGETS, BUNDLED, INJECTED_RUNTIME } from "./artifacts.mjs";
 import { readArtifact } from "./check-artifacts.mjs";
 import { isMain } from "./entry.mjs";
+import { concludeCampaign } from "./evidence.mjs";
 import { generateValidators } from "./gen-validators.mjs";
 import { inventory, inventoryDigest } from "./inventory.mjs";
 
@@ -95,8 +97,9 @@ export function differences(left, right) {
 }
 
 async function main() {
-  await generateValidators();
+  // Whatever an earlier run left, including its evidence, goes first; nothing below can resurrect it.
   await rm(join(root, ".output"), { recursive: true, force: true });
+  await generateValidators();
   const report = { node: process.version, platform: `${process.platform}-${process.arch}`, artifacts: {} };
   const failures = [];
   for (const browser of BROWSERS) {
@@ -140,9 +143,10 @@ async function main() {
       failures.push(`${browser}: the Rolldown runtime helpers were not found where the notices say they are`);
     report[`injectedRuntime-${browser}`] = { present: helpers, components: INJECTED_RUNTIME };
   }
-  await writeFile(join(root, ".output/evidence.json"), `${JSON.stringify(report, null, 1)}\n`);
+  // A failed campaign leaves no evidence file; a successful one leaves only the pending record.
+  const result = await concludeCampaign(join(root, ".output"), report, failures);
   console.log(JSON.stringify(report, null, 1));
-  if (failures.length) {
+  if (!result.ok) {
     console.error(failures.join("\n"));
     process.exit(1);
   }
