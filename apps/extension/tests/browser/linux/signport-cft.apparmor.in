@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 #
-# PROPOSAL ONLY. Not loaded, not referenced by any workflow, and loading it needs separate maintainer approval.
+# Loaded ONLY by the Browser campaign workflow (tools/ci/browser_campaign.py), on its disposable runner, and only when approved-browser.json holds the
+# accepted identity and the kernel restricts unprivileged user namespaces. Removed and verified removed in the same run.
 #
 # Ubuntu 24.04 can restrict unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1), which the
 # Chromium sandbox needs. Instead of turning that restriction off for the whole machine, this profile names ONE
@@ -16,7 +17,7 @@
 # of a validated, canonical, absolute path under the root-owned staging root, followed by a comparison of the whole
 # rendered text with the reviewed rules. Nothing else may be substituted by hand.
 #
-# Load (root, next authorized task only):  apparmor_parser --skip-cache -r <rendered file>
+# Load (root, by the campaign supervisor):  apparmor_parser --skip-cache -r <rendered file>
 # Verify attachment:  grep -Fx 'signport-cft (unconfined)' /sys/kernel/security/apparmor/profiles
 # Remove (always, also on failure):  apparmor_parser -R <rendered file>  and confirm the line above is gone.
 # If it cannot be loaded or the attachment is not observed, the job stops: there is no fallback.

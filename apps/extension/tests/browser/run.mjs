@@ -9,7 +9,11 @@
 //   SIGNPORT_BROWSER_RESULT_DIR  required when a browser is requested: a writable directory OUTSIDE the repository tree,
 //                             the harness and the browser tree (the result is an untrusted claim, see result-path.mjs)
 //   SIGNPORT_BROWSER_HEADED=1 optional
+//   SIGNPORT_BROWSER_SCOPE=smoke  optional: stop after the discovery-isolation experiment (two launches)
+//   SIGNPORT_OBSERVATION_POINT=1  optional: at each observation point write "OBSERVE <phase>" on stdout and wait for one line
+//                             on stdin; anything but "CONTINUE" stops the run. The supervisor inspects from outside there.
 import { mkdir, readFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { BROWSERS } from "../../scripts/artifacts.mjs";
 import { loadEvidence } from "../../scripts/evidence.mjs";
@@ -51,8 +55,20 @@ const loaded = await loadEvidence(`${root}.output`);
 if (loaded.problems.length > 0) console.error(`build evidence ignored: ${loaded.problems.join("; ")}`);
 const evidenceBuild = loaded.artifacts;
 
+/** One line out, one line in: the external supervisor decides whether the run continues. Never trusts its own state. */
+function observationPoint() {
+  const lines = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY })[Symbol.asyncIterator]();
+  return async (phase) => {
+    process.stdout.write(`OBSERVE ${phase}\n`);
+    const { value, done } = await lines.next();
+    if (done || value !== "CONTINUE") throw new Error(`the external observation refused the run at ${phase}`);
+  };
+}
+
 const { exitCode, evidence } = await run({
   env: process.env,
+  scope: process.env.SIGNPORT_BROWSER_SCOPE === "smoke" ? "smoke" : "full",
+  observe: process.env.SIGNPORT_OBSERVATION_POINT === "1" ? observationPoint() : undefined,
   platform: PLATFORMS[`${process.platform}-${process.arch}`] ?? `${process.platform}-${process.arch}`,
   pin: { version: chromium.browserVersion, revision: chromium.revision },
   approvedList: await identity.loadApproved(new URL("approved-browser.json", import.meta.url)),

@@ -935,20 +935,19 @@ class WorkflowKeepsRuntimeInactive(unittest.TestCase):
             text = open(os.path.join(directory, name), encoding="utf-8").read()
             self.assertNotIn("pull_request_target", text.replace("Never switch to pull_request_target", ""), name)
             for forbidden in ("preflight.sh", "signport-cft.apparmor", "apparmor_parser", "--no-sandbox", "unshare", "unprivileged_userns"):
-                if name == "standin-campaign.yml" and forbidden == "unprivileged_userns":
-                    continue  # read-only sysctl facts of the harmless stand-in campaign; asserted in test_browser_runtime_prep
+                if name in ("standin-campaign.yml", "browser-campaign.yml") and forbidden == "unprivileged_userns":
+                    continue  # read-only sysctl facts of the two campaigns; asserted in test_browser_runtime_prep
                 self.assertNotIn(forbidden, text, (name, forbidden))
 
-    def test_runtime_preparation_files_are_not_wired_and_marked_proposal(self):
-        for name in ("preflight.sh", "signport-cft.apparmor.in"):
-            text = open(os.path.join(ROOT, "apps/extension/tests/browser/linux", name), encoding="utf-8").read()
-            self.assertIn("PROPOSAL ONLY", text)
+    def test_the_apparmor_template_is_the_reviewed_one_and_only_the_browser_campaign_loads_it(self):
         profile = open(os.path.join(ROOT, "apps/extension/tests/browser/linux/signport-cft.apparmor.in"), encoding="utf-8").read()
+        self.assertIn("Loaded ONLY by the Browser campaign workflow", profile)
         body = "\n".join(l for l in profile.splitlines() if not l.lstrip().startswith("#"))
         self.assertEqual(body.count("userns,"), 1)
         self.assertNotIn("capability", body)
         self.assertIn("@@CFT_ROOT@@/chrome-linux64/chrome", body)
         self.assertNotIn("*", body)
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "apps/extension/tests/browser/linux/preflight.sh")))
 
     def test_acquisition_record_is_not_referenced_by_the_extension_scripts(self):
         for directory in ("apps/extension/src", "apps/extension/scripts", "apps/extension/tests/browser"):

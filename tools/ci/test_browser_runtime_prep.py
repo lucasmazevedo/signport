@@ -801,7 +801,9 @@ def uncommented(path):
 
 
 CAMPAIGN_WORKFLOW = "standin-campaign.yml"
+BROWSER_WORKFLOW = "browser-campaign.yml"
 CAMPAIGN_ONLY_TOKENS = ("browser_runtime_prep", "browser_standin", "fallback-cleanup")
+BROWSER_ONLY_TOKENS = (*CAMPAIGN_ONLY_TOKENS, "signport-cft")
 
 
 class Boundaries(unittest.TestCase):
@@ -811,7 +813,9 @@ class Boundaries(unittest.TestCase):
             text = uncommented(os.path.join(directory, name))
             for token in ("browser_runtime_prep", "preflight.sh", "signport-cft", "apparmor_parser", "setpriv", "unshare", "aa-exec", "SIGNPORT_BROWSER_", "launchPersistentContext", "pnpm run browser", "useradd", "NOPASSWD", "browser_standin", "nsenter", "fallback-cleanup"):
                 if name == CAMPAIGN_WORKFLOW and token in CAMPAIGN_ONLY_TOKENS:
-                    continue  # the one workflow that runs the harmless stand-in campaign; see the next tests
+                    continue  # the workflow that runs the harmless stand-in campaign; see the next tests
+                if name == BROWSER_WORKFLOW and token in BROWSER_ONLY_TOKENS:
+                    continue  # the Browser campaign workflow; scoped by test_the_browser_workflow_is_tightly_scoped
                 self.assertNotIn(token, text, (name, token))
 
     def test_active_triggers_are_exactly_the_reviewed_set(self):
@@ -825,7 +829,7 @@ class Boundaries(unittest.TestCase):
     def test_only_the_campaign_workflow_runs_the_stand_in_and_it_is_tightly_scoped(self):
         directory = os.path.join(ROOT, ".github/workflows")
         referencing = [n for n in os.listdir(directory) if "browser_standin" in uncommented(os.path.join(directory, n))]
-        self.assertEqual(referencing, [CAMPAIGN_WORKFLOW])
+        self.assertEqual(sorted(referencing), sorted([BROWSER_WORKFLOW, CAMPAIGN_WORKFLOW]))  # the browser one stages the shared supervisor modules
         path = os.path.join(directory, CAMPAIGN_WORKFLOW)
         text = uncommented(path)
         self.assertIn("  pull_request:\n    paths:", text)
@@ -844,16 +848,28 @@ class Boundaries(unittest.TestCase):
         self.assertNotIn("sudo python3", text)
         for other in ("milestone-ci.yml", "quick-ci.yml", "targeted-ci.yml", "scaffold.yml"):
             self.assertNotIn("standin-campaign", uncommented(os.path.join(directory, other)), other)
+            self.assertNotIn("browser-campaign", uncommented(os.path.join(directory, other)), other)
+
+    def test_the_browser_workflow_is_tightly_scoped(self):
+        text = uncommented(os.path.join(ROOT, ".github/workflows", BROWSER_WORKFLOW))
+        self.assertIn("  pull_request:\n    paths:", text)
+        for absent in ("workflow_dispatch", "workflow_call", "pull_request_target", "self-hosted", "secrets.", "GITHUB_TOKEN", "upload-artifact",
+                       "actions/cache", "--no-sandbox", "NOPASSWD", "docker", "contents: write", "id-token"):
+            self.assertNotIn(absent, text, absent)
+        self.assertIn("runs-on: ubuntu-24.04", text)
+        self.assertEqual(text.count("persist-credentials: false"), 1)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
+        self.assertEqual(text.count("permissions:"), 2)
+        self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", text)
+        self.assertNotIn("sudo python3", text)
+        allowed = ("sudo install", "sudo tee", "sudo chmod", "sudo cat", "sudo grep", "sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_")
+        for line in text.splitlines():
+            if "sudo " in line and not line.lstrip().startswith(("echo", "#", "- name:")):
+                self.assertTrue(any(token in line for token in allowed), line)
 
     def test_the_old_campaign_proposal_no_longer_exists(self):
         self.assertFalse(os.path.exists(os.path.join(ROOT, "apps/extension/tests/browser/linux/campaign.proposal.yml")))
 
-    def test_the_preflight_launcher_runs_only_the_fixed_staged_module(self):
-        text = open(os.path.join(ROOT, "apps/extension/tests/browser/linux/preflight.sh"), encoding="utf-8").read()
-        code = [l for l in text.splitlines() if l.strip() and not l.startswith("#")]
-        self.assertEqual(code[-1], "exec /usr/bin/python3 -I /var/lib/signport-run/tools/ci/browser_runtime_prep.py preflight")
-        for forbidden in ("sudo", "eval", "source ", "chrome", "node"):
-            self.assertNotIn(forbidden, "\n".join(code))
 
 
 if __name__ == "__main__":

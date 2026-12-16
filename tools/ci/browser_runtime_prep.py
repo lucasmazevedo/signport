@@ -33,7 +33,8 @@ HEX = re.compile(r"^[0-9a-fA-F]+$")
 IP_CANDIDATES = ("/usr/sbin/ip", "/usr/bin/ip", "/sbin/ip", "/bin/ip")
 
 # The runtime environment is an allow-list, not a deny-list: anything not named here is refused.
-ALLOWED_ENVIRONMENT = ("HOME", "PATH", "TMPDIR", "SIGNPORT_EXEC_USER", "SIGNPORT_HOST_NETNS", "SIGNPORT_BROWSER_DIR", "SIGNPORT_BROWSER_PATH")
+ALLOWED_ENVIRONMENT = ("HOME", "PATH", "TMPDIR", "SIGNPORT_EXEC_USER", "SIGNPORT_HOST_NETNS", "SIGNPORT_BROWSER_DIR", "SIGNPORT_BROWSER_PATH",
+                       "SIGNPORT_BROWSER_RESULT_DIR", "SIGNPORT_BROWSER_SCOPE", "SIGNPORT_OBSERVATION_POINT", "SIGNPORT_LAUNCH_MODE")
 EXPECTED_PATH = "/usr/bin:/bin"
 # Chromium arguments that would weaken the sandbox; none may appear on any supervised command line.
 FORBIDDEN_ARGUMENTS = ("--no-sandbox", "--disable-namespace-sandbox", "--disable-seccomp-filter-sandbox", "--disable-gpu-sandbox", "--single-process", "--no-zygote")

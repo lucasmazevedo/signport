@@ -219,15 +219,17 @@ class Supervised:
             if len(self.buffer) >= MAX_HANDSHAKE_BYTES or not READY.startswith(self.buffer):
                 raise Refusal("the handshake is not the expected READY line")
 
-    def release(self):
-        """Allow the stand-in past the synchronization point. Only after every required check passed."""
+    def release(self, keep_stdin=False):
+        """Allow the stand-in past the synchronization point. Only after every required check passed. `keep_stdin` leaves the
+        pipe open for the browser campaign, whose released process is observed from outside and answers on the same pipe."""
         if self.denied:
             raise Refusal("a denied stand-in cannot be released")
         self.released = True
         try:
             self.child.stdin.write(GO)
             self.child.stdin.flush()
-            self.child.stdin.close()
+            if not keep_stdin:
+                self.child.stdin.close()
         except OSError:
             raise Refusal("the stand-in went away before it could be released") from None
 

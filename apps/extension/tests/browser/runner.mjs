@@ -355,6 +355,9 @@ export async function run(deps) {
     // 3. Discovery isolation: the same host name, registered in one profile and absent from another that exists at once.
     const first = targets[0];
     const registered = await open("isolation profile A", first);
+    // External observation point (browser sandbox evidence, B-14): the supervisor inspects the live process tree from
+    // outside and can refuse the run here, before any scenario. Absent unless the harness supplies it.
+    await deps.observe?.("browser-up");
     await registered.register();
     const positive = await popup(registered, {
       id: "isolation: registered profile",
@@ -362,6 +365,7 @@ export async function run(deps) {
       texts: { status: "^Connected$", error: "^—$" },
       trace: [["getVersion"], ["getVersion", "getCapabilities"]],
     });
+    await deps.observe?.("host-live");
     const unregistered = await open("isolation profile B", first);
     const stateBefore = (await deps.fs.readTrace(registered.space)).length;
     const negative = await popup(unregistered, {
@@ -387,6 +391,19 @@ export async function run(deps) {
       separateDirectories: separate,
     };
     if (evidence.isolation.status !== "passed") return;
+    if (deps.scope === "smoke") {
+      // The smoke scope stops after the discovery-isolation experiment. Its two launches are recorded as scenarios of their own.
+      record(
+        { id: "smoke: registered profile", group: "smoke", target: first, label: LABEL(first) },
+        positive.failures,
+      );
+      record(
+        { id: "smoke: unregistered profile", group: "smoke", target: first, label: LABEL(first) },
+        negative.failures,
+      );
+      evidence.scope = "smoke";
+      return;
+    }
 
     // 4. Per target, in a fresh profile each: the basic scenarios, then every canonical fixture scenario.
     for (const target of targets) {

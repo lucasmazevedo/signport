@@ -323,6 +323,54 @@ describe("a complete run", () => {
   });
 });
 
+describe("external observation points and the smoke scope", () => {
+  it("calls the observation hook at the two points, in order, before any scenario is recorded", async () => {
+    const w = world();
+    const phases = [];
+    const { evidence, exitCode } = await run({
+      ...w.deps,
+      observe: async (phase) => phases.push([phase, w.launches.length]),
+    });
+    expect(exitCode).toBe(EXIT.PASSED);
+    expect(phases.map(([phase]) => phase)).toEqual(["browser-up", "host-live"]);
+    expect(phases[0][1]).toBe(1); // after the first launch, before the second profile exists
+    expect(phases[1][1]).toBe(1);
+    expect(evidence.counts.passed).toBe(2 * SCENARIOS_PER_TARGET);
+  });
+  it("stops the run, launching nothing further, when the observation refuses", async () => {
+    const w = world();
+    const { evidence, exitCode } = await run({
+      ...w.deps,
+      observe: async () => {
+        throw new Error("the external observation refused the run at browser-up");
+      },
+    });
+    expect([exitCode, evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(evidence.reasons.join()).toMatch(/refused the run at browser-up/);
+    expect(evidence.scenarios).toEqual([]);
+    expect(w.launches.length).toBe(1);
+    expect(w.removed.sort()).toEqual(w.created.sort());
+  });
+  it("the smoke scope runs exactly the two isolation launches, counts the rest as blocked, and is not a full pass", async () => {
+    const w = world();
+    const { evidence, exitCode } = await run({ ...w.deps, scope: "smoke" });
+    expect([exitCode, evidence.status, evidence.scope]).toEqual([EXIT.PASSED, STATUS.PASSED, "smoke"]);
+    expect(w.launches.length).toBe(2);
+    expect(evidence.scenarios.map((scenario) => scenario.id)).toEqual([
+      "smoke: registered profile",
+      "smoke: unregistered profile",
+    ]);
+    expect(evidence.counts.passed).toBe(2);
+    expect(evidence.counts.blocked).toBe(2 * SCENARIOS_PER_TARGET - 2);
+    expect(evidence.isolation.status).toBe("passed");
+  });
+  it("the full scope is the default and records no scope", async () => {
+    const w = world();
+    const { evidence } = await run(w.deps);
+    expect(evidence.scope).toBeUndefined();
+  });
+});
+
 describe("failure handling and cleanup", () => {
   it("cleans up after a failed launch", async () => {
     const w = world({
