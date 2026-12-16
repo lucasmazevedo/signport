@@ -693,7 +693,13 @@ def check_mount_topology(text, run_path="/run"):
     at_run = [e for e in entries if e["mountpoint"] == run_path]
     if not at_run:
         raise Refusal(f"nothing is mounted at {run_path}: the host directory is visible")
-    top = max(at_run, key=lambda e: e["id"])
+    # Mount ids come from a recycling allocator and do not order the stack. The top mount is the one that no other /run mount
+    # sits on (its id is nobody's parent); there must be exactly one.
+    parents = {e["parent"] for e in at_run}
+    tops = [e for e in at_run if e["id"] not in parents]
+    if len(tops) != 1:
+        raise Refusal(f"the stack of mounts at {run_path} is ambiguous")
+    top = tops[0]
     if top["fstype"] != "tmpfs":
         raise Refusal(f"the top mount at {run_path} is {top['fstype']}, not a private tmpfs")
     missing = [o for o in ("ro", "nosuid", "nodev", "noexec") if o not in top["options"]]

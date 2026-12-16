@@ -97,6 +97,9 @@ class Ops:
     def track(self, supervised):
         """Called with the supervised stand-in of the current case; the real implementation needs nothing."""
 
+    def observe_launcher(self, supervised):
+        """Called before the case's processes are killed: a chance to note what the launcher still holds."""
+
 
 def _always_refuse():
     raise Refusal("a deliberate denial: the stand-in must not be released")
@@ -179,6 +182,10 @@ def run_case(case, ops, allow_release=True, sleep=time.sleep, now=time.monotonic
         problems.append(f"lifecycle refused: {error}")
     finally:
         if supervised.child is not None:
+            try:
+                ops.observe_launcher(supervised)
+            except Exception:  # noting a namespace is evidence for the cleanup, never a reason to skip the kill below
+                pass
             supervised.kill_group()
         inactive = _confirm_inactive(supervised, ops, sleep, now) if supervised.child is not None else True
         if supervised.child is not None:
@@ -381,6 +388,19 @@ class RealOps(Ops):
             raise Refusal("the control socket path is not a root-owned socket; not removing it")
         os.unlink(MOUNT_CONTROL_SOCKET)
         return "removed"
+
+    def observe_launcher(self, supervised):
+        """The root launcher (unshare) holds the new mount namespace from before it forks, also in a case that never reaches the
+        inspection (no handshake, early exit). Note it so the residue check covers those cases."""
+        child = supervised.child
+        if child is None or child.poll() is not None:
+            return
+        try:
+            seen = rp.read_namespace(child.pid, "mnt", self.proc_root)
+        except Refusal:
+            return
+        if seen != self.host_ns.get("mnt"):
+            self.seen_mount_namespaces.add(seen)
 
     def namespace_residue(self):
         """No process of any identity may still hold a mount namespace that a stand-in ran in."""

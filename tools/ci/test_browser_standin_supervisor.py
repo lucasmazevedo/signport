@@ -235,7 +235,7 @@ PRIVATE_MOUNTINFO = (
 )
 
 
-def full_proc(base, pid=900, uid=1500, gid=1500, net="net:[10]", pidns="pid:[20]", user="user:[3]", route4=ROUTE4, route6=ROUTE6, dev=NET_DEV, groups="", fds=(0, 1, 2), environ=b"HOME=/h\0PATH=/usr/bin:/bin\0TMPDIR=/t\0", mnt="mnt:[30]", mountinfo=PRIVATE_MOUNTINFO):
+def full_proc(base, pid=900, uid=1500, gid=1500, net="net:[10]", pidns="pid:[20]", user="user:[3]", route4=ROUTE4, route6=ROUTE6, dev=NET_DEV, groups="", fds=(0, 1, 2), environ=b"HOME=/h\0PATH=/usr/bin:/bin\0TMPDIR=/t\0", mnt="mnt:[30]", mountinfo=PRIVATE_MOUNTINFO, cwd="/"):
     fake_proc(base, pid, 1, uid, start=500)
     d = os.path.join(base, str(pid))
     open(os.path.join(d, "status"), "w").write(
@@ -257,6 +257,10 @@ def full_proc(base, pid=900, uid=1500, gid=1500, net="net:[10]", pidns="pid:[20]
             os.unlink(link)
         os.symlink("/dev/null" if fd else "pipe:[1]", link)
     open(os.path.join(d, "mountinfo"), "w").write(mountinfo)
+    cwd_link = os.path.join(d, "cwd")
+    if os.path.lexists(cwd_link):
+        os.unlink(cwd_link)
+    os.symlink(cwd, cwd_link)
     for required in ("run", "tmp", "dev", "etc", "var"):
         os.makedirs(os.path.join(d, "root", required), exist_ok=True)
     if not os.path.lexists(os.path.join(d, "root", "var", "run")):
@@ -1023,7 +1027,22 @@ class MountBoundary(unittest.TestCase):
 
     def test_the_top_mount_at_run_is_what_counts_not_the_covered_host_mount(self):
         covered = "15 20 0:20 / /run rw,nosuid - tmpfs tmpfs rw\n16 15 0:21 / /run/user/1001 rw - tmpfs tmpfs rw\n"
-        self.assertEqual(rp.check_mount_topology(covered + PRIVATE_MOUNTINFO)["tmpfsId"], 30)
+        stacked = PRIVATE_MOUNTINFO.replace("30 20 0:25", "30 15 0:25")  # the private tmpfs sits ON the host's /run mount
+        self.assertEqual(rp.check_mount_topology(covered + stacked)["tmpfsId"], 30)
+
+    def test_the_stack_is_read_by_parentage_not_by_mount_id_order(self):
+        """R-2: ids are recycled, so the private tmpfs may have a SMALLER id than the host /run mount it covers."""
+        text = (
+            "20 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
+            "25 20 0:20 / /run rw,nosuid - tmpfs tmpfs rw\n"
+            "26 25 0:21 / /run/user/1001 rw - tmpfs tmpfs rw\n"
+            "12 25 0:25 / /run ro,nosuid,nodev,noexec - tmpfs tmpfs rw,size=64k\n"
+        )
+        self.assertEqual(rp.check_mount_topology(text)["tmpfsId"], 12)
+        with self.assertRaises(rp.Refusal):  # two /run mounts with no stacking relation are ambiguous
+            rp.check_mount_topology(text.replace("12 25 0:25", "12 20 0:25"))
+        with self.assertRaises(rp.Refusal):  # the host's writable /run on top of the tmpfs is not private
+            rp.check_mount_topology(text + "13 12 0:30 / /run rw - tmpfs tmpfs rw\n")
 
     def test_every_way_the_private_view_can_be_missing_or_leaky_is_refused(self):
         base = PRIVATE_MOUNTINFO
@@ -1294,6 +1313,63 @@ class MountBoundary(unittest.TestCase):
         full_proc(self.proc, pid=901)  # its mnt link is mnt:[30]
         with self.assertRaises(rp.Refusal):
             ops.namespace_residue()
+
+    def test_the_launcher_of_a_case_that_never_reaches_inspection_is_noted_for_the_residue_check(self):
+        """R-3: unshare holds the new mount namespace itself; a silent or early-exit case never reaches evaluate."""
+        ops = self.real_ops()
+        full_proc(self.proc, pid=950, mnt="mnt:[77]")
+
+        class Child:
+            pid = 950
+
+            def poll(self):
+                return None
+
+        class Supervised:
+            child = Child()
+
+        ops.observe_launcher(Supervised())
+        self.assertEqual(ops.seen_mount_namespaces, {"mnt:[77]"})
+        Supervised.child.poll = lambda: 0  # an exited launcher holds nothing
+        full_proc(self.proc, pid=951, mnt="mnt:[78]")
+        Child.pid = 951
+        ops.observe_launcher(Supervised())
+        self.assertEqual(ops.seen_mount_namespaces, {"mnt:[77]"})
+        host = full_proc(self.proc, pid=952, mnt=HOST["mnt"])
+        Child.pid = 952
+        Supervised.child.poll = lambda: None
+        ops.observe_launcher(Supervised())
+        self.assertEqual(ops.seen_mount_namespaces, {"mnt:[77]"})  # the host's own namespace is never recorded
+        # and the case runner calls it for the real silent case, before the kill
+        calls = []
+
+        class Spy(FakeOps):
+            def observe_launcher(self, supervised):
+                calls.append(supervised.child is not None)
+
+        tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", tmp]))
+        camp.run_case(next(c for c in camp.CASES if c.name == "negative-missing-handshake"), Spy(tmp, scripted))
+        self.assertEqual(calls, [True])
+
+    def test_the_stand_in_starts_in_the_root_directory_and_a_workspace_cwd_is_refused(self):
+        """R-1: a held working directory inside the runner workspace would bypass the absolute-path protection evidence."""
+        seen = {}
+
+        def popen(argv, **kwargs):
+            seen.update(kwargs)
+            raise OSError("not started")
+
+        with self.assertRaises(rp.Refusal):
+            sv.Supervised(["/bin/true"], {}, popen=popen).start()
+        self.assertEqual(seen.get("cwd"), "/")
+        self.assertTrue(self.evaluate(full_proc(self.proc))["cwd"]["ok"])
+        bad = self.evaluate(full_proc(self.proc, pid=960, cwd="/home/runner/work/signport/signport"))
+        self.assertFalse(bad["cwd"]["ok"])
+        self.assertIn("/home/runner/work", bad["cwd"]["detail"])
+        identity = full_proc(self.proc, pid=961)
+        os.unlink(os.path.join(self.proc, "961", "cwd"))
+        self.assertFalse(self.evaluate(identity)["cwd"]["ok"])  # an unreadable working directory is no pass
 
     def test_the_host_mount_namespace_is_never_recorded_as_a_campaign_namespace(self):
         """Observed on the runner: the mount negative control runs IN the host namespace, which every host process holds."""

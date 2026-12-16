@@ -185,6 +185,7 @@ class Supervised:
                 env=self.env,
                 close_fds=True,
                 start_new_session=True,
+                cwd="/",
             )
         except OSError as error:
             raise Refusal(f"the stand-in could not be launched: {type(error).__name__}") from None
@@ -433,6 +434,7 @@ def evaluate_standin(identity, host_ns, uid, gid, runner_uid, proc_root="/proc",
     record("network-proc", lambda: inspect_network_from_outside(pid, proc_root))
     # The mount boundary: the stand-in's OWN filesystem view, read from outside through /proc/<pid>, never the host's.
     view = f"{proc_root}/{pid}/root"
+    record("cwd", lambda: _cwd_is_root(pid, proc_root))
     record("namespace-mnt", lambda: rp.check_namespace_isolated(host_ns["mnt"], rp.read_namespace(pid, "mnt", proc_root), "mount"))
     record("mount-topology", lambda: rp.check_mount_topology(read_text(f"{proc_root}/{pid}/mountinfo")))
     record("run-alias", lambda: rp.check_run_alias(view))
@@ -441,6 +443,18 @@ def evaluate_standin(identity, host_ns, uid, gid, runner_uid, proc_root="/proc",
         record(name, fn)
     record("identity-after", lambda: same_process(identity, proc_root) and {"pid": pid})
     return results
+
+
+def _cwd_is_root(pid, proc_root):
+    """A stand-in must not start with a working directory inside a tree it should not reach (the runner workspace of the
+    supervising step): a held directory reference needs no traversable ancestors."""
+    try:
+        cwd = os.readlink(f"{proc_root}/{pid}/cwd")
+    except OSError as error:
+        raise Refusal(f"cannot read the working directory of {pid}: {type(error).__name__}") from None
+    if cwd != "/":
+        raise Refusal(f"the stand-in's working directory is {cwd}, not /")
+    return "/"
 
 
 def _pid_ns_differs(host_identity, pid, proc_root):
