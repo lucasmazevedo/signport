@@ -1,0 +1,34 @@
+{
+  "comment": "ACQUISITION-ONLY identity of the Linux Chrome for Testing archive (plan P3, P3-Q10). It lets tools/ci/browser_acquire.py verify, on a clean machine, that the archive and the extracted tree are exactly the ones the maintainer conditionally approved for acquisition. It is NOT a runtime authorization: the browser runner never reads this file (it reads approved-browser.json, which stays empty until the maintainer separately approves execution), a successful acquisition promotes nothing, and nothing here is updated automatically.",
+  "authorization": "acquisition-only",
+  "browser": {
+    "platform": "linux64",
+    "version": "156.0.8078.4",
+    "playwrightRevision": "1248",
+    "chromiumSourceRevision": "1706539"
+  },
+  "source": {
+    "metadataUrl": "https://googlechromelabs.github.io/chrome-for-testing/156.0.8078.4.json",
+    "archiveUrl": "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/linux64/chrome-linux64.zip",
+    "bucket": "chrome-for-testing-public",
+    "object": "156.0.8078.4/linux64/chrome-linux64.zip",
+    "generation": "1790731355934588",
+    "metageneration": "1",
+    "md5Base64": "D6KeKI8XxyrsWr0noqMHcQ==",
+    "crc32cBase64": "pwhCQg=="
+  },
+  "archive": {
+    "sha256": "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79",
+    "bytes": 200345244,
+    "entries": 309,
+    "files": 301,
+    "directories": 8
+  },
+  "tree": {
+    "root": "chrome-linux64",
+    "executable": "chrome-linux64/chrome",
+    "files": 301,
+    "bytes": 420921737,
+    "digest": "802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb"
+  }
+}

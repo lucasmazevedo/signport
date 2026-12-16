@@ -53,6 +53,20 @@ No third-party GPL or AGPL runtime dependency. Development-only tools (`pytest`,
 
 No runtime dependencies. Development dependencies (Redocly CLI, Ajv, Vitest and their transitive packages) are not distributed; `lightningcss` (MPL-2.0) arrives transitively through Vitest as a development tool, and the rest are MIT, ISC, BSD-3-Clause or Apache-2.0 (`pnpm licenses list`).
 
+## Extension (`apps/extension`)
+
+Code inside the built extension (P3-D1 candidate and synthetic artifacts):
+
+| Component | Version | Licence | Kind |
+|---|---|---|---|
+| `wxt` | 0.21.5 | MIT (declared; the package ships no LICENSE file; `package.json` author: Aaron Klinker; the copyright line was **not** verified from a shipped file and is not recorded here) | package code, small runtime parts |
+| `@wxt-dev/browser` | 0.3.10 | MIT (LICENSE shipped) | package code |
+| `ajv` | 8.20.0 | MIT (Evgeny Poberezkin) | runtime helpers; generated validator code is derived from the SignPort schemas through Ajv |
+| `fast-deep-equal` | 3.1.3 | MIT (Evgeny Poberezkin) | package code |
+| Rolldown runtime helpers | from `rolldown` 1.3.4 | MIT (Copyright (c) 2024-present VoidZero Inc. & Contributors) | bundler-injected code in every output: the CommonJS wrapper, property copying and ESM interop helpers, derived from esbuild (MIT, Copyright (c) 2020 Evan Wallace, listed in Rolldown's THIRD-PARTY-LICENSE) |
+
+The Rolldown helpers belong to no lockfile package that the source-map scan reports; they are present in `background.js` of every output and the evidence build checks that they are found there. Before any distribution the exact WXT copyright notice must be taken from the upstream LICENSE of the exact version or commit and added here; until then none is asserted. A distributed artifact must carry all of these copyright and permission notices; no extension artifact is distributed and none of this changes a licence grant. `lightningcss` (MPL-2.0) and the other development dependencies are not bundled. Inventory, provenance gaps and the scoped development-only decision: `apps/extension/DEPENDENCIES.md`.
+
 ## Normative and trust artifacts
 
 ICP-Brasil root certificates, LPAs and signature policies are obtained by the operator from official ITI channels and are not included in the repository; their redistribution rights are an open gate (L08).

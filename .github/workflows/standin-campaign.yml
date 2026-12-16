@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+#
+# Browser-free isolation campaign for a HARMLESS stand-in, on a disposable GitHub-hosted Ubuntu 24.04 runner. It runs no
+# browser, loads no AppArmor profile and approves no runtime (approved-browser.json stays empty). A trusted root
+# supervisor (tools/ci/browser_standin_campaign.py) creates one dedicated account, owns the stand-in as a child process,
+# inspects it FROM OUTSIDE through /proc/<pid> and nsenter, decides, releases or denies it, terminates it, reads its
+# untrusted claim per case after process absence is confirmed and BEFORE any runtime resource is removed, then removes
+# only campaign-owned resources. A failed setup check forbids releasing any stand-in. Privileged commands use
+# /usr/bin/python3 -B -I (no PATH or secure_path lookup, no bytecode in the staged tree).
+#
+# Six mandatory cases: positive-isolated; negative-not-isolated (same launch WITHOUT the network namespace, rejected
+# for the host-namespace reason, denied with exit 3); negative-forged-claim-not-isolated (released on purpose only when
+# the intended network rejection was achieved and nothing else failed, to show a forged "passed" claim does not count);
+# negative-forced-preflight-denial; negative-missing-handshake; negative-early-exit (the stand-in's own status 4);
+# negative-not-mount-isolated (the same launch WITHOUT the private mount namespace: rejected for the host-mount reason).
+# Mount boundary: the stand-in runs in its own mount namespace (private propagation) with a read-only empty tmpfs over /run,
+# created as root before the identity is dropped; the supervisor verifies it from outside (mount namespace identity,
+# mountinfo topology, /var/run alias, a socket scan of the stand-in's OWN filesystem view, and a synthetic socket that the
+# dedicated identity reaches from the host view but must not see inside). The system-socket allow-list is unchanged.
+# Whatever the first real run shows about unlisted sockets is evidence for the maintainer, not an error to silence.
+# Trigger: pull_request only (never the privileged-target trigger), path-filtered, same-repository PRs only. Not part of Full
+# Milestone CI. A green run is evidence about the harmless stand-in only; it is not Chromium readiness.
+name: Stand-in isolation campaign
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/standin-campaign.yml"
+      - "tools/ci/browser_runtime_prep.py"
+      - "tools/ci/browser_standin_supervisor.py"
+      - "tools/ci/browser_standin_campaign.py"
+      - "tools/ci/browser_standin.py"
+permissions:
+  contents: read
+concurrency:
+  group: standin-campaign-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  isolation-standin:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Host facts (read only)
+        run: |
+          set -euo pipefail
+          uname -mr
+          id
+          for key in kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces kernel.unprivileged_userns_clone kernel.yama.ptrace_scope; do
+            printf '%s=%s\n' "$key" "$(sysctl -n "$key" 2>/dev/null || echo ABSENT)"
+          done
+      - name: Stage the trusted tree (root-owned, outside the runner home; refuses a pre-existing one)
+        run: |
+          set -euo pipefail
+          test ! -e /var/lib/signport-run
+          test -z "$(getent passwd sp-run)"
+          sudo install -d -m 0755 -o root -g root /var/lib/signport-run /var/lib/signport-run/tools /var/lib/signport-run/tools/ci
+          for f in browser_runtime_prep.py browser_standin_supervisor.py browser_standin_campaign.py browser_standin.py; do
+            sudo install -m 0644 -o root -g root "tools/ci/$f" "/var/lib/signport-run/tools/ci/$f"
+          done
+          printf 'signport-standin-campaign\n' | sudo tee /var/lib/signport-run/.campaign-owned > /dev/null
+          sudo chmod 0644 /var/lib/signport-run/.campaign-owned
+      - name: Synthetic marker (a made-up value in a runner-owned private directory; no real credential is touched)
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$RUNNER_TEMP/sp-marker"
+          printf 'synthetic-marker-not-a-secret\n' > "$RUNNER_TEMP/sp-marker/marker"
+          chmod 0600 "$RUNNER_TEMP/sp-marker/marker"
+      - name: Supervised campaign (all trusted paths are passed explicitly, sudo resets the environment)
+        run: |
+          set -uo pipefail
+          status=0
+          sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_standin_campaign.py \
+            --evidence "$RUNNER_TEMP/standin-evidence.json" \
+            --runner-uid "$(id -u)" \
+            --runner-home "$HOME" \
+            --workspace "$GITHUB_WORKSPACE" \
+            --runner-temp "$RUNNER_TEMP" \
+            --marker "$RUNNER_TEMP/sp-marker/marker" \
+            --github-env "$GITHUB_ENV" \
+            --github-path "$GITHUB_PATH" \
+            --github-output "$GITHUB_OUTPUT" \
+            --github-state "$GITHUB_STATE" \
+            --github-step-summary "$GITHUB_STEP_SUMMARY" || status=$?
+          if [ -f "$RUNNER_TEMP/standin-evidence.json" ]; then
+            sudo cat "$RUNNER_TEMP/standin-evidence.json"
+            {
+              echo '### Browser-free stand-in campaign'
+              echo 'Evidence of an unprivileged stand-in only: no browser was run, no AppArmor profile was loaded, no Chromium sandbox claim is made.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - name: Fallback cleanup, only for a campaign that died before its own cleanup, and an assertion of no residue
+        if: always()
+        run: |
+          set -uo pipefail
+          status=0
+          if [ -d /var/lib/signport-run ] || [ -n "$(getent passwd sp-run)" ] || [ -d /var/lib/sp-run-tmp ] || [ -e /run/sp-mount-control.sock ]; then
+            if [ -f /var/lib/signport-run/tools/ci/browser_standin_campaign.py ]; then
+              sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_standin_campaign.py --fallback-cleanup || status=$?
+            else
+              echo 'residue exists but the trusted cleanup code is gone: manual attention needed'
+              status=1
+            fi
+          fi
+          test ! -e /var/lib/signport-run || status=1
+          test -z "$(getent passwd sp-run)" || status=1
+          test ! -e /var/lib/sp-run-tmp || status=1
+          test ! -e /run/sp-mount-control.sock || status=1
+          exit "$status"

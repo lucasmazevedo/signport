@@ -38,3 +38,8 @@ apps/desktop/.dotnet/
 apps/desktop/.dotnet-download/
 apps/desktop/.dotnet-home/
 apps/desktop/.nuget/
+
+# Campaign evidence copied out of CI logs belongs in the private records, never in the tree (de309a6 added one by mistake)
+/last.json
+/*-evidence.json
+/campaign-evidence*.json

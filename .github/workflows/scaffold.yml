@@ -26,6 +26,7 @@ jobs:
     outputs:
       desktop: ${{ steps.changes.outputs.desktop }}
       integration: ${{ steps.changes.outputs.integration }}
+      extension: ${{ steps.changes.outputs.extension }}
     steps:
       - name: Validate invocation
         env:
@@ -38,7 +39,7 @@ jobs:
         run: |
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full commit SHA" >&2; exit 1; }
           case "$MODE:$SCOPE" in
-            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub|targeted:desktop|targeted:host-core|targeted:integration) ;;
+            quick:|full:|targeted:governance|targeted:protocol|targeted:engine|targeted:hub|targeted:desktop|targeted:host-core|targeted:integration|targeted:extension) ;;
             *) echo "Invalid validation scope" >&2; exit 1 ;;
           esac
           if [[ "$SCOPE" == hub ]]; then
@@ -52,7 +53,7 @@ jobs:
           esac
           printf 'Mode %s\nRevision %s\nScope %s\nHub tests %s\nMutation selector %s\nCorpus scale %s\n' \
             "$MODE" "$REVISION" "$SCOPE" "$HUB_TESTS" "$MUTATION_MATCH" "$CORPUS_SCALE"
-      # Quick CI runs the Desktop job only when the pull request touches Desktop, the protocol or CI.
+      # Quick CI runs a component job only when the pull request touches it or one of its inputs.
       # The revision is the pull request merge commit, so its first parent is the base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.mode == 'quick'
@@ -60,17 +61,12 @@ jobs:
           ref: ${{ inputs.revision }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Detect Desktop-relevant changes
+      - name: Detect component-relevant changes
         id: changes
         if: inputs.mode == 'quick'
-        run: |
-          files=$(git diff --name-only HEAD^1 HEAD)
-          if grep -qE '^(apps/desktop/|packages/protocol/|tools/ci/|\.github/workflows/)' <<<"$files"; then
-            echo "desktop=true" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -qE '^(apps/(desktop|hub|engine)/|packages/protocol/|tests/integration/|tools/ci/|\.github/workflows/)' <<<"$files"; then
-            echo "integration=true" >> "$GITHUB_OUTPUT"
-          fi
+        # Fail closed: classify-diff.sh validates both refs and the classifier output; explicit pipefail shell.
+        shell: bash -eo pipefail {0}
+        run: bash tools/ci/classify-diff.sh HEAD^1 HEAD >> "$GITHUB_OUTPUT"
   check:
     needs: scope
     if: inputs.mode != 'targeted' || inputs.scope == 'governance'
@@ -95,6 +91,8 @@ jobs:
         run: |
           python3 --version
           python3 -I -m unittest discover -s .claude/hooks/tests -v
+      - name: CI scope classification tests
+        run: python3 -I -m unittest discover -s tools/ci -v
   protocol:
     needs: scope
     if: inputs.mode != 'targeted' || inputs.scope == 'protocol' || inputs.scope == 'host-core'
@@ -426,6 +424,113 @@ jobs:
       - name: Targeted mutations of the authorization decisions
         if: runner.os == 'Linux' && inputs.mode != 'quick'
         run: . eng/env.sh && python3 -I eng/mutate.py
+  # P3 browser extension (plan P3 §10): Quick CI when relevant, or Targeted `extension`. Not part of Full
+  # Milestone CI, which belongs to P2.
+  extension:
+    needs: scope
+    if: >-
+      (inputs.mode == 'quick' && needs.scope.outputs.extension == 'true') ||
+      (inputs.mode == 'targeted' && inputs.scope == 'extension')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Node.js from the official distribution (verified)
+        working-directory: .
+        run: bash tools/ci/install-node.sh "$RUNNER_TEMP/node-v22.19.0"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/extension/package.json
+      - name: Toolchain versions (fail unless the verified runtime is the one in use)
+        run: |
+          expected=$(readlink -f "$RUNNER_TEMP/node-v22.19.0/bin/node")
+          test "$(readlink -f "$(command -v node)")" = "$expected"
+          test "$(node --version)" = 'v22.19.0'
+          test "$(pnpm --version)" = '12.4.2'
+      - run: pnpm install --frozen-lockfile
+      - name: Package scripts resolve the verified runtime
+        run: test "$(pnpm exec node -p 'process.execPath')" = "$(readlink -f "$RUNNER_TEMP/node-v22.19.0/bin/node")"
+      - name: Dependency and licence inventory
+        # Exit status AND the positive completion line: a gate that exits 0 without running is a failure.
+        run: >-
+          bash ../../tools/ci/require-completion.sh
+          'Recorded evidence checked for consistency; publisher signatures and attestations were not cryptographically reverified during this run.'
+          pnpm run deps:check
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm test
+      - name: Eight builds (determinism, candidate and synthetic equivalence, bundled packages)
+        run: pnpm run evidence
+      - name: Artifact checks and negative controls
+        run: pnpm run check:artifacts
+      - name: Browser execution is NOT RUN (the runner must refuse to start)
+        run: |
+          # No browser is named here, so the runner has to report NOT RUN with exit code 2. Any other result,
+          # in particular one that launched something, fails this step.
+          set +e
+          node tests/browser/run.mjs
+          code=$?
+          set -e
+          test "$code" = 2
+          message="Real-browser execution is NOT RUN: the browser artifact needs maintainer approval (plan P3, P3-Q10). D1 is not fully validated."
+          echo "::warning title=Browser execution NOT RUN::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+  # P3 Phase A, ACQUISITION ONLY (plan P3, P3-Q10): a clean GitHub-hosted x86_64 runner downloads the exact Chrome for
+  # Testing archive generation itself and checks it against apps/extension/tests/browser/acquisition-identity.json
+  # with tools/ci/browser_acquire.py (stdlib only). No browser file is executed, nothing is installed and the
+  # result authorizes nothing: approved-browser.json stays empty and no Phase B (runtime) job exists in this file.
+  # A future runtime job needs the separate maintainer approval and its own focused review.
+  browser-acquisition:
+    needs: scope
+    if: >-
+      (inputs.mode == 'quick' && needs.scope.outputs.extension == 'true') ||
+      (inputs.mode == 'targeted' && inputs.scope == 'extension')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Runner identity
+        run: |
+          echo "machine=$(uname -m) kernel=$(uname -r)"
+          test "$(uname -m)" = x86_64
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          grep -E '^(NAME|VERSION_ID)=' /etc/os-release
+      - name: Download, verify and inspect the archive (no browser is executed)
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/browser-acquisition"
+          mkdir -m 700 "$work"
+          status=0
+          python3 -I tools/ci/browser_acquire.py \
+            --identity apps/extension/tests/browser/acquisition-identity.json \
+            --work "$work/work" --evidence "$work/evidence.json" > "$work/summary.md" || status=$?
+          # The result goes to the job log AND the step summary; a failed write fails the step, and a failed
+          # acquisition fails it whatever the writes did. The evidence record holds only an allow-list of fields.
+          cat "$work/summary.md"
+          cat "$work/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          test -s "$work/evidence.json" && cat "$work/evidence.json"
+          test "$status" = 0
+          python3 -I - "$work/evidence.json" <<'PY'
+          import json, sys
+          record = json.load(open(sys.argv[1]))
+          assert record["status"] == "match" and record["browserExecuted"] is False and record["runtimeAuthorization"] == "none"
+          print("acquisition evidence is complete and matching")
+          PY
+          echo "Browser execution is NOT RUN. Acquisition corroborates one exact archive and tree; it does not authorize execution." >> "$GITHUB_STEP_SUMMARY"
   # P2 D6 (plan §9): the Desktop pipeline against the real Hub and Engine over TLS, with SoftHSM and synthetic
   # keys. Test infrastructure performs what P5 will expose. It is no evidence about Windows or real hardware.
   integration:

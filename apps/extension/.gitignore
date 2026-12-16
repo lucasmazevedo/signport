@@ -1,0 +1,3 @@
+# Generated from packages/protocol at build and test time (plan P3 §4); never edited or committed.
+src/generated/
+tests/generated/

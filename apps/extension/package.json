@@ -1,0 +1,34 @@
+{
+  "name": "@signport/extension",
+  "version": "0.0.1",
+  "private": true,
+  "description": "SignPort browser extension (WXT, Manifest V3).",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "gen": "node scripts/gen-validators.mjs",
+    "typecheck": "pnpm run gen && wxt prepare && tsc --noEmit",
+    "lint": "biome check .",
+    "test": "pnpm run gen && vitest run",
+    "test:browser": "node tests/browser/run.mjs",
+    "build": "pnpm run gen && wxt build -b chrome --mv3 && wxt build -b edge --mv3",
+    "build:synthetic": "pnpm run gen && SIGNPORT_ARTIFACT=synthetic wxt build -b chrome --mv3 && SIGNPORT_ARTIFACT=synthetic wxt build -b edge --mv3",
+    "check:artifacts": "node scripts/check-artifacts.mjs",
+    "evidence": "node scripts/build-evidence.mjs",
+    "deps:check": "node scripts/dependencies.mjs check"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "playwright-core": "1.64.1",
+    "typescript": "6.0.3",
+    "vite": "8.4.0",
+    "vitest": "5.1.2",
+    "wxt": "0.21.5"
+  },
+  "packageManager": "pnpm@12.4.2"
+}
