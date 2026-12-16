@@ -2,6 +2,8 @@
 
 **Status: P3-D0 approved as the controlling development plan on 14/12/2026**, subject to the stage-specific authorizations and gates defined in this document. P3 formal component acceptance remains blocked pending P2 formal acceptance. Nothing here is implemented or authorized for implementation. The sequencing exception is [ADR-0018](../architecture/ADR-0018-p3-overlap-with-p2-acceptance.md). §13 separates what the maintainer approved on 14/12/2026, what is approved only as a direction, and what is pending. Items marked *proposal* are not decisions. A bare `Dn` in this plan is a P3 stage; P2 stages and decisions are written `P2 Dn` or `P2-Dn`.
 
+**P3-D1 — SYNTHETIC DEVELOPMENT VALIDATION ACCEPTED (16/12/2026).** Record: [P3-D1 synthetic validation](P3-D1-synthetic-validation.md). Development validation and development integration are not formal P3 acceptance, operational acceptance or production authorization; formal acceptance stays blocked until P2 is accepted.
+
 ## 1. Requirements and scope
 
 Normative: SPEC §8.4 (Native Messaging v1), §27 (multi-instance trust), EXT-01..EXT-07, SEC-01, REL-01, §13 and §28 (exit evidence: Native Messaging and multi-instance flow in Chrome and Edge, security tests of §27); contracts in `packages/protocol` (ADR-0007); `apps/extension/AGENTS.md`.

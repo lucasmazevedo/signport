@@ -691,6 +691,7 @@ def _main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--evidence", required=True)
     parser.add_argument("--candidate", required=True)
+    parser.add_argument("--prepare-only", action="store_true", help="never enter the browser phases, whatever approved-browser.json holds")
     parser.add_argument("--runner-uid", type=int, required=True)
     for name in ("runner-home", "workspace", "runner-temp", "marker", *[v.lower().replace("_", "-") for v in rp.FILE_COMMAND_VARIABLES]):
         parser.add_argument(f"--{name}", required=True)
@@ -751,6 +752,8 @@ def _main(argv):
         playwright = load_json(f"{EXT}/node_modules/playwright-core/browsers.json")
         revision = next(b["revision"] for b in playwright["browsers"] if b["name"] == "chromium")
         state["activation"] = activation(load_json(APPROVED), load_json(IDENTITY), revision)
+        if args.prepare_only:
+            state["activation"] = {**state["activation"], "mode": "prepare-only"}
         return {"mode": state["activation"]["mode"], "expected": state["activation"]["expected"]}
 
     check("approved-identity", decide)

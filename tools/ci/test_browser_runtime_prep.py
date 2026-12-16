@@ -856,16 +856,29 @@ class Boundaries(unittest.TestCase):
         for absent in ("workflow_dispatch", "workflow_call", "pull_request_target", "self-hosted", "secrets.", "GITHUB_TOKEN", "upload-artifact",
                        "actions/cache", "--no-sandbox", "NOPASSWD", "docker", "contents: write", "id-token"):
             self.assertNotIn(absent, text, absent)
-        self.assertIn("runs-on: ubuntu-24.04", text)
-        self.assertEqual(text.count("persist-credentials: false"), 1)
+        self.assertEqual(text.count("runs-on: ubuntu-24.04"), 2)
+        self.assertEqual(text.count("persist-credentials: false"), 2)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
-        self.assertEqual(text.count("permissions:"), 2)
-        self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", text)
+        self.assertEqual(text.count("permissions:"), 3)  # workflow level and one block per job, all `contents: read`
+        self.assertEqual(text.count("contents: read"), 3)
+        self.assertEqual(text.count("pnpm install --frozen-lockfile --ignore-scripts"), 2)
         self.assertNotIn("sudo python3", text)
         allowed = ("sudo install", "sudo tee", "sudo chmod", "sudo cat", "sudo grep", "sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_")
         for line in text.splitlines():
             if "sudo " in line and not line.lstrip().startswith(("echo", "#", "- name:")):
                 self.assertTrue(any(token in line for token in allowed), line)
+
+    def test_only_the_execution_job_is_behind_the_protected_environment(self):
+        text = uncommented(os.path.join(ROOT, ".github/workflows", BROWSER_WORKFLOW))
+        prep, run = text.split("  browser-preparation:\n", 1)[1].split("  chromium-runtime:\n", 1)
+        self.assertNotIn("environment:", prep)
+        self.assertEqual(prep.count("--prepare-only"), 1)
+        self.assertEqual(run.count("environment: browser-runtime"), 1)
+        self.assertNotIn("--prepare-only", run)
+        self.assertEqual(text.count("environment:"), 1)
+        for other in os.listdir(os.path.join(ROOT, ".github/workflows")):
+            if other != BROWSER_WORKFLOW:
+                self.assertNotIn("browser-runtime", uncommented(os.path.join(ROOT, ".github/workflows", other)), other)
 
     def test_the_old_campaign_proposal_no_longer_exists(self):
         self.assertFalse(os.path.exists(os.path.join(ROOT, "apps/extension/tests/browser/linux/campaign.proposal.yml")))

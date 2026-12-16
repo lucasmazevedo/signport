@@ -640,6 +640,13 @@ class BrowserPhase(unittest.TestCase):
         self.assertTrue(bc.check_result("PASSED", "full", 146))
 
 
+class PrepareOnlyFlag(unittest.TestCase):
+    def test_the_flag_exists_and_forces_the_mode_in_the_driver(self):
+        source = open(os.path.join(HERE, "browser_campaign.py"), encoding="utf-8").read()
+        self.assertIn('"--prepare-only", action="store_true"', source)
+        self.assertIn('{**state["activation"], "mode": "prepare-only"}', source)
+
+
 class FinalStatus(unittest.TestCase):
     def report(self, **over):
         base = {"preflight": [{"case": c.name, "ok": True} for c in bc.PREFLIGHT_CASES], "setup": {"a": {"ok": True}}, "mode": "prepare-only",

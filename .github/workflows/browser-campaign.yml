@@ -15,6 +15,12 @@
 #    exception, the smoke phase with the external sandbox observation (B-14), and then the complete scenario campaign. With the
 #    list empty it is PREPARE-ONLY: no AppArmor profile is loaded and no browser is launched.
 # 4. Cleanup, always, with an assertion of no residue.
+#
+# Two jobs with the same trusted steps. `browser-preparation` runs automatically and is PREPARE-ONLY by a supervisor flag, whatever
+# approved-browser.json says: it stages, verifies and runs the launcher preflight and the negative controls and never launches a
+# browser or loads a profile. `chromium-runtime` is bound to the protected environment `browser-runtime` (required reviewer, no
+# administrator bypass, no secrets): it waits for the maintainer's personal approval before anything runs. An environment reference is not
+# an independent guarantee: a candidate workflow could remove it, so the reviewer must read this file in the diff before approving.
 # Trigger: pull_request only (never the privileged-target trigger), same-repository PRs only, path-filtered. Not part of Full Milestone CI.
 name: Browser campaign
 on:
@@ -29,9 +35,161 @@ concurrency:
   group: browser-campaign-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
+  browser-preparation:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    env:
+      CANDIDATE: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Host facts (read only)
+        run: |
+          set -euo pipefail
+          uname -mr
+          id
+          test "$(uname -m)" = x86_64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          grep -E '^(NAME|VERSION_ID)=' /etc/os-release
+          for key in kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces kernel.yama.ptrace_scope; do
+            printf '%s=%s\n' "$key" "$(sysctl -n "$key" 2>/dev/null || echo ABSENT)"
+          done
+      - name: Node.js from the official distribution (verified)
+        run: bash tools/ci/install-node.sh "$RUNNER_TEMP/node-v22.19.0"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/extension/package.json
+      - name: Toolchain versions (fail unless the verified runtime is the one in use)
+        working-directory: apps/extension
+        run: |
+          expected=$(readlink -f "$RUNNER_TEMP/node-v22.19.0/bin/node")
+          test "$(readlink -f "$(command -v node)")" = "$expected"
+          test "$(node --version)" = 'v22.19.0'
+          test "$(pnpm --version)" = '12.4.2'
+      - name: Frozen installation without lifecycle scripts
+        working-directory: apps/extension
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Native optional dependencies required by the build are present
+        working-directory: apps/extension
+        run: |
+          set -euo pipefail
+          ls node_modules/.pnpm | grep -E '^@rolldown\+binding-linux-x64-gnu@1\.3\.4'
+          test "$(pnpm exec node -p 'process.execPath')" = "$(readlink -f "$RUNNER_TEMP/node-v22.19.0/bin/node")"
+      - name: Dependency and licence inventory (positive completion required)
+        working-directory: apps/extension
+        run: >-
+          bash ../../tools/ci/require-completion.sh
+          'Recorded evidence checked for consistency; publisher signatures and attestations were not cryptographically reverified during this run.'
+          pnpm run deps:check
+      - name: Linux build evidence (eight builds, determinism, candidate and synthetic equivalence)
+        working-directory: apps/extension
+        run: pnpm run gen && pnpm run evidence
+      - name: Artifact checks and negative controls
+        working-directory: apps/extension
+        run: pnpm run check:artifacts
+      - name: Browser execution is NOT RUN without a browser configuration (the harness must refuse to start)
+        working-directory: apps/extension
+        run: |
+          set +e
+          node tests/browser/run.mjs
+          code=$?
+          set -e
+          test "$code" = 2
+          rm -f .output/browser-evidence.json
+      - name: Acquire the accepted browser archive and verify archive and tree (nothing is executed)
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/browser-acquisition"
+          mkdir -m 700 "$work"
+          python3 -I tools/ci/browser_acquire.py \
+            --identity apps/extension/tests/browser/acquisition-identity.json \
+            --work "$work/work" --evidence "$work/evidence.json" > "$work/summary.md"
+          cat "$work/summary.md"
+          python3 -I - "$work/evidence.json" <<'PY'
+          import json, sys
+          record = json.load(open(sys.argv[1]))
+          assert record["status"] == "match" and record["browserExecuted"] is False, record
+          print("acquisition evidence is complete and matching")
+          PY
+      - name: Stage the trusted tree (root-owned, outside the runner home; refuses a pre-existing one)
+        run: |
+          set -euo pipefail
+          test ! -e /var/lib/signport-run
+          test ! -e /var/lib/sp-run-result
+          test -z "$(getent passwd sp-run)"
+          sudo install -d -m 0755 -o root -g root /var/lib/signport-run /var/lib/signport-run/tools /var/lib/signport-run/tools/ci
+          for f in browser_runtime_prep.py browser_standin_supervisor.py browser_standin_campaign.py browser_standin.py browser_acquire.py \
+                   browser_campaign.py browser_launch.py browser_runtime_stage.py; do
+            sudo install -m 0644 -o root -g root "tools/ci/$f" "/var/lib/signport-run/tools/ci/$f"
+          done
+          printf 'signport-browser-campaign\n' | sudo tee /var/lib/signport-run/.campaign-owned > /dev/null
+          sudo chmod 0644 /var/lib/signport-run/.campaign-owned
+          sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_runtime_stage.py \
+            --repository "$GITHUB_WORKSPACE" \
+            --node "$RUNNER_TEMP/node-v22.19.0/bin/node" \
+            --browser "$RUNNER_TEMP/browser-acquisition/work/tree" \
+            --staging /var/lib/signport-run
+      - name: Synthetic marker (a made-up value in a runner-owned private directory; no real credential is touched)
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$RUNNER_TEMP/sp-marker"
+          printf 'synthetic-marker-not-a-secret\n' > "$RUNNER_TEMP/sp-marker/marker"
+          chmod 0600 "$RUNNER_TEMP/sp-marker/marker"
+      - name: Supervised campaign (all trusted paths are passed explicitly, sudo resets the environment)
+        run: |
+          set -uo pipefail
+          status=0
+          sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_campaign.py \
+            --prepare-only \
+            --evidence "$RUNNER_TEMP/browser-campaign-evidence.json" \
+            --candidate "$CANDIDATE" \
+            --runner-uid "$(id -u)" \
+            --runner-home "$HOME" \
+            --workspace "$GITHUB_WORKSPACE" \
+            --runner-temp "$RUNNER_TEMP" \
+            --marker "$RUNNER_TEMP/sp-marker/marker" \
+            --github-env "$GITHUB_ENV" \
+            --github-path "$GITHUB_PATH" \
+            --github-output "$GITHUB_OUTPUT" \
+            --github-state "$GITHUB_STATE" \
+            --github-step-summary "$GITHUB_STEP_SUMMARY" || status=$?
+          if [ -f "$RUNNER_TEMP/browser-campaign-evidence.json" ]; then
+            sudo cat "$RUNNER_TEMP/browser-campaign-evidence.json"
+            {
+              echo '### Browser campaign (synthetic development campaign)'
+              echo 'Chrome for Testing is not Microsoft Edge. Runtime-produced claims are untrusted; the supervisor verdict is the evidence.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - name: Fallback cleanup, only for a campaign that died before its own cleanup, and an assertion of no residue
+        if: always()
+        run: |
+          set -uo pipefail
+          status=0
+          if [ -d /var/lib/signport-run ] || [ -n "$(getent passwd sp-run)" ] || [ -d /var/lib/sp-run-tmp ] || [ -d /var/lib/sp-run-result ] \
+             || [ -e /run/sp-mount-control.sock ] || sudo grep -q '^signport-cft' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+            if [ -f /var/lib/signport-run/tools/ci/browser_campaign.py ]; then
+              sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_campaign.py --fallback-cleanup || status=$?
+            else
+              echo 'residue exists but the trusted cleanup code is gone: manual attention needed'
+              status=1
+            fi
+          fi
+          test ! -e /var/lib/signport-run || status=1
+          test -z "$(getent passwd sp-run)" || status=1
+          test ! -e /var/lib/sp-run-tmp || status=1
+          test ! -e /var/lib/sp-run-result || status=1
+          test ! -e /run/sp-mount-control.sock || status=1
+          if sudo grep -q '^signport-cft' /sys/kernel/security/apparmor/profiles 2>/dev/null; then status=1; fi
+          exit "$status"
   chromium-runtime:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
+    environment: browser-runtime
     timeout-minutes: 50
     permissions:
       contents: read
