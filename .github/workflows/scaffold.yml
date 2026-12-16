@@ -483,6 +483,50 @@ jobs:
           message="Real-browser execution is NOT RUN: the browser artifact needs maintainer approval (plan P3, P3-Q10). D1 is not fully validated."
           echo "::warning title=Browser execution NOT RUN::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
+  # P3 Phase A, ACQUISITION ONLY (plan P3, P3-Q10): a clean GitHub-hosted x86_64 runner downloads the exact Chrome for
+  # Testing archive generation itself and checks it against apps/extension/tests/browser/acquisition-identity.json
+  # with tools/ci/browser_acquire.py (stdlib only). No browser file is executed, nothing is installed and the
+  # result authorizes nothing: approved-browser.json stays empty and no Phase B (runtime) job exists in this file.
+  # A future runtime job needs the separate maintainer approval and its own focused review.
+  browser-acquisition:
+    needs: scope
+    if: >-
+      (inputs.mode == 'quick' && needs.scope.outputs.extension == 'true') ||
+      (inputs.mode == 'targeted' && inputs.scope == 'extension')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Runner identity
+        run: |
+          echo "machine=$(uname -m) kernel=$(uname -r)"
+          test "$(uname -m)" = x86_64
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          grep -E '^(NAME|VERSION_ID)=' /etc/os-release
+      - name: Download, verify and inspect the archive (no browser is executed)
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/browser-acquisition"
+          mkdir -m 700 "$work"
+          status=0
+          python3 -I tools/ci/browser_acquire.py \
+            --identity apps/extension/tests/browser/acquisition-identity.json \
+            --work "$work/work" --evidence "$work/evidence.json" > "$work/summary.md" || status=$?
+          cat "$work/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          test "$status" = 0
+          python3 -I - "$work/evidence.json" <<'PY'
+          import json, sys
+          record = json.load(open(sys.argv[1]))
+          assert record["status"] == "match" and record["browserExecuted"] is False and record["runtimeAuthorization"] == "none"
+          print("acquisition evidence is complete and matching")
+          PY
+          echo "Browser execution is NOT RUN. Acquisition corroborates one exact archive and tree; it does not authorize execution." >> "$GITHUB_STEP_SUMMARY"
   # P2 D6 (plan §9): the Desktop pipeline against the real Hub and Engine over TLS, with SoftHSM and synthetic
   # keys. Test infrastructure performs what P5 will expose. It is no evidence about Windows or real hardware.
   integration:
