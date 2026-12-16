@@ -194,9 +194,20 @@ class UnsafeArchives(Case):
             text, _ = self.attempt([lambda z, b=bit: add(z, "chrome-linux64/s", b"x", 0o755 | b)])
             self.assertIn("setuid", text)
 
+    def test_owner_only_non_executable_files_are_accepted_and_keep_their_mode(self):
+        path = build(os.path.join(self.dir.name, "m.zip"), [lambda z: add(z, "chrome-linux64/deb.deps", b"deps", 0o600)])
+        identity = identity_for(path)
+        identity["archive"].update({"entries": 6, "files": 4})
+        identity = with_tree(identity, path)
+        record, work = self.run_acquire(identity, path)
+        self.assertEqual(record["status"], "match")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(work, "tree/chrome-linux64/deb.deps")).st_mode), 0o600)
+        self.assertEqual(record["tree"]["executableFiles"], 2)
+
     def test_unexpected_permissions(self):
-        text, _ = self.attempt([lambda z: add(z, "chrome-linux64/w", b"x", 0o666)])
-        self.assertIn("permissions", text)
+        for mode in (0o666, 0o664, 0o640, 0o700, 0o777, 0o400):
+            text, _ = self.attempt([lambda z, m=mode: add(z, "chrome-linux64/w", b"x", m)])
+            self.assertIn("permissions", text, oct(mode))
 
     def test_unexpected_root(self):
         text, _ = self.attempt([lambda z: add(z, "other/file", b"x")])

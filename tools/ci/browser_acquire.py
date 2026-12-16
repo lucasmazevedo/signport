@@ -34,7 +34,8 @@ import zipfile
 from datetime import datetime, timezone
 
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
-ALLOWED_FILE_MODES = {0o644, 0o755}
+# The official archive carries 0644, 0755 and, for deb.deps and rpm.deps, 0600 (owner-only, not executable).
+ALLOWED_FILE_MODES = {0o600, 0o644, 0o755}
 CHUNK = 1 << 20
 
 
