@@ -227,36 +227,51 @@ def check_fds(inventory, allowed_standard=(r"^/dev/null$", r"^pipe:\[[0-9]+\]$")
 
 
 def parse_status(text):
+    """`Key:\tvalue` lines of /proc/<pid>/status. A repeated key is refused: the parser must not pick one silently."""
     fields = {}
     for line in text.splitlines():
-        key, _, value = line.partition(":")
-        fields[key.strip()] = value.strip()
+        key, separator, value = line.partition(":")
+        if not separator:
+            continue
+        key = key.strip()
+        if key in fields:
+            raise Refusal(f"duplicate status field {key}")
+        fields[key] = value.strip()
     return fields
 
 
+CAPABILITY_FIELDS = ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")
+
+
 def check_credentials(status_text, uid, gid, runner_uid, bounding="zero"):
-    """The observed credentials of one process, compared with the intended ones. `bounding` is `zero` (dropped) or
-    `record` (kept and reported): which one is compatible with the Chromium sandbox is an empirical question."""
+    """The observed credentials of one process against the approved browser-free policy: dedicated non-root ids, no
+    supplementary groups (the `Groups` field must be PRESENT and empty), every capability set zero including the
+    bounding set, NoNewPrivs 1 and no seccomp filter yet. `bounding` can only be `zero`: a record-only policy is a
+    separate maintainer decision and is not silently available."""
+    if bounding != "zero":
+        raise Refusal("only the zero bounding-set policy is approved")
     status = parse_status(status_text)
     try:
         uids = [int(x) for x in status["Uid"].split()]
         gids = [int(x) for x in status["Gid"].split()]
-        groups = [int(x) for x in status.get("Groups", "").split()]
-        caps = {name: int(status[name], 16) for name in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")}
+        groups_text = status["Groups"]
+        groups = [int(x) for x in groups_text.split()]
+        caps = {name: int(status[name], 16) for name in CAPABILITY_FIELDS}
+        for name in CAPABILITY_FIELDS:
+            if not re.fullmatch(r"[0-9a-fA-F]{16}", status[name]):
+                raise ValueError(name)
         nnp, seccomp = int(status["NoNewPrivs"]), int(status["Seccomp"])
     except (KeyError, ValueError):
         raise Refusal("the process status is incomplete or malformed") from None
     if len(uids) != 4 or len(gids) != 4 or set(uids) != {uid} or set(gids) != {gid}:
         raise Refusal("real, effective, saved and filesystem ids are not all the dedicated ones")
-    if uid in (0, runner_uid) or gid == 0:
+    if uid in (0, runner_uid) or gid == 0 or uid < 0 or gid < 0:
         raise Refusal("the dedicated identity is root or the runner identity")
     if groups:
         raise Refusal("supplementary groups are present")
-    for name in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+    for name in CAPABILITY_FIELDS:
         if caps[name] != 0:
             raise Refusal(f"{name} is not empty")
-    if bounding == "zero" and caps["CapBnd"] != 0:
-        raise Refusal("the capability bounding set was not dropped")
     if nnp != 1:
         raise Refusal("NoNewPrivs is not set")
     if seccomp != 0:
@@ -327,46 +342,111 @@ def permission_allows(st, uid, gid, bit):
 
 
 def can_reach(path, uid, gid, bit, lstat=os.lstat):
-    """Whether the identity can traverse every ancestor and hold `bit` on the final component (symlinks refused)."""
+    """Whether the identity can traverse every ancestor and hold `bit` on the final component. The path must already
+    be resolved: a symbolic link anywhere in it is a refusal, never an implicit "not reachable"."""
     parts = [p for p in path.split("/") if p]
     current = "/"
     for part in parts[:-1]:
         current = os.path.join(current, part)
         st = lstat(current)
-        if stat.S_ISLNK(st.st_mode) or not permission_allows(st, uid, gid, 1):
+        if stat.S_ISLNK(st.st_mode):
+            raise Refusal(f"{current} is a symbolic link; resolve the path first")
+        if not permission_allows(st, uid, gid, 1):
             return False
-    return permission_allows(lstat(path), uid, gid, bit)
+    final = lstat(path)
+    if stat.S_ISLNK(final.st_mode):
+        raise Refusal(f"{path} is a symbolic link; resolve the path first")
+    return permission_allows(final, uid, gid, bit)
 
 
 def check_protected(specs, uid, gid, lstat=os.lstat):
-    """`specs` is a list of (path, kind) with kind `no-traverse`, `no-write` or `no-read`. Absent paths are recorded."""
+    """`specs` are (path, kind, required). kind: `no-traverse`, `no-write`, `no-read`. A REQUIRED path that is absent is
+    a refusal (a missing mandatory protection is not a pass); an optional absent path is recorded as absent."""
     report = {}
-    for path, kind in specs:
+    for spec in specs:
+        path, kind = spec[0], spec[1]
+        required = spec[2] if len(spec) > 2 else True
+        if kind not in ("no-traverse", "no-write", "no-read") or not path or not os.path.isabs(path):
+            raise Refusal("a protected-path specification is malformed")
         try:
             lstat(path)
         except FileNotFoundError:
-            report[path] = "absent"
+            if required:
+                raise Refusal(f"the required protected path {path} does not exist") from None
+            report[path] = "absent (optional)"
             continue
-        except PermissionError:
-            report[path] = "not inspectable by the supervisor"
-            raise Refusal(f"cannot inspect {path}") from None
+        except OSError as error:
+            raise Refusal(f"cannot inspect {path}: {errno.errorcode.get(error.errno, error.errno)}") from None
         bit = {"no-traverse": 1, "no-write": 2, "no-read": 4}[kind]
-        try:
-            reachable = can_reach(path, uid, gid, bit, lstat)
-        except FileNotFoundError:
-            reachable = False
-        if reachable:
+        if can_reach(path, uid, gid, bit, lstat):
             raise Refusal(f"the dedicated identity can reach {path} ({kind})")
         report[path] = "protected"
     return report
 
 
-def check_staging(root, owner_uid, uid, gid, lstat=os.lstat, walk=os.walk, getxattr=getattr(os, "getxattr", None), ancestors_from="/"):
-    """The trusted staging tree: owned by the trusted owner at every level up to /, not writable by anyone else, no
-    links, no setuid or setgid, no file capabilities, readable by the runtime identity, not writable by it."""
+FILE_COMMAND_VARIABLES = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
+DOCKER_SOCKETS = ("/run/docker.sock", "/var/run/docker.sock")
+
+
+def capture_trusted_paths(trusted_values, resolve=lambda p: os.path.realpath(p, strict=True)):
+    """The protected resources, captured by the TRUSTED setup BEFORE the privilege drop (sudo's environment reset
+    would otherwise erase them) and resolved to their canonical paths. `trusted_values` maps names to paths the
+    supervisor was given explicitly: `runner_home`, `workspace`, `runner_temp` and the five file commands. A missing
+    mandatory value is a refusal; nothing is ever replaced by a placeholder path."""
+    needed = ["runner_home", "workspace", "runner_temp", *[v.lower() for v in FILE_COMMAND_VARIABLES]]
+    specs = []
+    for name in needed:
+        value = trusted_values.get(name)
+        if not value or not os.path.isabs(value) or "\0" in value:
+            raise Refusal(f"the trusted value {name} is missing or not an absolute path")
+        try:
+            resolved = resolve(value)
+        except OSError:
+            raise Refusal(f"the trusted path {name} cannot be resolved") from None
+        if name in ("runner_home", "workspace"):
+            specs.append((resolved, "no-traverse", True))
+        elif name == "runner_temp":
+            specs.append((resolved, "no-write", True))
+        else:
+            specs.append((resolved, "no-write", True))
+            # the directory holding the file commands must not let the runtime replace them either
+            specs.append((os.path.dirname(resolved), "no-write", True))
+    for socket_path in DOCKER_SOCKETS:
+        if os.path.lexists(socket_path):
+            try:
+                specs.append((resolve(socket_path), "no-write", True))
+            except OSError:
+                raise Refusal("the Docker socket cannot be resolved") from None
+    seen, unique = set(), []
+    for spec in specs:
+        if spec[:2] not in seen:
+            seen.add(spec[:2])
+            unique.append(spec)
+    return unique
+
+
+def check_internal_link(path, root, lstat=os.lstat, resolve=lambda p: os.path.realpath(p, strict=True)):
+    """The narrow symbolic-link policy for a package-manager layout: a RELATIVE link whose fully resolved target exists,
+    stays inside the staging root and is not a cycle. Anything else is refused."""
+    target = os.readlink(path)
+    if os.path.isabs(target) or "\0" in target:
+        raise Refusal(f"{path}: an absolute or malformed link target")
+    try:
+        resolved = resolve(path)
+    except OSError:
+        raise Refusal(f"{path}: a broken or cyclic link") from None
+    if not (resolved == root or resolved.startswith(root.rstrip("/") + "/")):
+        raise Refusal(f"{path}: the link escapes the staging root")
+    return resolved
+
+
+def check_staging(root, owner_uid, uid, gid, lstat=os.lstat, walk=os.walk, getxattr=getattr(os, "getxattr", None), ancestors_from="/", allow_internal_links=False, minimum_entries=1):
+    """The trusted staging tree. Ancestors up to `ancestors_from`, and every entry, are owned by the trusted owner and
+    not group or world writable; no special files, no setuid or setgid, no file capabilities; readable and NOT writable
+    for the runtime identity. The traversal must be complete: an enumeration error or an empty tree is a refusal.
+    Symbolic links are refused unless `allow_internal_links` (see check_internal_link)."""
     if not ATTACH_PATH.match(root):
         raise Refusal("the staging root is not a plain absolute path")
-    # Every ancestor from `ancestors_from` (the filesystem root in production) down to the tree must be trusted.
     parts = [p for p in root.split("/") if p]
     start = [p for p in ancestors_from.split("/") if p]
     if parts[: len(start)] != start:
@@ -379,14 +459,26 @@ def check_staging(root, owner_uid, uid, gid, lstat=os.lstat, walk=os.walk, getxa
             raise Refusal(f"{current} is a link or not a directory")
         if st.st_uid != owner_uid or st.st_mode & 0o022:
             raise Refusal(f"{current} is not owned by the trusted owner or is group or world writable")
-    count = 0
-    for directory, dirs, files in walk(root, followlinks=False):
+
+    def enumeration_failed(error):
+        raise Refusal(f"cannot enumerate {getattr(error, 'filename', '?')}: {errno.errorcode.get(getattr(error, 'errno', 0), 'error')}")
+
+    count = links = 0
+    for directory, dirs, files in walk(root, followlinks=False, onerror=enumeration_failed):
         for name in dirs + files:
             path = os.path.join(directory, name)
             st = lstat(path)
             count += 1
+            if stat.S_ISLNK(st.st_mode):
+                if not allow_internal_links:
+                    raise Refusal(f"{path} is a link")
+                if st.st_uid != owner_uid:
+                    raise Refusal(f"{path}: the link has the wrong owner")
+                check_internal_link(path, root)
+                links += 1
+                continue
             if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-                raise Refusal(f"{path} is a link or special file")
+                raise Refusal(f"{path} is a special file")
             if st.st_uid != owner_uid or st.st_mode & 0o022:
                 raise Refusal(f"{path} has the wrong owner or is group or world writable")
             if st.st_mode & (stat.S_ISUID | stat.S_ISGID):
@@ -396,10 +488,40 @@ def check_staging(root, owner_uid, uid, gid, lstat=os.lstat, walk=os.walk, getxa
             if stat.S_ISREG(st.st_mode) and getxattr:
                 try:
                     getxattr(path, "security.capability")
-                    raise Refusal(f"{path} carries file capabilities")
                 except OSError:
-                    pass
-    return {"entries": count}
+                    continue
+                raise Refusal(f"{path} carries file capabilities")
+    if count < minimum_entries:
+        raise Refusal("the staging tree is empty or smaller than required")
+    return {"entries": count, "links": links}
+
+
+def staging_inventory(root, walk=os.walk, lstat=os.lstat):
+    """A digest of the staged tree (type, mode, size or link target, content hash) so that the end of the campaign can
+    show the trusted tree did not change. Complete or refused."""
+    import hashlib
+
+    lines = []
+
+    def failed(error):
+        raise Refusal(f"cannot enumerate {getattr(error, 'filename', '?')}")
+
+    for directory, dirs, files in walk(root, followlinks=False, onerror=failed):
+        for name in sorted(dirs + files):
+            path = os.path.join(directory, name)
+            st = lstat(path)
+            rel = os.path.relpath(path, root)
+            if stat.S_ISLNK(st.st_mode):
+                lines.append(f"l {rel} {os.readlink(path)}")
+            elif stat.S_ISDIR(st.st_mode):
+                lines.append(f"d {rel} {stat.S_IMODE(st.st_mode):o}")
+            elif stat.S_ISREG(st.st_mode):
+                with open(path, "rb") as handle:
+                    lines.append(f"f {rel} {stat.S_IMODE(st.st_mode):o} {st.st_size} {hashlib.sha256(handle.read()).hexdigest()}")
+            else:
+                raise Refusal(f"{rel} is a special file")
+    lines.sort()
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest(), len(lines)
 
 
 def plan_staging_modes(files):
@@ -422,20 +544,46 @@ def plan_staging_modes(files):
     return plan
 
 
-def scan_sockets(roots, uid, gid, allow=(), lstat=os.lstat, walk=os.walk):
-    """Filesystem sockets the dedicated identity could write. A network namespace does not hide them."""
-    exposed = []
+# Filesystem sockets are NOT hidden by a network namespace. Policy for the browser-free stand-in: every socket under
+# the scanned roots that the runtime identity could connect to (every ancestor traversable and the socket writable)
+# is a refusal, unless it is listed here with the reason it is accepted. An accepted socket is REPORTED, never hidden.
+# Permission bits do not prove what a service behind the socket would authorize, and a real malicious browser needs
+# actual filesystem containment (a private mount namespace or a root pivot) that this stand-in does not provide.
+SOCKET_ROOTS = ("/run", "/tmp", "/var/lib", "/var/tmp")
+ACCEPTED_SOCKET_EXPOSURE = {
+    "/run/dbus/system_bus_socket": "world-connectable by design on Ubuntu; the system bus authorizes per call",
+}
+
+
+def enforce_sockets(roots, uid, gid, accepted=None, lstat=os.lstat, walk=os.walk, resolve=lambda p: os.path.realpath(p, strict=True)):
+    """Refuse any usable socket outside the accepted list. A root that cannot be resolved or walked is a refusal: a
+    failed scan is never an empty inventory."""
+    accepted = ACCEPTED_SOCKET_EXPOSURE if accepted is None else accepted
+    unexpected, tolerated, scanned = [], [], 0
+
+    def failed(error):
+        raise Refusal(f"cannot enumerate {getattr(error, 'filename', '?')} during the socket scan")
+
     for root in roots:
-        for directory, dirs, files in walk(root, followlinks=False):
+        try:
+            base = resolve(root)
+        except OSError:
+            raise Refusal(f"the socket scan root {root} cannot be resolved") from None
+        for directory, dirs, files in walk(base, followlinks=False, onerror=failed):
             for name in files + dirs:
                 path = os.path.join(directory, name)
                 try:
                     st = lstat(path)
-                except OSError:
+                except FileNotFoundError:
+                    continue  # removed during the scan; anything that persists is seen in its own listing
+                if not stat.S_ISSOCK(st.st_mode):
                     continue
-                if stat.S_ISSOCK(st.st_mode) and path not in allow and can_reach(path, uid, gid, 2, lstat):
-                    exposed.append(path)
-    return sorted(exposed)
+                scanned += 1
+                if can_reach(path, uid, gid, 2, lstat):
+                    (tolerated if path in accepted else unexpected).append(path)
+    if unexpected:
+        raise Refusal(f"usable sockets outside the accepted list: {sorted(unexpected)}")
+    return {"sockets": scanned, "acceptedExposure": {p: accepted[p] for p in sorted(tolerated)}}
 
 
 # ---- AppArmor profile generation (B-12) ------------------------------------------------------------------------
@@ -484,7 +632,10 @@ def cleanup_processes(list_pids, kill, sleep, now, timeout=10.0):
         if not pids:
             return {"ok": True, "remaining": []}
         for pid in pids:
-            kill(pid)
+            try:
+                kill(pid)
+            except ProcessLookupError:
+                pass  # exited between the listing and the signal: that is the goal
         if now() >= deadline:
             return {"ok": False, "remaining": sorted(list_pids())}
         sleep(0.1)
@@ -506,25 +657,62 @@ def supervise(run, cleanup, collect):
     return report
 
 
-def parse_untrusted_claims(path, max_bytes=1 << 20, max_depth=8):
-    """Bounded parsing of a file written from inside the boundary. The result is data to be reported, never evaluated."""
+def ancestors_trusted(directory, lstat=os.lstat):
+    """Every ancestor ABOVE the claim directory is root-owned, not a link and not group or world writable, so the
+    runtime identity cannot swap the directory itself."""
+    parts = [p for p in directory.split("/") if p][:-1]
+    current = "/"
+    checks = [current] + [os.path.join("/", *parts[: i + 1]) for i in range(len(parts))]
+    for path in checks:
+        st = lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            raise Refusal(f"the claim directory ancestor {path} is not trusted")
+
+
+def read_untrusted_claims(directory, name, expected_uid=None, max_bytes=1 << 20, max_depth=8, trusted_ancestors=True):
+    """Bounded, descriptor-based read of a claim file written from inside the boundary. The claim directory is opened
+    without following a link, the file is opened RELATIVE to it with O_NOFOLLOW and O_NONBLOCK (a FIFO then cannot
+    block the open), every property is checked on the OPEN descriptor (`fstat`) and only that descriptor is read, at
+    most `max_bytes`. There is no check-then-open window. The content is parsed as data, never evaluated. Call it only
+    after the runtime boundary is confirmed inactive."""
+    if not name or "/" in name or name in (".", ".."):
+        raise Refusal("the claim name must be a plain file name")
+    if not os.path.isabs(directory) or os.path.normpath(directory) != directory:
+        raise Refusal("the claim directory must be a normalized absolute path")
+    if trusted_ancestors:
+        ancestors_trusted(directory)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | os.O_NOFOLLOW
     try:
-        st = os.lstat(path)
-    except OSError:
-        raise Refusal("the claims file is missing") from None
-    if not stat.S_ISREG(st.st_mode):
-        raise Refusal("the claims file is not a regular file")
-    if st.st_size > max_bytes:
+        dirfd = os.open(directory, flags | os.O_DIRECTORY)
+    except OSError as error:
+        raise Refusal(f"the claim directory cannot be opened: {errno.errorcode.get(error.errno, error.errno)}") from None
+    try:
+        try:
+            fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=dirfd)
+        except OSError as error:
+            raise Refusal(f"the claims file cannot be opened: {errno.errorcode.get(error.errno, error.errno)}") from None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise Refusal("the claims file is not a regular file")
+            if st.st_size > max_bytes:
+                raise Refusal("the claims file is too large")
+            if expected_uid is not None and st.st_uid != expected_uid:
+                raise Refusal("the claims file has an unexpected owner")
+            raw = os.read(fd, max_bytes + 1)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dirfd)
+    if len(raw) > max_bytes:
         raise Refusal("the claims file is too large")
-    with open(path, "rb") as handle:
-        raw = handle.read(max_bytes + 1)
 
     def reject(_):
         raise ValueError("non-finite number")
 
     try:
         value = json.loads(raw.decode("utf-8"), parse_constant=reject)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         raise Refusal("the claims file is not valid JSON") from None
     if not isinstance(value, dict):
         raise Refusal("the claims must be an object")
@@ -532,12 +720,8 @@ def parse_untrusted_claims(path, max_bytes=1 << 20, max_depth=8):
     def depth(node, level=0):
         if level > max_depth:
             raise Refusal("the claims are nested too deeply")
-        if isinstance(node, dict):
-            for child in node.values():
-                depth(child, level + 1)
-        elif isinstance(node, list):
-            for child in node:
-                depth(child, level + 1)
+        for child in node.values() if isinstance(node, dict) else node if isinstance(node, list) else ():
+            depth(child, level + 1)
 
     depth(value)
     return value
@@ -603,7 +787,7 @@ def preflight(environ=os.environ, proc_root="/proc"):
     results["namespace"] = check_namespace_isolated(host, read_namespace("self", "net", proc_root))
     uid = int(open(f"{proc_root}/self/status", encoding="utf-8").read().split("Uid:")[1].split()[0])
     gid = int(open(f"{proc_root}/self/status", encoding="utf-8").read().split("Gid:")[1].split()[0])
-    results["credentials"] = check_credentials(open(f"{proc_root}/self/status", encoding="utf-8").read(), uid, gid, runner_uid=-1, bounding="record")
+    results["credentials"] = check_credentials(open(f"{proc_root}/self/status", encoding="utf-8").read(), uid, gid, runner_uid=-1)
     check_uid_map(open(f"{proc_root}/self/uid_map", encoding="utf-8").read())
     results["network"] = inspect_network(ip=find_ip())
     results["listeners"] = listeners(f"{proc_root}/net")
@@ -614,6 +798,16 @@ def preflight(environ=os.environ, proc_root="/proc"):
     return results
 
 
+def access_attempt(path, kind):
+    """What THIS process (run as the dedicated identity by the supervisor) is actually allowed to do. Nothing is opened,
+    created or modified: `os.access` with effective ids only asks the kernel. Used next to the permission arithmetic,
+    so the decision never rests on the arithmetic alone."""
+    mode = {"traverse": os.X_OK, "read": os.R_OK, "write": os.W_OK}[kind]
+    if not os.path.isabs(path):
+        raise Refusal("an access attempt needs an absolute path")
+    return {"path": path, "kind": kind, "allowed": bool(os.access(path, mode, effective_ids=True))}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -621,8 +815,10 @@ def main(argv=None):
     render.add_argument("--template", required=True)
     render.add_argument("--root", required=True)
     sub.add_parser("preflight")
-    claims = sub.add_parser("check-claims")
-    claims.add_argument("path")
+    sub.add_parser("probe")
+    access = sub.add_parser("access")
+    access.add_argument("--path", required=True)
+    access.add_argument("--kind", choices=("traverse", "read", "write"), required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "render-profile":
@@ -630,8 +826,10 @@ def main(argv=None):
                 sys.stdout.write(render_profile(handle.read(), args.root))
         elif args.command == "preflight":
             print(json.dumps(preflight(), sort_keys=True))
+        elif args.command == "probe":
+            print(json.dumps(probe_all(), sort_keys=True))
         else:
-            print(json.dumps(parse_untrusted_claims(args.path)))
+            print(json.dumps(access_attempt(args.path, args.kind), sort_keys=True))
     except Refusal as error:
         print(f"refused: {error}", file=sys.stderr)
         return 1

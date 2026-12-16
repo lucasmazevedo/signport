@@ -271,12 +271,24 @@ class Credentials(unittest.TestCase):
         with self.assertRaises(rp.Refusal):
             self.check(status(seccomp=2))
 
-    def test_bounding_set_policy_is_explicit(self):
-        full = status(bnd=0x1FFFFFFFFFF)
+    def test_bounding_set_must_be_zero_and_no_record_only_policy_exists(self):
         with self.assertRaises(rp.Refusal):
-            self.check(full)
-        recorded = self.check(full, bounding="record")
-        self.assertEqual(recorded["capBnd"], f"{0x1FFFFFFFFFF:016x}")
+            self.check(status(bnd=0x1FFFFFFFFFF))
+        for policy in ("record", "", None, "ZERO"):
+            with self.assertRaises(rp.Refusal):
+                self.check(status(), bounding=policy)
+        self.assertEqual(self.check(status())["capBnd"], f"{0:016x}")
+
+    def test_missing_groups_field_and_malformed_fields_are_refused(self):
+        without_groups = "".join(l + "\n" for l in status().splitlines() if not l.startswith("Groups"))
+        for text in (without_groups, status().replace("Groups:\t", "Groups:\tabc"), status().replace("CapEff:\t0000000000000000", "CapEff:\t0"),
+                     status() + "Uid:\t1500\t1500\t1500\t1500\n", status().replace("NoNewPrivs:", "NoNewPriv:")):
+            with self.assertRaises(rp.Refusal):
+                self.check(text)
+
+    def test_negative_ids_and_the_runner_identity_are_refused(self):
+        with self.assertRaises(rp.Refusal):
+            rp.check_credentials(status(uid=1001), 1001, 1500, runner_uid=1001)
 
     def test_malformed_status_is_refused(self):
         for text in ("", "Uid:\tx\n", status().replace("NoNewPrivs:\t1\n", "")):
@@ -360,12 +372,21 @@ class Permissions(unittest.TestCase):
             "/home/runner/work": st(stat.S_IFDIR | 0o755, 1001, 1001),
         }
         lstat = self.fake_lstat(table)
-        report = rp.check_protected([("/home/runner/.ssh", "no-read"), ("/home/runner/nothing", "no-write")], 1500, 1500, lstat)
+        report = rp.check_protected([("/home/runner/.ssh", "no-read"), ("/home/runner/nothing", "no-write", False)], 1500, 1500, lstat)
         self.assertEqual(report["/home/runner/.ssh"], "protected")
-        self.assertEqual(report["/home/runner/nothing"], "absent")
+        self.assertEqual(report["/home/runner/nothing"], "absent (optional)")
         table["/home/runner"] = st(stat.S_IFDIR | 0o755, 1001, 1001)
         with self.assertRaises(rp.Refusal):
             rp.check_protected([("/home/runner/.ssh", "no-read")], 1500, 1500, lstat)
+
+    def test_a_required_protected_path_that_is_absent_is_a_refusal_not_a_pass(self):
+        lstat = self.fake_lstat({"/": st(stat.S_IFDIR | 0o755)})
+        for spec in (("/nonexistent", "no-write"), ("/nonexistent", "no-write", True)):
+            with self.assertRaises(rp.Refusal):
+                rp.check_protected([spec], 1500, 1500, lstat)
+        for bad in (("relative", "no-write"), ("/x", "no-such-kind"), ("", "no-write")):
+            with self.assertRaises(rp.Refusal):
+                rp.check_protected([bad], 1500, 1500, lstat)
 
     def test_file_commands_must_not_be_writable(self):
         table = {
@@ -375,15 +396,22 @@ class Permissions(unittest.TestCase):
             "/home/runner/_temp": st(stat.S_IFDIR | 0o755, 1001, 1001),
             "/home/runner/_temp/set_env": st(stat.S_IFREG | 0o644, 1001, 1001),
         }
-        spec = [("/home/runner/_temp/set_env", "no-write")]
+        spec = [("/home/runner/_temp/set_env", "no-write", True)]
         rp.check_protected(spec, 1500, 1500, self.fake_lstat(table))
         table["/home/runner/_temp/set_env"] = st(stat.S_IFREG | 0o666, 1001, 1001)
         with self.assertRaises(rp.Refusal):
             rp.check_protected(spec, 1500, 1500, self.fake_lstat(table))
 
-    def test_symlink_in_the_chain_counts_as_reachable_only_if_refused(self):
+    def test_a_symlink_in_the_chain_is_a_refusal_never_an_implicit_pass(self):
+        """/var/run is a symlink to /run on Ubuntu. The old code answered "not reachable" for any link, so the path was
+        reported protected without being evaluated. Now the unresolved path is refused; resolved paths are evaluated."""
         table = {"/": st(stat.S_IFDIR | 0o755), "/x": st(stat.S_IFLNK | 0o777), "/x/f": st(stat.S_IFREG | 0o666)}
-        self.assertFalse(rp.can_reach("/x/f", 1500, 1500, 2, self.fake_lstat(table)))
+        with self.assertRaises(rp.Refusal):
+            rp.can_reach("/x/f", 1500, 1500, 2, self.fake_lstat(table))
+        table2 = {"/": st(stat.S_IFDIR | 0o755), "/run": st(stat.S_IFDIR | 0o755), "/run/docker.sock": st(stat.S_IFSOCK | 0o666)}
+        self.assertTrue(rp.can_reach("/run/docker.sock", 1500, 1500, 2, self.fake_lstat(table2)))
+        with self.assertRaises(rp.Refusal):
+            rp.check_protected([("/var/run/docker.sock", "no-write")], 1500, 1500, self.fake_lstat({"/": st(stat.S_IFDIR | 0o755), "/var": st(stat.S_IFDIR | 0o755), "/var/run": st(stat.S_IFLNK | 0o777), "/var/run/docker.sock": st(stat.S_IFSOCK | 0o666)}))
 
 
 class Staging(unittest.TestCase):
@@ -475,34 +503,59 @@ class Staging(unittest.TestCase):
 
 
 class Sockets(unittest.TestCase):
-    def test_a_writable_socket_is_reported_and_an_allowed_or_protected_one_is_not(self):
-        base = os.path.realpath(tempfile.mkdtemp(dir="/tmp"))
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", base]))
-        os.chmod(base, 0o755)
-        paths = []
-        for name, mode in (("open.sock", 0o666), ("closed.sock", 0o600), ("allowed.sock", 0o666)):
-            path = os.path.join(base, name)
-            sock = socket.socket(socket.AF_UNIX)
-            sock.bind(path)
-            self.addCleanup(sock.close)
-            os.chmod(path, mode)
-            paths.append(path)
-        me = os.getuid()
-        other = me + 7000
-        exposed = rp.scan_sockets([base], other, 65000, allow=(paths[2],))
-        self.assertEqual(exposed, [paths[0]])
-        self.assertEqual(rp.scan_sockets([base], other, 65000, allow=(paths[0], paths[2])), [])
+    """Harmless synthetic AF_UNIX sockets in a temporary directory; no real privileged service is contacted."""
+
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp(dir="/tmp"))
+        self.addCleanup(lambda: (os.chmod(self.base, 0o755), subprocess.run(["rm", "-rf", self.base])))
+        os.chmod(self.base, 0o755)
+        self.other = os.getuid() + 7000
+
+    def make(self, name, mode):
+        path = os.path.join(self.base, name)
+        sock = socket.socket(socket.AF_UNIX)
+        sock.bind(path)
+        self.addCleanup(sock.close)
+        os.chmod(path, mode)
+        return path
+
+    def test_a_usable_unlisted_socket_is_a_refusal(self):
+        self.make("open.sock", 0o666)
+        with self.assertRaises(rp.Refusal) as caught:
+            rp.enforce_sockets([self.base], self.other, 65000, accepted={})
+        self.assertIn("open.sock", str(caught.exception))
+
+    def test_a_protected_socket_passes_and_an_accepted_one_is_reported_not_hidden(self):
+        self.make("closed.sock", 0o600)
+        allowed = self.make("allowed.sock", 0o666)
+        report = rp.enforce_sockets([self.base], self.other, 65000, accepted={allowed: "synthetic accepted exposure"})
+        self.assertEqual(report["sockets"], 2)
+        self.assertEqual(report["acceptedExposure"], {allowed: "synthetic accepted exposure"})
 
     def test_an_untraversable_parent_hides_the_socket(self):
-        base = os.path.realpath(tempfile.mkdtemp(dir="/tmp"))
-        self.addCleanup(lambda: (os.chmod(base, 0o755), subprocess.run(["rm", "-rf", base])))
-        path = os.path.join(base, "s.sock")
+        sub = os.path.join(self.base, "sub")
+        os.mkdir(sub)
+        path = os.path.join(sub, "s.sock")
         sock = socket.socket(socket.AF_UNIX)
         sock.bind(path)
         self.addCleanup(sock.close)
         os.chmod(path, 0o666)
-        os.chmod(base, 0o700)
-        self.assertEqual(rp.scan_sockets([base], os.getuid() + 7000, 65000, walk=lambda r, followlinks=False: [(base, [], ["s.sock"])]), [])
+        os.chmod(sub, 0o700)
+        self.assertEqual(rp.enforce_sockets([self.base], self.other, 65000, accepted={}, walk=lambda r, followlinks=False, onerror=None: [(self.base, ["sub"], []), (sub, [], ["s.sock"])])["sockets"], 1)
+
+    def test_a_scan_failure_is_a_refusal_not_an_empty_inventory(self):
+        def failing_walk(root, followlinks=False, onerror=None):
+            onerror(PermissionError(errno.EACCES, "denied", root))
+            return iter(())
+
+        with self.assertRaises(rp.Refusal):
+            rp.enforce_sockets([self.base], self.other, 65000, accepted={}, walk=failing_walk)
+        with self.assertRaises(rp.Refusal):
+            rp.enforce_sockets([os.path.join(self.base, "missing")], self.other, 65000, accepted={})
+
+    def test_the_default_policy_lists_every_accepted_exposure_with_a_reason(self):
+        self.assertTrue(all(isinstance(v, str) and len(v) > 20 for v in rp.ACCEPTED_SOCKET_EXPOSURE.values()))
+        self.assertNotIn("/run/docker.sock", rp.ACCEPTED_SOCKET_EXPOSURE)
 
 
 class AppArmorProfile(unittest.TestCase):
@@ -618,7 +671,7 @@ class Evidence(unittest.TestCase):
         return path
 
     def test_untrusted_claims_never_decide_the_status(self):
-        claims = rp.parse_untrusted_claims(self.claims_file({"isolation": "ok", "status": "passed", "sandbox": True}))
+        claims = rp.read_untrusted_claims(self.dir.name, os.path.basename(self.claims_file({"isolation": "ok", "status": "passed", "sandbox": True})), trusted_ancestors=False)
         report = rp.build_report(self.SHA, self.IDENTITY, "stand-in-1", {"pid": 1}, {"credentials": {"ok": False, "detail": "x"}}, claims)
         self.assertEqual((report["status"], report["trusted"]["failed"]), ("failed", ["credentials"]))
         self.assertEqual(report["untrustedClaims"]["status"], "passed")  # reported, not believed
@@ -632,21 +685,74 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(rp.Refusal):
             rp.build_report(self.SHA, {"archiveSha256": "x", "treeDigest": "c" * 64}, "c", {}, {}, {})
 
+    def read(self, name="claims.json", **kw):
+        kw.setdefault("trusted_ancestors", False)
+        return rp.read_untrusted_claims(self.dir.name, name, **kw)
+
+    def test_a_valid_bounded_claim_is_read_through_a_descriptor(self):
+        self.claims_file({"a": [1, {"b": 2}]})
+        self.assertEqual(self.read(expected_uid=os.getuid()), {"a": [1, {"b": 2}]})
+
     def test_hostile_claims_files_are_refused(self):
-        for content in (b"not json", b"[1,2]", b'{"a": NaN}', b"\xff\xfe", b"{" * 10 + b"}" * 10, b"x" * ((1 << 20) + 1)):
+        for content in (b"not json", b"[1,2]", b'{"a": NaN}', b"\xff\xfe", b"x" * ((1 << 20) + 1), b"{" * 5000):
+            self.claims_file(content)
             with self.assertRaises(rp.Refusal):
-                rp.parse_untrusted_claims(self.claims_file(content))
+                self.read()
         deep = {"a": 0}
         for _ in range(20):
             deep = {"a": deep}
+        self.claims_file(deep)
         with self.assertRaises(rp.Refusal):
-            rp.parse_untrusted_claims(self.claims_file(deep))
-        link = os.path.join(self.dir.name, "link.json")
-        os.symlink(self.claims_file({"a": 1}, "real.json"), link)
+            self.read()
         with self.assertRaises(rp.Refusal):
-            rp.parse_untrusted_claims(link)
+            self.read("missing.json")
+
+    def test_symlink_fifo_directory_and_owner_are_refused(self):
+        victim = self.claims_file({"secret": "host file"}, "victim.json")
+        os.symlink(victim, os.path.join(self.dir.name, "link.json"))
+        with self.assertRaises(rp.Refusal) as caught:
+            self.read("link.json")
+        self.assertIn("ELOOP", str(caught.exception))
+        os.mkfifo(os.path.join(self.dir.name, "fifo.json"))
+        with self.assertRaises(rp.Refusal) as caught:  # opened non-blocking: must not hang, must be refused as not regular
+            self.read("fifo.json")
+        self.assertIn("not a regular file", str(caught.exception))
+        os.mkdir(os.path.join(self.dir.name, "dir.json"))
         with self.assertRaises(rp.Refusal):
-            rp.parse_untrusted_claims(os.path.join(self.dir.name, "missing.json"))
+            self.read("dir.json")
+        self.claims_file({"a": 1})
+        with self.assertRaises(rp.Refusal):
+            self.read(expected_uid=os.getuid() + 1)
+        for bad in ("../x", "a/b", "", ".", ".."):
+            with self.assertRaises(rp.Refusal):
+                self.read(bad)
+
+    def test_a_replacement_between_listing_and_open_is_not_followed(self):
+        """The old reader checked with lstat and opened by path. Here the path is swapped for a symlink right before
+        the open; O_NOFOLLOW makes the open itself refuse, so there is no window to exploit."""
+        target = self.claims_file({"ok": True})
+        secret = self.claims_file({"secret": 1}, "secret.json")
+        real_open = os.open
+
+        def swapping_open(path, flags, *args, **kwargs):
+            if path == "claims.json":
+                os.unlink(os.path.join(self.dir.name, "claims.json"))
+                os.symlink(secret, os.path.join(self.dir.name, "claims.json"))
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch("os.open", swapping_open):
+            with self.assertRaises(rp.Refusal):
+                self.read()
+        self.assertEqual(json.load(open(secret)), {"secret": 1})
+
+    def test_claim_directory_ancestors_must_be_root_owned_and_not_writable(self):
+        self.claims_file({"a": 1})  # the file itself is fine: only the untrusted ancestors may cause the refusal
+        resolved = os.path.realpath(self.dir.name)  # no symlink among the ancestors: the refusal must come from ownership or mode
+        with self.assertRaises(rp.Refusal) as caught:
+            rp.read_untrusted_claims(resolved, "claims.json")
+        self.assertIn("not trusted", str(caught.exception))
+        self.assertEqual(rp.read_untrusted_claims(self.dir.name, "claims.json", trusted_ancestors=False), {"a": 1})
+        rp.ancestors_trusted("/usr/bin") if os.path.isdir("/usr") and os.lstat("/usr").st_uid == 0 else None
 
     def test_the_module_never_executes_or_sources_anything_from_the_runtime(self):
         source = open(os.path.join(HERE, "browser_runtime_prep.py"), encoding="utf-8").read()
@@ -698,7 +804,7 @@ class Boundaries(unittest.TestCase):
         directory = os.path.join(ROOT, ".github/workflows")
         for name in os.listdir(directory):
             text = uncommented(os.path.join(directory, name))
-            for token in ("browser_runtime_prep", "preflight.sh", "signport-cft", "apparmor_parser", "setpriv", "unshare", "aa-exec", "SIGNPORT_BROWSER_", "launchPersistentContext", "pnpm run browser", "useradd", "NOPASSWD"):
+            for token in ("browser_runtime_prep", "preflight.sh", "signport-cft", "apparmor_parser", "setpriv", "unshare", "aa-exec", "SIGNPORT_BROWSER_", "launchPersistentContext", "pnpm run browser", "useradd", "NOPASSWD", "browser_standin", "nsenter", "fallback-cleanup"):
                 self.assertNotIn(token, text, (name, token))
 
     def test_active_triggers_are_exactly_the_reviewed_set(self):
@@ -728,3 +834,186 @@ class Boundaries(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrustedPathCapture(unittest.TestCase):
+    """N-4: the protected resources come from values the trusted setup captured explicitly, resolved, never placeholders."""
+
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp(dir="/tmp"))
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", self.base]))
+        self.values = {}
+        for name in ("runner_home", "workspace", "runner_temp"):
+            os.mkdir(os.path.join(self.base, name))
+            self.values[name] = os.path.join(self.base, name)
+        os.mkdir(os.path.join(self.base, "fc"))
+        for variable in rp.FILE_COMMAND_VARIABLES:
+            path = os.path.join(self.base, "fc", variable.lower())
+            open(path, "w").close()
+            self.values[variable.lower()] = path
+
+    def test_every_mandatory_value_becomes_a_resolved_specification(self):
+        specs = rp.capture_trusted_paths(self.values)
+        paths = {s[0]: s[1] for s in specs}
+        self.assertEqual(paths[self.values["runner_home"]], "no-traverse")
+        self.assertEqual(paths[self.values["github_env"]], "no-write")
+        self.assertEqual(paths[os.path.join(self.base, "fc")], "no-write")  # the directory holding the file commands
+        self.assertTrue(all(s[2] for s in specs))
+
+    def test_a_missing_or_placeholder_value_is_a_refusal_never_a_nonexistent_path(self):
+        for name in list(self.values):
+            broken = dict(self.values)
+            del broken[name]
+            with self.assertRaises(rp.Refusal, msg=name):
+                rp.capture_trusted_paths(broken)
+        for bad in ("", "relative/path", "/nonexistent", None):
+            broken = dict(self.values, github_env=bad)
+            with self.assertRaises(rp.Refusal, msg=repr(bad)):
+                rp.capture_trusted_paths(broken)
+
+    def test_a_symlink_value_is_resolved_to_its_target(self):
+        link = os.path.join(self.base, "envlink")
+        os.symlink(self.values["github_env"], link)
+        specs = rp.capture_trusted_paths(dict(self.values, github_env=link))
+        self.assertIn(self.values["github_env"], [s[0] for s in specs])
+        self.assertNotIn(link, [s[0] for s in specs])
+
+    def test_the_resolved_paths_feed_check_protected_so_a_var_run_style_link_cannot_pass_vacuously(self):
+        specs = rp.capture_trusted_paths(self.values)
+        for spec in specs:
+            self.assertEqual(os.path.realpath(spec[0]), spec[0])
+        os.chmod(self.values["runner_home"], 0o700)
+        os.chmod(self.values["workspace"], 0o700)
+        os.chmod(self.base, 0o755)
+        for variable in rp.FILE_COMMAND_VARIABLES:
+            os.chmod(self.values[variable.lower()], 0o644)
+        os.chmod(os.path.join(self.base, "fc"), 0o755)
+        os.chmod(self.values["runner_temp"], 0o755)
+        other = os.getuid() + 7000
+        report = rp.check_protected(specs, other, 65000)
+        self.assertTrue(all(v == "protected" for v in report.values()))
+        os.chmod(self.values["github_env"], 0o666)
+        with self.assertRaises(rp.Refusal):
+            rp.check_protected(specs, other, 65000)
+
+
+class StagingCompleteness(unittest.TestCase):
+    """N-10 and N-11: complete traversal, links only by an explicit internal policy."""
+
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp(dir="/tmp"))
+        self.addCleanup(lambda: (subprocess.run(["chmod", "-R", "u+rwx", self.base]), subprocess.run(["rm", "-rf", self.base])))
+        os.chmod(self.base, 0o755)
+        self.me = os.getuid()
+        self.root = os.path.join(self.base, "run")
+        os.makedirs(os.path.join(self.root, "pkg", "dep"), mode=0o755)
+        for rel in ("a.js", "pkg/dep/index.js"):
+            path = os.path.join(self.root, rel)
+            open(path, "w").write("x")
+            os.chmod(path, 0o644)
+        for d in (self.root, os.path.join(self.root, "pkg"), os.path.join(self.root, "pkg", "dep")):
+            os.chmod(d, 0o755)
+        self.patch = mock.patch.object(rp, "ATTACH_PATH", rp.re.compile(r"^/.*$"))
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        self.noxattr = lambda path, name: (_ for _ in ()).throw(OSError(errno.ENODATA, "none"))
+
+    def check(self, **kw):
+        kw.setdefault("uid", self.me + 7000)
+        kw.setdefault("gid", 65000)
+        return rp.check_staging(self.root, self.me, getxattr=self.noxattr, ancestors_from=self.base, **kw)
+
+    def test_a_complete_tree_is_inventoried(self):
+        self.assertEqual(self.check(), {"entries": 4, "links": 0})
+
+    def test_an_unreadable_directory_fails_the_traversal_instead_of_being_skipped(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads everything")
+        os.chmod(os.path.join(self.root, "pkg", "dep"), 0)
+        with self.assertRaises(rp.Refusal):
+            self.check()
+
+    def test_a_failed_enumeration_callback_and_an_empty_tree_are_refusals(self):
+        def failing(root, followlinks=False, onerror=None):
+            onerror(OSError(errno.EIO, "io", root))
+            return iter(())
+
+        with self.assertRaises(rp.Refusal):
+            self.check(walk=failing)
+        empty = os.path.join(self.base, "empty")
+        os.mkdir(empty, 0o755)
+        with self.assertRaises(rp.Refusal):
+            rp.check_staging(empty, self.me, 7001, 65000, getxattr=self.noxattr, ancestors_from=self.base)
+
+    def test_special_files_runtime_writable_ancestors_and_foreign_owner_are_refused(self):
+        os.mkfifo(os.path.join(self.root, "fifo"))
+        with self.assertRaises(rp.Refusal):
+            self.check()
+        os.unlink(os.path.join(self.root, "fifo"))
+        os.chmod(self.root, 0o777)
+        with self.assertRaises(rp.Refusal):
+            self.check()
+        os.chmod(self.root, 0o755)
+        with self.assertRaises(rp.Refusal):
+            rp.check_staging(self.root, self.me + 1, 7001, 65000, getxattr=self.noxattr, ancestors_from=self.base)
+
+    def test_links_are_refused_by_default(self):
+        os.symlink("a.js", os.path.join(self.root, "link"))
+        with self.assertRaises(rp.Refusal):
+            self.check()
+
+    def test_internal_relative_links_are_accepted_under_the_explicit_policy(self):
+        os.symlink("../a.js", os.path.join(self.root, "pkg", "to-a"))
+        os.symlink("dep", os.path.join(self.root, "pkg", "dirlink"))
+        self.assertEqual(self.check(allow_internal_links=True), {"entries": 6, "links": 2})
+
+    def test_escaping_absolute_broken_and_cyclic_links_are_refused_even_under_the_policy(self):
+        outside = os.path.join(self.base, "outside.js")
+        open(outside, "w").write("x")
+        for name, target in (("escape", "../outside.js"), ("absolute", self.root + "/a.js"), ("broken", "nowhere"), ("loop-a", "loop-b")):
+            link = os.path.join(self.root, name)
+            os.symlink(target, link)
+            if name == "loop-a":
+                os.symlink("loop-a", os.path.join(self.root, "loop-b"))
+            with self.assertRaises(rp.Refusal, msg=name):
+                self.check(allow_internal_links=True)
+            os.unlink(link)
+            if name == "loop-a":
+                os.unlink(os.path.join(self.root, "loop-b"))
+
+    def test_a_link_with_the_wrong_owner_is_refused_even_under_the_policy(self):
+        os.symlink("a.js", os.path.join(self.root, "owned-by-someone"))
+        real = os.lstat
+
+        def lstat(path):
+            st = real(path)
+            if path.endswith("owned-by-someone"):
+                return types.SimpleNamespace(st_mode=st.st_mode, st_uid=st.st_uid + 1, st_gid=st.st_gid)
+            return st
+
+        with self.assertRaises(rp.Refusal) as caught:
+            self.check(allow_internal_links=True, lstat=lstat)
+        self.assertIn("wrong owner", str(caught.exception))
+
+    def test_the_inventory_digest_detects_content_mode_and_link_changes(self):
+        base_digest, count = rp.staging_inventory(self.root)
+        self.assertEqual(count, 4)
+        self.assertEqual(rp.staging_inventory(self.root)[0], base_digest)
+        open(os.path.join(self.root, "a.js"), "w").write("changed")
+        self.assertNotEqual(rp.staging_inventory(self.root)[0], base_digest)
+        open(os.path.join(self.root, "a.js"), "w").write("x")
+        self.assertEqual(rp.staging_inventory(self.root)[0], base_digest)
+        os.chmod(os.path.join(self.root, "a.js"), 0o755)
+        self.assertNotEqual(rp.staging_inventory(self.root)[0], base_digest)
+        os.chmod(os.path.join(self.root, "a.js"), 0o644)
+        os.symlink("a.js", os.path.join(self.root, "new-link"))
+        self.assertNotEqual(rp.staging_inventory(self.root)[0], base_digest)
+
+    def test_access_attempts_only_ask_the_kernel_and_never_modify(self):
+        path = os.path.join(self.root, "a.js")
+        before = os.stat(path)
+        result = rp.access_attempt(path, "write")
+        self.assertEqual(set(result), {"path", "kind", "allowed"})
+        self.assertEqual(os.stat(path).st_mtime_ns, before.st_mtime_ns)
+        with self.assertRaises(rp.Refusal):
+            rp.access_attempt("relative", "read")
