@@ -252,8 +252,9 @@ class UnsafeArchives(Case):
         work = os.path.join(self.dir.name, "dirty")
         os.makedirs(work)
         open(os.path.join(work, "x"), "w").close()
-        with self.assertRaises(ba.Mismatch):
+        with self.assertRaises(ba.AcquisitionError) as caught:
             ba.acquire(self.identity, work, None, self.archive)
+        self.assertEqual(caught.exception.kind, "filesystem")
 
     def test_symlink_in_tree_is_refused_by_the_digest(self):
         record, work = self.run_acquire()
@@ -346,7 +347,7 @@ class Identity(Case):
                 def get_json(_, u):
                     raise ba.Mismatch("stop")
 
-                def download(_, u, dest):
+                def download(_, u, dest, **_kw):
                     open(dest, "wb").write(open(self.archive, "rb").read())
                     sha, md5, size = ba.hash_file(dest)
                     return headers, sha, md5, size, effective or url
@@ -366,13 +367,13 @@ class Identity(Case):
         url = f"{identity['source']['archiveUrl']}?generation={identity['source']['generation']}"
 
         class Fake:
-            def download(_, u, dest):
+            def download(_, u, dest, **_kw):
                 open(dest, "wb").write(open(self.archive, "rb").read())
                 sha, md5, size = ba.hash_file(dest)
                 return {"x-goog-generation": [identity["source"]["generation"]], "x-goog-hash": ["md5=" + md5, "crc32c=" + identity["source"]["crc32cBase64"]]}, sha, md5, size, url
 
         original = ba.verify_remote_metadata
-        ba.verify_remote_metadata = lambda *args: None
+        ba.verify_remote_metadata = lambda f, i, r: (ba.begin(r, "version-metadata"), ba.begin(r, "object-metadata"))
         try:
             record = ba.acquire(identity, os.path.join(self.dir.name, "net2"), Fake(), None)
         finally:
@@ -380,6 +381,229 @@ class Identity(Case):
         self.assertEqual(record["status"], "match")
         self.assertEqual(record["download"]["transferChecksums"], {"md5": "header matches the approved value", "crc32c": "header matches the approved value"})
         self.assertEqual([x["name"] for x in record["stages"]][-4:], ["archive-inspection", "extraction", "tree-verification", "evidence-validation"])
+
+
+class FollowUps(Case):
+    """Review follow-ups A-1 to A-8: bounded download, directory bits, cleanup, stages, ordering, identity strictness."""
+
+    def fake_fetcher(self, body, headers=None, status=200, clock=None):
+        import email.message
+
+        message = email.message.Message()
+        for key, value in (headers or {}).items():
+            message[key] = value
+        data = [body]
+
+        class Response:
+            def __init__(inner):
+                inner.headers = message
+                inner.status = status
+                inner.reads = 0
+
+            def __enter__(inner):
+                return inner
+
+            def __exit__(inner, *_):
+                return False
+
+            def read(inner, n=-1):
+                inner.reads += 1
+                if clock:
+                    clock()
+                chunk, data[0] = data[0][:n], data[0][n:]
+                return chunk
+
+            def geturl(inner):
+                return "https://x/y"
+
+        fetcher = ba.Fetcher()
+        response = Response()
+        fetcher.open = lambda url: response
+        return fetcher, response
+
+    def test_stream_longer_than_the_approved_size_is_stopped(self):
+        fetcher, response = self.fake_fetcher(b"x" * (2 << 20) + b"y")
+        dest = os.path.join(self.dir.name, "d.part")
+        with self.assertRaises(ba.AcquisitionError) as caught:
+            fetcher.download("https://x/y", dest, expected_size=1 << 20)
+        self.assertEqual(caught.exception.kind, "download")
+        self.assertLessEqual(response.reads, 2)
+
+    def test_wrong_content_length_is_refused_before_streaming(self):
+        fetcher, response = self.fake_fetcher(b"x" * 10, {"Content-Length": "11"})
+        with self.assertRaises(ba.AcquisitionError):
+            fetcher.download("https://x/y", os.path.join(self.dir.name, "e.part"), expected_size=10)
+        self.assertEqual(response.reads, 0)
+
+    def test_exact_size_stream_is_accepted_and_headers_are_reported_first(self):
+        fetcher, _ = self.fake_fetcher(b"x" * 10, {"Content-Length": "10", "X-Goog-Hash": "md5=a"})
+        seen = []
+        result = fetcher.download("https://x/y", os.path.join(self.dir.name, "f.part"), expected_size=10, on_headers=seen.append)
+        self.assertEqual(result[3], 10)
+        self.assertEqual(seen[0]["x-goog-hash"], ["md5=a"])
+
+    def test_download_deadline_stops_a_slow_stream(self):
+        ticks = iter(range(0, 10000, 400))
+        original = ba.time.monotonic
+        ba.time.monotonic = lambda: next(ticks)
+        try:
+            fetcher, _ = self.fake_fetcher(b"x" * (5 << 20))
+            with self.assertRaises(ba.AcquisitionError) as caught:
+                fetcher.download("https://x/y", os.path.join(self.dir.name, "g.part"), expected_size=5 << 20)
+        finally:
+            ba.time.monotonic = original
+        self.assertIn("time limit", str(caught.exception))
+
+    def test_deadline_leaves_room_inside_the_job_timeout(self):
+        import re
+
+        text = open(os.path.join(ROOT, ".github/workflows/scaffold.yml"), encoding="utf-8").read()
+        job = text[text.index("\n  browser-acquisition:\n") :]
+        minutes = int(re.search(r"timeout-minutes: (\d+)", job).group(1))
+        self.assertLessEqual(ba.DOWNLOAD_DEADLINE + 300, minutes * 60)
+
+    def test_partial_download_file_is_removed_on_failure(self):
+        identity = self.identity
+        work = os.path.join(self.dir.name, "pd")
+
+        class Fake:
+            def download(_, u, dest, **_kw):
+                open(dest, "wb").write(b"partial")
+                raise ba.AcquisitionError("download", "interrupted")
+
+        original = ba.verify_remote_metadata
+        ba.verify_remote_metadata = lambda f, i, r: (ba.begin(r, "version-metadata"), ba.begin(r, "object-metadata"))
+        try:
+            with self.assertRaises(ba.AcquisitionError):
+                ba.acquire(identity, work, Fake(), None)
+        finally:
+            ba.verify_remote_metadata = original
+        self.assertEqual(os.listdir(work), [])
+
+    def test_directory_entries_with_special_bits_are_refused(self):
+        for bit in (stat.S_ISUID, stat.S_ISGID, stat.S_ISVTX):
+            path = build(os.path.join(self.dir.name, f"d{bit}.zip"), [lambda z, b=bit: add(z, "chrome-linux64/sd/", b"", 0o755 | b, stat.S_IFDIR)])
+            identity = identity_for(path)
+            with self.assertRaises(ba.Mismatch) as caught:
+                self.run_acquire(identity, path)
+            self.assertIn("setuid", str(caught.exception), oct(bit))
+
+    def test_ordinary_directory_entries_are_still_accepted(self):
+        record, _ = self.run_acquire()
+        self.assertEqual(record["status"], "match")
+
+    def test_tree_is_removed_when_the_digest_or_inventory_check_fails(self):
+        for section, field, value in (("tree", "digest", "1" * 64), ("tree", "files", 99), ("tree", "bytes", 1)):
+            identity = copy.deepcopy(self.identity)
+            identity[section][field] = value
+            with self.assertRaises(ba.Mismatch):
+                self.run_acquire(identity)
+            self.assertFalse(os.path.exists(os.path.join(self.dir.name, f"w{self.counter}", "tree")), field)
+
+    def test_evidence_validation_failure_names_its_own_stage_and_removes_the_tree(self):
+        original = ba.validate_evidence
+        ba.validate_evidence = lambda record, final=True: ["forced"]
+        try:
+            record = ba.new_record(self.identity)
+            with self.assertRaises(ba.Mismatch):
+                ba.acquire(self.identity, os.path.join(self.dir.name, "ev"), None, self.archive, record)
+        finally:
+            ba.validate_evidence = original
+        ba.finish(record, "mismatch", "identity", "forced")
+        self.assertEqual(record["failedStage"], "evidence-validation")
+        self.assertEqual(record["stages"][-1]["status"], "failed")
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, "ev", "tree")))
+
+    def test_unreadable_directory_in_the_tree_is_a_named_failure(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads everything")
+        root = os.path.join(self.dir.name, "tr")
+        os.makedirs(os.path.join(root, "locked"))
+        open(os.path.join(root, "locked", "f"), "w").close()
+        os.chmod(os.path.join(root, "locked"), 0)
+        try:
+            with self.assertRaises(ba.AcquisitionError) as caught:
+                ba.tree_digest(root)
+        finally:
+            os.chmod(os.path.join(root, "locked"), 0o700)
+        self.assertEqual(caught.exception.kind, "filesystem")
+
+    def test_digest_order_is_utf16_not_code_point_order(self):
+        files = {"a\uff5e": (1, "0" * 64, False), "a\U0001F600": (1, "1" * 64, False), "b": (1, "2" * 64, False)}
+        order = [line.split("  ")[-1].strip() for line in ba.tree_lines(files)]
+        self.assertEqual(order, ["a\U0001F600", "a\uff5e", "b"])  # code point order would put U+FF5E first
+        self.assertEqual(sorted(files), ["a\uff5e", "a\U0001F600", "b"])
+
+    def node_binary(self):
+        import shutil
+
+        found = shutil.which("node") or os.path.expanduser("~/.cache/signport/node-v22.19.0-darwin-arm64/bin/node")
+        if os.path.exists(found):
+            return found
+        if os.environ.get("SIGNPORT_REQUIRE_NODE") == "1":
+            self.fail("SIGNPORT_REQUIRE_NODE=1 and no node binary was found")
+        self.skipTest("node unavailable (set SIGNPORT_REQUIRE_NODE=1 to make this an error)")
+
+    def test_python_and_node_agree_on_a_tree_with_non_ascii_names(self):
+        node = self.node_binary()
+        tree = os.path.join(self.dir.name, "cmp")
+        for name, data, mode in (("a\uff5e", b"1", 0o644), ("a\U0001F600", b"2", 0o755), ("b/c", b"3", 0o644), ("Zb", b"4", 0o644), ("z", b"5", 0o600)):
+            path = os.path.join(tree, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as handle:
+                handle.write(data)
+            os.chmod(path, mode)
+        digest, _ = ba.tree_digest(tree)
+        script = "import {hashTree} from './apps/extension/tests/browser/identity.mjs';const r=await hashTree(process.argv[1]);console.log(r.digest ?? r.treeDigest);"
+        out = subprocess.run([node, "--input-type=module", "-e", script, tree], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr[:300])
+        self.assertEqual(out.stdout.strip(), digest)
+
+    def test_the_runtime_loader_rejects_the_acquisition_record(self):
+        node = self.node_binary()
+        script = "import {loadApproved} from './apps/extension/tests/browser/identity.mjs';try{const r=await loadApproved(process.argv[1]);console.log('ACCEPTED',JSON.stringify(r).slice(0,80));}catch(e){console.log('REJECTED');}"
+        out = subprocess.run([node, "--input-type=module", "-e", script, REAL_IDENTITY], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip().split()[0] if out.stdout.strip() else "", "REJECTED", out.stdout + out.stderr[:200])
+
+    def test_declared_crc32c_and_exact_urls_are_required(self):
+        identity = ba.load_identity(REAL_IDENTITY)
+        for mutate in (
+            lambda i: i["source"].pop("crc32cBase64"),
+            lambda i: i["source"].update(archiveUrl="https://storage.googleapis.com/other/x.zip"),
+            lambda i: i["source"].update(metadataUrl="https://example.org/156.0.8078.4.json"),
+            lambda i: i["source"].update(archiveUrl=i["source"]["archiveUrl"] + "?x=1"),
+        ):
+            broken = copy.deepcopy(identity)
+            mutate(broken)
+            path = os.path.join(self.dir.name, "bad.json")
+            json.dump(broken, open(path, "w"))
+            with self.assertRaises(ba.Mismatch):
+                ba.load_identity(path)
+
+    def test_remote_text_is_bounded_and_dates_are_not_split(self):
+        self.assertLessEqual(len(ba.clip("x" * 1000)), 83)
+        kept = ba.record_headers({"date": ["Wed, 16 Dec 2026 01:07:31 GMT"], "retry-after": ["Wed, 16 Dec 2026 01:07:31 GMT"], "server": ["x" * 500]})
+        self.assertEqual(kept["date"], ["Wed, 16 Dec 2026 01:07:31 GMT"])
+        self.assertLessEqual(len(kept["server"][0]), 123)
+
+    def test_observed_object_metadata_is_kept_when_it_differs(self):
+        identity = ba.load_identity(REAL_IDENTITY)
+
+        class Fake:
+            def get_json(_, url):
+                if "chrome-for-testing/" in url:
+                    return {"version": identity["browser"]["version"], "revision": identity["browser"]["chromiumSourceRevision"], "downloads": {"chrome": [{"platform": "linux64", "url": identity["source"]["archiveUrl"]}]}}
+                return {"generation": "999", "size": "1"}
+
+        record = ba.new_record(identity)
+        with self.assertRaises(ba.Mismatch):
+            ba.verify_remote_metadata(Fake(), identity, record)
+        self.assertEqual(record["object"]["generation"], "999")
+
+    def test_extracted_modes_are_set_by_descriptor_and_exact(self):
+        record, work = self.run_acquire()
+        modes = {n: stat.S_IMODE(os.stat(os.path.join(work, "tree/chrome-linux64", n)).st_mode) for n in ("chrome", "data.pak")}
+        self.assertEqual(modes, {"chrome": 0o755, "data.pak": 0o644})
 
 
 GOOD_MD5 = "D6KeKI8XxyrsWr0noqMHcQ=="
@@ -483,12 +707,19 @@ class FailureDiagnostics(Case):
         self.assertEqual([s["name"] for s in record["stages"]], ["version-metadata"])
 
     def test_real_fetcher_classifies_http_tls_and_network(self):
+        import email.message
         import io
         import urllib.error
 
+        def message(items):
+            built = email.message.Message()
+            for key, value in items.items():
+                built[key] = value
+            return built
+
         fetcher = ba.Fetcher()
         cases = (
-            (urllib.error.HTTPError("https://x/y", 503, "Service Unavailable", {"Retry-After": "3", "Set-Cookie": "s"}, io.BytesIO(b"")), "http"),
+            (urllib.error.HTTPError("https://x/y", 503, "Service Unavailable", message({"Retry-After": "3", "Set-Cookie": "s"}), io.BytesIO(b"")), "http"),
             (urllib.error.URLError(ba.ssl.SSLCertVerificationError("bad cert")), "tls"),
             (urllib.error.URLError(OSError("unreachable")), "network"),
             (TimeoutError("slow"), "network"),
@@ -669,6 +900,10 @@ class AcquisitionStepExitStatus(unittest.TestCase):
 
     def test_failed_summary_write_fails_even_a_successful_acquisition(self):
         result, _ = self.run_step(0, summary_ok=False)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_a_successful_tool_exit_with_a_mismatch_record_still_fails_the_step(self):
+        result, _ = self.run_step(0, record_status="mismatch")
         self.assertNotEqual(result.returncode, 0)
 
     def test_a_matching_record_with_a_failing_tool_is_still_a_failure(self):

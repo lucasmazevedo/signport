@@ -37,6 +37,8 @@ SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # The official archive carries 0644, 0755 and, for deb.deps and rpm.deps, 0600 (owner-only, not executable).
 ALLOWED_FILE_MODES = {0o600, 0o644, 0o755}
 CHUNK = 1 << 20
+# Leaves room, inside the 25 minute job, for inspection, extraction, hashing and evidence publication.
+DOWNLOAD_DEADLINE = 900
 
 
 class Mismatch(Exception):
@@ -54,11 +56,20 @@ class AcquisitionError(Exception):
 SAFE_RESPONSE_HEADERS = ("retry-after", "content-type", "content-length", "x-goog-generation", "x-guploader-uploadid", "server", "date", "www-authenticate")
 
 
-def header_values(headers, name):
-    """Every value of a header, however it arrived: a list of repeated lines, one line, or comma separated."""
+def clip(value, limit=80):
+    """Remote text is bounded before it reaches a message or an evidence record."""
+    text = str(value)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def header_values(headers, name, split=True):
+    """Every value of a header, however it arrived: a list of repeated lines, one line, or comma separated.
+    Headers whose value is not a list (a date, a retry time) are kept whole when `split` is false."""
     raw = headers.get(name.lower(), []) if isinstance(headers, dict) else []
     if isinstance(raw, str):
         raw = [raw]
+    if not split:
+        return [line.strip() for line in raw if line.strip()]
     return [part.strip() for line in raw for part in line.split(",") if part.strip()]
 
 
@@ -87,7 +98,7 @@ def goog_hashes(headers):
 
 def record_headers(response_headers):
     """The response headers worth keeping in evidence: an allow-list, never cookies or authentication data."""
-    return {name: header_values(response_headers, name) for name in SAFE_RESPONSE_HEADERS if header_values(response_headers, name)}
+    return {name: [clip(v, 120) for v in header_values(response_headers, name, split=False)] for name in SAFE_RESPONSE_HEADERS if header_values(response_headers, name, split=False)}
 
 
 def load_identity(path):
@@ -97,7 +108,7 @@ def load_identity(path):
         raise Mismatch("the identity record is not marked acquisition-only")
     needed = {
         "browser": ["platform", "version", "chromiumSourceRevision"],
-        "source": ["metadataUrl", "archiveUrl", "bucket", "object", "generation", "metageneration", "md5Base64"],
+        "source": ["metadataUrl", "archiveUrl", "bucket", "object", "generation", "metageneration", "md5Base64", "crc32cBase64"],
         "archive": ["sha256", "bytes", "entries", "files", "directories"],
         "tree": ["root", "executable", "files", "bytes", "digest"],
     }
@@ -108,9 +119,15 @@ def load_identity(path):
     for value in (identity["archive"]["sha256"], identity["tree"]["digest"]):
         if not SHA256.match(value):
             raise Mismatch("an identity digest is not a SHA-256")
-    for url in (identity["source"]["metadataUrl"], identity["source"]["archiveUrl"]):
+    source = identity["source"]
+    for url in (source["metadataUrl"], source["archiveUrl"]):
         if not url.startswith("https://"):
             raise Mismatch("an identity URL is not HTTPS")
+    # The URLs must be exactly the ones the bucket, object and version name; nothing else is a supported source.
+    if source["archiveUrl"] != f"https://storage.googleapis.com/{source['bucket']}/{source['object']}":
+        raise Mismatch("archiveUrl is not the bucket and object it names")
+    if source["metadataUrl"] != f"https://googlechromelabs.github.io/chrome-for-testing/{identity['browser']['version']}.json":
+        raise Mismatch("metadataUrl is not the version metadata it names")
     return identity
 
 
@@ -125,7 +142,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Fetcher:
     """HTTPS with certificate validation, no redirects, bounded time. A redirect or a non-200 answer is a failure."""
 
-    def __init__(self, timeout=30, deadline=1500):
+    def __init__(self, timeout=30, deadline=DOWNLOAD_DEADLINE):
         self.timeout = timeout
         self.deadline = deadline
         self.opener = urllib.request.build_opener(
@@ -136,12 +153,12 @@ class Fetcher:
         try:
             return self.opener.open(urllib.request.Request(url), timeout=self.timeout)
         except urllib.error.HTTPError as error:
-            seen = {name.lower(): [value] for name, value in error.headers.items()} if error.headers else {}
-            raise AcquisitionError("http", f"HTTP {error.code} {str(error.reason)[:80]} for {url}; headers {json.dumps(record_headers(seen))}") from None
+            seen = {name.lower(): error.headers.get_all(name) or [] for name in set(error.headers.keys())} if error.headers else {}
+            raise AcquisitionError("http", f"HTTP {error.code} {clip(error.reason)} for {url}; headers {json.dumps(record_headers(seen))}") from None
         except urllib.error.URLError as error:
             reason = error.reason
             kind = "tls" if isinstance(reason, ssl.SSLError) else "network"
-            raise AcquisitionError(kind, f"{kind} failure for {url}: {type(reason).__name__}: {str(reason)[:160]}") from None
+            raise AcquisitionError(kind, f"{kind} failure for {url}: {type(reason).__name__}: {clip(reason, 160)}") from None
         except (TimeoutError, OSError) as error:
             raise AcquisitionError("network", f"network failure for {url}: {type(error).__name__}: {str(error)[:160]}") from None
 
@@ -161,14 +178,22 @@ class Fetcher:
             except ValueError:
                 raise AcquisitionError("metadata", f"{url}: the answer is not JSON") from None
 
-    def download(self, url, destination):
-        """Stream to `destination`; returns (all response headers by name, sha256, md5 base64, size, effective url)."""
+    def download(self, url, destination, expected_size=None, on_headers=None):
+        """Stream to `destination`; returns (all response headers by name, sha256, md5 base64, size, effective url).
+        With `expected_size`, a different Content-Length is refused before streaming and the stream stops as soon as
+        it is longer than that size."""
         started = time.monotonic()
         sha, md5, size = hashlib.sha256(), hashlib.md5(), 0
         with self.open(url) as response:
             if response.status != 200:
                 raise AcquisitionError("http", f"HTTP {response.status} for {url}")
             headers = self.collect(response)
+            if on_headers:
+                on_headers(headers)
+            if expected_size is not None:
+                declared = header_values(headers, "content-length")
+                if declared and declared != [str(expected_size)]:
+                    raise AcquisitionError("download", f"Content-Length {clip(declared)} is not the approved size {expected_size}")
             try:
                 with open(destination, "wb") as out:
                     while chunk := response.read(CHUNK):
@@ -177,6 +202,8 @@ class Fetcher:
                         sha.update(chunk)
                         md5.update(chunk)
                         size += len(chunk)
+                        if expected_size is not None and size > expected_size:
+                            raise AcquisitionError("download", f"the stream is longer than the approved {expected_size} bytes")
                         out.write(chunk)
             except (TimeoutError, OSError, http.client.HTTPException) as error:
                 raise AcquisitionError("download", f"download interrupted after {size} bytes: {type(error).__name__}: {str(error)[:120]}") from None
@@ -218,6 +245,8 @@ def inspect_archive(path, identity):
                 raise Mismatch(f"encrypted entry {name[:60]!r}")
             mode = (info.external_attr >> 16) & 0xFFFF
             kind = stat.S_IFMT(mode)
+            if mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX):
+                raise Mismatch(f"setuid, setgid or sticky entry {name[:60]!r}")
             if info.is_dir():
                 if kind not in (0, stat.S_IFDIR):
                     raise Mismatch(f"directory entry with another type {name[:60]!r}")
@@ -227,8 +256,6 @@ def inspect_archive(path, identity):
                 raise Mismatch(f"symbolic link {name[:60]!r}")
             if kind not in (0, stat.S_IFREG):
                 raise Mismatch(f"special file {name[:60]!r}")
-            if mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX):
-                raise Mismatch(f"setuid, setgid or sticky entry {name[:60]!r}")
             if (mode & 0o777) not in ALLOWED_FILE_MODES:
                 raise Mismatch(f"unexpected permissions {oct(mode & 0o777)} on {name[:60]!r}")
             entries.append((info, False))
@@ -240,7 +267,8 @@ def inspect_archive(path, identity):
 
 
 def extract_archive(path, entries, destination):
-    """Regular files only, into an empty private directory, with exactly the modes the archive states."""
+    """Regular files only, into an empty private directory. File modes are exactly the ones the archive states;
+    directories are created 0700 whatever the archive says (their special bits were refused at inspection)."""
     os.makedirs(destination, mode=0o700)
     base = os.path.realpath(destination)
     with zipfile.ZipFile(path) as archive:
@@ -256,13 +284,18 @@ def extract_archive(path, entries, destination):
             with os.fdopen(descriptor, "wb") as out, archive.open(info) as source:
                 while chunk := source.read(CHUNK):
                     out.write(chunk)
-            os.chmod(target, (info.external_attr >> 16) & 0o777)
+                out.flush()
+                # By descriptor, before the file is closed: no path can be swapped in between.
+                os.fchmod(out.fileno(), (info.external_attr >> 16) & 0o777)
 
 
 def tree_digest(directory):
     """The algorithm of identity.mjs hashTree: sorted `sha256  bytes  x|-  path` lines, hashed. Regular files only."""
     files = {}
-    for current, _dirs, names in os.walk(directory, followlinks=False):
+    def unreadable(error):
+        raise AcquisitionError("filesystem", f"cannot read the extracted tree: {type(error).__name__}: {clip(error)}")
+
+    for current, _dirs, names in os.walk(directory, followlinks=False, onerror=unreadable):
         for name in names:
             path = os.path.join(current, name)
             status = os.lstat(path)
@@ -273,10 +306,12 @@ def tree_digest(directory):
         for name in _dirs:
             if os.path.islink(os.path.join(current, name)):
                 raise Mismatch(f"{name}: a symbolic link")
-    lines = "".join(
-        f"{files[p][1]}  {files[p][0]}  {'x' if files[p][2] else '-'}  {p}\n" for p in sorted(files, key=lambda p: p.encode("utf-16-be"))
-    )
-    return hashlib.sha256(lines.encode("utf-8")).hexdigest(), files
+    return hashlib.sha256("".join(tree_lines(files)).encode("utf-8")).hexdigest(), files
+
+
+def tree_lines(files):
+    """The lines the digest covers, in the order of the JavaScript default sort (UTF-16 code units)."""
+    return [f"{files[p][1]}  {files[p][0]}  {'x' if files[p][2] else '-'}  {p}\n" for p in sorted(files, key=lambda p: p.encode("utf-16-be", "surrogatepass"))]
 
 
 # ---- orchestration ---------------------------------------------------------------------------------------------
@@ -340,15 +375,17 @@ def verify_remote_metadata(fetcher, identity, record):
         begin(record, "version-metadata")
     document = fetcher.get_json(source["metadataUrl"])
     if document.get("version") != expected_browser["version"]:
-        raise Mismatch(f"metadata version {document.get('version')!r}")
+        raise Mismatch(f"metadata version {clip(repr(document.get('version')))}")
     if str(document.get("revision")) != expected_browser["chromiumSourceRevision"]:
-        raise Mismatch(f"metadata Chromium source revision {document.get('revision')!r}")
+        raise Mismatch(f"metadata Chromium source revision {clip(repr(document.get('revision')))}")
     urls = [d.get("url") for d in document.get("downloads", {}).get("chrome", []) if d.get("platform") == expected_browser["platform"]]
     if urls != [source["archiveUrl"]]:
         raise Mismatch("the metadata does not name exactly the approved archive URL")
     if stages:
         begin(record, "object-metadata")
     meta = fetcher.get_json(object_metadata_url(source))
+    # What was observed is kept even when it differs, so a mismatch can be read from the evidence.
+    record["object"] = {k: clip(meta.get(k), 120) for k in ("bucket", "name", "generation", "metageneration", "size", "md5Hash", "crc32c", "contentType") if meta.get(k) is not None}
     for field, expected in (
         ("bucket", source["bucket"]),
         ("name", source["object"]),
@@ -356,12 +393,10 @@ def verify_remote_metadata(fetcher, identity, record):
         ("metageneration", source["metageneration"]),
         ("size", str(identity["archive"]["bytes"])),
         ("md5Hash", source["md5Base64"]),
+        ("crc32c", source["crc32cBase64"]),
     ):
         if meta.get(field) != expected:
-            raise Mismatch(f"object {field} is {meta.get(field)!r}, expected {expected!r}")
-    if source.get("crc32cBase64") and meta.get("crc32c") != source["crc32cBase64"]:
-        raise Mismatch("object crc32c differs")
-    record["object"] = {k: meta.get(k) for k in ("bucket", "name", "generation", "metageneration", "size", "md5Hash", "crc32c", "contentType")}
+            raise Mismatch(f"object {field} is {clip(repr(meta.get(field)))}, expected {clip(repr(expected))}")
 
 
 def check_transfer_headers(headers, source, record):
@@ -391,7 +426,7 @@ def acquire(identity, work, fetcher=None, archive=None, record=None):
     source = identity["source"]
     os.makedirs(work, mode=0o700, exist_ok=True)
     if os.listdir(work):
-        raise Mismatch("the work directory is not empty")
+        raise AcquisitionError("filesystem", "the work directory is not empty")
     if archive is None:
         verify_remote_metadata(fetcher, identity, record)
         # The exact generation, not the mutable object URL: an overwritten object cannot be mistaken for the approved one.
@@ -399,8 +434,16 @@ def acquire(identity, work, fetcher=None, archive=None, record=None):
         begin(record, "archive-download")
         part = os.path.join(work, "archive.zip.part")
         record["download"] = {"requestedUrl": url}
-        headers, sha, md5, size, effective = fetcher.download(url, part)
-        record["download"].update({"effectiveUrl": effective, "responseHeaders": record_headers(headers)})
+
+        def keep_headers(received):
+            record["download"]["responseHeaders"] = record_headers(received)
+
+        try:
+            headers, sha, md5, size, effective = fetcher.download(url, part, expected_size=identity["archive"]["bytes"], on_headers=keep_headers)
+        except BaseException:
+            discard(part)  # a partial download is never left beside the evidence
+            raise
+        record["download"]["effectiveUrl"] = effective
         if effective != url:
             raise Mismatch("the download was redirected")
         check_transfer_headers(headers, source, record)
@@ -428,31 +471,46 @@ def acquire(identity, work, fetcher=None, archive=None, record=None):
         extract_archive(path, entries, destination)
         begin(record, "tree-verification")
         digest, files = tree_digest(destination)
+        tree = identity["tree"]
+        total = sum(item[0] for item in files.values())
+        record["tree"] = {"files": len(files), "bytes": total, "digest": digest, "executableFiles": sum(1 for item in files.values() if item[2])}
+        if len(files) != tree["files"] or total != tree["bytes"]:
+            raise Mismatch(f"extracted {len(files)} files and {total} bytes, not the approved inventory")
+        if digest != tree["digest"]:
+            raise Mismatch("extracted tree digest differs from the approved digest")
+        if not files.get(tree["executable"], (0, "", False))[2]:
+            raise Mismatch("the approved executable is not an executable file of the tree")
+        begin(record, "evidence-validation")
+        failures = validate_evidence(record, final=False)
+        if failures:
+            raise Mismatch("; ".join(failures))
     except BaseException:
-        shutil.rmtree(destination, ignore_errors=True)  # a failed extraction leaves nothing behind
+        # Only what this operation created: the extracted tree is never left behind as an apparently verified one.
+        shutil.rmtree(destination, ignore_errors=True)
         raise
-    tree = identity["tree"]
-    total = sum(item[0] for item in files.values())
-    record["tree"] = {"files": len(files), "bytes": total, "digest": digest, "executableFiles": sum(1 for item in files.values() if item[2])}
-    if len(files) != tree["files"] or total != tree["bytes"]:
-        raise Mismatch(f"extracted {len(files)} files and {total} bytes, not the approved inventory")
-    if digest != tree["digest"]:
-        raise Mismatch("extracted tree digest differs from the approved digest")
-    if not files.get(tree["executable"], (0, "", False))[2]:
-        raise Mismatch("the approved executable is not an executable file of the tree")
-    begin(record, "evidence-validation")
     finish(record, "match")
     return record
 
 
-def validate_evidence(record):
+def discard(path):
+    """Remove one file this operation created; nothing else."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def validate_evidence(record, final=True):
     """Evidence is usable only when it states a complete, matching, non-executing acquisition."""
     failures = []
-    if record.get("status") != "match":
+    if final and record.get("status") != "match":
         failures.append("status is not match")
     if [item.get("name") for item in record.get("stages", [])] != list(STAGES) and record.get("download", {}).get("offline") is not True:
         failures.append("not every acquisition stage ran")
-    if any(item.get("status") != "ok" for item in record.get("stages", [])):
+    stages = record.get("stages", [])
+    # Before the record is closed the last stage is still running; every earlier one must be ok.
+    checked = stages if final else stages[:-1]
+    if any(item.get("status") != "ok" for item in checked):
         failures.append("a stage is not ok")
     if record.get("browserExecuted") is not False:
         failures.append("browser execution is not recorded as false")
