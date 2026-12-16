@@ -314,11 +314,27 @@ def parse_route6(text):
         fields = line.split()
         if len(fields) < 10:
             raise Refusal("a malformed IPv6 route entry")
-        destination, plen, nexthop, iface = fields[0], fields[1], fields[4], fields[9]
+        destination, plen, nexthop, metric, flags, iface = fields[0], fields[1], fields[4], fields[5], fields[8], fields[9]
+        if iface == "lo" and nexthop == "0" * 32 and destination == "0" * 32 and plen == "00" and _is_kernel_null_route(metric, flags):
+            continue  # observed in every new namespace: the kernel's own unreachable placeholder, it carries no traffic
         if iface != "lo" or nexthop != "0" * 32 or plen == "00":
             raise Refusal(f"an unexpected IPv6 route on {iface}")
         entries.append(line)
     return entries
+
+
+RTF_REJECT = 0x0200
+IPV6_NULL_METRIC = "ffffffff"
+
+
+def _is_kernel_null_route(metric, flags):
+    """The `::/0 dev lo metric 4294967295 unreachable` entry that the kernel creates in each network namespace (observed
+    on the hosted runner). It must have exactly the null metric AND the reject flag, so a real default route, or a
+    default with an ordinary metric, is still refused."""
+    try:
+        return metric.lower() == IPV6_NULL_METRIC and bool(int(flags, 16) & RTF_REJECT)
+    except ValueError:
+        return False
 
 
 def parse_net_dev(text):
