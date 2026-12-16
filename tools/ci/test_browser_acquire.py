@@ -935,6 +935,8 @@ class WorkflowKeepsRuntimeInactive(unittest.TestCase):
             text = open(os.path.join(directory, name), encoding="utf-8").read()
             self.assertNotIn("pull_request_target", text.replace("Never switch to pull_request_target", ""), name)
             for forbidden in ("preflight.sh", "signport-cft.apparmor", "apparmor_parser", "--no-sandbox", "unshare", "unprivileged_userns"):
+                if name == "standin-campaign.yml" and forbidden == "unprivileged_userns":
+                    continue  # read-only sysctl facts of the harmless stand-in campaign; asserted in test_browser_runtime_prep
                 self.assertNotIn(forbidden, text, (name, forbidden))
 
     def test_runtime_preparation_files_are_not_wired_and_marked_proposal(self):

@@ -799,12 +799,18 @@ def uncommented(path):
     return "\n".join(l for l in open(path, encoding="utf-8").read().splitlines() if not l.lstrip().startswith("#"))
 
 
+CAMPAIGN_WORKFLOW = "standin-campaign.yml"
+CAMPAIGN_ONLY_TOKENS = ("browser_runtime_prep", "browser_standin", "fallback-cleanup")
+
+
 class Boundaries(unittest.TestCase):
     def test_nothing_in_the_active_workflows_references_the_runtime_preparation(self):
         directory = os.path.join(ROOT, ".github/workflows")
         for name in os.listdir(directory):
             text = uncommented(os.path.join(directory, name))
             for token in ("browser_runtime_prep", "preflight.sh", "signport-cft", "apparmor_parser", "setpriv", "unshare", "aa-exec", "SIGNPORT_BROWSER_", "launchPersistentContext", "pnpm run browser", "useradd", "NOPASSWD", "browser_standin", "nsenter", "fallback-cleanup"):
+                if name == CAMPAIGN_WORKFLOW and token in CAMPAIGN_ONLY_TOKENS:
+                    continue  # the one workflow that runs the harmless stand-in campaign; see the next tests
                 self.assertNotIn(token, text, (name, token))
 
     def test_active_triggers_are_exactly_the_reviewed_set(self):
@@ -815,14 +821,31 @@ class Boundaries(unittest.TestCase):
             self.assertNotIn("workflow_run", text, name)
             self.assertNotIn("self-hosted", text, name)
 
-    def test_the_campaign_proposal_is_outside_the_active_workflow_directory(self):
-        proposal = os.path.join(ROOT, "apps/extension/tests/browser/linux/campaign.proposal.yml")
-        self.assertTrue(os.path.exists(proposal))
-        self.assertNotIn(".github", proposal)
-        text = open(proposal, encoding="utf-8").read()
-        self.assertIn("PROPOSAL", text)
-        for forbidden in ("run.mjs", "chrome-linux64/chrome ", "--no-sandbox", "apparmor_parser", "browser_acquire", "playwright", "pull_request_target"):
+    def test_only_the_campaign_workflow_runs_the_stand_in_and_it_is_tightly_scoped(self):
+        directory = os.path.join(ROOT, ".github/workflows")
+        referencing = [n for n in os.listdir(directory) if "browser_standin" in uncommented(os.path.join(directory, n))]
+        self.assertEqual(referencing, [CAMPAIGN_WORKFLOW])
+        path = os.path.join(directory, CAMPAIGN_WORKFLOW)
+        text = uncommented(path)
+        self.assertIn("  pull_request:\n    paths:", text)
+        self.assertNotIn("workflow_dispatch", text)
+        self.assertNotIn("workflow_call", text)
+        self.assertIn("runs-on: ubuntu-24.04", text)
+        self.assertIn("persist-credentials: false", text)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
+        self.assertEqual(text.count("permissions:"), 2)
+        self.assertNotIn("write", text.replace("write nothing", ""))
+        for forbidden in ("run.mjs", "chrome-linux64/chrome ", "--no-sandbox", "apparmor_parser", "aa-exec", "browser_acquire", "playwright", "SIGNPORT_BROWSER_", "secrets.", "GITHUB_TOKEN", "upload-artifact", "actions/cache", "setpriv", "unshare", "nsenter", "useradd", "NOPASSWD", "approved-browser"):
             self.assertNotIn(forbidden, text, forbidden)
+        for line in text.splitlines():
+            if "sudo" in line and "python3" in line:
+                self.assertIn("sudo /usr/bin/python3 -B -I /opt/signport-run/tools/ci/browser_standin_campaign.py", line)
+        self.assertNotIn("sudo python3", text)
+        for other in ("milestone-ci.yml", "quick-ci.yml", "targeted-ci.yml", "scaffold.yml"):
+            self.assertNotIn("standin-campaign", uncommented(os.path.join(directory, other)), other)
+
+    def test_the_old_campaign_proposal_no_longer_exists(self):
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "apps/extension/tests/browser/linux/campaign.proposal.yml")))
 
     def test_the_preflight_launcher_runs_only_the_fixed_staged_module(self):
         text = open(os.path.join(ROOT, "apps/extension/tests/browser/linux/preflight.sh"), encoding="utf-8").read()

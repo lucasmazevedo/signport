@@ -438,19 +438,22 @@ def _read_bytes(path):
         return b"\xff"  # unreadable evidence: makes check_environ refuse, never pass
 
 
-def verdict(results, expect="pass", expected_failures=(), require_ok=(), exact=False):
-    """`pass`: every check ok. `reject`: the case is a negative control; the named checks MUST fail, every check in
+def verdict(results, expect="pass", expected_failures=(), require_ok=(), allowed=None, reasons=()):
+    """`pass`: every check ok. `reject`: the case is a negative control. The named checks MUST fail; every check in
     `require_ok` (the process identity before and after) MUST be ok so that the rejection comes from a real inspection
-    and not from a vanished or unreadable process, and with `exact` NO other check may fail. A negative control that is
-    accepted, or rejected for another reason, is a campaign failure."""
+    and not from a vanished or unreadable process; with `allowed` (a collection of names) NO check outside
+    expected_failures plus allowed may fail; `reasons` is a sequence of (check, substring) pairs: the detail of that
+    failed check must contain the substring, so an unrelated failure under the same check name does not count."""
     failed = sorted(name for name, r in results.items() if not r["ok"])
     if expect == "pass":
         return {"ok": not failed, "failed": failed}
     missing = [name for name in expected_failures if name not in failed]
     unsound = [name for name in require_ok if not results.get(name, {}).get("ok")]
-    unexpected = sorted(set(failed) - set(expected_failures)) if exact else []
-    return {"ok": bool(failed) and not missing and not unsound and not unexpected, "failed": failed,
-            "missingExpectedFailures": missing, "unsoundInspection": unsound, "unexpectedFailures": unexpected}
+    unexpected = sorted(set(failed) - set(expected_failures) - set(allowed)) if allowed is not None else []
+    wrong_reason = [name for name, text in reasons if text not in str(results.get(name, {}).get("detail", ""))]
+    return {"ok": bool(failed) and not missing and not unsound and not unexpected and not wrong_reason, "failed": failed,
+            "missingExpectedFailures": missing, "unsoundInspection": unsound, "unexpectedFailures": unexpected,
+            "wrongReason": wrong_reason}
 
 
 # ---- cleanup (N-5) ---------------------------------------------------------------------------------------------

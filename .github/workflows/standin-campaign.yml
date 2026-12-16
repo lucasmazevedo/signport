@@ -1,45 +1,38 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 #
-# PROPOSAL ONLY: the browser-free Linux isolation campaign (corrected after the independent delta review of 60d782c).
-# This file is deliberately NOT under .github/workflows, so GitHub never runs it. It is reviewed text for a later,
-# separately authorized change. It starts NO browser, loads NO AppArmor profile, registers NO native host and needs no
-# browser archive: the process under test is a harmless Python stand-in (tools/ci/browser_standin.py).
+# Browser-free isolation campaign for a HARMLESS stand-in, on a disposable GitHub-hosted Ubuntu 24.04 runner. It runs no
+# browser, loads no AppArmor profile and approves no runtime (approved-browser.json stays empty). A trusted root
+# supervisor (tools/ci/browser_standin_campaign.py) creates one dedicated account, owns the stand-in as a child process,
+# inspects it FROM OUTSIDE through /proc/<pid> and nsenter, decides, releases or denies it, terminates it, reads its
+# untrusted claim per case after process absence is confirmed and BEFORE any runtime resource is removed, then removes
+# only campaign-owned resources. A failed setup check forbids releasing any stand-in. Privileged commands use
+# /usr/bin/python3 -B -I (no PATH or secure_path lookup, no bytecode in the staged tree).
 #
-# Runs on a GitHub-hosted ephemeral ubuntu-24.04 x86_64 runner. All logic lives in tested modules under tools/ci
-# (browser_runtime_prep.py, browser_standin_supervisor.py, browser_standin_campaign.py); this file only stages them
-# root-owned, creates a synthetic marker, runs the supervisor and reports. The supervisor (root) owns the stand-in as a
-# child process, bounds every wait, inspects it FROM OUTSIDE through /proc/<pid> and nsenter, and decides. Anything the
-# stand-in writes is an untrusted claim: it is read per case, after that case's processes are confirmed gone and
-# BEFORE any runtime resource is removed, through a descriptor-based reader, kept in the case outcome, and never
-# changes the verdict. A required claim that cannot be read fails its case. A failed setup check forbids releasing any
-# stand-in. Privileged commands use /usr/bin/python3 -B -I (no PATH or secure_path lookup, no bytecode in staging).
-#
-# Cases (each with the expectation the supervisor must reach):
-#   positive-isolated                    all trusted checks pass, stand-in released, claim reported as untrusted data
-#   negative-not-isolated                same launch WITHOUT the network namespace: must be rejected, never released
-#   negative-forged-claim-not-isolated   rejected; released on purpose so its forged "passed" claim is shown not to count
-#   negative-forced-preflight-denial     a deliberately failing check: the stand-in must exit without running its body
-#   negative-missing-handshake           stand-in never reports READY: refused at the deadline
-#   negative-early-exit                  stand-in exits before READY: refused
-# Setup checks recorded in the same evidence: exclusive account, complete read-only root-owned staging, runner home /
-# workspace / temp / the five file commands / a synthetic marker inaccessible (permission arithmetic AND an actual
-# access attempt as the dedicated user), a negative control of the socket policy with harmless synthetic AF_UNIX
-# sockets in a campaign-owned temporary directory (a prohibited one refused, a protected one accepted), the real-socket
-# policy (only the system D-Bus socket is accepted; nothing is widened), host-side positive control for
-# connectivity, user-namespace policy, and assertion-based reproductions of the original B-1 (helper run as the dedicated identity plus the corrected comparison on the real host identity), B-4 and B-6 defects.
+# Six mandatory cases: positive-isolated; negative-not-isolated (same launch WITHOUT the network namespace, rejected
+# for the host-namespace reason, denied with exit 3); negative-forged-claim-not-isolated (released on purpose only when
+# the intended network rejection was achieved and nothing else failed, to show a forged "passed" claim does not count);
+# negative-forced-preflight-denial; negative-missing-handshake; negative-early-exit (the stand-in's own status 4).
 # Whatever the first real run shows about unlisted sockets is evidence for the maintainer, not an error to silence.
-name: PROPOSAL browser-free isolation campaign
+# Trigger: pull_request only (never the privileged-target trigger), path-filtered, same-repository PRs only. Not part of Full
+# Milestone CI. A green run is evidence about the harmless stand-in only; it is not Chromium readiness.
+name: Stand-in isolation campaign
 on:
-  workflow_call:
-    inputs:
-      revision:
-        required: true
-        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/standin-campaign.yml"
+      - "tools/ci/browser_runtime_prep.py"
+      - "tools/ci/browser_standin_supervisor.py"
+      - "tools/ci/browser_standin_campaign.py"
+      - "tools/ci/browser_standin.py"
 permissions:
   contents: read
+concurrency:
+  group: standin-campaign-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   isolation-standin:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -47,7 +40,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.revision }}
           persist-credentials: false
       - name: Host facts (read only)
         run: |

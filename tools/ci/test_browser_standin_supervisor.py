@@ -501,8 +501,16 @@ class FakeOps(camp.Ops):
         except FileNotFoundError:
             pass
 
+    current = None
+
+    def track(self, supervised):
+        self.current = supervised
+
     def processes(self):
-        return list(self.leftover)
+        if self.leftover:
+            return list(self.leftover)
+        child = getattr(self.current, "child", None)
+        return [child.pid] if child is not None and child.poll() is None else []
 
 
 def scripted(last):
@@ -510,7 +518,7 @@ def scripted(last):
     base = {
         "identity": {"ok": True, "detail": ""}, "identity-after": {"ok": True, "detail": ""},
         "credentials": {"ok": True, "detail": ""}, "network-proc": {"ok": True, "detail": ""},
-        "namespace-net": {"ok": bool(isolated), "detail": "" if isolated else "shares the host namespace"},
+        "namespace-net": {"ok": bool(isolated), "detail": "" if isolated else "the supervised process is in the host network namespace"},
     }
     return base
 
@@ -612,6 +620,89 @@ class CampaignFlow(unittest.TestCase):
         outcome = camp.run_case(self.case("negative-forced-preflight-denial"), FakeOps(self.tmp, extra_failure))
         self.assertFalse(outcome["ok"])
         self.assertEqual(outcome["trusted"]["unexpectedFailures"], ["credentials"])
+
+    def test_the_forged_stand_in_is_not_released_when_an_unrelated_check_also_fails(self):
+        """F-1: the forged-claim control bypasses ONLY the network rejection (plus the network-related checks)."""
+        for unrelated in ("credentials", "environment", "descriptors", "uid-map", "namespace-pid", "namespace-user"):
+            def scripted_extra(last, unrelated=unrelated):
+                result = scripted(last)
+                result[unrelated] = {"ok": False, "detail": "unexpected"}
+                return result
+
+            outcome = camp.run_case(self.case("negative-forged-claim-not-isolated"), FakeOps(self.tmp, scripted_extra))
+            self.assertFalse(outcome["released"], unrelated)
+            self.assertFalse(outcome["ok"], unrelated)
+            self.assertEqual(outcome["trusted"]["unexpectedFailures"], [unrelated])
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "claims.json")))
+
+    def test_the_tolerated_network_related_failure_alone_does_not_fail_the_forged_case(self):
+        def with_proc(last):
+            result = scripted(last)
+            result["network-proc"] = {"ok": False, "detail": "a default route exists"}
+            return result
+
+        outcome = camp.run_case(self.case("negative-forged-claim-not-isolated"), FakeOps(self.tmp, with_proc))
+        self.assertEqual(outcome["problems"], [])
+        self.assertTrue(outcome["released"])
+
+    def test_the_non_isolated_rejection_needs_the_host_namespace_reason(self):
+        """F-3: the same check name failing for an unrelated reason (a malformed or missing link) does not count."""
+        def unrelated_reason(last):
+            result = scripted(last)
+            result["namespace-net"] = {"ok": False, "detail": "the target network namespace identity is missing or malformed"}
+            return result
+
+        for name in ("negative-not-isolated", "negative-forged-claim-not-isolated"):
+            outcome = camp.run_case(self.case(name), FakeOps(self.tmp, unrelated_reason))
+            self.assertFalse(outcome["ok"], name)
+            self.assertFalse(outcome["released"], name)
+            self.assertEqual(outcome["trusted"]["wrongReason"], ["namespace-net"])
+
+    def test_the_forced_denial_needs_its_own_reason(self):
+        original = camp._always_refuse
+        camp._always_refuse = lambda: (_ for _ in ()).throw(rp.Refusal("something else broke"))
+        self.addCleanup(lambda: setattr(camp, "_always_refuse", original))
+        outcome = camp.run_case(self.case("negative-forced-preflight-denial"), self.ops)
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(outcome["trusted"]["wrongReason"], ["forced-denial"])
+
+    def test_an_early_exit_must_be_the_stand_ins_own_exit_status(self):
+        """F-2: a launcher that fails early (status 1) does not satisfy the early-exit control; the stand-in's own is 4."""
+        class Launcher(FakeOps):
+            def argv(self, mode, isolated):
+                return ["/usr/bin/false"]
+
+        failing = camp.run_case(self.case("negative-early-exit"), Launcher(self.tmp, scripted))
+        self.assertFalse(failing["ok"])
+        self.assertTrue(any("exit status 1, expected 4" in p for p in failing["problems"]))
+        genuine = camp.run_case(self.case("negative-early-exit"), self.ops)
+        self.assertEqual((genuine["problems"], genuine["exitCode"]), ([], 4))
+
+    def test_a_missing_handshake_needs_a_live_campaign_process_at_the_refusal(self):
+        class NoProcess(FakeOps):
+            def processes(self):
+                return []
+
+        outcome = camp.run_case(self.case("negative-missing-handshake"), NoProcess(self.tmp, scripted))
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(outcome["processAtRefusal"], 0)
+        genuine = camp.run_case(self.case("negative-missing-handshake"), self.ops)
+        self.assertEqual((genuine["problems"], genuine["processAtRefusal"]), ([], 1))
+
+    def test_an_unexpected_driver_exception_leaves_failure_evidence_and_a_nonzero_status(self):
+        import json
+        from unittest import mock
+
+        path = os.path.join(self.tmp, "driver-evidence.json")
+        with mock.patch.object(camp, "_main", side_effect=ValueError("bad json from a helper")):
+            self.assertEqual(camp.main(["--evidence", path]), 1)
+        record = json.load(open(path, encoding="utf-8"))
+        self.assertEqual((record["status"], record["failures"]), ("failed", ["driver-exception"]))
+        self.assertIn("ValueError", record["driverException"])
+        with mock.patch.object(camp, "_main", side_effect=ValueError("again")):
+            self.assertEqual(camp.main(["--evidence", path]), 1)  # an existing evidence file is never overwritten
+        with mock.patch.object(camp, "_main", side_effect=KeyError("no evidence argument")):
+            self.assertEqual(camp.main([]), 1)
 
     def test_a_positive_case_with_a_failed_check_fails_and_is_denied(self):
         failing = FakeOps(self.tmp, lambda last: dict(scripted(last), credentials={"ok": False, "detail": "uid mismatch"}))
@@ -878,7 +969,7 @@ class CorrectedChecks(unittest.TestCase):
         source = open(os.path.join(HERE, "browser_standin_campaign.py"), encoding="utf-8").read()
         self.assertNotIn('"python3"', source)  # no PATH or secure_path resolution of the interpreter
         self.assertIn('"/usr/bin/python3", "-B", "-I"', source)
-        text = open(os.path.join(HERE, "..", "..", "apps/extension/tests/browser/linux/campaign.proposal.yml"), encoding="utf-8").read()
+        text = open(os.path.join(HERE, "..", "..", ".github/workflows/standin-campaign.yml"), encoding="utf-8").read()
         for line in text.splitlines():
             if "browser_standin_campaign.py" in line and "sudo" in line:
                 self.assertIn("sudo /usr/bin/python3 -B -I", line)

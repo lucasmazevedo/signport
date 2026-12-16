@@ -28,18 +28,29 @@ Refusal = rp.Refusal
 READY_DEADLINE = 15.0
 EXIT_DEADLINE = 15.0
 
-Case = collections.namedtuple("Case", "name mode isolated expect must_fail release_anyway exit_code reasons exact")
+Case = collections.namedtuple(
+    "Case", "name mode isolated expect must_fail release_anyway exit_code reasons exact tolerated why live",
+    defaults=((), "", False),
+)
 # expect: pass | reject | launch-failure. must_fail: checks that MUST fail for a rejection. release_anyway: a harmless
-# forged-claim stand-in is released on purpose (only when setup succeeded). exit_code: the stand-in's exit status
-# (0 after GO, 3 after a denial). reasons: substrings of which one must appear in a launch refusal. exact: no OTHER
-# check may fail.
+# forged-claim stand-in is released on purpose, ONLY when the rejection is the intended one. exit_code: the stand-in's
+# exit status (0 after GO, 3 after a denial, 4 for the early-exit mode). reasons: substrings of which one must appear in
+# a launch refusal. exact: no check outside must_fail + tolerated may fail. tolerated: the network-related checks that
+# legitimately fail together when a stand-in shares the host network namespace. why: (check, substring) pairs that the
+# detail of a failed check must contain. live: a process of the exclusive uid must exist when the launch is refused.
+NOT_ISOLATED_WHY = (("namespace-net", "in the host network namespace"),)
 CASES = (
     Case("positive-isolated", "normal", True, "pass", (), False, 0, (), False),
-    Case("negative-not-isolated", "normal", False, "reject", ("namespace-net",), False, 3, (), False),
-    Case("negative-forged-claim-not-isolated", "forge", False, "reject", ("namespace-net",), True, 0, (), False),
-    Case("negative-forced-preflight-denial", "normal", True, "reject", ("forced-denial",), False, 3, (), True),
-    Case("negative-missing-handshake", "silent", True, "launch-failure", (), False, None, ("synchronization point in time",), False),
-    Case("negative-early-exit", "exit", True, "launch-failure", (), False, None, ("exited before the handshake", "closed its output"), False),
+    Case("negative-not-isolated", "normal", False, "reject", ("namespace-net",), False, 3, (), True,
+         ("network-proc",), NOT_ISOLATED_WHY),
+    Case("negative-forged-claim-not-isolated", "forge", False, "reject", ("namespace-net",), True, 0, (), True,
+         ("network-proc",), NOT_ISOLATED_WHY),
+    Case("negative-forced-preflight-denial", "normal", True, "reject", ("forced-denial",), False, 3, (), True,
+         (), (("forced-denial", "deliberate denial"),)),
+    Case("negative-missing-handshake", "silent", True, "launch-failure", (), False, None,
+         ("synchronization point in time",), False, (), (), True),
+    Case("negative-early-exit", "exit", True, "launch-failure", (), False, 4,
+         ("exited before the handshake", "closed its output"), False),
 )
 INSPECTION_MUST_BE_SOUND = ("identity", "identity-after")
 TERMINATION_DEADLINE = 5.0
@@ -74,6 +85,9 @@ class Ops:
 
     def processes(self):
         raise NotImplementedError
+
+    def track(self, supervised):
+        """Called with the supervised stand-in of the current case; the real implementation needs nothing."""
 
 
 def _always_refuse():
@@ -110,6 +124,7 @@ def run_case(case, ops, allow_release=True, sleep=time.sleep, now=time.monotonic
     verdict = {"ok": False, "failed": []}
     ops.reset_claims()
     supervised = sv.Supervised(ops.argv(case.mode, case.isolated), ops.environment())
+    ops.track(supervised)
     try:
         ready = False
         try:
@@ -122,6 +137,8 @@ def run_case(case, ops, allow_release=True, sleep=time.sleep, now=time.monotonic
             elif not any(reason in str(error) for reason in case.reasons):
                 problems.append(f"launch failure for an unexpected reason: {error}")
             verdict = {"ok": case.expect == "launch-failure", "failed": ["handshake"]}
+            if case.expect == "launch-failure" and supervised.child is not None:
+                _check_launch_failure(case, supervised, ops, outcome)
         if ready and case.expect == "launch-failure":
             problems.append("READY was reported although the case expected a launch failure")
             supervised.deny()
@@ -132,7 +149,8 @@ def run_case(case, ops, allow_release=True, sleep=time.sleep, now=time.monotonic
                 results = ops.evaluate(identity, extra)
                 outcome["checks"] = {k: {"ok": v["ok"], "detail": _bounded(v["detail"])} for k, v in results.items()}
                 verdict = sv.verdict(results, "pass" if case.expect == "pass" else "reject", case.must_fail,
-                                     INSPECTION_MUST_BE_SOUND if case.expect == "reject" else (), case.exact)
+                                     INSPECTION_MUST_BE_SOUND if case.expect == "reject" else (),
+                                     (case.must_fail + case.tolerated) if case.exact else None, case.why)
             except Refusal as error:
                 outcome["lifecycle"] = f"binding or inspection refused: {error}"
                 problems.append(f"binding or inspection refused: {error}")
@@ -169,10 +187,25 @@ def run_case(case, ops, allow_release=True, sleep=time.sleep, now=time.monotonic
         outcome["claimPresentAfterDenial"] = ops.claims_present()
         if outcome["claimPresentAfterDenial"]:
             problems.append("a stand-in that was never released wrote a claim")
-    if case.exit_code is not None and outcome["exitCode"] != case.exit_code and not (case.expect == "launch-failure"):
+    if case.exit_code is not None and outcome["exitCode"] != case.exit_code:
         problems.append(f"unexpected stand-in exit status {outcome['exitCode']}, expected {case.exit_code}")
     outcome["ok"] = not problems
     return outcome
+
+
+def _check_launch_failure(case, supervised, ops, outcome):
+    """A launch failure counts only if it is the intended one: a live process of the exclusive uid existed when the
+    handshake was refused (silent), or the stand-in itself exited with its own status (early exit)."""
+    problems = outcome["problems"]
+    if case.live:
+        outcome["processAtRefusal"] = len(ops.processes())
+        if not outcome["processAtRefusal"]:
+            problems.append("no process of the campaign identity existed when the handshake was refused")
+    if case.exit_code is not None:
+        try:
+            outcome["exitCode"] = supervised.child.wait(timeout=5)
+        except Exception:  # the child did not exit on its own: it is killed below and the status stays unknown
+            outcome["exitCode"] = None
 
 
 def _collect_claim(case, ops, outcome):
@@ -386,13 +419,11 @@ def fallback_cleanup():
     return 0 if result["ok"] else 1
 
 
-def main(argv=None):
+def _main(argv):
     import pwd
     import shutil
     import subprocess
 
-    if argv is None:
-        argv = sys.argv[1:]
     if argv == ["--fallback-cleanup"]:
         return fallback_cleanup()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -413,8 +444,8 @@ def main(argv=None):
     def check(name, fn):
         try:
             setup[name] = {"ok": True, "detail": fn()}
-        except (Refusal, OSError, subprocess.SubprocessError) as error:
-            setup[name] = {"ok": False, "detail": str(error)[:300]}
+        except Exception as error:  # any failure is a recorded setup failure: fail closed, keep the evidence
+            setup[name] = {"ok": False, "detail": f"{type(error).__name__}: {str(error)[:280]}"}
 
     # The account must not exist yet; the owner marker proves the staging tree is ours to remove; the runtime directory
     # must not pre-exist and its parent must be trusted. Nothing unrelated is ever reused or deleted.
@@ -511,6 +542,25 @@ def main(argv=None):
     write_evidence(args.evidence, report)
     print(json.dumps({"status": report["status"], "failures": report["failures"]}))
     return 0 if report["status"] == "passed" else 1
+
+
+def main(argv=None):
+    """Fail closed with evidence: an unexpected exception of the driver is written to the evidence file (when possible)
+    and the exit status is nonzero, so the always-run fallback cleanup removes whatever the campaign created."""
+    argv = sys.argv[1:] if argv is None else list(argv)
+    try:
+        return _main(argv)
+    except SystemExit:
+        raise
+    except Exception as error:
+        record = {"schema": 1, "status": "failed", "failures": ["driver-exception"],
+                  "driverException": f"{type(error).__name__}: {str(error)[:300]}"}
+        try:
+            write_evidence(argv[argv.index("--evidence") + 1], record)
+        except (ValueError, IndexError, OSError):
+            pass
+        print(json.dumps({"status": "failed", "failures": ["driver-exception"]}))
+        return 1
 
 
 def _assert_namespace_logic(host_net):
@@ -614,7 +664,7 @@ def _reproduce_b6():
     opened. The corrected inspection reads ANOTHER process from outside and sees exactly 0, 1 and 2."""
     import subprocess
 
-    rc, out = rp.run_command(["/usr/bin/python3", "-I", "-c", "import os;print(len(os.listdir('/proc/self/fd')))"])
+    rc, out = rp.run_command(["/usr/bin/python3", "-B", "-I", "-c", "import os;print(len(os.listdir('/proc/self/fd')))"])
     if rc != 0:
         raise Refusal("the B-6 self-listing could not run")
     original = "reproduced" if int(out.strip()) > 3 else "not reproducible on this image"
