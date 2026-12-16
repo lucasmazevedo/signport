@@ -12,7 +12,12 @@
 # Six mandatory cases: positive-isolated; negative-not-isolated (same launch WITHOUT the network namespace, rejected
 # for the host-namespace reason, denied with exit 3); negative-forged-claim-not-isolated (released on purpose only when
 # the intended network rejection was achieved and nothing else failed, to show a forged "passed" claim does not count);
-# negative-forced-preflight-denial; negative-missing-handshake; negative-early-exit (the stand-in's own status 4).
+# negative-forced-preflight-denial; negative-missing-handshake; negative-early-exit (the stand-in's own status 4);
+# negative-not-mount-isolated (the same launch WITHOUT the private mount namespace: rejected for the host-mount reason).
+# Mount boundary: the stand-in runs in its own mount namespace (private propagation) with a read-only empty tmpfs over /run,
+# created as root before the identity is dropped; the supervisor verifies it from outside (mount namespace identity,
+# mountinfo topology, /var/run alias, a socket scan of the stand-in's OWN filesystem view, and a synthetic socket that the
+# dedicated identity reaches from the host view but must not see inside). The system-socket allow-list is unchanged.
 # Whatever the first real run shows about unlisted sockets is evidence for the maintainer, not an error to silence.
 # Trigger: pull_request only (never the privileged-target trigger), path-filtered, same-repository PRs only. Not part of Full
 # Milestone CI. A green run is evidence about the harmless stand-in only; it is not Chromium readiness.
@@ -95,7 +100,7 @@ jobs:
         run: |
           set -uo pipefail
           status=0
-          if [ -d /var/lib/signport-run ] || [ -n "$(getent passwd sp-run)" ] || [ -d /var/lib/sp-run-tmp ]; then
+          if [ -d /var/lib/signport-run ] || [ -n "$(getent passwd sp-run)" ] || [ -d /var/lib/sp-run-tmp ] || [ -e /run/sp-mount-control.sock ]; then
             if [ -f /var/lib/signport-run/tools/ci/browser_standin_campaign.py ]; then
               sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_standin_campaign.py --fallback-cleanup || status=$?
             else
@@ -106,4 +111,5 @@ jobs:
           test ! -e /var/lib/signport-run || status=1
           test -z "$(getent passwd sp-run)" || status=1
           test ! -e /var/lib/sp-run-tmp || status=1
+          test ! -e /run/sp-mount-control.sock || status=1
           exit "$status"

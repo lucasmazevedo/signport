@@ -29,8 +29,8 @@ READY_DEADLINE = 15.0
 EXIT_DEADLINE = 15.0
 
 Case = collections.namedtuple(
-    "Case", "name mode isolated expect must_fail release_anyway exit_code reasons exact tolerated why live",
-    defaults=((), "", False),
+    "Case", "name mode isolated expect must_fail release_anyway exit_code reasons exact tolerated why live mounted",
+    defaults=((), "", False, True),
 )
 # expect: pass | reject | launch-failure. must_fail: checks that MUST fail for a rejection. release_anyway: a harmless
 # forged-claim stand-in is released on purpose, ONLY when the rejection is the intended one. exit_code: the stand-in's
@@ -38,7 +38,11 @@ Case = collections.namedtuple(
 # a launch refusal. exact: no check outside must_fail + tolerated may fail. tolerated: the network-related checks that
 # legitimately fail together when a stand-in shares the host network namespace. why: (check, substring) pairs that the
 # detail of a failed check must contain. live: a process of the exclusive uid must exist when the launch is refused.
+# mounted: the stand-in gets the private mount namespace with the empty /run (False only for the mount negative control).
 NOT_ISOLATED_WHY = (("namespace-net", "in the host network namespace"),)
+# What legitimately fails together when the private mount namespace is missing: the topology, the alias, the socket view and
+# the synthetic-socket control all describe the same host view.
+MOUNT_NEGATIVE_TOLERATED = ("mount-topology", "run-alias", "sockets-view", "mount-hides-synthetic-socket")
 CASES = (
     Case("positive-isolated", "normal", True, "pass", (), False, 0, (), False),
     Case("negative-not-isolated", "normal", False, "reject", ("namespace-net",), False, 3, (), True,
@@ -51,6 +55,10 @@ CASES = (
          ("synchronization point in time",), False, (), (), True),
     Case("negative-early-exit", "exit", True, "launch-failure", (), False, 4,
          ("exited before the handshake", "closed its output"), False),
+    # The same launch with the network namespace but WITHOUT the private mount namespace: the host's /run and its sockets
+    # are visible. It must be rejected for the host-mount-namespace reason and never released.
+    Case("negative-not-mount-isolated", "normal", True, "reject", ("namespace-mnt",), False, 3, (), True,
+         MOUNT_NEGATIVE_TOLERATED, (("namespace-mnt", "in the host mount namespace"),), False, False),
 )
 INSPECTION_MUST_BE_SOUND = ("identity", "identity-after")
 TERMINATION_DEADLINE = 5.0
@@ -62,7 +70,7 @@ class Ops:
 
     uid = gid = runner_uid = None
 
-    def argv(self, mode, isolated):
+    def argv(self, mode, isolated, mounted=True):
         raise NotImplementedError
 
     def environment(self):
@@ -123,7 +131,7 @@ def run_case(case, ops, allow_release=True, sleep=time.sleep, now=time.monotonic
     problems = outcome["problems"]
     verdict = {"ok": False, "failed": []}
     ops.reset_claims()
-    supervised = sv.Supervised(ops.argv(case.mode, case.isolated), ops.environment())
+    supervised = sv.Supervised(ops.argv(case.mode, case.isolated, case.mounted), ops.environment())
     ops.track(supervised)
     try:
         ready = False
@@ -264,7 +272,14 @@ ACCOUNT = "sp-run"
 RUNTIME_DIR = "/var/lib/sp-run-tmp"
 CLAIMS = "claims.json"
 MARKER_FILE = ".campaign-owned"
-UNSHARE = ("unshare", "--pid", "--fork", "--kill-child", "--mount-proc")
+UNSHARE_PID = ("unshare", "--pid", "--fork", "--kill-child")
+# A new mount namespace whose propagation is private (nothing done inside reaches the host, nothing is imported), a fresh /proc
+# for the new pid namespace, then ONE fixed script run as root before the identity is dropped: a read-only, empty tmpfs over
+# /run (/var/run is a link to it) hides every host socket directory under it. The script is a constant; the real command is
+# passed as "$@". If the mount fails the launch fails before READY.
+UNSHARE_MOUNT = ("--mount", "--propagation", "private", "--mount-proc")
+PRIVATE_RUN_SHELL = ("/bin/sh", "-c", 'set -e; /usr/bin/mount -t tmpfs -o ro,nosuid,nodev,noexec,mode=0755,size=64k tmpfs /run; exec "$@"', "sh")
+MOUNT_CONTROL_SOCKET = "/run/sp-mount-control.sock"
 DROP = ("--clear-groups", "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", "--no-new-privs")
 
 
@@ -273,12 +288,16 @@ class RealOps(Ops):
 
     def __init__(self, uid, gid, runner_uid, host_ns, proc_root="/proc", staging=rp.STAGING_ROOT):
         self.uid, self.gid, self.runner_uid, self.host_ns, self.proc_root, self.staging = uid, gid, runner_uid, host_ns, proc_root, staging
+        self.control_socket = None
+        self.seen_mount_namespaces = set()
+        self.host_mounts_before = None
 
-    def argv(self, mode, isolated):
-        head = ["unshare", *(["--net"] if isolated else []), *UNSHARE[1:]]
-        return head + ["--", "setpriv", f"--reuid={self.uid}", f"--regid={self.gid}", *DROP, "--",
-                       "env", "-i", f"HOME={RUNTIME_DIR}", f"TMPDIR={RUNTIME_DIR}", "PATH=/usr/bin:/bin",
-                       f"SIGNPORT_HOST_NETNS={self.host_ns['net']}", "/usr/bin/python3", "-B", "-I", f"{self.staging}/tools/ci/browser_standin.py", mode]
+    def argv(self, mode, isolated, mounted=True):
+        head = [*UNSHARE_PID, *(["--net"] if isolated else []), *(UNSHARE_MOUNT if mounted else ())]
+        command = ["setpriv", f"--reuid={self.uid}", f"--regid={self.gid}", *DROP, "--",
+                   "env", "-i", f"HOME={RUNTIME_DIR}", f"TMPDIR={RUNTIME_DIR}", "PATH=/usr/bin:/bin",
+                   f"SIGNPORT_HOST_NETNS={self.host_ns['net']}", "/usr/bin/python3", "-B", "-I", f"{self.staging}/tools/ci/browser_standin.py", mode]
+        return head + ["--", *(PRIVATE_RUN_SHELL if mounted else ()), *command]
 
     def environment(self):
         return {"PATH": "/usr/bin:/bin"}
@@ -299,8 +318,92 @@ class RealOps(Ops):
             "network-ip": lambda: sv.inspect_ip_through_nsenter(pid, ip=rp.find_ip()),
             "probes-isolated": lambda: rp.check_probes_isolated(sv.run_probes(sv.probe_argv(pid, self.uid, self.gid, "/usr/bin/python3", f"{self.staging}/tools/ci/browser_runtime_prep.py"))),
         }
+        helpers["mount-hides-synthetic-socket"] = lambda: self._synthetic_socket_hidden(pid)
         helpers.update(extra)
-        return sv.evaluate_standin(identity, self.host_ns, self.uid, self.gid, self.runner_uid, self.proc_root, helpers)
+        results = sv.evaluate_standin(identity, self.host_ns, self.uid, self.gid, self.runner_uid, self.proc_root, helpers)
+        try:
+            self.seen_mount_namespaces.add(rp.read_namespace(pid, "mnt", self.proc_root))
+        except Refusal:
+            pass
+        return results
+
+    def _connect_as_dedicated(self, prefix):
+        argv = prefix + ["setpriv", f"--reuid={self.uid}", f"--regid={self.gid}", *DROP, "/usr/bin/python3", "-B", "-I",
+                         f"{self.staging}/tools/ci/browser_runtime_prep.py", "connect", "--path", MOUNT_CONTROL_SOCKET]
+        rc, out = rp.run_command(argv, 20)
+        if rc != 0:
+            raise Refusal("the synthetic-socket connection helper failed to run")
+        try:
+            result = json.loads(out)
+        except ValueError:
+            raise Refusal("the synthetic-socket helper output is not JSON") from None
+        if not isinstance(result, dict) or set(result) - {"result", "errno"}:
+            raise Refusal("the synthetic-socket helper output has unexpected keys")
+        return result
+
+    def _synthetic_socket_hidden(self, pid):
+        """A harmless synthetic listening socket the dedicated identity CAN reach from the host view (checked in setup) must
+        not exist in the stand-in's own mount namespace: the helper runs as that identity inside the target's mount
+        namespace and must see ENOENT, not a connection and not a permission error."""
+        result = self._connect_as_dedicated(["nsenter", f"--mount=/proc/{pid}/ns/mnt", "--"])
+        if result != {"result": "error", "errno": "ENOENT"}:
+            raise Refusal(f"the synthetic socket is not hidden in the stand-in's mount view: {result}")
+        return result
+
+    def host_mount_control(self):
+        """Setup: create the synthetic socket in the host /run (refusing a pre-existing path), make it connectable by anyone and
+        prove from the host view that the dedicated identity reaches it. This is the positive control of the mount boundary."""
+        import socket
+
+        if os.path.lexists(MOUNT_CONTROL_SOCKET):
+            raise Refusal("the synthetic control socket path already exists")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.control_socket = sock
+        sock.bind(MOUNT_CONTROL_SOCKET)
+        os.chmod(MOUNT_CONTROL_SOCKET, 0o666)
+        sock.listen(4)
+        result = self._connect_as_dedicated([])
+        if result != {"result": "connected"}:
+            raise Refusal(f"the dedicated identity cannot reach the synthetic socket from the host view: {result}")
+        return result
+
+    def remove_mount_control(self):
+        if self.control_socket is not None:
+            self.control_socket.close()
+            self.control_socket = None
+        try:
+            st = os.lstat(MOUNT_CONTROL_SOCKET)
+        except FileNotFoundError:
+            return "absent"
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != 0:
+            raise Refusal("the control socket path is not a root-owned socket; not removing it")
+        os.unlink(MOUNT_CONTROL_SOCKET)
+        return "removed"
+
+    def namespace_residue(self):
+        """No process of any identity may still hold a mount namespace that a stand-in ran in."""
+        holders = []
+        for entry in os.listdir(self.proc_root):
+            if not entry.isdigit():
+                continue
+            try:
+                link = os.readlink(f"{self.proc_root}/{entry}/ns/mnt")
+            except OSError:
+                continue
+            if link in self.seen_mount_namespaces:
+                holders.append(entry)
+        if holders:
+            raise Refusal(f"processes still hold a campaign mount namespace: {holders[:5]}")
+        return {"namespacesSeen": len(self.seen_mount_namespaces)}
+
+    def host_mounts_unchanged(self):
+        with open(f"{self.proc_root}/self/mountinfo", encoding="utf-8") as handle:
+            now = rp.normalize_mounts(handle.read())
+        if now != self.host_mounts_before:
+            added = [r for r in now if r not in self.host_mounts_before][:3]
+            removed = [r for r in self.host_mounts_before if r not in now][:3]
+            raise Refusal(f"the host mount table changed: added {added} removed {removed}")
+        return {"mounts": len(now)}
 
     def _claims_fd(self):
         return os.open(RUNTIME_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -333,6 +436,18 @@ class RealOps(Ops):
         return sv.processes_of_uid(self.uid, self.proc_root)
 
 
+def _mount_cleanup_steps(ops):
+    """The mount-specific part of the cleanup. All of it is campaign-owned: the namespaces end with their last process, the
+    synthetic socket is ours, and the host mount table must be what it was before."""
+    if not hasattr(ops, "namespace_residue"):
+        return []
+    return [
+        ("no-namespace-residue", ops.namespace_residue, ("no-residual-processes",)),
+        ("host-mounts-unchanged", ops.host_mounts_unchanged, ("no-namespace-residue",)),
+        ("remove-mount-control", ops.remove_mount_control, ("no-residual-processes",)),
+    ]
+
+
 def cleanup_steps(ops, start_inventory, remove_runtime, remove_account, remove_staging, account_gone, kill_group=lambda: None):
     """The ordered, dependency-gated cleanup. Destroying staging, runtime data or the account needs the confirmed
     absence of every process of the exclusive uid."""
@@ -356,9 +471,11 @@ def cleanup_steps(ops, start_inventory, remove_runtime, remove_account, remove_s
             raise Refusal("the dedicated account still exists")
         return "none"
 
+    extra = _mount_cleanup_steps(ops)
     return [
         ("terminate-processes", terminate, ()),
         ("no-residual-processes", none_left, ("terminate-processes",)),
+        *extra,
         ("staging-unchanged", unchanged, ("no-residual-processes",)),
         ("remove-runtime-data", remove_runtime, ("no-residual-processes",)),
         ("remove-account", remove_account, ("no-residual-processes",)),
@@ -392,6 +509,15 @@ def fallback_cleanup():
             ("no-residual-processes", lambda: (_ for _ in ()).throw(Refusal("processes remain")) if sv.processes_of_uid(uid) else "none", ("terminate-processes",)),
             ("remove-account", lambda: subprocess.run(["userdel", ACCOUNT], check=True) and "removed", ("no-residual-processes",)),
         ]
+    if os.path.lexists(MOUNT_CONTROL_SOCKET):
+        def remove_control():
+            st = os.lstat(MOUNT_CONTROL_SOCKET)
+            if not stat.S_ISSOCK(st.st_mode) or st.st_uid != 0:
+                raise Refusal("the control socket path is not a root-owned socket; not removing it")
+            os.unlink(MOUNT_CONTROL_SOCKET)
+            return "removed"
+
+        steps.append(("remove-mount-control", remove_control, ()))
     if os.path.lexists(RUNTIME_DIR):
         gate = ("no-residual-processes",) if entry is not None else ()
 
@@ -471,8 +597,10 @@ def _main(argv):
     def prepare():
         os.makedirs(RUNTIME_DIR, mode=0o700)
         os.chown(RUNTIME_DIR, uid, gid)
-        host_ns.update({kind: rp.read_namespace(1, kind) for kind in ("net", "pid", "user")})
-        return "runtime directory and host namespaces ready"
+        host_ns.update({kind: rp.read_namespace(1, kind) for kind in ("net", "pid", "user", "mnt")})
+        with open("/proc/self/mountinfo", encoding="utf-8") as handle:
+            ops.host_mounts_before = rp.normalize_mounts(handle.read())
+        return "runtime directory, host namespaces and host mount table recorded"
 
     # From here on any failure is a recorded setup failure: no stand-in is released, cleanup and evidence still happen.
     check("prepare", prepare)
@@ -509,7 +637,8 @@ def _main(argv):
 
     check("access-attempts", attempts)
     check("socket-policy-control", lambda: _socket_policy_control(uid, gid))
-    check("sockets", lambda: rp.enforce_sockets(rp.SOCKET_ROOTS, uid, gid))
+    check("host-socket-inventory", lambda: _host_socket_inventory(uid, gid))
+    check("mount-control-host", ops.host_mount_control)
     check("host-positive-control", lambda: rp.check_positive_control(rp.probe_all()))
     check("userns-policy", lambda: rp.read_userns_policy())
     check("defect-b1-reproduction", lambda: _reproduce_b1(uid, gid, host_ns.get("net", "")))
@@ -600,6 +729,19 @@ def _reproduce_b1(uid, gid, host_net, run=rp.run_command):
     else:
         raise Refusal("the B-1 helper returned an unexpected result")
     return {"original": original, "corrected": _assert_namespace_logic(host_net)}
+
+
+def _host_socket_inventory(uid, gid):
+    """INFORMATIONAL: the usable sockets the HOST view exposes to the dedicated identity. It is never the verdict for the
+    stand-in (that is `sockets-view`, taken from the stand-in's own filesystem view); it records what the private /run hides,
+    and an inventory that cannot be completed is still a failure of setup."""
+    try:
+        return {"policy": "informational", **rp.enforce_sockets(rp.SOCKET_ROOTS, uid, gid, optional=rp.SOCKET_ROOTS_OPTIONAL)}
+    except Refusal as error:
+        text = str(error)
+        if text.startswith("usable sockets outside the accepted list"):
+            return {"policy": "informational", "hostExposes": text[text.index("["):][:2400]}
+        raise
 
 
 def _no_bytecode(root):

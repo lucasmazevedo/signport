@@ -227,10 +227,15 @@ class Binding(unittest.TestCase):
 NET_DEV = "Inter-|   Receive\n face |bytes\n    lo: 1 1\n"
 ROUTE4 = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
 ROUTE6 = ""
-HOST = {"net": "net:[1]", "pid": "pid:[2]", "user": "user:[3]"}
+HOST = {"net": "net:[1]", "pid": "pid:[2]", "user": "user:[3]", "mnt": "mnt:[4]"}
+PRIVATE_MOUNTINFO = (
+    "20 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
+    "21 20 0:5 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n"
+    "30 20 0:25 / /run ro,nosuid,nodev,noexec - tmpfs tmpfs rw,size=64k,mode=755\n"
+)
 
 
-def full_proc(base, pid=900, uid=1500, gid=1500, net="net:[10]", pidns="pid:[20]", user="user:[3]", route4=ROUTE4, route6=ROUTE6, dev=NET_DEV, groups="", fds=(0, 1, 2), environ=b"HOME=/h\0PATH=/usr/bin:/bin\0TMPDIR=/t\0"):
+def full_proc(base, pid=900, uid=1500, gid=1500, net="net:[10]", pidns="pid:[20]", user="user:[3]", route4=ROUTE4, route6=ROUTE6, dev=NET_DEV, groups="", fds=(0, 1, 2), environ=b"HOME=/h\0PATH=/usr/bin:/bin\0TMPDIR=/t\0", mnt="mnt:[30]", mountinfo=PRIVATE_MOUNTINFO):
     fake_proc(base, pid, 1, uid, start=500)
     d = os.path.join(base, str(pid))
     open(os.path.join(d, "status"), "w").write(
@@ -240,7 +245,7 @@ def full_proc(base, pid=900, uid=1500, gid=1500, net="net:[10]", pidns="pid:[20]
     open(os.path.join(d, "uid_map"), "w").write("0 0 4294967295\n")
     open(os.path.join(d, "environ"), "wb").write(environ)
     os.makedirs(os.path.join(d, "ns"), exist_ok=True)
-    for kind, value in (("net", net), ("pid", pidns), ("user", user)):
+    for kind, value in (("net", net), ("pid", pidns), ("user", user), ("mnt", mnt)):
         link = os.path.join(d, "ns", kind)
         if os.path.lexists(link):
             os.unlink(link)
@@ -251,6 +256,11 @@ def full_proc(base, pid=900, uid=1500, gid=1500, net="net:[10]", pidns="pid:[20]
         if os.path.lexists(link):
             os.unlink(link)
         os.symlink("/dev/null" if fd else "pipe:[1]", link)
+    open(os.path.join(d, "mountinfo"), "w").write(mountinfo)
+    for required in ("run", "tmp", "dev", "etc", "var"):
+        os.makedirs(os.path.join(d, "root", required), exist_ok=True)
+    if not os.path.lexists(os.path.join(d, "root", "var", "run")):
+        os.symlink("../run", os.path.join(d, "root", "var", "run"))
     os.makedirs(os.path.join(d, "net"), exist_ok=True)
     open(os.path.join(d, "net", "dev"), "w").write(dev)
     open(os.path.join(d, "net", "route"), "w").write(route4)
@@ -486,8 +496,8 @@ class FakeOps(camp.Ops):
     def __init__(self, tmp, results, leftover=()):
         self.tmp, self.results, self.leftover = tmp, results, leftover
 
-    def argv(self, mode, isolated):
-        self.last = (mode, isolated)
+    def argv(self, mode, isolated, mounted=True):
+        self.last = (mode, isolated, mounted)
         return [PY, "-B", "-I", STANDIN, mode]
 
     def environment(self):
@@ -531,11 +541,16 @@ class FakeOps(camp.Ops):
 
 
 def scripted(last):
-    mode, isolated = last
+    mode, isolated, mounted = last
     base = {
         "identity": {"ok": True, "detail": ""}, "identity-after": {"ok": True, "detail": ""},
         "credentials": {"ok": True, "detail": ""}, "network-proc": {"ok": True, "detail": ""},
         "namespace-net": {"ok": bool(isolated), "detail": "" if isolated else "the supervised process is in the host network namespace"},
+        "namespace-mnt": {"ok": bool(mounted), "detail": "" if mounted else "the supervised process is in the host mount namespace"},
+        "mount-topology": {"ok": bool(mounted), "detail": ""},
+        "run-alias": {"ok": True, "detail": ""},
+        "sockets-view": {"ok": bool(mounted), "detail": ""},
+        "mount-hides-synthetic-socket": {"ok": bool(mounted), "detail": ""},
     }
     return base
 
@@ -614,7 +629,7 @@ class CampaignFlow(unittest.TestCase):
         self.assertTrue(any("exit status 3, expected 7" in p for p in outcome["problems"]))
 
     def test_a_negative_control_that_the_supervisor_accepts_fails_the_case(self):
-        accepting = FakeOps(self.tmp, lambda last: dict(scripted((last[0], True))))
+        accepting = FakeOps(self.tmp, lambda last: dict(scripted((last[0], True, last[2]))))
         outcome = camp.run_case(self.case("negative-not-isolated"), accepting)
         self.assertFalse(outcome["ok"])
 
@@ -687,7 +702,7 @@ class CampaignFlow(unittest.TestCase):
     def test_an_early_exit_must_be_the_stand_ins_own_exit_status(self):
         """F-2: a launcher that fails early (status 1) does not satisfy the early-exit control; the stand-in's own is 4."""
         class Launcher(FakeOps):
-            def argv(self, mode, isolated):
+            def argv(self, mode, isolated, mounted=True):
                 return ["/usr/bin/false"]
 
         failing = camp.run_case(self.case("negative-early-exit"), Launcher(self.tmp, scripted))
@@ -822,7 +837,7 @@ class CampaignFlow(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "claims.json")))  # nothing ran
 
     def test_the_forged_stand_in_is_never_released_when_the_rejection_was_not_achieved(self):
-        accepting = FakeOps(self.tmp, lambda last: dict(scripted((last[0], True))))
+        accepting = FakeOps(self.tmp, lambda last: dict(scripted((last[0], True, last[2]))))
         outcome = camp.run_case(self.case("negative-forged-claim-not-isolated"), accepting)
         self.assertFalse(outcome["released"])
         self.assertFalse(outcome["ok"])
@@ -841,7 +856,7 @@ class CampaignFlow(unittest.TestCase):
 
     def test_an_unexpected_exception_in_a_case_is_a_recorded_failure_not_a_crash(self):
         class Exploding(FakeOps):
-            def argv(self, mode, isolated):
+            def argv(self, mode, isolated, mounted=True):
                 raise ValueError("boom")
 
         report = camp.run_campaign(Exploding(self.tmp, scripted), {}, self.ok_cleanup)
@@ -992,6 +1007,322 @@ class CorrectedChecks(unittest.TestCase):
             if "browser_standin_campaign.py" in line and "sudo" in line:
                 self.assertIn("sudo /usr/bin/python3 -B -I", line)
         self.assertNotIn("sudo python3", text)
+
+
+class MountBoundary(unittest.TestCase):
+    """The private mount namespace with an empty /run. Local tests with fake /proc trees and harmless local sockets: they
+    show the logic of the checks and of the launch line, not that any Linux kernel behaves as assumed."""
+
+    def setUp(self):
+        self.proc = os.path.realpath(tempfile.mkdtemp(dir="/tmp"))
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", self.proc]))
+
+    # ---- mountinfo -----------------------------------------------------------------------------------------------
+    def test_a_private_read_only_tmpfs_over_run_with_nothing_below_it_is_accepted(self):
+        self.assertEqual(rp.check_mount_topology(PRIVATE_MOUNTINFO)["tmpfsId"], 30)
+
+    def test_the_top_mount_at_run_is_what_counts_not_the_covered_host_mount(self):
+        covered = "15 20 0:20 / /run rw,nosuid - tmpfs tmpfs rw\n16 15 0:21 / /run/user/1001 rw - tmpfs tmpfs rw\n"
+        self.assertEqual(rp.check_mount_topology(covered + PRIVATE_MOUNTINFO)["tmpfsId"], 30)
+
+    def test_every_way_the_private_view_can_be_missing_or_leaky_is_refused(self):
+        base = PRIVATE_MOUNTINFO
+        for broken in (
+            base.replace("30 20 0:25 / /run ro,nosuid,nodev,noexec - tmpfs", "30 20 0:25 / /other ro,nosuid,nodev,noexec - tmpfs"),  # nothing at /run
+            base.replace(" ro,nosuid,nodev,noexec - tmpfs tmpfs", " ro,nosuid,nodev,noexec - ext4 /dev/sdb1"),  # not tmpfs
+            base.replace("/run ro,nosuid", "/run rw,nosuid"),  # writable
+            base.replace("nosuid,nodev,noexec - tmpfs tmpfs", "nodev,noexec - tmpfs tmpfs"),  # suid allowed
+            base.replace("nodev,noexec - tmpfs tmpfs", "noexec - tmpfs tmpfs"),  # devices allowed
+            base.replace("noexec - tmpfs tmpfs", "- tmpfs tmpfs", 1).replace("ro,nosuid,nodev,- tmpfs", "ro,nosuid,nodev - tmpfs"),  # exec allowed
+            base + "31 30 0:30 / /run/sub rw - tmpfs tmpfs rw\n",  # a mount below the private tmpfs
+            base.replace("20 1 8:1 / / rw,relatime - ext4", "20 1 8:1 / / rw,relatime shared:1 - ext4"),  # propagates out
+            base.replace("21 20 0:5 / /proc rw,nosuid,nodev,noexec,relatime - proc", "21 20 0:5 / /proc rw,nosuid,nodev,noexec,relatime master:2 - proc"),  # imports
+            "",
+            "garbage\n",
+        ):
+            with self.assertRaises(rp.Refusal, msg=broken):
+                rp.check_mount_topology(broken)
+
+    def test_the_host_mount_table_comparison_ignores_ids_but_not_content(self):
+        a = "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n21 20 0:5 / /proc rw - proc proc rw\n"
+        b = "120 100 8:1 / / rw - ext4 /dev/sda1 rw\n121 120 0:5 / /proc rw - proc proc rw\n"
+        self.assertEqual(rp.normalize_mounts(a), rp.normalize_mounts(b))
+        self.assertNotEqual(rp.normalize_mounts(a), rp.normalize_mounts(b + "122 120 0:9 / /run rw - tmpfs tmpfs rw\n"))
+
+    # ---- resolution and scanning in the process's own view ---------------------------------------------------------
+    def make_view(self):
+        view = os.path.join(self.proc, "root")
+        for d in ("run", "tmp", "dev", "etc", "var", "elsewhere"):
+            os.makedirs(os.path.join(view, d))
+            os.chmod(os.path.join(view, d), 0o755)
+        os.chmod(view, 0o755)
+        return view
+
+    def test_an_absolute_link_in_the_view_restarts_at_the_views_root_not_the_hosts(self):
+        view = self.make_view()
+        os.symlink("/elsewhere", os.path.join(view, "var", "run"))  # absolute: must resolve under the VIEW
+        self.assertEqual(rp.view_resolve(view, "/var/run"), "/elsewhere")
+        with self.assertRaises(rp.Refusal):
+            os.symlink("/run", os.path.join(view, "elsewhere", "loop"))
+            os.symlink("/elsewhere/loop", os.path.join(view, "elsewhere", "loop2"))
+            os.unlink(os.path.join(view, "elsewhere", "loop"))
+            os.symlink("/elsewhere/loop2", os.path.join(view, "elsewhere", "loop"))
+            rp.view_resolve(view, "/elsewhere/loop")
+
+    def test_the_run_alias_must_resolve_to_run_in_the_view(self):
+        view = self.make_view()
+        self.assertEqual(rp.check_run_alias(view), "absent")
+        os.symlink("../run", os.path.join(view, "var", "run"))
+        self.assertEqual(rp.check_run_alias(view), "/run")
+        os.unlink(os.path.join(view, "var", "run"))
+        os.symlink("../elsewhere", os.path.join(view, "var", "run"))
+        with self.assertRaises(rp.Refusal):
+            rp.check_run_alias(view)
+
+    def bind_socket(self, path, mode=0o666):
+        import socket
+
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        cwd = os.getcwd()
+        os.chdir(os.path.dirname(path))
+        try:
+            sock.bind(os.path.basename(path))
+        finally:
+            os.chdir(cwd)
+        os.chmod(path, mode)
+
+    def test_the_socket_scan_reads_the_processs_view_and_names_in_view_paths(self):
+        view = self.make_view()
+        self.bind_socket(os.path.join(view, "elsewhere", "x.sock"))
+        os.makedirs(os.path.join(view, "var", "lib"))
+        os.chmod(os.path.join(view, "var", "lib"), 0o755)
+        self.bind_socket(os.path.join(view, "var", "lib", "y.sock"))
+        with self.assertRaises(rp.Refusal) as caught:
+            rp.enforce_sockets_in_view(view, ("/run", "/tmp", "/dev", "/etc", "/var"), 1500, 1500, accepted={})
+        self.assertIn("/var/lib/y.sock", str(caught.exception))
+        self.assertNotIn(view, str(caught.exception))  # the supervisor's own prefix never reaches the verdict
+        self.assertNotIn("/elsewhere/x.sock", str(caught.exception))  # outside the scanned roots: the roots decide, not luck
+
+    def test_an_empty_private_run_has_nothing_to_report_and_a_protected_socket_is_not_usable(self):
+        view = self.make_view()
+        self.assertEqual(rp.enforce_sockets_in_view(view, rp.SOCKET_ROOTS, 1500, 1500, accepted={})["sockets"], 0)
+        self.bind_socket(os.path.join(view, "tmp", "z.sock"), 0o600)  # owned by the test user, not by uid 1500
+        self.assertEqual(rp.enforce_sockets_in_view(view, rp.SOCKET_ROOTS, 1500, 1500, accepted={})["sockets"], 1)
+
+    def test_a_missing_required_root_in_the_view_is_a_refusal_but_an_optional_one_is_not(self):
+        view = self.make_view()
+        os.rmdir(os.path.join(view, "etc"))
+        with self.assertRaises(rp.Refusal):
+            rp.enforce_sockets_in_view(view, rp.SOCKET_ROOTS, 1500, 1500, accepted={})
+        os.mkdir(os.path.join(view, "etc"))
+        self.assertIn("/home", rp.enforce_sockets_in_view(view, rp.SOCKET_ROOTS, 1500, 1500, accepted={})["absentRoots"])
+
+    def test_a_directory_the_identity_cannot_traverse_is_not_walked_and_its_sockets_are_unreachable(self):
+        view = self.make_view()
+        hidden = os.path.join(view, "var", "private")
+        os.makedirs(hidden)
+        self.bind_socket(os.path.join(hidden, "s.sock"))
+        os.chmod(hidden, 0o700)  # not traversable by uid 1500
+        visited = []
+        real_walk = rp.view_operations(view)["walk"]
+
+        def spying(base, followlinks=False, onerror=None):
+            for directory, dirs, files in real_walk(base, followlinks, onerror):
+                visited.append(directory)
+                yield directory, dirs, files
+
+        ops = rp.view_operations(view)
+        ops["walk"] = spying
+        self.assertEqual(rp.enforce_sockets(["/var"], 1500, 1500, accepted={}, **ops)["sockets"], 0)
+        self.assertNotIn("/var/private", visited)
+
+    def test_the_synthetic_socket_connect_helper_reports_connected_or_the_errno(self):
+        import socket
+
+        path = os.path.join(self.proc, "c.sock")
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        cwd = os.getcwd()
+        os.chdir(self.proc)
+        try:
+            server.bind("c.sock")
+        finally:
+            os.chdir(cwd)
+        server.listen(2)
+        self.assertEqual(rp.connect_attempt(path), {"result": "connected"})
+        self.assertEqual(rp.connect_attempt(os.path.join(self.proc, "missing.sock")), {"result": "error", "errno": "ENOENT"})
+
+    # ---- the trusted verdict ---------------------------------------------------------------------------------------
+    def evaluate(self, identity, host=HOST):
+        return sv.evaluate_standin(identity, host, 1500, 1500, 1001, self.proc)
+
+    def test_a_process_in_the_host_mount_namespace_fails_with_the_host_namespace_reason(self):
+        identity = full_proc(self.proc, mnt=HOST["mnt"])
+        result = self.evaluate(identity)
+        self.assertFalse(result["namespace-mnt"]["ok"])
+        self.assertIn("in the host mount namespace", result["namespace-mnt"]["detail"])
+
+    def test_missing_unreadable_or_malformed_mount_evidence_is_never_a_pass(self):
+        identity = full_proc(self.proc)
+        os.unlink(os.path.join(self.proc, "900", "mountinfo"))
+        self.assertFalse(self.evaluate(identity)["mount-topology"]["ok"])
+        os.unlink(os.path.join(self.proc, "900", "ns", "mnt"))
+        self.assertFalse(self.evaluate(identity)["namespace-mnt"]["ok"])
+
+    def test_a_process_whose_view_still_shows_host_sockets_fails_the_view_scan_not_a_host_scan(self):
+        identity = full_proc(self.proc)
+        view = os.path.join(self.proc, "900", "root")
+        os.chmod(view, 0o755)
+        for d in ("run", "tmp", "dev", "etc", "var"):
+            os.chmod(os.path.join(view, d), 0o755)
+        self.bind_socket(os.path.join(view, "run", "journal.sock"))
+        result = self.evaluate(identity)
+        self.assertFalse(result["sockets-view"]["ok"])
+        self.assertIn("/run/journal.sock", result["sockets-view"]["detail"])
+
+    def test_a_correctly_isolated_process_passes_the_mount_checks_too(self):
+        identity = full_proc(self.proc)
+        result = self.evaluate(identity)
+        for name in ("namespace-mnt", "mount-topology", "run-alias", "sockets-view"):
+            self.assertTrue(result[name]["ok"], (name, result[name]))
+
+    # ---- launch line -----------------------------------------------------------------------------------------------
+    def test_the_launch_line_mounts_the_private_run_before_dropping_privileges_and_only_for_mounted_cases(self):
+        ops = camp.RealOps(1500, 1500, 1001, {"net": "net:[1]"})
+        mounted = ops.argv("normal", True, True)
+        plain = ops.argv("normal", True, False)
+        self.assertIn("--mount", mounted)
+        self.assertEqual(mounted[mounted.index("--propagation") + 1], "private")
+        self.assertLess(mounted.index("--mount-proc"), mounted.index("--"))
+        script_at = mounted.index("/bin/sh")
+        self.assertLess(script_at, mounted.index("setpriv"))  # the mount runs as root, before the identity is dropped
+        script = mounted[script_at + 2]
+        self.assertEqual(script, 'set -e; /usr/bin/mount -t tmpfs -o ro,nosuid,nodev,noexec,mode=0755,size=64k tmpfs /run; exec "$@"')
+        self.assertEqual(mounted[script_at + 3], "sh")
+        self.assertEqual(mounted[script_at + 4], "setpriv")
+        for flag in ("--mount", "--propagation", "--mount-proc", "/bin/sh", "/usr/bin/mount"):
+            self.assertNotIn(flag, plain)
+        self.assertIn("--bounding-set=-all", mounted)
+        self.assertIn("--no-new-privs", mounted)
+        self.assertEqual(mounted[mounted.index("--net") - 1] if "--net" in mounted else None, "--kill-child")
+
+    def test_the_private_run_script_is_a_constant_with_no_interpolated_data(self):
+        for argv in (camp.RealOps(1500, 1500, 1001, {"net": "net:[1]; touch /x"}).argv("normal; id", True, True),):
+            scripts = [a for a in argv if "/usr/bin/mount" in a]
+            self.assertEqual(scripts, [camp.PRIVATE_RUN_SHELL[2]])
+            self.assertNotIn("touch", scripts[0])
+        self.assertNotIn("{", camp.PRIVATE_RUN_SHELL[2])
+
+    # ---- the campaign: the seventh case and the cleanup ------------------------------------------------------------
+    def test_the_mount_negative_control_is_a_mandatory_case_with_the_host_mount_reason(self):
+        names = [c.name for c in camp.CASES]
+        self.assertEqual(len(camp.CASES), 7)
+        case = camp.CASES[names.index("negative-not-mount-isolated")]
+        self.assertEqual((case.mounted, case.isolated, case.expect, case.must_fail), (False, True, "reject", ("namespace-mnt",)))
+        self.assertIn(("namespace-mnt", "in the host mount namespace"), case.why)
+        for c in camp.CASES:
+            if c.name != "negative-not-mount-isolated":
+                self.assertTrue(c.mounted, c.name)
+
+    def test_the_mount_negative_control_is_rejected_denied_and_needs_the_right_reason(self):
+        tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", tmp]))
+        ops = FakeOps(tmp, scripted)
+        case = next(c for c in camp.CASES if c.name == "negative-not-mount-isolated")
+        outcome = camp.run_case(case, ops)
+        self.assertEqual(outcome["problems"], [])
+        self.assertEqual((outcome["released"], outcome["exitCode"]), (False, 3))
+        self.assertTrue(set(outcome["trusted"]["failed"]) <= {"namespace-mnt", *camp.MOUNT_NEGATIVE_TOLERATED})
+
+        def wrong(last):
+            result = scripted(last)
+            result["namespace-mnt"] = {"ok": False, "detail": "the target mount namespace identity is missing or malformed"}
+            return result
+
+        self.assertFalse(camp.run_case(case, FakeOps(tmp, wrong))["ok"])
+
+        def accepted(last):  # the supervisor wrongly accepts the host view
+            return scripted((last[0], last[1], True))
+
+        self.assertFalse(camp.run_case(case, FakeOps(tmp, accepted))["ok"])
+
+    def test_a_mount_failure_in_a_mounted_case_withholds_release(self):
+        tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", tmp]))
+        for broken in ("namespace-mnt", "mount-topology", "sockets-view", "mount-hides-synthetic-socket"):
+            def scripted_broken(last, broken=broken):
+                result = scripted(last)
+                result[broken] = {"ok": False, "detail": "unexpected"}
+                return result
+
+            for name in ("positive-isolated", "negative-forged-claim-not-isolated"):
+                case = next(c for c in camp.CASES if c.name == name)
+                outcome = camp.run_case(case, FakeOps(tmp, scripted_broken))
+                self.assertFalse(outcome["released"], (name, broken))
+                self.assertFalse(outcome["ok"], (name, broken))
+
+    def test_the_cleanup_plan_checks_namespaces_host_mounts_and_removes_the_control_socket(self):
+        class Ops2(FakeOps):
+            staging = "/nonexistent"
+
+            def namespace_residue(self):
+                return "none"
+
+            def host_mounts_unchanged(self):
+                return "same"
+
+            def remove_mount_control(self):
+                return "removed"
+
+        steps = camp.cleanup_steps(Ops2(self.proc, scripted), "d", lambda: None, lambda: None, lambda: None, lambda: True, kill_group=lambda: None)
+        names = [s[0] for s in steps]
+        for needed in ("no-namespace-residue", "host-mounts-unchanged", "remove-mount-control"):
+            self.assertIn(needed, names)
+        by = {s[0]: s[2] for s in steps}
+        self.assertIn("no-residual-processes", by["no-namespace-residue"])
+        self.assertIn("no-namespace-residue", by["host-mounts-unchanged"])
+
+    def real_ops(self):
+        ops = camp.RealOps(1500, 1500, 1001, HOST, proc_root=self.proc)
+        return ops
+
+    def test_a_process_that_still_holds_a_campaign_mount_namespace_fails_the_residue_step(self):
+        ops = self.real_ops()
+        ops.seen_mount_namespaces.add("mnt:[30]")
+        self.assertEqual(ops.namespace_residue()["namespacesSeen"], 1)
+        full_proc(self.proc, pid=901)  # its mnt link is mnt:[30]
+        with self.assertRaises(rp.Refusal):
+            ops.namespace_residue()
+
+    def test_a_changed_host_mount_table_fails_the_unchanged_step(self):
+        ops = self.real_ops()
+        os.makedirs(os.path.join(self.proc, "self"))
+        open(os.path.join(self.proc, "self", "mountinfo"), "w").write("20 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+        ops.host_mounts_before = rp.normalize_mounts("90 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+        self.assertEqual(ops.host_mounts_unchanged(), {"mounts": 1})
+        open(os.path.join(self.proc, "self", "mountinfo"), "a").write("21 20 0:9 / /run rw - tmpfs tmpfs rw\n")
+        with self.assertRaises(rp.Refusal):
+            ops.host_mounts_unchanged()
+
+    def test_the_synthetic_socket_check_needs_the_enoent_inside_the_view(self):
+        ops = self.real_ops()
+        outcomes = iter([{"result": "error", "errno": "ENOENT"}])
+        ops._connect_as_dedicated = lambda prefix: next(outcomes)
+        self.assertEqual(ops._synthetic_socket_hidden(900), {"result": "error", "errno": "ENOENT"})
+        for bad in ({"result": "connected"}, {"result": "error", "errno": "EACCES"}, {"result": "error", "errno": "ECONNREFUSED"}):
+            ops._connect_as_dedicated = lambda prefix, bad=bad: bad
+            with self.assertRaises(rp.Refusal):
+                ops._synthetic_socket_hidden(900)
+
+    def test_the_synthetic_socket_helper_output_is_validated(self):
+        ops = self.real_ops()
+        from unittest import mock
+
+        for bad in ((1, ""), (0, "not json"), (0, '{"result": "connected", "extra": 1}'), (0, "[1]")):
+            with mock.patch.object(rp, "run_command", return_value=bad):
+                with self.assertRaises(rp.Refusal):
+                    ops._connect_as_dedicated([])
 
 
 class IsolatedInterpreter(unittest.TestCase):

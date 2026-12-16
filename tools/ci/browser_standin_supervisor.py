@@ -431,6 +431,12 @@ def evaluate_standin(identity, host_ns, uid, gid, runner_uid, proc_root="/proc",
     record("environment", lambda: rp.check_environ(raw_environ))
     record("descriptors", lambda: rp.check_fds(rp.inventory_fds(pid, proc_root)))
     record("network-proc", lambda: inspect_network_from_outside(pid, proc_root))
+    # The mount boundary: the stand-in's OWN filesystem view, read from outside through /proc/<pid>, never the host's.
+    view = f"{proc_root}/{pid}/root"
+    record("namespace-mnt", lambda: rp.check_namespace_isolated(host_ns["mnt"], rp.read_namespace(pid, "mnt", proc_root), "mount"))
+    record("mount-topology", lambda: rp.check_mount_topology(read_text(f"{proc_root}/{pid}/mountinfo")))
+    record("run-alias", lambda: rp.check_run_alias(view))
+    record("sockets-view", lambda: rp.enforce_sockets_in_view(view, rp.SOCKET_ROOTS, uid, gid))
     for name, fn in (extra or {}).items():
         record(name, fn)
     record("identity-after", lambda: same_process(identity, proc_root) and {"pid": pid})

@@ -70,13 +70,13 @@ def read_namespace(pid, kind="net", proc_root="/proc"):
     return link
 
 
-def check_namespace_isolated(host_identity, target_identity):
+def check_namespace_isolated(host_identity, target_identity, kind="network"):
     """Both identities must be well formed and different; neither may be empty."""
     for label, value in (("host", host_identity), ("target", target_identity)):
         if not value or not NS_LINK.match(value):
-            raise Refusal(f"the {label} network namespace identity is missing or malformed")
+            raise Refusal(f"the {label} {kind} namespace identity is missing or malformed")
     if host_identity == target_identity:
-        raise Refusal("the supervised process is in the host network namespace")
+        raise Refusal(f"the supervised process is in the host {kind} namespace")
     return {"host": host_identity, "target": target_identity}
 
 
@@ -549,17 +549,65 @@ def plan_staging_modes(files):
 # is a refusal, unless it is listed here with the reason it is accepted. An accepted socket is REPORTED, never hidden.
 # Permission bits do not prove what a service behind the socket would authorize, and a real malicious browser needs
 # actual filesystem containment (a private mount namespace or a root pivot) that this stand-in does not provide.
-SOCKET_ROOTS = ("/run", "/tmp", "/var/lib", "/var/tmp")
+# Every place a filesystem socket could live and be reachable. The scan of the stand-in's own filesystem view covers all of
+# them; /run (and /var/run, which resolves to it) is what the private tmpfs hides. A root that does not exist is skipped.
+SOCKET_ROOTS = ("/run", "/tmp", "/dev", "/etc", "/home", "/root", "/opt", "/mnt", "/media", "/srv", "/snap", "/var")
+SOCKET_ROOTS_OPTIONAL = ("/home", "/root", "/opt", "/mnt", "/media", "/srv", "/snap")  # may be absent; every other root must exist
 ACCEPTED_SOCKET_EXPOSURE = {
     "/run/dbus/system_bus_socket": "world-connectable by design on Ubuntu; the system bus authorizes per call",
 }
 
 
-def enforce_sockets(roots, uid, gid, accepted=None, lstat=os.lstat, walk=os.walk, resolve=lambda p: os.path.realpath(p, strict=True)):
+MAX_SYMLINK_HOPS = 40
+
+
+def view_resolve(view, path, lstat=os.lstat, readlink=os.readlink):
+    """Resolve `path` INSIDE the filesystem view rooted at `view` (for a process: /proc/<pid>/root). The kernel resolves
+    each component in that process's mount namespace; an absolute symbolic link restarts at the view's root, so the
+    result never leaks to the supervisor's own filesystem. Returns the canonical in-view path, or raises."""
+    pending = [p for p in path.split("/") if p]
+    resolved = []
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part == ".":
+            continue
+        if part == "..":
+            if resolved:
+                resolved.pop()
+            continue
+        candidate = "/" + "/".join(resolved + [part])
+        st = lstat(view + candidate)
+        if stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > MAX_SYMLINK_HOPS:
+                raise Refusal(f"too many symbolic links resolving {path} in the view")
+            target = readlink(view + candidate)
+            if target.startswith("/"):
+                resolved = []
+            pending = [p for p in target.split("/") if p] + pending
+            continue
+        resolved.append(part)
+    return "/" + "/".join(resolved)
+
+
+def view_operations(view):
+    """lstat, walk and resolve for the filesystem view of another process. Paths seen by the callers are in-view paths."""
+    def lstat(path):
+        return os.lstat(view + path)
+
+    def walk(base, followlinks=False, onerror=None):
+        for directory, dirs, files in os.walk(view + base, followlinks=followlinks, onerror=onerror):
+            yield directory[len(view):] or "/", dirs, files
+
+    return {"lstat": lstat, "walk": walk, "resolve": lambda path: view_resolve(view, path)}
+
+
+def enforce_sockets(roots, uid, gid, accepted=None, lstat=os.lstat, walk=os.walk, resolve=lambda p: os.path.realpath(p, strict=True), optional=()):
     """Refuse any usable socket outside the accepted list. A root that cannot be resolved or walked is a refusal: a
-    failed scan is never an empty inventory."""
+    failed scan is never an empty inventory. Only a root named in `optional` may be absent (it is then listed)."""
     accepted = ACCEPTED_SOCKET_EXPOSURE if accepted is None else accepted
-    unexpected, tolerated, scanned = [], [], 0
+    unexpected, tolerated, scanned, absent = [], [], 0, []
 
     def failed(error):
         raise Refusal(f"cannot enumerate {getattr(error, 'filename', '?')} during the socket scan")
@@ -567,10 +615,28 @@ def enforce_sockets(roots, uid, gid, accepted=None, lstat=os.lstat, walk=os.walk
     for root in roots:
         try:
             base = resolve(root)
+        except FileNotFoundError:
+            if root in optional:
+                absent.append(root)
+                continue
+            raise Refusal(f"the socket scan root {root} cannot be resolved") from None
         except OSError:
             raise Refusal(f"the socket scan root {root} cannot be resolved") from None
         for directory, dirs, files in walk(base, followlinks=False, onerror=failed):
-            for name in files + dirs:
+            # A directory the identity cannot traverse makes everything below it unreachable (can_reach checks every
+            # ancestor), so the walk does not descend into it; this keeps the scan of a large filesystem bounded.
+            kept = []
+            for name in dirs:
+                try:
+                    st = lstat(os.path.join(directory, name))
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(st.st_mode) or permission_allows(st, uid, gid, 1):
+                    kept.append(name)
+            listed = files + dirs
+            if isinstance(dirs, list):
+                dirs[:] = kept
+            for name in listed:
                 path = os.path.join(directory, name)
                 try:
                     st = lstat(path)
@@ -582,8 +648,97 @@ def enforce_sockets(roots, uid, gid, accepted=None, lstat=os.lstat, walk=os.walk
                 if can_reach(path, uid, gid, 2, lstat):
                     (tolerated if path in accepted else unexpected).append(path)
     if unexpected:
-        raise Refusal(f"usable sockets outside the accepted list: {sorted(unexpected)}")
-    return {"sockets": scanned, "acceptedExposure": {p: accepted[p] for p in sorted(tolerated)}}
+        raise Refusal(f"usable sockets outside the accepted list: {sorted(set(unexpected))}")
+    return {"sockets": scanned, "absentRoots": absent, "acceptedExposure": {p: accepted[p] for p in sorted(set(tolerated))}}
+
+
+def enforce_sockets_in_view(view, roots, uid, gid, accepted=None):
+    """The socket policy evaluated against the ACTUAL filesystem view of the supervised process, never the host's."""
+    return enforce_sockets(roots, uid, gid, accepted, optional=SOCKET_ROOTS_OPTIONAL, **view_operations(view))
+
+
+# ---- mount namespace (private /run) ---------------------------------------------------------------------------
+
+
+def parse_mountinfo(text):
+    """/proc/<pid>/mountinfo -> list of dicts. A malformed line is a refusal."""
+    entries = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split(" ")
+        try:
+            separator = fields.index("-")
+            entry = {
+                "id": int(fields[0]), "parent": int(fields[1]), "root": fields[3], "mountpoint": fields[4],
+                "options": fields[5].split(","), "optional": fields[6:separator],
+                "fstype": fields[separator + 1], "source": fields[separator + 2],
+            }
+        except (ValueError, IndexError):
+            raise Refusal("a malformed mountinfo line") from None
+        entries.append(entry)
+    if not entries:
+        raise Refusal("the mount table is empty")
+    return entries
+
+
+def check_mount_topology(text, run_path="/run"):
+    """The private view the supervisor created: the TOP mount at /run is a read-only tmpfs (nosuid, nodev, noexec) with
+    nothing mounted below it, and no mount in the namespace is shared with, or a slave of, another namespace, so nothing
+    done inside can propagate out and nothing outside is imported."""
+    entries = parse_mountinfo(text)
+    propagating = [e["mountpoint"] for e in entries if any(o.startswith(("shared:", "master:", "propagate_from:")) for o in e["optional"])]
+    if propagating:
+        raise Refusal(f"mounts that propagate: {sorted(set(propagating))[:5]}")
+    at_run = [e for e in entries if e["mountpoint"] == run_path]
+    if not at_run:
+        raise Refusal(f"nothing is mounted at {run_path}: the host directory is visible")
+    top = max(at_run, key=lambda e: e["id"])
+    if top["fstype"] != "tmpfs":
+        raise Refusal(f"the top mount at {run_path} is {top['fstype']}, not a private tmpfs")
+    missing = [o for o in ("ro", "nosuid", "nodev", "noexec") if o not in top["options"]]
+    if missing:
+        raise Refusal(f"the private {run_path} lacks the options {missing}")
+    below = [e["mountpoint"] for e in entries if e["parent"] == top["id"]]
+    if below:
+        raise Refusal(f"mounts below the private {run_path}: {below[:5]}")
+    return {"tmpfsId": top["id"], "options": top["options"], "mounts": len(entries)}
+
+
+def check_run_alias(view):
+    """In the process's own view /var/run must resolve to /run (the private tmpfs), or not exist. Anything else is a
+    second path to the host's sockets."""
+    try:
+        resolved = view_resolve(view, "/var/run")
+    except FileNotFoundError:
+        return "absent"
+    if resolved != "/run":
+        raise Refusal(f"/var/run resolves to {resolved} in the process view, not to /run")
+    return "/run"
+
+
+def normalize_mounts(text):
+    """The host mount table without the volatile mount and parent ids, for before and after comparison."""
+    rows = []
+    for e in parse_mountinfo(text):
+        rows.append((e["mountpoint"], e["root"], e["fstype"], e["source"], ",".join(e["options"]), ",".join(e["optional"])))
+    return sorted(rows)
+
+
+def connect_attempt(path, timeout=3.0):
+    """Connect to a filesystem Unix socket as the current identity and say what happened; the connection is closed at
+    once and nothing is sent."""
+    import socket
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(path)
+        return {"result": "connected"}
+    except OSError as error:
+        return {"result": "error", "errno": errno.errorcode.get(error.errno, str(error.errno))}
+    finally:
+        sock.close()
 
 
 # ---- AppArmor profile generation (B-12) ------------------------------------------------------------------------
@@ -826,7 +981,9 @@ def main(argv=None):
     sub.add_parser("probe")
     ns_read = sub.add_parser("ns-read")
     ns_read.add_argument("--pid", required=True)
-    ns_read.add_argument("--kind", choices=("net", "pid", "user"), required=True)
+    ns_read.add_argument("--kind", choices=("net", "pid", "user", "mnt"), required=True)
+    connect = sub.add_parser("connect")
+    connect.add_argument("--path", required=True)
     access = sub.add_parser("access")
     access.add_argument("--path", required=True)
     access.add_argument("--kind", choices=("traverse", "read", "write"), required=True)
@@ -837,6 +994,8 @@ def main(argv=None):
                 sys.stdout.write(render_profile(handle.read(), args.root))
         elif args.command == "preflight":
             print(json.dumps(preflight(), sort_keys=True))
+        elif args.command == "connect":
+            print(json.dumps(connect_attempt(args.path), sort_keys=True))
         elif args.command == "ns-read":
             print(json.dumps(namespace_read_attempt(args.pid, args.kind), sort_keys=True))
         elif args.command == "probe":
