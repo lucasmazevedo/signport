@@ -5,9 +5,8 @@
 # accepted identity and the kernel restricts unprivileged user namespaces. Removed and verified removed in the same run.
 #
 # Ubuntu 24.04 can restrict unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1), which the
-# Chromium sandbox needs. Instead of turning that restriction off for the whole machine, this profile names ONE
-# executable (the verified Chrome for Testing binary, by exact path) and lets only that executable create user
-# namespaces.
+# Chromium sandbox needs. Instead of turning that restriction off for the whole machine, this profile is attached by the exact
+# path of ONE executable (the verified Chrome for Testing binary); see the note below for what that does and does not limit.
 #
 # NOTE: a profile with flags=(unconfined) stays attached across execs that match no other profile, so processes the browser starts
 # (the native host wrapper, Node.js, crashpad) also carry `userns`. The attachment PATH names one executable; the effect is not limited to it.

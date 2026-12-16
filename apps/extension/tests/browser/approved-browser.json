@@ -1,4 +1,14 @@
 {
-  "comment": "Approved browser identities for the synthetic browser runs (plan P3, P3-Q10). EMPTY ON PURPOSE: an entry is added only by the maintainer, after the authorized acquisition and its review, with the archive SHA-256 verified before extraction and the digest of the extracted tree. The runner refuses to launch anything that has no complete entry here. No placeholder digest is valid.",
-  "approved": []
+  "comment": "Approved browser identity for the SYNTHETIC P3-D1 development campaign only (P3-Q10 acquisition identity, corroborated; publisher authenticity and source-to-build provenance are unavailable). Exactly one entry, Chrome for Testing linux64, executed only by .github/workflows/browser-campaign.yml on a disposable runner after the focused review. It is not a release, production or store authorization, and not Microsoft Edge. The runner refuses to launch anything that has no complete entry here.",
+  "approved": [
+    {
+      "platform": "linux64",
+      "version": "156.0.8078.4",
+      "revision": "1248",
+      "archiveSha256": "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79",
+      "archiveBytes": 200345244,
+      "treeDigest": "802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb",
+      "executable": "chrome-linux64/chrome"
+    }
+  ]
 }

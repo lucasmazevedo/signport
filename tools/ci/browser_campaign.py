@@ -11,7 +11,7 @@ browser needs and a stand-in did not:
   governed by the file permissions for the dedicated user, and that residual exposure is reported, not hidden;
 * the exact browser identity: the staged tree digest is recomputed by the supervisor before the first launch and after the last;
 * an AppArmor user-namespace exception named for ONE executable path (a flags=(unconfined) profile: the kernel keeps a task in it across execs, so the native host and helpers started by the browser inherit it as well; loaded only when the kernel restricts unprivileged user namespaces,
-  removed and verified removed in the cleanup). It grants `userns` to ONE executable and confines nothing else;
+  removed and verified removed in the cleanup). Its attachment path names one executable; helpers the browser starts inherit it, and it confines nothing;
 * an external observation of the live Chromium process tree (B-14) at two points of the harness, which the supervisor can
   refuse before any scenario runs;
 * the harness result as an untrusted claim, read after every process is gone.

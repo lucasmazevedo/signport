@@ -827,9 +827,14 @@ class Evidence(Case):
 class RuntimeStaysBlocked(unittest.TestCase):
     """A successful acquisition changes nothing that could start a browser."""
 
-    def test_runtime_record_is_empty_and_distinct_from_the_acquisition_record(self):
-        approved = json.load(open(APPROVED, encoding="utf-8"))
-        self.assertEqual(approved["approved"], [])
+    def test_runtime_record_holds_only_the_accepted_identity_and_is_distinct_from_the_acquisition_record(self):
+        approved = json.load(open(APPROVED, encoding="utf-8"))["approved"]
+        identity = json.load(open(REAL_IDENTITY, encoding="utf-8"))
+        self.assertEqual(len(approved), 1)
+        entry = approved[0]
+        self.assertEqual((entry["platform"], entry["version"], entry["revision"]), ("linux64", "156.0.8078.4", "1248"))
+        self.assertEqual((entry["archiveSha256"], entry["archiveBytes"], entry["treeDigest"], entry["executable"]),
+                         (identity["archive"]["sha256"], identity["archive"]["bytes"], identity["tree"]["digest"], identity["tree"]["executable"]))
         self.assertNotEqual(os.path.abspath(REAL_IDENTITY), os.path.abspath(APPROVED))
 
     def test_acquisition_tool_never_names_the_runtime_record_or_runs_programs(self):

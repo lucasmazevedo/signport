@@ -817,8 +817,19 @@ describe("approved browser identity", () => {
     const bad = await realIdentity.verifyArchive("x", ENTRY, async () => ({ sha256: SHA("d"), bytes: 6 }));
     expect(bad.failures).toHaveLength(2);
   });
-  it("ships with no approved identity: nothing may run until the maintainer adds one", async () => {
+  it("ships with exactly the one accepted Linux identity and no other platform", async () => {
     const list = await realIdentity.loadApproved(new URL("../browser/approved-browser.json", import.meta.url));
-    expect(list).toEqual([]);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      platform: "linux64",
+      version: "156.0.8078.4",
+      revision: "1248",
+      archiveSha256: "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79",
+      treeDigest: "802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb",
+      executable: "chrome-linux64/chrome",
+    });
+    expect(
+      realIdentity.selectApproved(list, { platform: "mac-arm64", version: "156.0.8078.4", revision: "1248" }).entry,
+    ).toBeUndefined();
   });
 });
