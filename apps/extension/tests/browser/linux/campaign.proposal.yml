@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+#
+# PROPOSAL ONLY: the browser-free Linux isolation campaign. This file is deliberately NOT under .github/workflows,
+# so GitHub never runs it; it is a reviewed text for a later, separately authorized change. It executes NO browser
+# and loads NO AppArmor profile: the stand-in below is a harmless Python script. It would run on a GitHub-hosted
+# ephemeral ubuntu-24.04 x86_64 runner (no paid VM). Every privileged command is marked with `sudo`.
+#
+# What it can establish (once authorized and run): the privilege-drop order, credentials, namespace identity,
+# loopback-only topology, outbound failures with a positive control, credential and file-command protection,
+# staging ownership, socket exposure, cleanup, and that the preflight fails closed. What it cannot: the Chromium
+# sandbox, extension loading, or Native Messaging behaviour (those need the browser and a separate authorization).
+name: PROPOSAL browser-free isolation campaign
+on:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  isolation-standin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Host facts and positive control (the baseline every later failure is compared with)
+        run: |
+          set -euo pipefail
+          uname -mr
+          for key in kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces kernel.unprivileged_userns_clone kernel.yama.ptrace_scope; do
+            printf '%s=%s\n' "$key" "$(sysctl -n "$key" 2>/dev/null || echo ABSENT)"
+          done
+          printf 'host net namespace: %s\n' "$(sudo readlink /proc/1/ns/net)"
+          python3 -I - <<'PY'
+          import sys
+          sys.path.insert(0, "tools/ci")
+          import browser_runtime_prep as rp
+          positive = rp.probe_all()
+          print(positive)
+          print(rp.check_positive_control(positive))
+          PY
+      - name: Reproduce the original preflight defects on the real kernel (B-1, B-4, B-6), still without any browser
+        run: |
+          set -euo pipefail
+          # B-1: an unprivileged user cannot read the namespace link of PID 1, so a comparison against it can never fail.
+          if sudo -u nobody readlink /proc/1/ns/net; then echo "unexpected: link readable"; exit 1; else echo "B-1 reproduced: unreadable for an unprivileged user"; fi
+          # B-4: sysfs shows the namespace that mounted it, not the caller's.
+          sudo unshare --net -- sh -c 'echo "sysfs lists: $(ls /sys/class/net | tr "\n" " ")"; echo "proc/net/dev lists:"; cat /proc/net/dev'
+          # B-6: a shell listing its own descriptor directory sees descriptors its own listing created.
+          bash -c 'for fd in /proc/self/fd/*; do echo "${fd##*/}"; done' 2>/dev/null | tr '\n' ' '; echo
+      - name: Stage the trusted tree and the stand-in (root-owned, outside the runner home)
+        run: |
+          set -euo pipefail
+          sudo install -d -m 0755 -o root -g root /opt/signport-run /opt/signport-run/tools /opt/signport-run/tools/ci
+          sudo install -m 0644 -o root -g root tools/ci/browser_runtime_prep.py /opt/signport-run/tools/ci/browser_runtime_prep.py
+          sudo tee /opt/signport-run/standin.py > /dev/null <<'PY'
+          # Harmless stand-in for the runtime process. It opens no browser. It waits for the supervisor, then runs the
+          # runtime self-check and writes its result as an untrusted claim.
+          import json, os, sys
+          sys.path.insert(0, "/opt/signport-run/tools/ci")
+          os.read(0, 1)
+          import browser_runtime_prep as rp
+          try:
+              claim = {"preflight": rp.preflight()}
+          except rp.Refusal as error:
+              claim = {"refused": str(error)[:200]}
+          with open(os.environ["TMPDIR"] + "/claims.json", "w") as handle:
+              json.dump(claim, handle, default=str)
+          PY
+          sudo chmod 0644 /opt/signport-run/standin.py
+          sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group sp-run
+          id sp-run
+      - name: Launch the stand-in in the loopback-only namespace with dropped privileges
+        run: |
+          set -euo pipefail
+          # Privileged setup first (root), then the drop, in this order: unshare, then setpriv, then a clean environment.
+          # The bounding-set variant is an empirical question; this first run drops it and records the outcome.
+          sudo install -d -m 0700 -o sp-run -g sp-run /var/lib/sp-run-tmp
+          host_ns="$(sudo readlink /proc/1/ns/net)"
+          mkfifo "$RUNNER_TEMP/standin.fifo"
+          sudo chmod 0644 "$RUNNER_TEMP/standin.fifo"
+          sudo unshare --net --pid --fork --kill-child --mount-proc -- \
+            setpriv --reuid=sp-run --regid=sp-run --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- \
+            env -i HOME=/var/lib/sp-run-tmp TMPDIR=/var/lib/sp-run-tmp PATH=/usr/bin:/bin SIGNPORT_HOST_NETNS="$host_ns" \
+            /usr/bin/python3 -I /opt/signport-run/standin.py < "$RUNNER_TEMP/standin.fifo" &
+          echo "$!" > "$RUNNER_TEMP/launcher.pid"
+          sleep 2
+      - name: Supervisor checks from outside, at the synchronization point (trusted evidence)
+        run: |
+          set -euo pipefail
+          sudo python3 -I - <<'PY'
+          import json, os, subprocess, sys
+          sys.path.insert(0, "/opt/signport-run/tools/ci")
+          import browser_runtime_prep as rp
+          uid = int(subprocess.check_output(["id", "-u", "sp-run"]))
+          gid = int(subprocess.check_output(["id", "-g", "sp-run"]))
+          pids = [int(p) for p in subprocess.check_output(["pgrep", "-u", str(uid)]).split()]
+          pid = pids[0]
+          checks = {}
+          def record(name, fn):
+              try:
+                  checks[name] = {"ok": True, "detail": fn()}
+              except rp.Refusal as error:
+                  checks[name] = {"ok": False, "detail": str(error)}
+          record("credentials", lambda: rp.check_credentials(open(f"/proc/{pid}/status").read(), uid, gid, runner_uid=1001))
+          record("uid_map", lambda: rp.check_uid_map(open(f"/proc/{pid}/uid_map").read()))
+          record("environment", lambda: rp.check_environ(open(f"/proc/{pid}/environ", "rb").read()))
+          record("namespace", lambda: rp.check_namespace_isolated(rp.read_namespace(1), rp.read_namespace(pid)))
+          record("descriptors", lambda: rp.check_fds(rp.inventory_fds(pid)))
+          record("staging", lambda: rp.check_staging("/opt/signport-run", 0, uid, gid))
+          record("protected", lambda: rp.check_protected([("/home/runner", "no-traverse"), (os.environ.get("GITHUB_ENV", "/nonexistent"), "no-write"), ("/var/run/docker.sock", "no-write")], uid, gid))
+          record("sockets", lambda: rp.scan_sockets(["/run", "/var/run", "/tmp", "/var/lib"], uid, gid))
+          print(json.dumps(checks, indent=1, default=str))
+          failed = [name for name, result in checks.items() if not result["ok"]]
+          sys.exit(1 if failed else 0)
+          PY
+      - name: Release the stand-in, clean up and assert that nothing of the boundary remains
+        if: always()
+        run: |
+          set -euo pipefail
+          printf x > "$RUNNER_TEMP/standin.fifo" || true
+          sleep 2
+          sudo python3 -I - <<'PY'
+          import json, os, signal, subprocess, sys, time
+          sys.path.insert(0, "/opt/signport-run/tools/ci")
+          import browser_runtime_prep as rp
+          uid = int(subprocess.check_output(["id", "-u", "sp-run"]))
+          def alive():
+              out = subprocess.run(["pgrep", "-u", str(uid)], capture_output=True, text=True).stdout.split()
+              return [int(p) for p in out]
+          result = rp.cleanup_processes(alive, lambda pid: os.kill(pid, signal.SIGKILL), time.sleep, time.monotonic)
+          print(json.dumps(result))
+          claims = rp.parse_untrusted_claims("/var/lib/sp-run-tmp/claims.json") if os.path.exists("/var/lib/sp-run-tmp/claims.json") else {}
+          print("untrusted claim (reported, never believed):", json.dumps(claims)[:400])
+          sys.exit(0 if result["ok"] else 1)
+          PY
+          sudo userdel sp-run || true
+          sudo rm -rf /var/lib/sp-run-tmp /opt/signport-run

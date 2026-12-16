@@ -6,16 +6,20 @@
 # Ubuntu 24.04 can restrict unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1), which the
 # Chromium sandbox needs. Instead of turning that restriction off for the whole machine, this profile names ONE
 # executable (the verified Chrome for Testing binary, by exact path) and lets only that executable create user
-# namespaces. The unprivileged execution user, the network namespace and the read-only tree remain the containment.
+# namespaces.
 #
 # THIS IS NOT AN APPLICATION CONFINEMENT POLICY. `flags=(unconfined)` means the profile grants userns and removes no
-# other access; filesystem, network and capability limits come from the dedicated user, the namespaces and the file
-# permissions, not from AppArmor.
+# other access; filesystem, network and capability limits come from the dedicated user, the namespaces, the file
+# permissions and the read-only staging tree, not from AppArmor.
 #
-# @@CFT_ROOT@@ is substituted with the absolute extraction directory (no globs, no variables from the environment)
-# by the future runtime job before `apparmor_parser -r`. Verification: `aa-status | grep signport-cft`, then the
-# preflight confirms the sandbox starts WITHOUT --no-sandbox; cleanup: `apparmor_parser -R`, and the ephemeral VM is
-# discarded. If the profile cannot be loaded or the sandbox does not start, the job fails closed.
+# The single placeholder below is replaced by tools/ci/browser_runtime_prep.py (render-profile): a literal substitution
+# of a validated, canonical, absolute path under the root-owned staging root, followed by a comparison of the whole
+# rendered text with the reviewed rules. Nothing else may be substituted by hand.
+#
+# Load (root, next authorized task only):  apparmor_parser --skip-cache -r <rendered file>
+# Verify attachment:  grep -Fx 'signport-cft (unconfined)' /sys/kernel/security/apparmor/profiles
+# Remove (always, also on failure):  apparmor_parser -R <rendered file>  and confirm the line above is gone.
+# If it cannot be loaded or the attachment is not observed, the job stops: there is no fallback.
 abi <abi/4.0>,
 include <tunables/global>
 
