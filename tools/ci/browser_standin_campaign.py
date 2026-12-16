@@ -322,7 +322,9 @@ class RealOps(Ops):
         helpers.update(extra)
         results = sv.evaluate_standin(identity, self.host_ns, self.uid, self.gid, self.runner_uid, self.proc_root, helpers)
         try:
-            self.seen_mount_namespaces.add(rp.read_namespace(pid, "mnt", self.proc_root))
+            seen = rp.read_namespace(pid, "mnt", self.proc_root)
+            if seen != self.host_ns.get("mnt"):  # the host's own namespace is held by every host process by design
+                self.seen_mount_namespaces.add(seen)
         except Refusal:
             pass
         return results

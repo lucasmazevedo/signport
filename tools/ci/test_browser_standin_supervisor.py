@@ -1295,6 +1295,21 @@ class MountBoundary(unittest.TestCase):
         with self.assertRaises(rp.Refusal):
             ops.namespace_residue()
 
+    def test_the_host_mount_namespace_is_never_recorded_as_a_campaign_namespace(self):
+        """Observed on the runner: the mount negative control runs IN the host namespace, which every host process holds."""
+        ops = self.real_ops()
+        identity = full_proc(self.proc, mnt=HOST["mnt"])
+        ops.evaluate(identity, {})  # the checks themselves fail for the host namespace; the point is what is recorded
+        self.assertEqual(ops.seen_mount_namespaces, set())
+        ops.evaluate(full_proc(self.proc, pid=903, mnt="mnt:[31]"), {})
+        self.assertEqual(ops.seen_mount_namespaces, {"mnt:[31]"})
+        with self.assertRaises(rp.Refusal):  # pid 903 still holds the campaign namespace it was recorded in
+            ops.namespace_residue()
+        import shutil
+
+        shutil.rmtree(os.path.join(self.proc, "903"))
+        self.assertEqual(ops.namespace_residue()["namespacesSeen"], 1)  # gone: no holder, and the host's pids never count
+
     def test_a_changed_host_mount_table_fails_the_unchanged_step(self):
         ops = self.real_ops()
         os.makedirs(os.path.join(self.proc, "self"))
