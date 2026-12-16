@@ -6,8 +6,10 @@
 //   SIGNPORT_BROWSER_PATH     the executable, inside the tree named by
 //   SIGNPORT_BROWSER_DIR      the extracted, verified browser tree
 //   SIGNPORT_BROWSER_ARCHIVE  optional: the archive, re-hashed against the approved digest
+//   SIGNPORT_BROWSER_RESULT_DIR  required when a browser is requested: a writable directory OUTSIDE the repository tree,
+//                             the harness and the browser tree (the result is an untrusted claim, see result-path.mjs)
 //   SIGNPORT_BROWSER_HEADED=1 optional
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { BROWSERS } from "../../scripts/artifacts.mjs";
 import { loadEvidence } from "../../scripts/evidence.mjs";
@@ -15,11 +17,26 @@ import { inventory, inventoryDigest, readFiles } from "../../scripts/inventory.m
 import { driver } from "./driver.mjs";
 import { buildScenarios, counts, fixtureDigests } from "./fixtures.mjs";
 import * as identity from "./identity.mjs";
+import { ResultPathError, resolveResultDirectory, writeResult } from "./result-path.mjs";
 import { run } from "./runner.mjs";
 import { createSystem } from "./system.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const PLATFORMS = { "linux-x64": "linux64", "darwin-arm64": "mac-arm64", "darwin-x64": "mac-x64" };
+
+// Validated before anything runs: a bad destination must not be discovered after a browser session.
+let resultTarget;
+try {
+  resultTarget = await resolveResultDirectory({
+    env: process.env,
+    protectedRoots: [root, process.env.SIGNPORT_BROWSER_DIR],
+    legacyDirectory: `${root}.output`,
+  });
+} catch (error) {
+  if (!(error instanceof ResultPathError)) throw error;
+  console.error(`result destination refused: ${error.message}`);
+  process.exit(3);
+}
 
 const browsers = JSON.parse(
   await readFile(new URL("browsers.json", import.meta.resolve("playwright-core/package.json")), "utf8"),
@@ -59,8 +76,13 @@ const { exitCode, evidence } = await run({
   log: (message) => console.error(message),
 });
 
-await mkdir(`${root}.output`, { recursive: true });
-await writeFile(`${root}.output/browser-evidence.json`, `${JSON.stringify(evidence, null, 1)}\n`);
+if (resultTarget.legacy) await mkdir(resultTarget.directory, { recursive: true });
+try {
+  await writeResult(resultTarget.directory, `${JSON.stringify(evidence, null, 1)}\n`, resultTarget.legacy);
+} catch (error) {
+  console.error(`result not written: ${error.code ?? error.name}`);
+  process.exit(3);
+}
 console.log(
   JSON.stringify({
     status: evidence.status,
