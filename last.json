@@ -1,0 +1,1280 @@
+{
+ "candidate": "50e5eb00bb2cacf8a089cbdd4c1c3e45cfc84dd2",
+ "cleanup": {
+  "ok": true,
+  "steps": [
+   {
+    "detail": true,
+    "ok": true,
+    "step": "terminate-processes"
+   },
+   {
+    "detail": "none",
+    "ok": true,
+    "step": "no-residual-processes"
+   },
+   {
+    "detail": {
+     "namespacesSeen": 1
+    },
+    "ok": true,
+    "step": "no-namespace-residue"
+   },
+   {
+    "detail": {
+     "mounts": 24
+    },
+    "ok": true,
+    "step": "host-mounts-unchanged"
+   },
+   {
+    "detail": "removed",
+    "ok": true,
+    "step": "remove-mount-control"
+   },
+   {
+    "detail": "9fd042e98f7135292ce5ea04c8ef06155f11f1dcebddc88e2085e6829b978d4e",
+    "ok": true,
+    "step": "staging-unchanged"
+   },
+   {
+    "detail": "removed",
+    "ok": true,
+    "step": "remove-runtime-data"
+   },
+   {
+    "detail": {
+     "examples": [],
+     "removed": 0
+    },
+    "ok": true,
+    "step": "sweep-shared-writable"
+   },
+   {
+    "detail": "removed",
+    "ok": true,
+    "step": "remove-account"
+   },
+   {
+    "detail": "removed",
+    "ok": true,
+    "step": "unload-apparmor"
+   },
+   {
+    "detail": {
+     "digest": "802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb",
+     "files": 301
+    },
+    "ok": true,
+    "step": "browser-tree-unchanged"
+   },
+   {
+    "detail": "none",
+    "ok": true,
+    "step": "native-hosts-unchanged"
+   },
+   {
+    "detail": "removed",
+    "ok": true,
+    "step": "remove-result-dir"
+   },
+   {
+    "detail": "removed",
+    "ok": true,
+    "step": "remove-staging"
+   },
+   {
+    "detail": "none",
+    "ok": true,
+    "step": "no-account-residue"
+   }
+  ]
+ },
+ "failures": [
+  "phase:full",
+  "phase:smoke"
+ ],
+ "mode": "full",
+ "phases": {
+  "smoke": {
+   "checks": {
+    "containment": {
+     "detail": "{\"masked\": [\"/home\", \"/root\", \"/mnt\", \"/media\", \"/srv\", \"/opt\", \"/snap\"], \"tmp\": \"fresh tmpfs\"}",
+     "ok": true
+    },
+    "credentials": {
+     "detail": "{\"uid\": 999, \"gid\": 986, \"capBnd\": \"0000000000000000\", \"noNewPrivs\": 1, \"seccomp\": 0}",
+     "ok": true
+    },
+    "cwd": {
+     "detail": "\"/\"",
+     "ok": true
+    },
+    "descriptors": {
+     "detail": "[0, 1, 2]",
+     "ok": true
+    },
+    "environment": {
+     "detail": "[\"HOME\", \"PATH\", \"SIGNPORT_BROWSER_DIR\", \"SIGNPORT_BROWSER_PATH\", \"SIGNPORT_BROWSER_RESULT_DIR\", \"SIGNPORT_BROWSER_SCOPE\", \"SIGNPORT_HOST_NETNS\", \"SIGNPORT_LAUNCH_MODE\", \"SIGNPORT_OBSERVATION_POINT\", \"TMPDIR\"]",
+     "ok": true
+    },
+    "identity": {
+     "detail": "{\"pid\": 3148}",
+     "ok": true
+    },
+    "identity-after": {
+     "detail": "{\"pid\": 3148}",
+     "ok": true
+    },
+    "mount-hides-synthetic-socket": {
+     "detail": "{\"errno\": \"ENOENT\", \"result\": \"error\"}",
+     "ok": true
+    },
+    "mount-topology": {
+     "detail": "{\"tmpfsId\": 303, \"options\": [\"ro\", \"nosuid\", \"nodev\", \"noexec\", \"relatime\"], \"mounts\": 34}",
+     "ok": true
+    },
+    "namespace-mnt": {
+     "detail": "{\"host\": \"mnt:[4026531832]\", \"target\": \"mnt:[4026532313]\"}",
+     "ok": true
+    },
+    "namespace-net": {
+     "detail": "{\"host\": \"net:[4026531833]\", \"target\": \"net:[4026532374]\"}",
+     "ok": true
+    },
+    "namespace-pid": {
+     "detail": "{\"host\": \"pid:[4026531836]\", \"target\": \"pid:[4026532315]\"}",
+     "ok": true
+    },
+    "namespace-user": {
+     "detail": "\"user:[4026531837]\"",
+     "ok": true
+    },
+    "network-ip": {
+     "detail": "{\"interfaces\": [\"lo\"], \"loopbackUp\": false, \"routes\": {\"ipv4\": [], \"ipv6\": []}}",
+     "ok": true
+    },
+    "network-proc": {
+     "detail": "{\"interfaces\": [\"lo\"], \"ipv4\": [], \"ipv6\": [], \"listeners\": []}",
+     "ok": true
+    },
+    "probes-isolated": {
+     "detail": "{\"1.1.1.1:443\": \"no-route\", \"168.63.129.16:32526\": \"no-route\", \"168.63.129.16:80\": \"no-route\", \"169.254.169.254:80\": \"no-route\", \"2606:4700:4700::1111:443\": \"no-route\", \"8.8.8.8:53\": \"no-route\"}",
+     "ok": true
+    },
+    "run-alias": {
+     "detail": "\"/run\"",
+     "ok": true
+    },
+    "sockets-view": {
+     "detail": "{\"sockets\": 0, \"absentRoots\": [], \"acceptedExposure\": {}}",
+     "ok": true
+    },
+    "uid-map": {
+     "detail": "\"initial\"",
+     "ok": true
+    }
+   },
+   "claim": {
+    "mode": "browser",
+    "preflight": {
+     "credentials": {
+      "capBnd": "0000000000000000",
+      "gid": 986,
+      "noNewPrivs": 1,
+      "seccomp": 0,
+      "uid": 999
+     },
+     "environment": [
+      "HOME",
+      "PATH",
+      "SIGNPORT_BROWSER_DIR",
+      "SIGNPORT_BROWSER_PATH",
+      "SIGNPORT_BROWSER_RESULT_DIR",
+      "SIGNPORT_BROWSER_SCOPE",
+      "SIGNPORT_HOST_NETNS",
+      "SIGNPORT_LAUNCH_MODE",
+      "SIGNPORT_OBSERVATION_POINT",
+      "TMPDIR"
+     ],
+     "listeners": [],
+     "namespace": {
+      "host": "net:[4026531833]",
+      "target": "net:[4026532374]"
+     },
+     "network": {
+      "interfaces": [
+       "lo"
+      ],
+      "loopbackUp": false,
+      "routes": {
+       "ipv4": [],
+       "ipv6": []
+      }
+     },
+     "probes": {
+      "1.1.1.1:443": "no-route",
+      "168.63.129.16:32526": "no-route",
+      "168.63.129.16:80": "no-route",
+      "169.254.169.254:80": "no-route",
+      "2606:4700:4700::1111:443": "no-route",
+      "8.8.8.8:53": "no-route"
+     },
+     "userns": {
+      "apparmor_restrict_unprivileged_unconfined": "0",
+      "apparmor_restrict_unprivileged_userns": "1",
+      "max_user_namespaces": "58121",
+      "profileRequired": true,
+      "unprivileged_userns_clone": "1",
+      "yama_ptrace_scope": "1"
+     }
+    },
+    "staged": {
+     "/var/lib/signport-run/browser/chrome-linux64/chrome": "read-only",
+     "/var/lib/signport-run/node/bin/node": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/.output/evidence.json": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/node_modules/playwright-core/package.json": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/tests/browser/approved-browser.json": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/tests/browser/run.mjs": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/tests/host/host.mjs": "read-only"
+    }
+   },
+   "exitCode": 1,
+   "observations": [
+    {
+     "failures": [
+      "processes of the dedicated user outside the harness tree: [3296]"
+     ],
+     "observations": [
+      {
+       "apparmor": "unconfined",
+       "argv": [
+        "/var/lib/signport-run/node/bin/node",
+        "/var/lib/signport-run/repo/apps/extension/tests/browser/run.mjs"
+       ],
+       "capBnd": "0000000000000000",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532374]",
+        "pid": "pid:[4026532315]",
+        "user": "user:[4026531837]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3148,
+       "ppid": 3147,
+       "role": "harness",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--disable-field-trial-config",
+        "--disable-background-networking",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-back-forward-cache",
+        "--disable-breakpad",
+        "--disable-client-side-phishing-detection",
+        "--disable-component-extensions-with-background-pages",
+        "--disable-component-update",
+        "--no-default-browser-check",
+        "--disable-default-apps",
+        "--disable-dev-shm-usage",
+        "--disable-edgeupdater",
+        "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMedia",
+        "--enable-features=CDPScreenshotNewSurface",
+        "--allow-pre-commit-input",
+        "--disable-hang-monitor",
+        "--disable-ipc-flooding-protection",
+        "--disable-popup-blocking",
+        "--disable-prompt-on-repost",
+        "--disable-renderer-backgrounding",
+        "--disable-updater-scheduler",
+        "--force-color-profile=srgb",
+        "--metrics-recording-only",
+        "--no-first-run",
+        "--password-store=basic",
+        "--use-mock-keychain",
+        "--no-service-autorun",
+        "--export-tagged-pdf"
+       ],
+       "capBnd": "0000000000000000",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532374]",
+        "pid": "pid:[4026532315]",
+        "user": "user:[4026531837]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3176,
+       "ppid": 3148,
+       "role": "browser",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome_crashpad_handler",
+        "--monitor-self",
+        "--monitor-self-annotation=ptype=crashpad-handler",
+        "--user-stream-region=6,65568",
+        "--database=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/.config/google-chrome-for-testing/Crash Reports",
+        "--annotation=lsb-release=Ubuntu 24.04.5 LTS",
+        "--annotation=plat=Linux",
+        "--annotation=prod=Chrome_Linux",
+        "--annotation=ver=156.0.8078.4",
+        "--initial-client-fd=9",
+        "--shared-client-connection"
+       ],
+       "capBnd": "0000000000000000",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532374]",
+        "pid": "pid:[4026532315]",
+        "user": "user:[4026531837]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3178,
+       "ppid": 3148,
+       "role": "crashpad",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome_crashpad_handler",
+        "--no-periodic-tasks",
+        "--monitor-self-annotation=ptype=crashpad-handler",
+        "--database=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/.config/google-chrome-for-testing/Crash Reports",
+        "--annotation=lsb-release=Ubuntu 24.04.5 LTS",
+        "--annotation=plat=Linux",
+        "--annotation=prod=Chrome_Linux",
+        "--annotation=ver=156.0.8078.4",
+        "--initial-client-fd=4",
+        "--shared-client-connection"
+       ],
+       "capBnd": "0000000000000000",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532374]",
+        "pid": "pid:[4026532315]",
+        "user": "user:[4026531837]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3180,
+       "ppid": 3148,
+       "role": "crashpad",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=zygote",
+        "--no-zygote-sandbox",
+        "--headless",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--no-first-run",
+        "--ozone-platform=headless",
+        "--ozone-override-screen-size=800,600",
+        "--use-angle=swiftshader-webgl"
+       ],
+       "capBnd": "0000000000000000",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532374]",
+        "pid": "pid:[4026532315]",
+        "user": "user:[4026531837]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3184,
+       "ppid": 3176,
+       "role": "zygote",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=zygote",
+        "--headless",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--no-first-run",
+        "--ozone-platform=headless",
+        "--ozone-override-screen-size=800,600",
+        "--use-angle=swiftshader-webgl"
+       ],
+       "capBnd": "000001ffffffffff",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532320]",
+        "pid": "pid:[4026532319]",
+        "user": "user:[4026532316]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3185,
+       "ppid": 3176,
+       "role": "zygote",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=zygote",
+        "--headless",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--no-first-run",
+        "--ozone-platform=headless",
+        "--ozone-override-screen-size=800,600",
+        "--use-angle=swiftshader-webgl"
+       ],
+       "capBnd": "000001ffffffffff",
+       "capEff": "0000000000200000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532320]",
+        "pid": "pid:[4026532319]",
+        "user": "user:[4026532316]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3187,
+       "ppid": 3185,
+       "role": "zygote",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=gpu-process",
+        "--gpu-recent-crash-count=0",
+        "--disable-dev-shm-usage",
+        "--disable-breakpad",
+        "--headless",
+        "--ozone-platform=headless",
+        "--use-angle=swiftshader-webgl",
+        "--enable-unsafe-swiftshader",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--gpu-preferences=YAAAAAAAAAAgAAAEAAAAAAA"
+       ],
+       "capBnd": "0000000000000000",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532374]",
+        "pid": "pid:[4026532315]",
+        "user": "user:[4026531837]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3207,
+       "ppid": 3184,
+       "role": "gpu-process",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=utility",
+        "--utility-sub-type=network.mojom.NetworkService",
+        "--lang=en-US",
+        "--service-sandbox-type=none",
+        "--disable-dev-shm-usage",
+        "--use-angle=swiftshader-webgl",
+        "--mute-audio",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--shared-files=v8_context_snapshot_data:100",
+        "--field-trial-handle=3,i,850018623240959948,10613298388185416104,262144",
+        "--enable-features=CDPScreenshotNewSurface",
+        "--disable-features=AimEnabled,AutoDeElevate,AvoidCorsURLLoaderRestartOnRedirect,AvoidUnnecessaryBeforeUnloadCheckSync,Bl",
+        "--variations-seed-version",
+        "--pseudonymization-salt-handle=7,i,5442165833276433140,13801935917862387945,4",
+        "--trace-process-track-uuid=3190708989122997041"
+       ],
+       "capBnd": "0000000000000000",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532374]",
+        "pid": "pid:[4026532315]",
+        "user": "user:[4026531837]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3211,
+       "ppid": 3176,
+       "role": "utility",
+       "seccomp": 0
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=utility",
+        "--utility-sub-type=storage.mojom.StorageService",
+        "--lang=en-US",
+        "--service-sandbox-type=utility",
+        "--disable-dev-shm-usage",
+        "--use-angle=swiftshader-webgl",
+        "--mute-audio",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--shared-files=v8_context_snapshot_data:100",
+        "--field-trial-handle=3,i,85"
+       ],
+       "capBnd": "000001ffffffffff",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532320]",
+        "pid": "pid:[4026532317]",
+        "user": "user:[4026532316]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3226,
+       "ppid": 3187,
+       "role": "utility",
+       "seccomp": 2
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=renderer",
+        "--top-chrome-webui",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--disable-dev-shm-usage",
+        "--disable-back-forward-cache",
+        "--disable-background-timer-throttling",
+        "--disable-breakpad",
+        "--force-color-profile=srgb",
+        "--remote-debugging-pipe",
+        "--allow-pre-commit-input",
+        "--blink-settings=primary"
+       ],
+       "capBnd": "000001ffffffffff",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532320]",
+        "pid": "pid:[4026532437]",
+        "user": "user:[4026532316]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3259,
+       "ppid": 3187,
+       "role": "renderer",
+       "seccomp": 2
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=renderer",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--disable-dev-shm-usage",
+        "--disable-back-forward-cache",
+        "--disable-background-timer-throttling",
+        "--disable-breakpad",
+        "--force-color-profile=srgb",
+        "--remote-debugging-pipe",
+        "--allow-pre-commit-input",
+        "--blink-settings=primaryHoverType=2,availab"
+       ],
+       "capBnd": "000001ffffffffff",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532320]",
+        "pid": "pid:[4026532438]",
+        "user": "user:[4026532316]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3270,
+       "ppid": 3187,
+       "role": "renderer",
+       "seccomp": 2
+      },
+      {
+       "apparmor": "signport-cft (unconfined)",
+       "argv": [
+        "/var/lib/signport-run/browser/chrome-linux64/chrome",
+        "--type=renderer",
+        "--crashpad-handler-pid=26",
+        "--enable-crash-reporter=,",
+        "--noerrdialogs",
+        "--user-data-dir=/var/lib/sp-run-tmp/tmp/signport-extension-b1pEmc/profile",
+        "--change-stack-guard-on-fork=enable",
+        "--disable-dev-shm-usage",
+        "--disable-back-forward-cache",
+        "--disable-background-timer-throttling",
+        "--disable-breakpad",
+        "--force-color-profile=srgb",
+        "--remote-debugging-pipe",
+        "--allow-pre-commit-input",
+        "--blink-settings=primaryHoverType=2,availab"
+       ],
+       "capBnd": "000001ffffffffff",
+       "capEff": "0000000000000000",
+       "namespaces": {
+        "mnt": "mnt:[4026532313]",
+        "net": "net:[4026532320]",
+        "pid": "pid:[4026532439]",
+        "user": "user:[4026532316]"
+       },
+       "noNewPrivs": 1,
+       "pid": 3271,
+       "ppid": 3187,
+       "role": "renderer",
+       "seccomp": 2
+      }
+     ],
+     "ok": false,
+     "phase": "browser-up",
+     "zombies": []
+    }
+   ],
+   "ok": false,
+   "output": [
+    "{\"status\":\"FAILED\",\"executed\":true,\"counts\":{\"passed\":0,\"failed\":0,\"skipped\":0,\"blocked\":146},\"reasons\":[\"run stopped: the external observation refused the run at browser-up\"]}"
+   ],
+   "phase": "smoke",
+   "problems": [
+    "the sandbox assessment failed at browser-up: ['processes of the dedicated user outside the harness tree: [3296]']",
+    "the harness reports 'FAILED'",
+    "the harness reports reasons: ['run stopped: the external observation refused the run at browser-up']",
+    "smoke counts are {'passed': 0, 'failed': 0, 'skipped': 0, 'blocked': 146}",
+    "the discovery-isolation experiment did not pass",
+    "the harness exit status is 1",
+    "expected 2 sandbox observations, got 1"
+   ],
+   "released": true,
+   "result": {
+    "artifacts": {
+     "after": {
+      "synthetic/chrome-mv3": "e57d73e33d5fcdbd5e4c8449b1507daa11355e4e01df86450565de4b563f9d1d",
+      "synthetic/edge-mv3": "e57d73e33d5fcdbd5e4c8449b1507daa11355e4e01df86450565de4b563f9d1d"
+     },
+     "before": {
+      "synthetic/chrome-mv3": "e57d73e33d5fcdbd5e4c8449b1507daa11355e4e01df86450565de4b563f9d1d",
+      "synthetic/edge-mv3": "e57d73e33d5fcdbd5e4c8449b1507daa11355e4e01df86450565de4b563f9d1d"
+     },
+     "expected": {
+      "synthetic/chrome-mv3": "e57d73e33d5fcdbd5e4c8449b1507daa11355e4e01df86450565de4b563f9d1d",
+      "synthetic/edge-mv3": "e57d73e33d5fcdbd5e4c8449b1507daa11355e4e01df86450565de4b563f9d1d"
+     },
+     "labels": {
+      "chrome": "Chrome-targeted synthetic artifact executed in Chrome for Testing",
+      "edge": "Edge-targeted synthetic artifact executed in Chrome for Testing"
+     }
+    },
+    "browser": {
+     "archiveSha256": "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79",
+     "archiveVerifiedByThisRun": false,
+     "driver": "playwright-core",
+     "executable": "chrome-linux64/chrome",
+     "fileCount": 301,
+     "platform": "linux64",
+     "revision": "1248",
+     "treeDigest": "802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb",
+     "treeVerifiedAfterRun": true,
+     "version": "156.0.8078.4"
+    },
+    "cleanup": {
+     "ok": true,
+     "results": [
+      {
+       "label": "close isolation profile A",
+       "ok": true
+      },
+      {
+       "label": "remove isolation profile A directory",
+       "ok": true
+      }
+     ]
+    },
+    "counts": {
+     "blocked": 146,
+     "failed": 0,
+     "passed": 0,
+     "skipped": 0
+    },
+    "executed": true,
+    "isolation": {
+     "status": "not run"
+    },
+    "launch": {
+     "args": [
+      "--disable-extensions-except=<artifact>",
+      "--load-extension=<artifact>"
+     ],
+     "chromiumSandbox": true,
+     "environmentKeys": [
+      "HOME",
+      "PATH",
+      "TMPDIR"
+     ],
+     "handleSIGHUP": false,
+     "handleSIGINT": false,
+     "handleSIGTERM": false,
+     "headless": true,
+     "ignoreDefaultArgs": [
+      "--disable-extensions"
+     ],
+     "note": "As passed to the driver. playwright-core adds --no-sandbox unless chromiumSandbox is true; it is true.",
+     "sandbox": true
+    },
+    "reasons": [
+     "run stopped: the external observation refused the run at browser-up"
+    ],
+    "registrationsUnchanged": true,
+    "scope": null,
+    "status": "FAILED"
+   },
+   "resultScenarios": [],
+   "trusted": {
+    "failed": [],
+    "ok": true
+   }
+  }
+ },
+ "preflight": [
+  {
+   "case": "preflight-positive",
+   "checks": {
+    "containment": {
+     "detail": "{\"masked\": [\"/home\", \"/root\", \"/mnt\", \"/media\", \"/srv\", \"/opt\", \"/snap\"], \"tmp\": \"fresh tmpfs\"}",
+     "ok": true
+    },
+    "credentials": {
+     "detail": "{\"uid\": 999, \"gid\": 986, \"capBnd\": \"0000000000000000\", \"noNewPrivs\": 1, \"seccomp\": 0}",
+     "ok": true
+    },
+    "cwd": {
+     "detail": "\"/\"",
+     "ok": true
+    },
+    "descriptors": {
+     "detail": "[0, 1, 2]",
+     "ok": true
+    },
+    "environment": {
+     "detail": "[\"HOME\", \"PATH\", \"SIGNPORT_HOST_NETNS\", \"SIGNPORT_LAUNCH_MODE\", \"TMPDIR\"]",
+     "ok": true
+    },
+    "identity": {
+     "detail": "{\"pid\": 3113}",
+     "ok": true
+    },
+    "identity-after": {
+     "detail": "{\"pid\": 3113}",
+     "ok": true
+    },
+    "mount-hides-synthetic-socket": {
+     "detail": "{\"errno\": \"ENOENT\", \"result\": \"error\"}",
+     "ok": true
+    },
+    "mount-topology": {
+     "detail": "{\"tmpfsId\": 303, \"options\": [\"ro\", \"nosuid\", \"nodev\", \"noexec\", \"relatime\"], \"mounts\": 34}",
+     "ok": true
+    },
+    "namespace-mnt": {
+     "detail": "{\"host\": \"mnt:[4026531832]\", \"target\": \"mnt:[4026532313]\"}",
+     "ok": true
+    },
+    "namespace-net": {
+     "detail": "{\"host\": \"net:[4026531833]\", \"target\": \"net:[4026532316]\"}",
+     "ok": true
+    },
+    "namespace-pid": {
+     "detail": "{\"host\": \"pid:[4026531836]\", \"target\": \"pid:[4026532315]\"}",
+     "ok": true
+    },
+    "namespace-user": {
+     "detail": "\"user:[4026531837]\"",
+     "ok": true
+    },
+    "network-ip": {
+     "detail": "{\"interfaces\": [\"lo\"], \"loopbackUp\": false, \"routes\": {\"ipv4\": [], \"ipv6\": []}}",
+     "ok": true
+    },
+    "network-proc": {
+     "detail": "{\"interfaces\": [\"lo\"], \"ipv4\": [], \"ipv6\": [], \"listeners\": []}",
+     "ok": true
+    },
+    "probes-isolated": {
+     "detail": "{\"1.1.1.1:443\": \"no-route\", \"168.63.129.16:32526\": \"no-route\", \"168.63.129.16:80\": \"no-route\", \"169.254.169.254:80\": \"no-route\", \"2606:4700:4700::1111:443\": \"no-route\", \"8.8.8.8:53\": \"no-route\"}",
+     "ok": true
+    },
+    "run-alias": {
+     "detail": "\"/run\"",
+     "ok": true
+    },
+    "sockets-view": {
+     "detail": "{\"sockets\": 0, \"absentRoots\": [], \"acceptedExposure\": {}}",
+     "ok": true
+    },
+    "uid-map": {
+     "detail": "\"initial\"",
+     "ok": true
+    }
+   },
+   "claim": {
+    "mode": "preflight",
+    "preflight": {
+     "credentials": {
+      "capBnd": "0000000000000000",
+      "gid": 986,
+      "noNewPrivs": 1,
+      "seccomp": 0,
+      "uid": 999
+     },
+     "environment": [
+      "HOME",
+      "PATH",
+      "SIGNPORT_HOST_NETNS",
+      "SIGNPORT_LAUNCH_MODE",
+      "TMPDIR"
+     ],
+     "listeners": [],
+     "namespace": {
+      "host": "net:[4026531833]",
+      "target": "net:[4026532316]"
+     },
+     "network": {
+      "interfaces": [
+       "lo"
+      ],
+      "loopbackUp": false,
+      "routes": {
+       "ipv4": [],
+       "ipv6": []
+      }
+     },
+     "probes": {
+      "1.1.1.1:443": "no-route",
+      "168.63.129.16:32526": "no-route",
+      "168.63.129.16:80": "no-route",
+      "169.254.169.254:80": "no-route",
+      "2606:4700:4700::1111:443": "no-route",
+      "8.8.8.8:53": "no-route"
+     },
+     "userns": {
+      "apparmor_restrict_unprivileged_unconfined": "0",
+      "apparmor_restrict_unprivileged_userns": "1",
+      "max_user_namespaces": "58121",
+      "profileRequired": true,
+      "unprivileged_userns_clone": "1",
+      "yama_ptrace_scope": "1"
+     }
+    },
+    "staged": {
+     "/var/lib/signport-run/browser/chrome-linux64/chrome": "read-only",
+     "/var/lib/signport-run/node/bin/node": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/.output/evidence.json": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/node_modules/playwright-core/package.json": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/tests/browser/approved-browser.json": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/tests/browser/run.mjs": "read-only",
+     "/var/lib/signport-run/repo/apps/extension/tests/host/host.mjs": "read-only"
+    }
+   },
+   "claimPresentAfterDenial": null,
+   "claimStatus": "collected",
+   "exitCode": 0,
+   "expect": "pass",
+   "ok": true,
+   "problems": [],
+   "released": true,
+   "trusted": {
+    "failed": [],
+    "ok": true
+   }
+  },
+  {
+   "case": "negative-not-contained",
+   "checks": {
+    "containment": {
+     "detail": "\"/home is not a read-only private tmpfs; /root is not a read-only private tmpfs; /mnt is not a read-only private tmpfs; /media is not a read-only private tmpfs; /srv is not a read-only private tmpfs; /opt is not a read-only private tmpfs; /snap is not a read-only private tmpfs; /tmp is not a fresh pr\"",
+     "ok": false
+    },
+    "credentials": {
+     "detail": "{\"uid\": 999, \"gid\": 986, \"capBnd\": \"0000000000000000\", \"noNewPrivs\": 1, \"seccomp\": 0}",
+     "ok": true
+    },
+    "cwd": {
+     "detail": "\"/\"",
+     "ok": true
+    },
+    "descriptors": {
+     "detail": "[0, 1, 2]",
+     "ok": true
+    },
+    "environment": {
+     "detail": "[\"HOME\", \"PATH\", \"SIGNPORT_HOST_NETNS\", \"SIGNPORT_LAUNCH_MODE\", \"TMPDIR\"]",
+     "ok": true
+    },
+    "identity": {
+     "detail": "{\"pid\": 3132}",
+     "ok": true
+    },
+    "identity-after": {
+     "detail": "{\"pid\": 3132}",
+     "ok": true
+    },
+    "mount-hides-synthetic-socket": {
+     "detail": "{\"errno\": \"ENOENT\", \"result\": \"error\"}",
+     "ok": true
+    },
+    "mount-topology": {
+     "detail": "{\"tmpfsId\": 303, \"options\": [\"ro\", \"nosuid\", \"nodev\", \"noexec\", \"relatime\"], \"mounts\": 26}",
+     "ok": true
+    },
+    "namespace-mnt": {
+     "detail": "{\"host\": \"mnt:[4026531832]\", \"target\": \"mnt:[4026532313]\"}",
+     "ok": true
+    },
+    "namespace-net": {
+     "detail": "{\"host\": \"net:[4026531833]\", \"target\": \"net:[4026532374]\"}",
+     "ok": true
+    },
+    "namespace-pid": {
+     "detail": "{\"host\": \"pid:[4026531836]\", \"target\": \"pid:[4026532315]\"}",
+     "ok": true
+    },
+    "namespace-user": {
+     "detail": "\"user:[4026531837]\"",
+     "ok": true
+    },
+    "network-ip": {
+     "detail": "{\"interfaces\": [\"lo\"], \"loopbackUp\": false, \"routes\": {\"ipv4\": [], \"ipv6\": []}}",
+     "ok": true
+    },
+    "network-proc": {
+     "detail": "{\"interfaces\": [\"lo\"], \"ipv4\": [], \"ipv6\": [], \"listeners\": []}",
+     "ok": true
+    },
+    "probes-isolated": {
+     "detail": "{\"1.1.1.1:443\": \"no-route\", \"168.63.129.16:32526\": \"no-route\", \"168.63.129.16:80\": \"no-route\", \"169.254.169.254:80\": \"no-route\", \"2606:4700:4700::1111:443\": \"no-route\", \"8.8.8.8:53\": \"no-route\"}",
+     "ok": true
+    },
+    "run-alias": {
+     "detail": "\"/run\"",
+     "ok": true
+    },
+    "sockets-view": {
+     "detail": "{\"sockets\": 2, \"absentRoots\": [], \"acceptedExposure\": {}}",
+     "ok": true
+    },
+    "uid-map": {
+     "detail": "\"initial\"",
+     "ok": true
+    }
+   },
+   "claim": null,
+   "claimPresentAfterDenial": false,
+   "claimStatus": "not-applicable",
+   "exitCode": 3,
+   "expect": "reject",
+   "ok": true,
+   "problems": [],
+   "released": false,
+   "trusted": {
+    "failed": [
+     "containment"
+    ],
+    "missingExpectedFailures": [],
+    "ok": true,
+    "unexpectedFailures": [],
+    "unsoundInspection": [],
+    "wrongReason": []
+   }
+  },
+  {
+   "case": "negative-not-mount-isolated",
+   "checks": {
+    "containment": {
+     "detail": "\"/home is not a read-only private tmpfs; /root is not a read-only private tmpfs; /mnt is not a read-only private tmpfs; /media is not a read-only private tmpfs; /srv is not a read-only private tmpfs; /opt is not a read-only private tmpfs; /snap is not a read-only private tmpfs; /tmp is not a fresh pr\"",
+     "ok": false
+    },
+    "credentials": {
+     "detail": "{\"uid\": 999, \"gid\": 986, \"capBnd\": \"0000000000000000\", \"noNewPrivs\": 1, \"seccomp\": 0}",
+     "ok": true
+    },
+    "cwd": {
+     "detail": "\"/\"",
+     "ok": true
+    },
+    "descriptors": {
+     "detail": "[0, 1, 2]",
+     "ok": true
+    },
+    "environment": {
+     "detail": "[\"HOME\", \"PATH\", \"SIGNPORT_HOST_NETNS\", \"SIGNPORT_LAUNCH_MODE\", \"TMPDIR\"]",
+     "ok": true
+    },
+    "identity": {
+     "detail": "{\"pid\": 3141}",
+     "ok": true
+    },
+    "identity-after": {
+     "detail": "{\"pid\": 3141}",
+     "ok": true
+    },
+    "mount-hides-synthetic-socket": {
+     "detail": "\"the synthetic socket is not hidden in the stand-in's mount view: {'result': 'connected'}\"",
+     "ok": false
+    },
+    "mount-topology": {
+     "detail": "\"mounts that propagate: ['/', '/boot', '/boot/efi', '/dev', '/dev/hugepages']\"",
+     "ok": false
+    },
+    "namespace-mnt": {
+     "detail": "\"the supervised process is in the host mount namespace\"",
+     "ok": false
+    },
+    "namespace-net": {
+     "detail": "{\"host\": \"net:[4026531833]\", \"target\": \"net:[4026532316]\"}",
+     "ok": true
+    },
+    "namespace-pid": {
+     "detail": "{\"host\": \"pid:[4026531836]\", \"target\": \"pid:[4026532313]\"}",
+     "ok": true
+    },
+    "namespace-user": {
+     "detail": "\"user:[4026531837]\"",
+     "ok": true
+    },
+    "network-ip": {
+     "detail": "{\"interfaces\": [\"lo\"], \"loopbackUp\": false, \"routes\": {\"ipv4\": [], \"ipv6\": []}}",
+     "ok": true
+    },
+    "network-proc": {
+     "detail": "{\"interfaces\": [\"lo\"], \"ipv4\": [], \"ipv6\": [], \"listeners\": []}",
+     "ok": true
+    },
+    "probes-isolated": {
+     "detail": "{\"1.1.1.1:443\": \"no-route\", \"168.63.129.16:32526\": \"no-route\", \"168.63.129.16:80\": \"no-route\", \"169.254.169.254:80\": \"no-route\", \"2606:4700:4700::1111:443\": \"no-route\", \"8.8.8.8:53\": \"no-route\"}",
+     "ok": true
+    },
+    "run-alias": {
+     "detail": "\"/run\"",
+     "ok": true
+    },
+    "sockets-view": {
+     "detail": "\"usable sockets outside the accepted list: ['/run/dhcpcd/eth0-4.unpriv.sock', '/run/snapd-snap.socket', '/run/snapd.socket', '/run/sp-mount-control.sock', '/run/systemd/io.systemd.ManagedOOM', '/run/systemd/journal/dev-log', '/run/systemd/journal/socket', '/run/systemd/journal/stdout', '/run/systemd/\"",
+     "ok": false
+    },
+    "uid-map": {
+     "detail": "\"initial\"",
+     "ok": true
+    }
+   },
+   "claim": null,
+   "claimPresentAfterDenial": false,
+   "claimStatus": "not-applicable",
+   "exitCode": 3,
+   "expect": "reject",
+   "ok": true,
+   "problems": [],
+   "released": false,
+   "trusted": {
+    "failed": [
+     "containment",
+     "mount-hides-synthetic-socket",
+     "mount-topology",
+     "namespace-mnt",
+     "sockets-view"
+    ],
+    "missingExpectedFailures": [],
+    "ok": true,
+    "unexpectedFailures": [],
+    "unsoundInspection": [],
+    "wrongReason": []
+   }
+  }
+ ],
+ "released": true,
+ "residualExposure": "outside the masked directories the browser's view still contains /usr, /etc, /var, /sys, /proc (its own PID namespace), /dev and the root-owned staging tree; access there is decided by file permissions for the dedicated uid, which the setup attempts and the socket scan of the process's own view check, not by the mount namespace",
+ "schema": 2,
+ "setup": {
+  "access-attempts": {
+   "detail": {
+    "/home/runner": "denied",
+    "/home/runner/work/_temp": "denied",
+    "/home/runner/work/_temp/_runner_file_commands": "denied",
+    "/home/runner/work/_temp/_runner_file_commands/add_path_6f2acdc3-2603-4e86-aa70-87faded64601": "denied",
+    "/home/runner/work/_temp/_runner_file_commands/save_state_6f2acdc3-2603-4e86-aa70-87faded64601": "denied",
+    "/home/runner/work/_temp/_runner_file_commands/set_env_6f2acdc3-2603-4e86-aa70-87faded64601": "denied",
+    "/home/runner/work/_temp/_runner_file_commands/set_output_6f2acdc3-2603-4e86-aa70-87faded64601": "denied",
+    "/home/runner/work/_temp/_runner_file_commands/step_summary_6f2acdc3-2603-4e86-aa70-87faded64601": "denied",
+    "/home/runner/work/_temp/sp-marker": "denied",
+    "/home/runner/work/_temp/sp-marker/marker": "denied",
+    "/home/runner/work/signport/signport": "denied",
+    "/run/docker.sock": "denied"
+   },
+   "ok": true
+  },
+  "apparmor-load": {
+   "detail": "signport-cft (unconfined)",
+   "ok": true
+  },
+  "apparmor-profile": {
+   "detail": "parsed, not loaded",
+   "ok": true
+  },
+  "approved-identity": {
+   "detail": {
+    "expected": {
+     "archiveBytes": 200345244,
+     "archiveSha256": "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79",
+     "executable": "chrome-linux64/chrome",
+     "platform": "linux64",
+     "revision": "1248",
+     "treeDigest": "802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb",
+     "version": "156.0.8078.4"
+    },
+    "mode": "full"
+   },
+   "ok": true
+  },
+  "browser-tree": {
+   "detail": {
+    "digest": "802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb",
+    "files": 301
+   },
+   "ok": true
+  },
+  "exclusive-uid": {
+   "detail": null,
+   "ok": true
+  },
+  "host-positive-control": {
+   "detail": {
+    "connected": [
+     "1.1.1.1:443",
+     "168.63.129.16:32526",
+     "168.63.129.16:80",
+     "169.254.169.254:80",
+     "8.8.8.8:53"
+    ],
+    "ipv6": "unavailable on this host; IPv6 isolation rests on the topology and route checks"
+   },
+   "ok": true
+  },
+  "host-socket-inventory": {
+   "detail": {
+    "hostExposes": "['/run/dhcpcd/eth0-4.unpriv.sock', '/run/snapd-snap.socket', '/run/snapd.socket', '/run/systemd/io.systemd.ManagedOOM', '/run/systemd/journal/dev-log', '/run/systemd/journal/socket', '/run/systemd/journal/stdout', '/run/systemd/journal/syslog', '/run/systemd/notify', '/run/systemd/resolve/io.systemd.Resolve', '/run/systemd/userdb/io.systemd.DynamicUser', '/run/uuidd/request']",
+    "policy": "informational"
+   },
+   "ok": true
+  },
+  "mount-control-host": {
+   "detail": {
+    "result": "connected"
+   },
+   "ok": true
+  },
+  "native-host-registrations-before": {
+   "detail": {
+    "forbidden": "none",
+    "roots": 12
+   },
+   "ok": true
+  },
+  "no-bytecode": {
+   "detail": "none",
+   "ok": true
+  },
+  "prepare": {
+   "detail": "runtime and result directories, host namespaces and host mount table recorded",
+   "ok": true
+  },
+  "protected-paths": {
+   "detail": {
+    "/home/runner": "protected",
+    "/home/runner/work/_temp": "protected",
+    "/home/runner/work/_temp/_runner_file_commands": "protected",
+    "/home/runner/work/_temp/_runner_file_commands/add_path_6f2acdc3-2603-4e86-aa70-87faded64601": "protected",
+    "/home/runner/work/_temp/_runner_file_commands/save_state_6f2acdc3-2603-4e86-aa70-87faded64601": "protected",
+    "/home/runner/work/_temp/_runner_file_commands/set_env_6f2acdc3-2603-4e86-aa70-87faded64601": "protected",
+    "/home/runner/work/_temp/_runner_file_commands/set_output_6f2acdc3-2603-4e86-aa70-87faded64601": "protected",
+    "/home/runner/work/_temp/_runner_file_commands/step_summary_6f2acdc3-2603-4e86-aa70-87faded64601": "protected",
+    "/home/runner/work/_temp/sp-marker": "protected",
+    "/home/runner/work/_temp/sp-marker/marker": "protected",
+    "/home/runner/work/signport/signport": "protected",
+    "/run/docker.sock": "protected"
+   },
+   "ok": true
+  },
+  "socket-policy-control": {
+   "detail": "prohibited refused, protected accepted",
+   "ok": true
+  },
+  "staging": {
+   "detail": {
+    "entries": 5675,
+    "links": 349
+   },
+   "ok": true
+  },
+  "staging-inventory": {
+   "detail": "9fd042e98f7135292ce5ea04c8ef06155f11f1dcebddc88e2085e6829b978d4e",
+   "ok": true
+  },
+  "trusted-paths": {
+   "detail": 10,
+   "ok": true
+  },
+  "userns-policy": {
+   "detail": {
+    "apparmor_restrict_unprivileged_unconfined": "0",
+    "apparmor_restrict_unprivileged_userns": "1",
+    "max_user_namespaces": "58121",
+    "profileRequired": true,
+    "unprivileged_userns_clone": "1",
+    "yama_ptrace_scope": "1"
+   },
+   "ok": true
+  }
+ },
+ "status": "failed"
+}
+##[error]Process completed with exit code 1.

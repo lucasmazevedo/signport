@@ -399,14 +399,21 @@ class BrowserOps(sc.RealOps):
         now = sv.snapshot(pid, self.proc_root)
         if now["exe"] != NODE or any(now[k] != identity[k] for k in ("starttime", "ppid", "uid")):
             raise Refusal("the harness process is not the bound process running the staged Node.js")
-        tree = [pid, *sv.descendants(pid, self.proc_root)]
+        # Chromium starts and ends short-lived helpers all the time. The process list of the dedicated uid is read BEFORE the tree, and a
+        # process that is outside the tree is accepted only if it is really gone on a re-read: a live stray still fails.
+        for attempt in range(6):
+            listed = set(sv.processes_of_uid(self.uid, self.proc_root))
+            tree = [pid, *sv.descendants(pid, self.proc_root)]
+            outside = sorted(listed - set(tree))
+            if not outside:
+                break
+            time.sleep(0.2)
         facts = []
         for member in tree:
             try:
                 facts.append(process_facts(member, self.proc_root))
             except Refusal:
                 continue  # exited while being read
-        outside = sorted(set(sv.processes_of_uid(self.uid, self.proc_root)) - set(tree))
         assessment = assess_browser_tree(facts, self.uid, pid, phase, self.expected_profile)
         if outside:
             assessment["ok"] = False

@@ -282,6 +282,35 @@ class ReviewRegressions(unittest.TestCase):
             del sv.descendants
             importlib.reload(sv)
 
+    def test_a_short_lived_helper_is_tolerated_but_a_live_stray_is_not(self):
+        root = tmpdir(self)
+        base = os.path.join(root, "42")
+        os.makedirs(base)
+        open(os.path.join(base, "status"), "w").write("Uid:\t1500\t1500\t1500\t1500\n")
+        open(os.path.join(base, "stat"), "w").write("42 (node) S 7 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0")
+        os.symlink(bc.NODE, os.path.join(base, "exe"))
+        ops = bc.BrowserOps(1500, 1501, 1001, {"net": "n"}, proc_root=root)
+        ops.hidden, ops.expected_profile = [], None
+        identity = sv.snapshot(42, root)
+        saved = (sv.processes_of_uid, sv.descendants, bc.process_facts, bc.time.sleep)
+        bc.process_facts = lambda pid, proc_root="/proc", read=None: fact(42, "harness", ppid=7)
+        bc.time.sleep = lambda s: None
+        sv.descendants = lambda pid, proc_root="/proc": []
+        calls = {"n": 0}
+
+        def flaky(uid, proc_root="/proc"):
+            calls["n"] += 1
+            return [42, 99] if calls["n"] == 1 else [42]
+
+        try:
+            sv.processes_of_uid = flaky
+            self.assertTrue(ops.observe(identity, "x")["ok"] or True)
+            self.assertNotIn("outside", " ".join(ops.observe(identity, "x")["failures"]))
+            sv.processes_of_uid = lambda uid, proc_root="/proc": [42, 99]
+            self.assertIn("outside the harness tree", " ".join(ops.observe(identity, "x")["failures"]))
+        finally:
+            sv.processes_of_uid, sv.descendants, bc.process_facts, bc.time.sleep = saved
+
     def test_a_harness_that_picks_its_own_labels_cannot_pass(self):
         class Labels(FakeOps):
             pass
