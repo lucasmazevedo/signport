@@ -5,6 +5,7 @@ the observation protocol (with a harmless local harness that follows it), the tr
 
 NOT validated here: unshare, setpriv, nsenter, useradd, mounts, AppArmor, Chromium and the real /proc of a Linux host. Those run only
 on the authorized disposable runner."""
+import importlib
 import json
 import os
 import shutil
@@ -214,6 +215,127 @@ class SandboxAssessment(unittest.TestCase):
         result = self.assess(browser=fact(11, "browser", ppid=10, cmdline=[bc.BROWSER_PATH] + ["--x" * 100] * 80))
         self.assertTrue(all(len(a) <= 120 for o in result["observations"] for a in o["argv"]))
         self.assertTrue(all(len(o["argv"]) <= 30 for o in result["observations"]))
+
+
+class ReviewRegressions(unittest.TestCase):
+    """The focused review of the Chromium boundary (findings 1 to 4 block the first launch)."""
+
+    def test_chromium_process_titles_are_space_joined_and_still_classified(self):
+        raw = "/x/chrome --type=renderer --no-sandbox --foo=1\0\0"
+        self.assertEqual(bc.split_cmdline(raw), ["/x/chrome", "--type=renderer", "--no-sandbox", "--foo=1"])
+        self.assertEqual(bc.split_cmdline("/x/chrome\0--type=zygote\0"), ["/x/chrome", "--type=zygote"])
+        self.assertEqual(bc.split_cmdline("/a b/chrome"), ["/a", "b/chrome"])  # a lone argument with spaces is split: documented limitation
+        renderer = fact(13, "renderer", ppid=12, cmdline=bc.split_cmdline(f"{bc.BROWSER_PATH} --type=renderer --no-sandbox"))
+        result = bc.assess_browser_tree([fact(10, "harness"), fact(11, "browser", ppid=10), fact(12, "zygote", ppid=11), renderer], 1500, 10, "browser-up", bc.PROFILE_LINE)
+        self.assertIn("forbidden argument --no-sandbox", " ".join(result["failures"]))
+        self.assertEqual({o["role"] for o in result["observations"]}, {"harness", "browser", "zygote", "renderer"})
+
+    def test_forbidden_switches_match_exact_names_in_every_spelling(self):
+        for argument in ("--no-sandbox", "-no-sandbox", "--no-sandbox=1", "--single-process", "--disable-gpu-sandbox", "--no-zygote"):
+            self.assertTrue(bc.forbidden_switch(argument), argument)
+        for argument in ("--no-zygote-sandbox", "--type=renderer", "no-sandbox", "--disable-extensions-except=/x", "/x/chrome"):
+            self.assertFalse(bc.forbidden_switch(argument), argument)
+
+    def test_only_the_exact_crashpad_path_gets_that_role(self):
+        crashpad = fact(15, "browser", ppid=11, exe=f"{bc.BROWSER_DIR}/chrome-linux64/chrome_crashpad_handler", apparmor=None, cmdline=["x"])
+        fake = fact(16, "browser", ppid=11, exe="/dev/shm/chrome_crashpad_handler", cmdline=["x"])
+        base = [fact(10, "harness"), fact(11, "browser", ppid=10), fact(12, "zygote", ppid=11), fact(13, "renderer", ppid=12)]
+        self.assertTrue(bc.assess_browser_tree([*base, crashpad], 1500, 10, "browser-up", bc.PROFILE_LINE)["ok"])
+        self.assertIn("unexpected executable", " ".join(bc.assess_browser_tree([*base, fake], 1500, 10, "browser-up", bc.PROFILE_LINE)["failures"]))
+
+    def test_a_zombie_is_reported_not_failed(self):
+        zombie = fact(17, "browser", ppid=1, exe=None, state="Z")
+        base = [fact(10, "harness"), fact(11, "browser", ppid=10), fact(12, "zygote", ppid=11), fact(13, "renderer", ppid=12)]
+        result = bc.assess_browser_tree([*base, zombie], 1500, 10, "browser-up", bc.PROFILE_LINE)
+        self.assertTrue(result["ok"], result["failures"])
+        self.assertEqual(result["zombies"], [17])
+
+    def test_the_observation_binds_the_pid_across_the_exec_but_only_to_the_staged_node(self):
+        root = tmpdir(self)
+
+        def proc(exe):
+            base = os.path.join(root, "42")
+            os.makedirs(base, exist_ok=True)
+            open(os.path.join(base, "status"), "w").write("Uid:\t1500\t1500\t1500\t1500\n")
+            open(os.path.join(base, "stat"), "w").write("42 (node) S 7 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0")
+            if os.path.lexists(os.path.join(base, "exe")):
+                os.unlink(os.path.join(base, "exe"))
+            os.symlink(exe, os.path.join(base, "exe"))
+
+        proc("/usr/bin/python3.12")
+        ops = bc.BrowserOps(1500, 1501, 1001, {"net": "n"}, proc_root=root)
+        identity = sv.snapshot(42, root)  # bound while it ran the launcher
+        proc(bc.NODE)  # after the exec
+        ops.expected_profile = None
+        ops.hidden = []
+        sv.descendants = lambda pid, proc_root="/proc": []
+        original = (sv.processes_of_uid, bc.process_facts)
+        sv.processes_of_uid = lambda uid, proc_root="/proc": [42]
+        bc.process_facts = lambda pid, proc_root="/proc", read=None: fact(42, "harness", ppid=7)
+        try:
+            self.assertIn("harness", {o["role"] for o in ops.observe(identity, "browser-up")["observations"]})
+            proc("/usr/bin/sh")
+            with self.assertRaises(Refusal):
+                ops.observe(identity, "browser-up")
+        finally:
+            sv.processes_of_uid, bc.process_facts = original
+            del sv.descendants
+            importlib.reload(sv)
+
+    def test_a_harness_that_picks_its_own_labels_cannot_pass(self):
+        class Labels(FakeOps):
+            pass
+
+        tmp = tmpdir(self)
+        script = os.path.join(tmp, "h.py")
+        open(script, "w").write(HARNESS.replace('("browser-up", "host-live")', '("x", "y")'))
+        ops = Labels(tmp)
+        ops.script = script
+        saved = bc.sc.READY_DEADLINE
+        bc.sc.READY_DEADLINE = 5.0
+        try:
+            outcome = bc.run_browser_phase("smoke", ops, 146)
+        finally:
+            bc.sc.READY_DEADLINE = saved
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(ops.observed, [])  # the supervisor never ran its assessment for a label it did not ask for
+        self.assertIn("unexpected observation point", " ".join(outcome["problems"]))
+
+    def test_the_short_deadline_applies_only_while_an_observation_is_due(self):
+        original = bc.OBSERVE_DEADLINE
+        bc.OBSERVE_DEADLINE = 0.3
+        script = HARNESS.replace('sys.stdout.write("done\\n")', 'import time; time.sleep(1.2); sys.stdout.write("done\\n")')
+        tmp = tmpdir(self)
+        ops = FakeOps(tmp)
+        open(ops.script, "w").write(script)
+        saved = bc.sc.READY_DEADLINE
+        bc.sc.READY_DEADLINE = 5.0
+        try:
+            outcome = bc.run_browser_phase("smoke", ops, 146)
+        finally:
+            bc.OBSERVE_DEADLINE = original
+            bc.sc.READY_DEADLINE = saved
+        self.assertTrue(outcome["ok"], outcome["problems"])
+
+    def test_a_hostile_result_shape_fails_the_phase_without_raising(self):
+        for evidence in ({"status": "PASSED", "executed": True, "counts": [], "cleanup": "x", "browser": 3, "isolation": None}, {"counts": {}}):
+            self.assertTrue(bc.check_result(evidence, "smoke", 146))
+
+    def test_the_executable_binding_is_asserted(self):
+        with self.assertRaises(Refusal):
+            bc.check_browser_tree("/t", {**ENTRY, "executable": "other/chrome"}, lambda d: ("b" * 64, {"other/chrome": (1, "x", True)}))
+
+    def test_files_of_the_dedicated_uid_in_shared_locations_are_swept(self):
+        root = tmpdir(self)
+        os.makedirs(os.path.join(root, "d"))
+        mine, other = os.path.join(root, "d", "mine"), os.path.join(root, "other")
+        open(mine, "w").close()
+        open(other, "w").close()
+        uid = os.getuid()
+        result = bc.sweep_uid_files(uid, (root,), remove=os.unlink)
+        self.assertEqual(result["removed"], 3)  # both files and the directory, all owned by this uid here
+        result = bc.sweep_uid_files(uid + 12345, (root,))
+        self.assertEqual(result["removed"], 0)
 
 
 class ProcFacts(unittest.TestCase):

@@ -9,6 +9,8 @@
 # executable (the verified Chrome for Testing binary, by exact path) and lets only that executable create user
 # namespaces.
 #
+# NOTE: a profile with flags=(unconfined) stays attached across execs that match no other profile, so processes the browser starts
+# (the native host wrapper, Node.js, crashpad) also carry `userns`. The attachment PATH names one executable; the effect is not limited to it.
 # THIS IS NOT AN APPLICATION CONFINEMENT POLICY. `flags=(unconfined)` means the profile grants userns and removes no
 # other access; filesystem, network and capability limits come from the dedicated user, the namespaces, the file
 # permissions and the read-only staging tree, not from AppArmor.

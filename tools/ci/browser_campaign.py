@@ -10,7 +10,7 @@ browser needs and a stand-in did not:
   services are not reachable by ANY path of the browser's own view. Everything else (/usr, /etc, /var, /sys, /proc, /dev) is
   governed by the file permissions for the dedicated user, and that residual exposure is reported, not hidden;
 * the exact browser identity: the staged tree digest is recomputed by the supervisor before the first launch and after the last;
-* an executable-specific AppArmor user-namespace exception (loaded only when the kernel restricts unprivileged user namespaces,
+* an AppArmor user-namespace exception named for ONE executable path (a flags=(unconfined) profile: the kernel keeps a task in it across execs, so the native host and helpers started by the browser inherit it as well; loaded only when the kernel restricts unprivileged user namespaces,
   removed and verified removed in the cleanup). It grants `userns` to ONE executable and confines nothing else;
 * an external observation of the live Chromium process tree (B-14) at two points of the harness, which the supervisor can
   refuse before any scenario runs;
@@ -71,7 +71,7 @@ NATIVE_HOST_USER = ("google-chrome", "google-chrome-for-testing", "chromium", "m
 FORBIDDEN_HOSTS = ("org.signport.nativehost",)
 DEADLINES = {"smoke": 240.0, "full": 1500.0}
 OBSERVE_DEADLINE = 120.0
-SANDBOX_TYPES = ("renderer",)
+OBSERVATION_ORDER = ("browser-up", "host-live")
 
 # ---- the approved identity -----------------------------------------------------------------------------------------
 
@@ -104,6 +104,8 @@ def activation(approved, identity, revision):
 
 def check_browser_tree(directory, expected, digest=ba.tree_digest):
     """The staged browser tree is exactly the accepted one: digest, file count and the executable's identity."""
+    if expected["executable"] != BROWSER_EXECUTABLE:
+        raise Refusal("the accepted executable is not the path the launch and the AppArmor profile are bound to")
     computed, files = digest(directory)
     if computed != expected["treeDigest"]:
         raise Refusal("the staged browser tree digest differs from the accepted digest")
@@ -158,6 +160,25 @@ def check_containment(mountinfo_text, view, hidden, isdir=os.path.isdir, listdir
 # ---- the sandbox assessment (B-14) ----------------------------------------------------------------------------------
 
 
+def split_cmdline(raw):
+    """Chromium rewrites its process title, so /proc/<pid>/cmdline can be ONE space-joined string instead of NUL-separated
+    arguments. A single element with spaces is split on whitespace; separate elements are kept as they are."""
+    args = [a for a in raw.split("\0") if a]
+    if len(args) == 1 and " " in args[0]:
+        args = args[0].split()
+    return args
+
+
+def switch_name(argument):
+    """`--no-sandbox=1`, `-no-sandbox` and `--no-sandbox` are the same switch for a POSIX base::CommandLine; exact names only."""
+    return argument.lstrip("-").split("=", 1)[0] if argument.startswith("-") else None
+
+
+def forbidden_switch(argument):
+    name = switch_name(argument)
+    return name is not None and f"--{name}" in rp.FORBIDDEN_ARGUMENTS
+
+
 def process_facts(pid, proc_root="/proc", read=sv.read_text):
     """What the supervisor reads from /proc/<pid> of one live process; nothing the process says about itself."""
     base = f"{proc_root}/{pid}"
@@ -177,7 +198,7 @@ def process_facts(pid, proc_root="/proc", read=sv.read_text):
             namespaces[kind] = rp.read_namespace(pid, kind, proc_root)
         except Refusal:
             namespaces[kind] = None
-    return {"pid": pid, "ppid": ppid, "exe": exe, "cmdline": [a for a in read(f"{base}/cmdline").split("\0") if a],
+    return {"pid": pid, "ppid": ppid, "state": _state, "exe": exe, "cmdline": split_cmdline(read(f"{base}/cmdline")),
             "uid": [int(x) for x in status["Uid"].split()], "noNewPrivs": int(status.get("NoNewPrivs", "-1")),
             "seccomp": int(status.get("Seccomp", "-1")), "capEff": status.get("CapEff"), "capBnd": status.get("CapBnd"),
             "apparmor": apparmor, "namespaces": namespaces}
@@ -188,7 +209,7 @@ def _kind(fact, browser_path, node_path, harness_pid):
     if fact["exe"] == browser_path:
         types = [a.split("=", 1)[1] for a in fact["cmdline"] if a.startswith("--type=")]
         return types[0] if types else "browser"
-    if name == "chrome_crashpad_handler":
+    if fact["exe"] == f"{os.path.dirname(browser_path)}/chrome_crashpad_handler":
         return "crashpad"
     if fact["exe"] == node_path:
         if any(a.endswith("host.mjs") for a in fact["cmdline"]):
@@ -203,6 +224,8 @@ def assess_browser_tree(facts, uid, harness_pid, phase, expected_profile, browse
     demanded of a process role that is not documented to have it. The other fields are reported as observations."""
     failures, observations = [], []
     roles = {}
+    zombies = [f["pid"] for f in facts if f.get("state") in ("Z", "X")]
+    facts = [f for f in facts if f.get("state") not in ("Z", "X")]  # reaped by nobody: the harness is the PID namespace init
     for fact in facts:
         kind = _kind(fact, browser_path, node_path, harness_pid)
         roles.setdefault(kind, []).append(fact)
@@ -214,8 +237,8 @@ def assess_browser_tree(facts, uid, harness_pid, phase, expected_profile, browse
         if fact["noNewPrivs"] != 1:
             failures.append(f"{fact['pid']} ({kind}): NoNewPrivs is not set")
         for argument in fact["cmdline"]:
-            if argument.split("=", 1)[0] in rp.FORBIDDEN_ARGUMENTS:
-                failures.append(f"{fact['pid']} ({kind}): forbidden argument {argument.split('=', 1)[0]}")
+            if forbidden_switch(argument):
+                failures.append(f"{fact['pid']} ({kind}): forbidden argument --{switch_name(argument)}")
         if kind == "other":
             failures.append(f"{fact['pid']}: an unexpected executable {fact['exe']}")
     harness = roles.get("harness", [])
@@ -256,7 +279,7 @@ def assess_browser_tree(facts, uid, harness_pid, phase, expected_profile, browse
             for kind in ("user", "pid", "net", "mnt"):
                 if launcher_ns.get(kind) is None or host["namespaces"].get(kind) != launcher_ns.get(kind):
                     failures.append(f"{host['pid']}: the host does not inherit the {kind} namespace of the harness")
-    return {"phase": phase, "ok": not failures, "failures": failures[:12], "observations": observations}
+    return {"phase": phase, "ok": not failures, "failures": failures[:12], "observations": observations, "zombies": zombies}
 
 
 # ---- native host registrations and AppArmor ------------------------------------------------------------------------------
@@ -372,7 +395,10 @@ class BrowserOps(sc.RealOps):
     def observe(self, identity, phase):
         """One external observation of the live process tree below the harness. Never uses anything the browser reports."""
         pid = identity["pid"]
-        sv.same_process(identity, self.proc_root)
+        # The process was bound while it ran the launcher; after the exec its executable is the staged Node.js and nothing else.
+        now = sv.snapshot(pid, self.proc_root)
+        if now["exe"] != NODE or any(now[k] != identity[k] for k in ("starttime", "ppid", "uid")):
+            raise Refusal("the harness process is not the bound process running the staged Node.js")
         tree = [pid, *sv.descendants(pid, self.proc_root)]
         facts = []
         for member in tree:
@@ -431,7 +457,10 @@ def check_result(evidence, scope, planned):
     problems = []
     if not isinstance(evidence, dict):
         return ["the harness result is not an object"]
-    counts = evidence.get("counts") or {}
+    for key in ("counts", "cleanup", "browser", "isolation"):
+        if not isinstance(evidence.get(key), dict):
+            return [f"the harness result has no object {key}"]
+    counts = evidence["counts"]
     if evidence.get("status") != "PASSED" or evidence.get("executed") is not True:
         problems.append(f"the harness reports {evidence.get('status')!r}")
     if evidence.get("reasons"):
@@ -442,12 +471,12 @@ def check_result(evidence, scope, planned):
     elif scope == "full":
         if counts.get("passed") != planned or any(counts.get(k) for k in ("failed", "skipped", "blocked")):
             problems.append(f"full counts are {counts}, expected {planned} passed")
-    if (evidence.get("cleanup") or {}).get("ok") is not True:
+    if evidence["cleanup"].get("ok") is not True:
         problems.append("the harness cleanup is not ok")
-    browser = evidence.get("browser") or {}
+    browser = evidence["browser"]
     if browser.get("treeVerifiedAfterRun") is not True or evidence.get("registrationsUnchanged") is not True:
         problems.append("the harness did not confirm the tree and the registrations after the run")
-    if (evidence.get("isolation") or {}).get("status") != "passed":
+    if evidence["isolation"].get("status") != "passed":
         problems.append("the discovery-isolation experiment did not pass")
     return problems
 
@@ -477,18 +506,26 @@ def run_browser_phase(scope, ops, planned, now=time.monotonic, sleep=time.sleep)
             outcome["released"] = True
             end = now() + DEADLINES[scope]
             while True:
-                line = _read_line(supervised, min(end, now() + OBSERVE_DEADLINE), now)
+                # The short deadline applies only while an observation is still due; afterwards the harness runs silently to its end.
+                pending = len(outcome["observations"]) < len(OBSERVATION_ORDER)
+                line = _read_line(supervised, min(end, now() + OBSERVE_DEADLINE) if pending else end, now)
                 if line is None:
                     break
                 if line.startswith("OBSERVE "):
-                    assessment = ops.observe(identity, line[8:].strip())
+                    # The harness is not trusted to choose which checks run: only the fixed ordered sequence is accepted.
+                    label = line[8:].strip()
+                    due = OBSERVATION_ORDER[len(outcome["observations"])] if pending else None
+                    if label != due:
+                        assessment = {"phase": label[:40], "ok": False, "failures": [f"unexpected observation point {label[:40]!r}, expected {due!r}"], "observations": []}
+                    else:
+                        assessment = ops.observe(identity, label)
                     outcome["observations"].append(assessment)
                     supervised.child.stdin.write(b"CONTINUE\n" if assessment["ok"] else b"ABORT\n")
                     supervised.child.stdin.flush()
                     if not assessment["ok"]:
                         problems.append(f"the sandbox assessment failed at {assessment['phase']}: {assessment['failures'][:3]}")
-                else:
-                    outcome.setdefault("output", []).append(line[:300])
+                elif len(outcome.setdefault("output", [])) < 20:
+                    outcome["output"].append(line[:300])
             try:
                 supervised.child.stdin.close()
             except OSError:
@@ -496,7 +533,7 @@ def run_browser_phase(scope, ops, planned, now=time.monotonic, sleep=time.sleep)
             outcome["exitCode"] = supervised.wait_exit(max(end - now(), 5.0))
     except Refusal as error:
         problems.append(f"lifecycle refused: {error}")
-    except OSError as error:
+    except Exception as error:  # any unexpected failure is a failed phase, and the trusted cleanup still runs
         problems.append(f"lifecycle error: {type(error).__name__}")
     finally:
         if supervised.child is not None:
@@ -515,7 +552,7 @@ def run_browser_phase(scope, ops, planned, now=time.monotonic, sleep=time.sleep)
             outcome["result"] = {k: evidence.get(k) for k in ("status", "executed", "scope", "counts", "reasons", "isolation", "browser", "launch", "cleanup", "registrationsUnchanged", "artifacts")}
             outcome["resultScenarios"] = [{"id": s.get("id"), "status": s.get("status"), "failures": (s.get("failures") or [])[:3]} for s in evidence.get("scenarios", []) if s.get("status") != "passed"][:30]
             problems += check_result(evidence, scope, planned)
-        except (Refusal, OSError) as error:
+        except (Refusal, OSError, TypeError, AttributeError) as error:
             problems.append(f"the harness result could not be read: {str(error)[:120]}")
         if outcome["exitCode"] != 0:
             problems.append(f"the harness exit status is {outcome['exitCode']}")
@@ -560,6 +597,38 @@ RESIDUAL_EXPOSURE = (
 )
 
 
+SHARED_WRITABLE = ("/var/tmp", "/var/crash", "/dev/shm", "/dev/mqueue")
+
+
+def sweep_uid_files(uid, roots=SHARED_WRITABLE, lstat=os.lstat, walk=os.walk, remove=os.unlink):
+    """World-writable host locations stay shared in the browser's view. Anything the dedicated uid left there is removed
+    before its account goes (a file of a uid with no account is residue); only entries owned by that uid are touched."""
+    removed = []
+    for root in roots:
+        if not os.path.isdir(root) or os.path.islink(root):
+            continue
+        for current, dirs, files in walk(root, followlinks=False):
+            for name in [*files, *dirs]:
+                path = os.path.join(current, name)
+                try:
+                    st = lstat(path)
+                except OSError:
+                    continue
+                if st.st_uid == uid and not stat.S_ISDIR(st.st_mode):
+                    remove(path)
+                    removed.append(path)
+        for current, dirs, _files in walk(root, topdown=False, followlinks=False):
+            for name in dirs:
+                path = os.path.join(current, name)
+                try:
+                    if lstat(path).st_uid == uid:
+                        os.rmdir(path)
+                        removed.append(path)
+                except OSError:
+                    continue
+    return {"removed": len(removed), "examples": removed[:5]}
+
+
 def _remove_result_dir(uid):
     st = os.lstat(RESULT_DIR)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
@@ -588,6 +657,10 @@ def fallback():
     result = sv.run_cleanup(steps) if steps else {"ok": True, "steps": []}
     print(json.dumps(result, default=str))
     status = 0 if result["ok"] else 1
+    if not result["ok"]:
+        # The staged profile file is the only handle to remove the loaded profile: keep the staging tree for manual attention.
+        print("the profile could not be removed: the staging tree is kept", file=sys.stderr)
+        return 1
     status |= sc.fallback_cleanup()
     if os.path.lexists(RESULT_DIR):
         if uid is None:
@@ -766,6 +839,9 @@ def _main(argv):
              ("browser-tree-unchanged", lambda: check_browser_tree(BROWSER_DIR, state["activation"]["expected"]), ("no-residual-processes",)),
              ("native-hosts-unchanged", hosts_unchanged, ("no-residual-processes",)),
              ("remove-result-dir", lambda: _remove_result_dir(uid), ("no-residual-processes",))]
+    sweep_at = next(i for i, step in enumerate(steps) if step[0] == "remove-account")
+    steps.insert(sweep_at, ("sweep-shared-writable", lambda: sweep_uid_files(uid), ("no-residual-processes",)))
+    steps = [(n, f, (*d, "sweep-shared-writable") if n == "remove-account" else d) for n, f, d in steps]
     index = next(i for i, step in enumerate(steps) if step[0] == "remove-staging")
     steps[index] = ("remove-staging", steps[index][1], (*steps[index][2], "unload-apparmor", "browser-tree-unchanged"))
     steps[index:index] = extra
@@ -778,9 +854,13 @@ def _main(argv):
         except Exception as error:
             report["preflight"].append({"case": case.name, "ok": False, "problems": [f"unexpected {type(error).__name__}"]})
     if full and allow and all(o["ok"] for o in report["preflight"]):
-        report["phases"]["smoke"] = run_browser_phase("smoke", ops, PLANNED_SCENARIOS)
-        if report["phases"]["smoke"]["ok"]:
-            report["phases"]["full"] = run_browser_phase("full", ops, PLANNED_SCENARIOS)
+        for phase in ("smoke", "full"):
+            try:
+                report["phases"][phase] = run_browser_phase(phase, ops, PLANNED_SCENARIOS)
+            except Exception as error:
+                report["phases"][phase] = {"phase": phase, "ok": False, "problems": [f"unexpected {type(error).__name__}"]}
+            if not report["phases"][phase]["ok"]:
+                break
     report["cleanup"] = sv.run_cleanup(steps)
     report.update(final_status(report))
     sc.write_evidence(args.evidence, report)

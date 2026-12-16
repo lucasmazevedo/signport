@@ -315,6 +315,7 @@ def read_userns_policy(proc_root="/proc"):
         "apparmor_restrict_unprivileged_userns": "sys/kernel/apparmor_restrict_unprivileged_userns",
         "max_user_namespaces": "sys/user/max_user_namespaces",
         "unprivileged_userns_clone": "sys/kernel/unprivileged_userns_clone",
+        "apparmor_restrict_unprivileged_unconfined": "sys/kernel/apparmor_restrict_unprivileged_unconfined",
         "yama_ptrace_scope": "sys/kernel/yama/ptrace_scope",
     }
     policy = {}
