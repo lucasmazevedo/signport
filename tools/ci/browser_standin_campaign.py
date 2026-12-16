@@ -42,9 +42,9 @@ NOT_ISOLATED_WHY = (("namespace-net", "in the host network namespace"),)
 CASES = (
     Case("positive-isolated", "normal", True, "pass", (), False, 0, (), False),
     Case("negative-not-isolated", "normal", False, "reject", ("namespace-net",), False, 3, (), True,
-         ("network-proc",), NOT_ISOLATED_WHY),
+         ("network-proc", "network-ip", "probes-isolated"), NOT_ISOLATED_WHY),
     Case("negative-forged-claim-not-isolated", "forge", False, "reject", ("namespace-net",), True, 0, (), True,
-         ("network-proc",), NOT_ISOLATED_WHY),
+         ("network-proc", "network-ip", "probes-isolated"), NOT_ISOLATED_WHY),
     Case("negative-forced-preflight-denial", "normal", True, "reject", ("forced-denial",), False, 3, (), True,
          (), (("forced-denial", "deliberate denial"),)),
     Case("negative-missing-handshake", "silent", True, "launch-failure", (), False, None,

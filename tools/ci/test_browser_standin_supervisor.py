@@ -655,7 +655,8 @@ class CampaignFlow(unittest.TestCase):
     def test_the_tolerated_network_related_failure_alone_does_not_fail_the_forged_case(self):
         def with_proc(last):
             result = scripted(last)
-            result["network-proc"] = {"ok": False, "detail": "a default route exists"}
+            for name in ("network-proc", "network-ip", "probes-isolated"):  # all three fail together on the real runner
+                result[name] = {"ok": False, "detail": "the stand-in shares the host network"}
             return result
 
         outcome = camp.run_case(self.case("negative-forged-claim-not-isolated"), FakeOps(self.tmp, with_proc))
