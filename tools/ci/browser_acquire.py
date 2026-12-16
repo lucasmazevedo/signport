@@ -16,6 +16,7 @@ identity is never updated and no other version or mirror is tried. Standard libr
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -26,6 +27,7 @@ import ssl
 import stat
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -38,6 +40,53 @@ CHUNK = 1 << 20
 
 class Mismatch(Exception):
     """The archive, the object or the tree is not the approved one."""
+
+
+class AcquisitionError(Exception):
+    """An operational failure (HTTP, TLS, network, file system), not an identity difference. `kind` names it."""
+
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
+SAFE_RESPONSE_HEADERS = ("retry-after", "content-type", "content-length", "x-goog-generation", "x-guploader-uploadid", "server", "date", "www-authenticate")
+
+
+def header_values(headers, name):
+    """Every value of a header, however it arrived: a list of repeated lines, one line, or comma separated."""
+    raw = headers.get(name.lower(), []) if isinstance(headers, dict) else []
+    if isinstance(raw, str):
+        raw = [raw]
+    return [part.strip() for line in raw for part in line.split(",") if part.strip()]
+
+
+def singleton_header(headers, name):
+    """One value, or None when absent. Two different values are ambiguous and fail closed."""
+    values = set(header_values(headers, name))
+    if len(values) > 1:
+        raise Mismatch(f"conflicting {name} values")
+    return next(iter(values), None)
+
+
+def goog_hashes(headers):
+    """x-goog-hash as {algorithm: base64}. Repeated lines, comma separated lines and case differences are all read;
+    two different values for one algorithm fail closed."""
+    found = {}
+    for item in header_values(headers, "x-goog-hash"):
+        algorithm, separator, value = item.partition("=")
+        algorithm = algorithm.strip().lower()
+        if not separator or not algorithm:
+            raise Mismatch("malformed x-goog-hash value")
+        value = value.strip()
+        if found.setdefault(algorithm, value) != value:
+            raise Mismatch(f"conflicting {algorithm} checksums in x-goog-hash")
+    return found
+
+
+def record_headers(response_headers):
+    """The response headers worth keeping in evidence: an allow-list, never cookies or authentication data."""
+    return {name: header_values(response_headers, name) for name in SAFE_RESPONSE_HEADERS if header_values(response_headers, name)}
 
 
 def load_identity(path):
@@ -82,28 +131,54 @@ class Fetcher:
             NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context())
         )
 
+    def open(self, url):
+        try:
+            return self.opener.open(urllib.request.Request(url), timeout=self.timeout)
+        except urllib.error.HTTPError as error:
+            seen = {name.lower(): [value] for name, value in error.headers.items()} if error.headers else {}
+            raise AcquisitionError("http", f"HTTP {error.code} {str(error.reason)[:80]} for {url}; headers {json.dumps(record_headers(seen))}") from None
+        except urllib.error.URLError as error:
+            reason = error.reason
+            kind = "tls" if isinstance(reason, ssl.SSLError) else "network"
+            raise AcquisitionError(kind, f"{kind} failure for {url}: {type(reason).__name__}: {str(reason)[:160]}") from None
+        except (TimeoutError, OSError) as error:
+            raise AcquisitionError("network", f"network failure for {url}: {type(error).__name__}: {str(error)[:160]}") from None
+
+    @staticmethod
+    def collect(response):
+        collected = {}
+        for name in set(key.lower() for key in response.headers.keys()):
+            collected[name] = response.headers.get_all(name) or []
+        return collected
+
     def get_json(self, url):
-        with self.opener.open(urllib.request.Request(url), timeout=self.timeout) as response:
+        with self.open(url) as response:
             if response.status != 200:
-                raise Mismatch(f"{url}: HTTP {response.status}")
-            return json.loads(response.read(1 << 20))
+                raise AcquisitionError("http", f"HTTP {response.status} for {url}")
+            try:
+                return json.loads(response.read(1 << 20))
+            except ValueError:
+                raise AcquisitionError("metadata", f"{url}: the answer is not JSON") from None
 
     def download(self, url, destination):
-        """Stream to `destination`; returns (response headers, sha256, md5 base64, size, effective url)."""
+        """Stream to `destination`; returns (all response headers by name, sha256, md5 base64, size, effective url)."""
         started = time.monotonic()
         sha, md5, size = hashlib.sha256(), hashlib.md5(), 0
-        with self.opener.open(urllib.request.Request(url), timeout=self.timeout) as response:
+        with self.open(url) as response:
             if response.status != 200:
-                raise Mismatch(f"{url}: HTTP {response.status}")
-            headers = {key.lower(): value for key, value in response.getheaders()}
-            with open(destination, "wb") as out:
-                while chunk := response.read(CHUNK):
-                    if time.monotonic() - started > self.deadline:
-                        raise Mismatch("the download exceeded its time limit")
-                    sha.update(chunk)
-                    md5.update(chunk)
-                    size += len(chunk)
-                    out.write(chunk)
+                raise AcquisitionError("http", f"HTTP {response.status} for {url}")
+            headers = self.collect(response)
+            try:
+                with open(destination, "wb") as out:
+                    while chunk := response.read(CHUNK):
+                        if time.monotonic() - started > self.deadline:
+                            raise AcquisitionError("download", "the download exceeded its time limit")
+                        sha.update(chunk)
+                        md5.update(chunk)
+                        size += len(chunk)
+                        out.write(chunk)
+            except (TimeoutError, OSError, http.client.HTTPException) as error:
+                raise AcquisitionError("download", f"download interrupted after {size} bytes: {type(error).__name__}: {str(error)[:120]}") from None
             return headers, sha.hexdigest(), base64.b64encode(md5.digest()).decode(), size, response.geturl()
 
 
@@ -206,12 +281,62 @@ def tree_digest(directory):
 # ---- orchestration ---------------------------------------------------------------------------------------------
 
 
+STAGES = ("version-metadata", "object-metadata", "archive-download", "archive-verification", "archive-inspection", "extraction", "tree-verification", "evidence-validation")
+
+
+def begin(record, name):
+    """Mark the previous stage done and open `name`; a stage left running when an error escapes is the failed one."""
+    for item in record["stages"]:
+        if item["status"] == "running":
+            item["status"] = "ok"
+    record["stages"].append({"name": name, "status": "running"})
+
+
+def finish(record, status, kind=None, error=None):
+    """Close the record for the outcome. Only `match` is a success; the failed stage is the one still running."""
+    for item in record["stages"]:
+        if item["status"] == "running":
+            item["status"] = "ok" if status == "match" else "failed"
+            if status != "match":
+                record["failedStage"] = item["name"]
+    record["status"] = status
+    if status != "match":
+        if "failedStage" not in record and record["stages"]:
+            record["failedStage"] = record["stages"][-1]["name"]
+        record["failureKind"] = kind
+        record["error"] = error
+    record["browserExecuted"] = False
+    record["runtimeAuthorization"] = "none"
+
+
+def new_record(identity=None):
+    record = {
+        "schema": 2,
+        "browserExecuted": False,
+        "runtimeAuthorization": "none",
+        "status": "incomplete",
+        "stages": [],
+        "retrievedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "runner": {
+            key: os.environ.get(key, "")
+            for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "GITHUB_WORKFLOW", "RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
+        }
+        | {"machine": platform.machine(), "system": platform.system()},
+    }
+    if identity:
+        record["expected"] = {"version": identity["browser"]["version"], "platform": identity["browser"]["platform"]}
+    return record
+
+
 def object_metadata_url(source):
     return f"https://storage.googleapis.com/storage/v1/b/{source['bucket']}/o/{urllib.parse.quote(source['object'], safe='')}"
 
 
 def verify_remote_metadata(fetcher, identity, record):
     expected_browser, source = identity["browser"], identity["source"]
+    stages = record.get("stages") is not None
+    if stages:
+        begin(record, "version-metadata")
     document = fetcher.get_json(source["metadataUrl"])
     if document.get("version") != expected_browser["version"]:
         raise Mismatch(f"metadata version {document.get('version')!r}")
@@ -220,6 +345,8 @@ def verify_remote_metadata(fetcher, identity, record):
     urls = [d.get("url") for d in document.get("downloads", {}).get("chrome", []) if d.get("platform") == expected_browser["platform"]]
     if urls != [source["archiveUrl"]]:
         raise Mismatch("the metadata does not name exactly the approved archive URL")
+    if stages:
+        begin(record, "object-metadata")
     meta = fetcher.get_json(object_metadata_url(source))
     for field, expected in (
         ("bucket", source["bucket"]),
@@ -236,21 +363,30 @@ def verify_remote_metadata(fetcher, identity, record):
     record["object"] = {k: meta.get(k) for k in ("bucket", "name", "generation", "metageneration", "size", "md5Hash", "crc32c", "contentType")}
 
 
-def acquire(identity, work, fetcher=None, archive=None):
-    """Returns the evidence record. Raises Mismatch on any difference. Never executes anything it extracts."""
-    record = {
-        "schema": 1,
-        "browserExecuted": False,
-        "runtimeAuthorization": "none",
-        "expected": {"version": identity["browser"]["version"], "platform": identity["browser"]["platform"]},
-        "retrievedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "runner": {
-            key: os.environ.get(key, "")
-            for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "GITHUB_WORKFLOW", "RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
-        }
-        | {"machine": platform.machine(), "system": platform.system()},
-        "status": "incomplete",
-    }
+def check_transfer_headers(headers, source, record):
+    """Every checksum header is read in full. A missing MD5 or CRC32C is not verification; a conflict is a failure."""
+    generation = singleton_header(headers, "x-goog-generation")
+    if generation != source["generation"]:
+        raise Mismatch(f"downloaded generation {generation!r}")
+    hashes = goog_hashes(headers)
+    expected = {"md5": source["md5Base64"], "crc32c": source.get("crc32cBase64")}
+    transfer = {}
+    for algorithm, value in expected.items():
+        if not value:
+            continue
+        if algorithm not in hashes:
+            raise Mismatch(f"the response carries no {algorithm} checksum")
+        if hashes[algorithm] != value:
+            raise Mismatch(f"the transfer {algorithm} checksum differs")
+        transfer[algorithm] = "header matches the approved value"
+    record["download"]["transferChecksums"] = transfer
+
+
+def acquire(identity, work, fetcher=None, archive=None, record=None):
+    """Returns the evidence record. Raises Mismatch or AcquisitionError on any difference; `record` (when given) keeps
+    every stage completed before the failure. Never executes anything it extracts."""
+    if record is None:
+        record = new_record(identity)
     source = identity["source"]
     os.makedirs(work, mode=0o700, exist_ok=True)
     if os.listdir(work):
@@ -259,27 +395,22 @@ def acquire(identity, work, fetcher=None, archive=None):
         verify_remote_metadata(fetcher, identity, record)
         # The exact generation, not the mutable object URL: an overwritten object cannot be mistaken for the approved one.
         url = f"{source['archiveUrl']}?generation={source['generation']}"
+        begin(record, "archive-download")
         part = os.path.join(work, "archive.zip.part")
+        record["download"] = {"requestedUrl": url}
         headers, sha, md5, size, effective = fetcher.download(url, part)
-        record["download"] = {
-            "requestedUrl": url,
-            "effectiveUrl": effective,
-            "generationHeader": headers.get("x-goog-generation"),
-            "storedLength": headers.get("x-goog-stored-content-length"),
-        }
+        record["download"].update({"effectiveUrl": effective, "responseHeaders": record_headers(headers)})
         if effective != url:
             raise Mismatch("the download was redirected")
-        if headers.get("x-goog-generation") != source["generation"]:
-            raise Mismatch(f"downloaded generation {headers.get('x-goog-generation')!r}")
-        header_md5 = [v.split("=", 1)[1] for v in headers.get("x-goog-hash", "").split(",") if v.strip().startswith("md5=")]
-        if header_md5 and header_md5[0] != source["md5Base64"]:
-            raise Mismatch("the transfer MD5 header differs")
+        check_transfer_headers(headers, source, record)
         path = os.path.join(work, "archive.zip")
         os.replace(part, path)
     else:
         path = archive
+        begin(record, "archive-download")
         sha, md5, size = hash_file(path)
         record["download"] = {"offline": True}
+    begin(record, "archive-verification")
     record["archive"] = {"bytes": size, "sha256": sha, "md5Base64": md5}
     if size != identity["archive"]["bytes"]:
         raise Mismatch(f"archive is {size} bytes, approved {identity['archive']['bytes']}")
@@ -288,10 +419,13 @@ def acquire(identity, work, fetcher=None, archive=None):
     if sha != identity["archive"]["sha256"]:
         raise Mismatch("archive SHA-256 differs from the approved digest")
     # Only now, with the archive identity established, is the archive opened.
+    begin(record, "archive-inspection")
     entries = inspect_archive(path, identity)
     destination = os.path.join(work, "tree")
+    begin(record, "extraction")
     try:
         extract_archive(path, entries, destination)
+        begin(record, "tree-verification")
         digest, files = tree_digest(destination)
     except BaseException:
         shutil.rmtree(destination, ignore_errors=True)  # a failed extraction leaves nothing behind
@@ -305,7 +439,8 @@ def acquire(identity, work, fetcher=None, archive=None):
         raise Mismatch("extracted tree digest differs from the approved digest")
     if not files.get(tree["executable"], (0, "", False))[2]:
         raise Mismatch("the approved executable is not an executable file of the tree")
-    record["status"] = "match"
+    begin(record, "evidence-validation")
+    finish(record, "match")
     return record
 
 
@@ -314,6 +449,10 @@ def validate_evidence(record):
     failures = []
     if record.get("status") != "match":
         failures.append("status is not match")
+    if [item.get("name") for item in record.get("stages", [])] != list(STAGES) and record.get("download", {}).get("offline") is not True:
+        failures.append("not every acquisition stage ran")
+    if any(item.get("status") != "ok" for item in record.get("stages", [])):
+        failures.append("a stage is not ok")
     if record.get("browserExecuted") is not False:
         failures.append("browser execution is not recorded as false")
     if record.get("runtimeAuthorization") != "none":
@@ -336,8 +475,11 @@ def summary_lines(record):
         f"- archive SHA-256 `{record.get('archive', {}).get('sha256')}`",
         f"- tree: {record.get('tree', {}).get('files')} files, {record.get('tree', {}).get('bytes')} bytes, digest `{record.get('tree', {}).get('digest')}`",
     ]
+    stages = record.get("stages", [])
+    if stages:
+        lines.append("- stages: " + ", ".join(f"{item['name']}={item['status']}" for item in stages))
     if record.get("error"):
-        lines.append(f"- failure: {record['error']}")
+        lines.append(f"- failure: {record.get('failureKind')} at stage {record.get('failedStage')}: {record['error']}")
     lines.append("- Same-object download corroboration only; no publisher signature and no source-to-build provenance is established.")
     return lines
 
@@ -349,21 +491,26 @@ def main(argv=None):
     parser.add_argument("--evidence", required=True)
     parser.add_argument("--archive", help="verify a local archive instead of downloading (tests only)")
     args = parser.parse_args(argv)
-    record = {"status": "incomplete", "browserExecuted": False, "runtimeAuthorization": "none"}
+    if os.path.lexists(args.evidence):
+        os.unlink(args.evidence)  # a previous result must never be mistaken for this one
+    record = new_record()
     code = 1
     try:
         identity = load_identity(args.identity)
-        record = acquire(identity, args.work, Fetcher() if args.archive is None else None, args.archive)
+        record = new_record(identity)
+        acquire(identity, args.work, Fetcher() if args.archive is None else None, args.archive, record)
         failures = validate_evidence(record)
         if failures:
             raise Mismatch("; ".join(failures))
         code = 0
     except Mismatch as error:
-        record["status"] = "mismatch"
-        record["error"] = str(error)
+        finish(record, "mismatch", "identity", str(error))
+    except AcquisitionError as error:
+        finish(record, "error", error.kind, str(error))
     except Exception as error:  # a verification that could not finish is a failed verification
-        record["status"] = "error"
-        record["error"] = f"{type(error).__name__}: {str(error)[:200]}"
+        finish(record, "error", "internal", f"{type(error).__name__}: {str(error)[:200]}")
+    if code != 0 and record["status"] == "match":
+        finish(record, "error", "internal", "evidence validation failed")
     with open(args.evidence, "w", encoding="utf-8") as handle:
         json.dump(record, handle, indent=1)
         handle.write("\n")

@@ -518,7 +518,11 @@ jobs:
           python3 -I tools/ci/browser_acquire.py \
             --identity apps/extension/tests/browser/acquisition-identity.json \
             --work "$work/work" --evidence "$work/evidence.json" > "$work/summary.md" || status=$?
+          # The result goes to the job log AND the step summary; a failed write fails the step, and a failed
+          # acquisition fails it whatever the writes did. The evidence record holds only an allow-list of fields.
+          cat "$work/summary.md"
           cat "$work/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          test -s "$work/evidence.json" && cat "$work/evidence.json"
           test "$status" = 0
           python3 -I - "$work/evidence.json" <<'PY'
           import json, sys

@@ -327,7 +327,7 @@ class Identity(Case):
             ba.verify_remote_metadata(fake, identity, {})
 
     def test_download_is_refused_when_redirected_or_wrong_generation(self):
-        for headers, effective in (({"x-goog-generation": "1"}, None), ({"x-goog-generation": "1790731355934588"}, "https://elsewhere/x")):
+        for headers, effective in (({"x-goog-generation": ["1"]}, None), ({"x-goog-generation": ["1790731355934588"]}, "https://elsewhere/x")):
             identity = self.identity
             url = f"{identity['source']['archiveUrl']}?generation={identity['source']['generation']}"
 
@@ -358,7 +358,7 @@ class Identity(Case):
             def download(_, u, dest):
                 open(dest, "wb").write(open(self.archive, "rb").read())
                 sha, md5, size = ba.hash_file(dest)
-                return {"x-goog-generation": identity["source"]["generation"], "x-goog-hash": "md5=" + md5}, sha, md5, size, url
+                return {"x-goog-generation": [identity["source"]["generation"]], "x-goog-hash": ["md5=" + md5, "crc32c=" + identity["source"]["crc32cBase64"]]}, sha, md5, size, url
 
         original = ba.verify_remote_metadata
         ba.verify_remote_metadata = lambda *args: None
@@ -367,7 +367,179 @@ class Identity(Case):
         finally:
             ba.verify_remote_metadata = original
         self.assertEqual(record["status"], "match")
-        self.assertEqual(record["download"]["generationHeader"], identity["source"]["generation"])
+        self.assertEqual(record["download"]["transferChecksums"], {"md5": "header matches the approved value", "crc32c": "header matches the approved value"})
+        self.assertEqual([x["name"] for x in record["stages"]][-4:], ["archive-inspection", "extraction", "tree-verification", "evidence-validation"])
+
+
+GOOD_MD5 = "D6KeKI8XxyrsWr0noqMHcQ=="
+GOOD_CRC = "pwhCQg=="
+GEN = "1790731355934588"
+
+
+class Headers(Case):
+    """The failure mode of the first remote run: the same header name repeated on several lines."""
+
+    def source(self):
+        return {"generation": GEN, "md5Base64": GOOD_MD5, "crc32cBase64": GOOD_CRC}
+
+    def check(self, headers):
+        record = {"download": {}}
+        ba.check_transfer_headers(headers, self.source(), record)
+        return record
+
+    def test_repeated_lines_are_all_read(self):
+        record = self.check({"x-goog-generation": [GEN], "x-goog-hash": ["crc32c=" + GOOD_CRC, "md5=" + GOOD_MD5]})
+        self.assertEqual(set(record["download"]["transferChecksums"]), {"md5", "crc32c"})
+
+    def test_a_dictionary_comprehension_would_have_lost_one(self):
+        lines = [("X-Goog-Hash", "crc32c=" + GOOD_CRC), ("X-Goog-Hash", "md5=" + GOOD_MD5)]
+        collapsed = {k.lower(): v for k, v in lines}
+        with self.assertRaises(ba.Mismatch):
+            self.check({"x-goog-generation": [GEN], "x-goog-hash": [collapsed["x-goog-hash"]]})
+
+    def test_comma_separated_and_case_and_whitespace(self):
+        self.check({"x-goog-generation": [" " + GEN + " "], "x-goog-hash": [f" CRC32C={GOOD_CRC} , MD5={GOOD_MD5} "]})
+
+    def test_real_fetcher_collects_repeated_lines(self):
+        import email.message
+
+        message = email.message.Message()
+        message["X-Goog-Hash"] = "crc32c=" + GOOD_CRC
+        message["x-goog-hash"] = "md5=" + GOOD_MD5
+        message["X-Goog-Generation"] = GEN
+
+        class Response:
+            headers = message
+
+        collected = ba.Fetcher.collect(Response)
+        self.assertEqual(sorted(ba.goog_hashes(collected)), ["crc32c", "md5"])
+        self.check(collected)
+
+    def test_conflicting_checksums_fail_closed(self):
+        for lines in (["md5=" + GOOD_MD5, "md5=AAAAAAAAAAAAAAAAAAAAAA==", "crc32c=" + GOOD_CRC], ["md5=" + GOOD_MD5, "crc32c=" + GOOD_CRC, "crc32c=AAAAAA=="]):
+            with self.assertRaises(ba.Mismatch):
+                self.check({"x-goog-generation": [GEN], "x-goog-hash": lines})
+
+    def test_missing_checksum_is_not_verification(self):
+        for lines in (["md5=" + GOOD_MD5], ["crc32c=" + GOOD_CRC], []):
+            with self.assertRaises(ba.Mismatch):
+                self.check({"x-goog-generation": [GEN], "x-goog-hash": lines})
+
+    def test_wrong_checksum_and_malformed_value(self):
+        for lines in (["md5=AAAAAAAAAAAAAAAAAAAAAA==", "crc32c=" + GOOD_CRC], ["garbage"]):
+            with self.assertRaises(ba.Mismatch):
+                self.check({"x-goog-generation": [GEN], "x-goog-hash": lines})
+
+    def test_ambiguous_or_missing_generation(self):
+        for value in ([GEN, "1"], [], ["1"]):
+            with self.assertRaises(ba.Mismatch):
+                self.check({"x-goog-generation": value, "x-goog-hash": ["md5=" + GOOD_MD5, "crc32c=" + GOOD_CRC]})
+        self.check({"x-goog-generation": [GEN, GEN], "x-goog-hash": ["md5=" + GOOD_MD5, "crc32c=" + GOOD_CRC]})
+
+    def test_recorded_response_headers_are_an_allow_list(self):
+        kept = ba.record_headers({"set-cookie": ["secret"], "authorization": ["x"], "x-goog-generation": [GEN], "retry-after": ["5"]})
+        self.assertEqual(sorted(kept), ["retry-after", "x-goog-generation"])
+
+
+class FailureDiagnostics(Case):
+    def run_failing(self, fetcher):
+        identity = ba.load_identity(REAL_IDENTITY)
+        record = ba.new_record(identity)
+        with self.assertRaises((ba.Mismatch, ba.AcquisitionError)) as caught:
+            ba.acquire(identity, os.path.join(self.dir.name, f"f{self.counter}"), fetcher, None, record)
+        return record, caught.exception
+
+    def test_http_error_is_classified_with_url_and_safe_headers(self):
+        import io
+        import urllib.error
+
+        class Boom(ba.Fetcher):
+            def __init__(self):
+                pass
+
+            def open(self, url):
+                try:
+                    raise urllib.error.HTTPError(url, 429, "Too Many Requests", {"Retry-After": "7", "Set-Cookie": "secret"}, io.BytesIO(b"body"))
+                except urllib.error.HTTPError as error:
+                    seen = {k.lower(): [v] for k, v in error.headers.items()}
+                    raise ba.AcquisitionError("http", f"HTTP {error.code} for {url}; headers {ba.json.dumps(ba.record_headers(seen))}") from None
+
+        record, error = self.run_failing(Boom())
+        self.assertEqual(error.kind, "http")
+        self.assertIn("429", str(error))
+        self.assertIn("retry-after", str(error))
+        self.assertNotIn("secret", str(error))
+        self.assertEqual([s["name"] for s in record["stages"]], ["version-metadata"])
+
+    def test_real_fetcher_classifies_http_tls_and_network(self):
+        import io
+        import urllib.error
+
+        fetcher = ba.Fetcher()
+        cases = (
+            (urllib.error.HTTPError("https://x/y", 503, "Service Unavailable", {"Retry-After": "3", "Set-Cookie": "s"}, io.BytesIO(b"")), "http"),
+            (urllib.error.URLError(ba.ssl.SSLCertVerificationError("bad cert")), "tls"),
+            (urllib.error.URLError(OSError("unreachable")), "network"),
+            (TimeoutError("slow"), "network"),
+        )
+        for raised, kind in cases:
+            def boom(*_a, _r=raised, **_k):
+                raise _r
+
+            fetcher.opener.open = boom
+            with self.assertRaises(ba.AcquisitionError) as caught:
+                fetcher.open("https://x/y")
+            self.assertEqual(caught.exception.kind, kind)
+            self.assertNotIn("Set-Cookie", str(caught.exception))
+            self.assertNotIn("secret", str(caught.exception))
+
+    def test_failure_keeps_completed_stages_and_the_failed_one(self):
+        class Meta:
+            def get_json(_, url):
+                if "chrome-for-testing/" in url:
+                    identity = ba.load_identity(REAL_IDENTITY)
+                    return {"version": identity["browser"]["version"], "revision": identity["browser"]["chromiumSourceRevision"], "downloads": {"chrome": [{"platform": "linux64", "url": identity["source"]["archiveUrl"]}]}}
+                raise ba.AcquisitionError("http", "HTTP 403 for object metadata")
+
+        record, error = self.run_failing(Meta())
+        ba.finish(record, "error", error.kind, str(error))
+        self.assertEqual(record["failedStage"], "object-metadata")
+        self.assertEqual([(s["name"], s["status"]) for s in record["stages"]], [("version-metadata", "ok"), ("object-metadata", "failed")])
+        self.assertIs(record["browserExecuted"], False)
+        self.assertEqual(record["runtimeAuthorization"], "none")
+        self.assertEqual(record["failureKind"], "http")
+        self.assertTrue(ba.validate_evidence(record))
+
+    def test_mismatch_is_distinct_from_operational_error_in_the_cli_record(self):
+        ident = os.path.join(self.dir.name, "id.json")
+        self.identity["archive"]["sha256"] = "3" * 64
+        json.dump(self.identity, open(ident, "w"))
+        evidence = os.path.join(self.dir.name, "m.json")
+        out = subprocess.run([sys.executable, "-I", os.path.join(HERE, "browser_acquire.py"), "--identity", ident, "--work", os.path.join(self.dir.name, "mw"), "--evidence", evidence, "--archive", self.archive], capture_output=True, text=True, timeout=60)
+        record = json.load(open(evidence))
+        self.assertEqual((out.returncode, record["status"], record["failureKind"], record["failedStage"]), (1, "mismatch", "identity", "archive-verification"))
+        self.assertIn("failure: identity at stage archive-verification", out.stdout)
+        out = subprocess.run([sys.executable, "-I", os.path.join(HERE, "browser_acquire.py"), "--identity", os.path.join(self.dir.name, "none.json"), "--work", os.path.join(self.dir.name, "w2"), "--evidence", evidence], capture_output=True, text=True, timeout=60)
+        record = json.load(open(evidence))
+        self.assertEqual((out.returncode, record["status"], record["failureKind"]), (1, "error", "internal"))
+
+    def test_stale_success_evidence_is_removed_before_a_new_run(self):
+        evidence = os.path.join(self.dir.name, "stale.json")
+        json.dump({"status": "match", "browserExecuted": False, "runtimeAuthorization": "none"}, open(evidence, "w"))
+        out = subprocess.run([sys.executable, "-I", os.path.join(HERE, "browser_acquire.py"), "--identity", os.path.join(self.dir.name, "none.json"), "--work", os.path.join(self.dir.name, "w3"), "--evidence", evidence], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 1)
+        self.assertNotEqual(json.load(open(evidence))["status"], "match")
+
+    def test_evidence_with_missing_stage_is_rejected(self):
+        record, _ = self.run_acquire()
+        self.assertEqual(ba.validate_evidence(record), [])
+        broken = copy.deepcopy(record)
+        broken["download"] = {}
+        del broken["stages"][-1]
+        self.assertTrue(ba.validate_evidence(broken))
+        broken = copy.deepcopy(record)
+        broken["stages"][2]["status"] = "failed"
+        self.assertTrue(ba.validate_evidence(broken))
 
 
 class Evidence(Case):
@@ -435,6 +607,62 @@ class RuntimeStaysBlocked(unittest.TestCase):
             self.skipTest("node unavailable")
         result = subprocess.run([node, "tests/browser/run.mjs"], cwd=os.path.join(ROOT, "apps/extension"), capture_output=True, text=True, timeout=60, env={"PATH": os.path.dirname(node) + ":/usr/bin:/bin"})
         self.assertEqual(result.returncode, 2, result.stderr[:200])
+
+
+class AcquisitionStepExitStatus(unittest.TestCase):
+    """Runs the real step script of scaffold.yml with a stand-in for browser_acquire.py: the job must follow the tool."""
+
+    def script(self):
+        import textwrap
+
+        text = open(os.path.join(ROOT, ".github/workflows/scaffold.yml"), encoding="utf-8").read()
+        start = text.index("name: Download, verify and inspect")
+        body = text[text.index("run: |\n", start) + 7 : text.index("\n  # P2 D6", start)]
+        return textwrap.dedent(body)
+
+    def run_step(self, tool_exit, summary_ok=True, record_status="match"):
+        with tempfile.TemporaryDirectory() as scratch:
+            shim = os.path.join(scratch, "bin")
+            os.makedirs(shim)
+            real = sys.executable
+            with open(os.path.join(shim, "python3"), "w") as handle:
+                handle.write(
+                    "#!/bin/bash\n"
+                    'if [[ "$*" == *browser_acquire.py* ]]; then\n'
+                    '  while [ $# -gt 0 ]; do [ "$1" = --evidence ] && ev="$2"; shift; done\n'
+                    f'  echo "### Browser acquisition"; echo \'{{"status": "{record_status}", "browserExecuted": false, "runtimeAuthorization": "none"}}\' > "$ev"\n'
+                    f"  exit {tool_exit}\n"
+                    "fi\n"
+                    f'exec "{real}" "$@"\n'
+                )
+            os.chmod(os.path.join(shim, "python3"), 0o755)
+            temp = os.path.join(scratch, "tmp")
+            os.makedirs(temp)
+            summary = os.path.join(scratch, "summary.md") if summary_ok else os.path.join(scratch, "missing-dir", "summary.md")
+            env = {"PATH": shim + ":/usr/bin:/bin", "RUNNER_TEMP": temp, "GITHUB_STEP_SUMMARY": summary, "HOME": scratch}
+            result = subprocess.run(["bash", "-e", "-c", self.script()], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+            return result, (open(summary).read() if os.path.exists(summary) else "")
+
+    def test_success_prints_to_log_and_summary(self):
+        result, summary = self.run_step(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("### Browser acquisition", result.stdout)
+        self.assertIn("### Browser acquisition", summary)
+
+    def test_failed_acquisition_fails_the_step_and_is_visible_in_the_log(self):
+        result, summary = self.run_step(1, record_status="mismatch")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("### Browser acquisition", result.stdout)
+        self.assertIn('"status": "mismatch"', result.stdout)
+        self.assertIn("### Browser acquisition", summary)
+
+    def test_failed_summary_write_fails_even_a_successful_acquisition(self):
+        result, _ = self.run_step(0, summary_ok=False)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_a_matching_record_with_a_failing_tool_is_still_a_failure(self):
+        result, _ = self.run_step(3, record_status="match")
+        self.assertNotEqual(result.returncode, 0)
 
 
 class WorkflowKeepsRuntimeInactive(unittest.TestCase):
