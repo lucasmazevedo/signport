@@ -445,7 +445,7 @@ def _main(argv):
         try:
             setup[name] = {"ok": True, "detail": fn()}
         except Exception as error:  # any failure is a recorded setup failure: fail closed, keep the evidence
-            setup[name] = {"ok": False, "detail": f"{type(error).__name__}: {str(error)[:280]}"}
+            setup[name] = {"ok": False, "detail": f"{type(error).__name__}: {str(error)[:2500]}"}
 
     # The account must not exist yet; the owner marker proves the staging tree is ours to remove; the runtime directory
     # must not pre-exist and its parent must be trusted. Nothing unrelated is ever reused or deleted.

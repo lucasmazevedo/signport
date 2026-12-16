@@ -284,9 +284,14 @@ class Supervised:
 
 
 def parse_route4(text):
-    """/proc/<pid>/net/route: every entry on `lo`, no default, no gateway. The header is mandatory."""
+    """/proc/<pid>/net/route: every entry on `lo`, no default, no gateway. A table with entries must carry its header.
+    Observed on the hosted runner (kernel 7.0 azure): a network namespace without any route yields an EMPTY file, not a
+    header alone. An empty file is accepted as "no routes"; the independent `ip route` read through nsenter must also
+    agree, because it is a separate required check."""
     lines = [l for l in text.splitlines() if l.strip()]
-    if not lines or not lines[0].startswith("Iface"):
+    if not lines:
+        return []
+    if not lines[0].startswith("Iface"):
         raise Refusal("the IPv4 route table is missing its header")
     entries = []
     for line in lines[1:]:

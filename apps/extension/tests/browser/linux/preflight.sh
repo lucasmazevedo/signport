@@ -10,4 +10,4 @@
 # staging path. Its result is a CLAIM made from inside the boundary: the trusted supervisor repeats every property
 # from outside (credentials, namespace identity, environment, descriptors, tree, sockets) and decides.
 set -euo pipefail
-exec /usr/bin/python3 -I /opt/signport-run/tools/ci/browser_runtime_prep.py preflight
+exec /usr/bin/python3 -I /var/lib/signport-run/tools/ci/browser_runtime_prep.py preflight

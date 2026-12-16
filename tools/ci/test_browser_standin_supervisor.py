@@ -309,8 +309,16 @@ class ExternalInspection(unittest.TestCase):
         route6 = "00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 80200001 lo\n"
         self.assertEqual(self.failed(self.evaluate(full_proc(self.proc, route4=route4, route6=route6))), [])
 
-    def test_missing_route_tables_or_header_fail_closed(self):
+    def test_an_empty_ipv4_route_file_is_no_routes_as_observed_on_the_runner_but_a_headerless_entry_is_refused(self):
+        self.assertEqual(sv.parse_route4(""), [])
+        self.assertEqual(sv.parse_route4("\n  \n"), [])
+        with self.assertRaises(rp.Refusal):
+            sv.parse_route4("lo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\n")  # an entry without the header
         identity = full_proc(self.proc, route4="")
+        self.assertNotIn("network-proc", self.failed(self.evaluate(identity)))
+
+    def test_missing_route_tables_or_header_fail_closed(self):
+        identity = full_proc(self.proc, route4=ROUTE4 + "garbage\n")
         self.assertIn("network-proc", self.failed(self.evaluate(identity)))
         os.unlink(os.path.join(self.proc, "900", "net", "ipv6_route"))
         self.assertIn("network-proc", self.failed(self.evaluate(identity)))

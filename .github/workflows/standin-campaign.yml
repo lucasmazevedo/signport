@@ -52,14 +52,14 @@ jobs:
       - name: Stage the trusted tree (root-owned, outside the runner home; refuses a pre-existing one)
         run: |
           set -euo pipefail
-          test ! -e /opt/signport-run
+          test ! -e /var/lib/signport-run
           test -z "$(getent passwd sp-run)"
-          sudo install -d -m 0755 -o root -g root /opt/signport-run /opt/signport-run/tools /opt/signport-run/tools/ci
+          sudo install -d -m 0755 -o root -g root /var/lib/signport-run /var/lib/signport-run/tools /var/lib/signport-run/tools/ci
           for f in browser_runtime_prep.py browser_standin_supervisor.py browser_standin_campaign.py browser_standin.py; do
-            sudo install -m 0644 -o root -g root "tools/ci/$f" "/opt/signport-run/tools/ci/$f"
+            sudo install -m 0644 -o root -g root "tools/ci/$f" "/var/lib/signport-run/tools/ci/$f"
           done
-          printf 'signport-standin-campaign\n' | sudo tee /opt/signport-run/.campaign-owned > /dev/null
-          sudo chmod 0644 /opt/signport-run/.campaign-owned
+          printf 'signport-standin-campaign\n' | sudo tee /var/lib/signport-run/.campaign-owned > /dev/null
+          sudo chmod 0644 /var/lib/signport-run/.campaign-owned
       - name: Synthetic marker (a made-up value in a runner-owned private directory; no real credential is touched)
         run: |
           set -euo pipefail
@@ -70,7 +70,7 @@ jobs:
         run: |
           set -uo pipefail
           status=0
-          sudo /usr/bin/python3 -B -I /opt/signport-run/tools/ci/browser_standin_campaign.py \
+          sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_standin_campaign.py \
             --evidence "$RUNNER_TEMP/standin-evidence.json" \
             --runner-uid "$(id -u)" \
             --runner-home "$HOME" \
@@ -95,15 +95,15 @@ jobs:
         run: |
           set -uo pipefail
           status=0
-          if [ -d /opt/signport-run ] || [ -n "$(getent passwd sp-run)" ] || [ -d /var/lib/sp-run-tmp ]; then
-            if [ -f /opt/signport-run/tools/ci/browser_standin_campaign.py ]; then
-              sudo /usr/bin/python3 -B -I /opt/signport-run/tools/ci/browser_standin_campaign.py --fallback-cleanup || status=$?
+          if [ -d /var/lib/signport-run ] || [ -n "$(getent passwd sp-run)" ] || [ -d /var/lib/sp-run-tmp ]; then
+            if [ -f /var/lib/signport-run/tools/ci/browser_standin_campaign.py ]; then
+              sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_standin_campaign.py --fallback-cleanup || status=$?
             else
               echo 'residue exists but the trusted cleanup code is gone: manual attention needed'
               status=1
             fi
           fi
-          test ! -e /opt/signport-run || status=1
+          test ! -e /var/lib/signport-run || status=1
           test -z "$(getent passwd sp-run)" || status=1
           test ! -e /var/lib/sp-run-tmp || status=1
           exit "$status"

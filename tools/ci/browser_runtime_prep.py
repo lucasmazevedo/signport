@@ -24,7 +24,7 @@ import stat
 import subprocess
 import sys
 
-STAGING_ROOT = "/opt/signport-run"
+STAGING_ROOT = "/var/lib/signport-run"
 PROFILE_NAME = "signport-cft"
 PLACEHOLDER = "@@CFT_ROOT@@"
 NS_LINK = re.compile(r"^(net|pid|user|ipc|mnt|uts):\[([0-9]+)\]$")

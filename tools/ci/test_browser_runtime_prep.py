@@ -559,7 +559,7 @@ class Sockets(unittest.TestCase):
 
 
 class AppArmorProfile(unittest.TestCase):
-    ROOT = "/opt/signport-run/cft/802495a3"
+    ROOT = "/var/lib/signport-run/cft/802495a3"
 
     def template(self):
         return open(TEMPLATE, encoding="utf-8").read()
@@ -572,10 +572,10 @@ class AppArmorProfile(unittest.TestCase):
 
     def test_hostile_paths_are_refused(self):
         bad = [
-            "/opt/signport-run/a b", "/opt/signport-run/a\nb", "/opt/signport-run/a,b", '/opt/signport-run/a"b', "/opt/signport-run/@{x}",
-            "/opt/signport-run/*", "/opt/signport-run/a?b", "/opt/signport-run/[a]", "/opt/signport-run/{a,b}", "/opt/signport-run/a^b",
-            "/opt/signport-run//x", "/opt/signport-run/./x", "/opt/signport-run/../x", "/opt/signport-run/x/", "relative/x",
-            "/opt/other/x", "/opt/signport-run", "/opt/signport-run/" + "a" * 300, "/opt/signport-run/a\x00b", "/opt/signport-run/é",
+            "/var/lib/signport-run/a b", "/var/lib/signport-run/a\nb", "/var/lib/signport-run/a,b", '/var/lib/signport-run/a"b', "/var/lib/signport-run/@{x}",
+            "/var/lib/signport-run/*", "/var/lib/signport-run/a?b", "/var/lib/signport-run/[a]", "/var/lib/signport-run/{a,b}", "/var/lib/signport-run/a^b",
+            "/var/lib/signport-run//x", "/var/lib/signport-run/./x", "/var/lib/signport-run/../x", "/var/lib/signport-run/x/", "relative/x",
+            "/opt/other/x", "/var/lib/signport-run", "/var/lib/signport-run/" + "a" * 300, "/var/lib/signport-run/a\x00b", "/var/lib/signport-run/é",
         ]
         for path in bad:
             with self.assertRaises(rp.Refusal, msg=repr(path)):
@@ -599,10 +599,11 @@ class AppArmorProfile(unittest.TestCase):
 
     def test_cli_renders_and_refuses(self):
         script = os.path.join(HERE, "browser_runtime_prep.py")
-        ok = subprocess.run([sys.executable, "-I", script, "render-profile", "--template", TEMPLATE, "--root", self.ROOT], capture_output=True, text=True)
-        self.assertEqual(ok.returncode, 0, ok.stderr)  # /opt has no symlink here, so the path is its own resolved path
-        self.assertIn(f"profile signport-cft {self.ROOT}/chrome-linux64/chrome", ok.stdout)
-        bad = subprocess.run([sys.executable, "-I", script, "render-profile", "--template", TEMPLATE, "--root", "/opt/signport-run/a b"], capture_output=True, text=True)
+        if os.path.realpath(rp.STAGING_ROOT) == rp.STAGING_ROOT:  # on macOS /var is a symlink: the positive CLI case needs Linux
+            ok = subprocess.run([sys.executable, "-I", script, "render-profile", "--template", TEMPLATE, "--root", self.ROOT], capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn(f"profile signport-cft {self.ROOT}/chrome-linux64/chrome", ok.stdout)
+        bad = subprocess.run([sys.executable, "-I", script, "render-profile", "--template", TEMPLATE, "--root", "/var/lib/signport-run/a b"], capture_output=True, text=True)
         self.assertEqual(bad.returncode, 1)
         self.assertEqual(bad.stdout, "")
 
@@ -764,7 +765,7 @@ class Evidence(unittest.TestCase):
 
 class SandboxAssessment(unittest.TestCase):
     def proc(self, pid, kind=None, uid=1500, nnp=1, apparmor="signport-cft (unconfined)", seccomp=0, extra=()):
-        cmd = ["/opt/signport-run/cft/chrome-linux64/chrome", *extra] + ([f"--type={kind}"] if kind else [])
+        cmd = ["/var/lib/signport-run/cft/chrome-linux64/chrome", *extra] + ([f"--type={kind}"] if kind else [])
         return {"pid": pid, "cmdline": cmd, "uid": uid, "noNewPrivs": nnp, "apparmor": apparmor, "seccomp": seccomp, "namespaces": {"net": "net:[1]"}}
 
     def test_clean_tree_is_observed_not_passed_without_approved_expectations(self):
@@ -839,7 +840,7 @@ class Boundaries(unittest.TestCase):
             self.assertNotIn(forbidden, text, forbidden)
         for line in text.splitlines():
             if "sudo" in line and "python3" in line:
-                self.assertIn("sudo /usr/bin/python3 -B -I /opt/signport-run/tools/ci/browser_standin_campaign.py", line)
+                self.assertIn("sudo /usr/bin/python3 -B -I /var/lib/signport-run/tools/ci/browser_standin_campaign.py", line)
         self.assertNotIn("sudo python3", text)
         for other in ("milestone-ci.yml", "quick-ci.yml", "targeted-ci.yml", "scaffold.yml"):
             self.assertNotIn("standin-campaign", uncommented(os.path.join(directory, other)), other)
@@ -850,7 +851,7 @@ class Boundaries(unittest.TestCase):
     def test_the_preflight_launcher_runs_only_the_fixed_staged_module(self):
         text = open(os.path.join(ROOT, "apps/extension/tests/browser/linux/preflight.sh"), encoding="utf-8").read()
         code = [l for l in text.splitlines() if l.strip() and not l.startswith("#")]
-        self.assertEqual(code[-1], "exec /usr/bin/python3 -I /opt/signport-run/tools/ci/browser_runtime_prep.py preflight")
+        self.assertEqual(code[-1], "exec /usr/bin/python3 -I /var/lib/signport-run/tools/ci/browser_runtime_prep.py preflight")
         for forbidden in ("sudo", "eval", "source ", "chrome", "node"):
             self.assertNotIn(forbidden, "\n".join(code))
 
