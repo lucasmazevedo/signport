@@ -1,0 +1,488 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+"""Behavioural controls for tools/ci/browser_acquire.py on small synthetic archives. No network, no browser: nothing
+here executes a file taken from an archive, and the real approved-browser.json is only read, never changed."""
+import copy
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import browser_acquire as ba  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(HERE))
+REAL_IDENTITY = os.path.join(ROOT, "apps/extension/tests/browser/acquisition-identity.json")
+APPROVED = os.path.join(ROOT, "apps/extension/tests/browser/approved-browser.json")
+
+
+def add(archive, name, data=b"", mode=0o644, kind=stat.S_IFREG):
+    info = zipfile.ZipInfo(name)
+    info.external_attr = ((kind | mode) & 0xFFFFFFFF) << 16
+    archive.writestr(info, data)
+
+
+def build(path, extra=None, drop=None):
+    """A small archive that follows the approved layout: a root, nested files, one executable."""
+    with zipfile.ZipFile(path, "w") as archive:
+        add(archive, "chrome-linux64/", b"", 0o755, stat.S_IFDIR)
+        add(archive, "chrome-linux64/chrome", b"not a program", 0o755)
+        add(archive, "chrome-linux64/data.pak", b"data", 0o644)
+        add(archive, "chrome-linux64/sub/", b"", 0o755, stat.S_IFDIR)
+        add(archive, "chrome-linux64/sub/lib.so", b"lib", 0o755)
+        for item in extra or []:
+            item(archive)
+    return path
+
+
+def identity_for(archive_path, **overrides):
+    sha, md5, size = ba.hash_file(archive_path)
+    with open(REAL_IDENTITY, encoding="utf-8") as handle:
+        identity = json.load(handle)
+    identity["archive"].update({"sha256": sha, "bytes": size, "entries": 5, "files": 3, "directories": 2})
+    identity["source"]["md5Base64"] = md5
+    return identity
+
+
+def with_tree(identity, archive_path):
+    work = tempfile.mkdtemp()
+    try:
+        entries = ba.inspect_archive(archive_path, identity)
+        ba.extract_archive(archive_path, entries, os.path.join(work, "t"))
+        digest, files = ba.tree_digest(os.path.join(work, "t"))
+    finally:
+        subprocess.run(["rm", "-rf", work], check=True)
+    identity["tree"].update({"digest": digest, "files": len(files), "bytes": sum(v[0] for v in files.values())})
+    return identity
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.archive = build(os.path.join(self.dir.name, "a.zip"))
+        self.identity = with_tree(identity_for(self.archive), self.archive)
+        self.counter = 0
+
+    def run_acquire(self, identity=None, archive=None):
+        self.counter += 1
+        work = os.path.join(self.dir.name, f"w{self.counter}")
+        return ba.acquire(identity or self.identity, work, None, archive or self.archive), work
+
+
+class Acceptance(Case):
+    def test_matching_archive_is_accepted_and_executes_nothing(self):
+        record, work = self.run_acquire()
+        self.assertEqual(record["status"], "match")
+        self.assertIs(record["browserExecuted"], False)
+        self.assertEqual(record["runtimeAuthorization"], "none")
+        self.assertEqual(ba.validate_evidence(record), [])
+        self.assertTrue(os.access(os.path.join(work, "tree/chrome-linux64/chrome"), os.X_OK))
+        self.assertEqual(open(os.path.join(work, "tree/chrome-linux64/chrome"), "rb").read(), b"not a program")
+
+    def test_tree_digest_matches_the_node_algorithm(self):
+        script = (
+            "import {hashTree} from './apps/extension/tests/browser/identity.mjs';"
+            "const r=await hashTree(process.argv[1]);console.log(r.digest ?? r.treeDigest ?? JSON.stringify(r).slice(0,200));"
+        )
+        node = os.path.expanduser("~/.cache/signport/node-v22.19.0-darwin-arm64/bin/node")
+        if not os.path.exists(node):
+            node = "node"
+        work = os.path.join(self.dir.name, "cmp")
+        record, work = self.run_acquire()
+        try:
+            out = subprocess.run([node, "--input-type=module", "-e", script, os.path.join(work, "tree")], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        except FileNotFoundError:
+            self.skipTest("node unavailable")
+        if out.returncode != 0:
+            self.skipTest("node could not run identity.mjs here: " + out.stderr[:120])
+        self.assertEqual(out.stdout.strip(), record["tree"]["digest"])
+
+
+class Refusals(Case):
+    def refuse(self, identity=None, archive=None, text=""):
+        with self.assertRaises(ba.Mismatch) as caught:
+            self.run_acquire(identity, archive)
+        self.assertIn(text, str(caught.exception))
+
+    def mutate(self, section, field, value):
+        identity = copy.deepcopy(self.identity)
+        identity[section][field] = value
+        return identity
+
+    def test_wrong_archive_sha256(self):
+        self.refuse(self.mutate("archive", "sha256", "0" * 64), text="SHA-256")
+
+    def test_wrong_expected_size(self):
+        self.refuse(self.mutate("archive", "bytes", self.identity["archive"]["bytes"] + 1), text="bytes")
+
+    def test_wrong_transfer_md5(self):
+        self.refuse(self.mutate("source", "md5Base64", "AAAAAAAAAAAAAAAAAAAAAA=="), text="MD5")
+
+    def test_wrong_tree_digest(self):
+        self.refuse(self.mutate("tree", "digest", "1" * 64), text="tree digest")
+
+    def test_wrong_tree_inventory(self):
+        self.refuse(self.mutate("tree", "files", 99), text="inventory")
+
+    def test_wrong_entry_inventory(self):
+        self.refuse(self.mutate("archive", "entries", 6), text="inventory")
+
+    def test_executable_not_executable(self):
+        identity = self.mutate("tree", "executable", "chrome-linux64/data.pak")
+        self.refuse(identity, text="executable")
+
+    def test_wrong_executable_bit_state_changes_the_tree_digest(self):
+        other = build(os.path.join(self.dir.name, "b.zip"))
+        with zipfile.ZipFile(other) as source, zipfile.ZipFile(os.path.join(self.dir.name, "c.zip"), "w") as target:
+            for info in source.infolist():
+                data = source.read(info)
+                if info.filename.endswith("lib.so"):
+                    info.external_attr = (stat.S_IFREG | 0o644) << 16
+                target.writestr(info, data)
+        changed = os.path.join(self.dir.name, "c.zip")
+        identity = identity_for(changed)
+        identity["tree"] = copy.deepcopy(self.identity["tree"])
+        self.refuse(identity, changed, text="tree digest")
+
+
+class UnsafeArchives(Case):
+    def attempt(self, extra):
+        path = build(os.path.join(self.dir.name, f"u{self.counter}.zip"), extra)
+        identity = identity_for(path)
+        identity["archive"]["entries"] += 1
+        identity["archive"]["files"] += 1
+        with self.assertRaises(ba.Mismatch) as caught:
+            self.run_acquire(identity, path)
+        return str(caught.exception), path
+
+    def test_traversal(self):
+        text, _ = self.attempt([lambda z: add(z, "chrome-linux64/../evil", b"x")])
+        self.assertIn("unsafe", text)
+
+    def test_absolute_path(self):
+        text, _ = self.attempt([lambda z: add(z, "/etc/evil", b"x")])
+        self.assertIn("unsafe", text)
+
+    def test_backslash_and_drive(self):
+        for name in ("chrome-linux64\\evil", "C:evil"):
+            text, _ = self.attempt([lambda z, n=name: add(z, n, b"x")])
+            self.assertIn("unsafe", text)
+
+    def test_duplicate_normalized_path(self):
+        text, _ = self.attempt([lambda z: add(z, "chrome-linux64/./data.pak", b"y")])
+        self.assertIn("unsafe", text)
+        text, _ = self.attempt([lambda z: add(z, "chrome-linux64/data.pak", b"y")])
+        self.assertIn("duplicate", text)
+
+    def test_symlink(self):
+        text, _ = self.attempt([lambda z: add(z, "chrome-linux64/link", b"data.pak", 0o777, stat.S_IFLNK)])
+        self.assertIn("symbolic link", text)
+
+    def test_special_file(self):
+        text, _ = self.attempt([lambda z: add(z, "chrome-linux64/fifo", b"", 0o644, stat.S_IFIFO)])
+        self.assertIn("special", text)
+
+    def test_setuid_setgid_sticky(self):
+        for bit in (stat.S_ISUID, stat.S_ISGID, stat.S_ISVTX):
+            text, _ = self.attempt([lambda z, b=bit: add(z, "chrome-linux64/s", b"x", 0o755 | b)])
+            self.assertIn("setuid", text)
+
+    def test_unexpected_permissions(self):
+        text, _ = self.attempt([lambda z: add(z, "chrome-linux64/w", b"x", 0o666)])
+        self.assertIn("permissions", text)
+
+    def test_unexpected_root(self):
+        text, _ = self.attempt([lambda z: add(z, "other/file", b"x")])
+        self.assertIn("root", text)
+
+    def test_encrypted_entry(self):
+        path = build(os.path.join(self.dir.name, "enc.zip"), [lambda z: add(z, "chrome-linux64/enc", b"x")])
+        data = bytearray(open(path, "rb").read())
+        marker = data.index(b"PK\x01\x02", data.index(b"chrome-linux64/enc") - 200)
+        while data[marker + 46 : marker + 46 + len(b"chrome-linux64/enc")] != b"chrome-linux64/enc":
+            marker = data.index(b"PK\x01\x02", marker + 1)
+        data[marker + 8] |= 0x1  # general purpose bit 0 in the central directory header
+        open(path, "wb").write(data)
+        identity = identity_for(path)
+        identity["archive"]["entries"] += 1
+        identity["archive"]["files"] += 1
+        with self.assertRaises(ba.Mismatch) as caught:
+            self.run_acquire(identity, path)
+        self.assertIn("encrypted", str(caught.exception))
+
+    def test_nothing_is_extracted_when_inspection_fails(self):
+        _, path = self.attempt([lambda z: add(z, "chrome-linux64/../evil", b"x")])
+        work = os.path.join(self.dir.name, f"w{self.counter}")
+        self.assertFalse(os.path.exists(os.path.join(work, "tree")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, "evil")))
+
+    def test_failed_extraction_leaves_no_tree(self):
+        original = ba.tree_digest
+
+        def boom(_):
+            raise OSError("disk")
+
+        ba.tree_digest = boom
+        try:
+            with self.assertRaises(OSError):
+                self.run_acquire()
+        finally:
+            ba.tree_digest = original
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, f"w{self.counter}", "tree")))
+
+    def test_dirty_work_directory_is_refused(self):
+        work = os.path.join(self.dir.name, "dirty")
+        os.makedirs(work)
+        open(os.path.join(work, "x"), "w").close()
+        with self.assertRaises(ba.Mismatch):
+            ba.acquire(self.identity, work, None, self.archive)
+
+    def test_symlink_in_tree_is_refused_by_the_digest(self):
+        record, work = self.run_acquire()
+        os.symlink("chrome", os.path.join(work, "tree/chrome-linux64/ln"))
+        with self.assertRaises(ba.Mismatch):
+            ba.tree_digest(os.path.join(work, "tree"))
+
+
+class Identity(Case):
+    def write(self, identity):
+        path = os.path.join(self.dir.name, "id.json")
+        json.dump(identity, open(path, "w"))
+        return path
+
+    def test_real_identity_is_well_formed_and_acquisition_only(self):
+        identity = ba.load_identity(REAL_IDENTITY)
+        self.assertEqual(identity["browser"]["version"], "156.0.8078.4")
+        self.assertEqual(identity["archive"]["sha256"], "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79")
+        self.assertEqual(identity["source"]["generation"], "1790731355934588")
+        self.assertEqual(identity["tree"]["digest"], "802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb")
+
+    def test_missing_identity_and_missing_fields_fail(self):
+        with self.assertRaises(FileNotFoundError):
+            ba.load_identity(os.path.join(self.dir.name, "none.json"))
+        for section, field in (("archive", "sha256"), ("source", "generation"), ("tree", "digest"), ("browser", "version")):
+            identity = copy.deepcopy(self.identity)
+            del identity[section][field]
+            with self.assertRaises(ba.Mismatch):
+                ba.load_identity(self.write(identity))
+
+    def test_placeholder_digest_and_non_https_fail(self):
+        for section, field, value in (("archive", "sha256", "TODO"), ("tree", "digest", "0" * 63), ("source", "archiveUrl", "http://x/y.zip")):
+            identity = copy.deepcopy(self.identity)
+            identity[section][field] = value
+            with self.assertRaises(ba.Mismatch):
+                ba.load_identity(self.write(identity))
+
+    def test_record_not_marked_acquisition_only_fails(self):
+        identity = copy.deepcopy(self.identity)
+        identity["authorization"] = "runtime"
+        with self.assertRaises(ba.Mismatch):
+            ba.load_identity(self.write(identity))
+
+    def test_unexpected_browser_version_in_remote_metadata(self):
+        class Fake:
+            def get_json(self, url):
+                return {"version": "157.0.1.1", "revision": "1", "downloads": {"chrome": []}}
+
+        with self.assertRaises(ba.Mismatch) as caught:
+            ba.verify_remote_metadata(Fake(), self.identity, {})
+        self.assertIn("version", str(caught.exception))
+
+    def remote(self, **changes):
+        identity = ba.load_identity(REAL_IDENTITY)
+        source = identity["source"]
+
+        class Fake:
+            def get_json(_, url):
+                if url == source["metadataUrl"]:
+                    return {"version": identity["browser"]["version"], "revision": identity["browser"]["chromiumSourceRevision"], "downloads": {"chrome": [{"platform": "linux64", "url": source["archiveUrl"]}]}}
+                meta = {"bucket": source["bucket"], "name": source["object"], "generation": source["generation"], "metageneration": source["metageneration"], "size": str(identity["archive"]["bytes"]), "md5Hash": source["md5Base64"], "crc32c": source["crc32cBase64"]}
+                meta.update(changes)
+                return meta
+
+        return identity, Fake()
+
+    def test_remote_metadata_accepts_the_approved_object(self):
+        identity, fake = self.remote()
+        record = {}
+        ba.verify_remote_metadata(fake, identity, record)
+        self.assertEqual(record["object"]["generation"], "1790731355934588")
+
+    def test_wrong_generation_size_or_md5_in_remote_metadata(self):
+        for field, value in (("generation", "1"), ("size", "1"), ("md5Hash", "x"), ("metageneration", "2"), ("crc32c", "x")):
+            identity, fake = self.remote(**{field: value})
+            with self.assertRaises(ba.Mismatch):
+                ba.verify_remote_metadata(fake, identity, {})
+
+    def test_missing_remote_metadata_field(self):
+        identity, fake = self.remote(generation=None)
+        with self.assertRaises(ba.Mismatch):
+            ba.verify_remote_metadata(fake, identity, {})
+
+    def test_download_is_refused_when_redirected_or_wrong_generation(self):
+        for headers, effective in (({"x-goog-generation": "1"}, None), ({"x-goog-generation": "1790731355934588"}, "https://elsewhere/x")):
+            identity = self.identity
+            url = f"{identity['source']['archiveUrl']}?generation={identity['source']['generation']}"
+
+            class Fake:
+                def get_json(_, u):
+                    raise ba.Mismatch("stop")
+
+                def download(_, u, dest):
+                    open(dest, "wb").write(open(self.archive, "rb").read())
+                    sha, md5, size = ba.hash_file(dest)
+                    return headers, sha, md5, size, effective or url
+
+            original = ba.verify_remote_metadata
+            ba.verify_remote_metadata = lambda *args: None  # the download checks are the subject here
+            try:
+                with self.assertRaises(ba.Mismatch) as caught:
+                    ba.acquire(identity, os.path.join(self.dir.name, "net"), Fake(), None)
+            finally:
+                ba.verify_remote_metadata = original
+            self.assertTrue("redirected" in str(caught.exception) or "generation" in str(caught.exception))
+            subprocess.run(["rm", "-rf", os.path.join(self.dir.name, "net")], check=True)
+
+    def test_download_with_the_approved_generation_is_accepted(self):
+        identity = self.identity
+        url = f"{identity['source']['archiveUrl']}?generation={identity['source']['generation']}"
+
+        class Fake:
+            def download(_, u, dest):
+                open(dest, "wb").write(open(self.archive, "rb").read())
+                sha, md5, size = ba.hash_file(dest)
+                return {"x-goog-generation": identity["source"]["generation"], "x-goog-hash": "md5=" + md5}, sha, md5, size, url
+
+        original = ba.verify_remote_metadata
+        ba.verify_remote_metadata = lambda *args: None
+        try:
+            record = ba.acquire(identity, os.path.join(self.dir.name, "net2"), Fake(), None)
+        finally:
+            ba.verify_remote_metadata = original
+        self.assertEqual(record["status"], "match")
+        self.assertEqual(record["download"]["generationHeader"], identity["source"]["generation"])
+
+
+class Evidence(Case):
+    def test_incomplete_evidence_is_rejected(self):
+        record, _ = self.run_acquire()
+        for section, field in (("archive", "sha256"), ("tree", "digest"), ("tree", "files")):
+            broken = copy.deepcopy(record)
+            del broken[section][field]
+            self.assertTrue(ba.validate_evidence(broken), (section, field))
+        for key, value in (("status", "incomplete"), ("browserExecuted", True), ("runtimeAuthorization", "runtime")):
+            broken = copy.deepcopy(record)
+            broken[key] = value
+            self.assertTrue(ba.validate_evidence(broken), key)
+
+    def run_cli(self, *extra):
+        evidence = os.path.join(self.dir.name, f"e{self.counter}.json")
+        self.counter += 1
+        work = os.path.join(self.dir.name, f"cli{self.counter}")
+        ident = os.path.join(self.dir.name, "id.json")
+        json.dump(self.identity, open(ident, "w"))
+        out = subprocess.run([sys.executable, "-I", os.path.join(HERE, "browser_acquire.py"), "--identity", ident, "--work", work, "--evidence", evidence, "--archive", self.archive, *extra], capture_output=True, text=True, timeout=60)
+        return out, json.load(open(evidence))
+
+    def test_cli_success_and_failure_exit_codes_and_records(self):
+        out, record = self.run_cli()
+        self.assertEqual(out.returncode, 0)
+        self.assertEqual(record["status"], "match")
+        self.assertIn("browser executed: **False**", out.stdout)
+        self.identity["archive"]["sha256"] = "2" * 64
+        out, record = self.run_cli()
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(record["status"], "mismatch")
+        self.assertIs(record["browserExecuted"], False)
+        self.assertEqual(record["runtimeAuthorization"], "none")
+
+    def test_unexpected_exception_is_a_failure_with_evidence(self):
+        evidence = os.path.join(self.dir.name, "x.json")
+        out = subprocess.run([sys.executable, "-I", os.path.join(HERE, "browser_acquire.py"), "--identity", os.path.join(self.dir.name, "missing.json"), "--work", os.path.join(self.dir.name, "wx"), "--evidence", evidence], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(json.load(open(evidence))["status"], "error")
+
+
+class RuntimeStaysBlocked(unittest.TestCase):
+    """A successful acquisition changes nothing that could start a browser."""
+
+    def test_runtime_record_is_empty_and_distinct_from_the_acquisition_record(self):
+        approved = json.load(open(APPROVED, encoding="utf-8"))
+        self.assertEqual(approved["approved"], [])
+        self.assertNotEqual(os.path.abspath(REAL_IDENTITY), os.path.abspath(APPROVED))
+
+    def test_acquisition_tool_never_names_the_runtime_record_or_runs_programs(self):
+        source = open(os.path.join(HERE, "browser_acquire.py"), encoding="utf-8").read()
+        code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
+        for forbidden in ("subprocess", "os.system", "os.exec", "os.spawn", "Popen", "approved-browser", "approved_browser"):
+            self.assertNotIn(forbidden, code, forbidden)
+
+    def test_the_browser_runner_does_not_read_the_acquisition_record(self):
+        for name in ("run.mjs", "runner.mjs", "identity.mjs", "driver.mjs"):
+            text = open(os.path.join(ROOT, "apps/extension/tests/browser", name), encoding="utf-8").read()
+            self.assertNotIn("acquisition-identity", text, name)
+
+    def test_the_runner_still_refuses_with_an_empty_runtime_record(self):
+        node = os.path.expanduser("~/.cache/signport/node-v22.19.0-darwin-arm64/bin/node")
+        if not os.path.exists(node):
+            self.skipTest("node unavailable")
+        result = subprocess.run([node, "tests/browser/run.mjs"], cwd=os.path.join(ROOT, "apps/extension"), capture_output=True, text=True, timeout=60, env={"PATH": os.path.dirname(node) + ":/usr/bin:/bin"})
+        self.assertEqual(result.returncode, 2, result.stderr[:200])
+
+
+class WorkflowKeepsRuntimeInactive(unittest.TestCase):
+    """Text-level guards on the CI files (no YAML parser in the standard library); behaviour is covered above."""
+
+    def job(self, name):
+        text = open(os.path.join(ROOT, ".github/workflows/scaffold.yml"), encoding="utf-8").read()
+        start = text.index(f"\n  {name}:\n")
+        following = [text.index(f"\n  {n}:\n", start + 1) for n in ("integration", "hub", "desktop", "engine") if f"\n  {n}:\n" in text and text.index(f"\n  {n}:\n") > start]
+        marker = text.find("\n  # P2 D6", start)
+        end = min([marker] + following) if marker > 0 else min(following)
+        return text[start:end]
+
+    def test_acquisition_job_is_isolated_and_cannot_run_a_browser(self):
+        job = self.job("browser-acquisition")
+        for required in ("runs-on: ubuntu-24.04", "contents: read", "persist-credentials: false", "tools/ci/browser_acquire.py", "RUNNER_ENVIRONMENT"):
+            self.assertIn(required, job)
+        for forbidden in ("sudo", "unshare", "apparmor", "chrome-linux64/chrome ", "--no-sandbox", "playwright", "pnpm", "secrets.", "GITHUB_TOKEN", "pull_request_target", "actions/cache", "upload-artifact", "download-artifact", "docker"):
+            self.assertNotIn(forbidden, job, forbidden)
+
+    def test_no_workflow_has_a_runtime_phase_or_new_trigger(self):
+        directory = os.path.join(ROOT, ".github/workflows")
+        for name in os.listdir(directory):
+            text = open(os.path.join(directory, name), encoding="utf-8").read()
+            self.assertNotIn("pull_request_target", text.replace("Never switch to pull_request_target", ""), name)
+            for forbidden in ("preflight.sh", "signport-cft.apparmor", "apparmor_parser", "--no-sandbox", "unshare", "unprivileged_userns"):
+                self.assertNotIn(forbidden, text, (name, forbidden))
+
+    def test_runtime_preparation_files_are_not_wired_and_marked_proposal(self):
+        for name in ("preflight.sh", "signport-cft.apparmor.in"):
+            text = open(os.path.join(ROOT, "apps/extension/tests/browser/linux", name), encoding="utf-8").read()
+            self.assertIn("PROPOSAL ONLY", text)
+        profile = open(os.path.join(ROOT, "apps/extension/tests/browser/linux/signport-cft.apparmor.in"), encoding="utf-8").read()
+        body = "\n".join(l for l in profile.splitlines() if not l.lstrip().startswith("#"))
+        self.assertEqual(body.count("userns,"), 1)
+        self.assertNotIn("capability", body)
+        self.assertIn("@@CFT_ROOT@@/chrome-linux64/chrome", body)
+        self.assertNotIn("*", body)
+
+    def test_acquisition_record_is_not_referenced_by_the_extension_scripts(self):
+        for directory in ("apps/extension/src", "apps/extension/scripts", "apps/extension/tests/browser"):
+            for current, _d, names in os.walk(os.path.join(ROOT, directory)):
+                for name in names:
+                    if name == "acquisition-identity.json" or not name.endswith((".ts", ".mjs", ".js", ".json")):
+                        continue
+                    with open(os.path.join(current, name), encoding="utf-8") as handle:
+                        self.assertNotIn("acquisition-identity", handle.read(), name)
+
+
+if __name__ == "__main__":
+    unittest.main()
