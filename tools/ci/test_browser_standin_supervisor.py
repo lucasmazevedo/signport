@@ -8,6 +8,7 @@ not validated by these tests: unshare, setpriv, nsenter, useradd, real namespace
 AppArmor. They are exercised only by the future authorized campaign."""
 import errno
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -460,16 +461,17 @@ class Cleanup(unittest.TestCase):
 
 
 class FakeOps(camp.Ops):
-    """Harmless local operations: the stand-in runs unprivileged and unisolated; inspection results are scripted."""
+    """Harmless local operations: the stand-in runs unprivileged and unisolated; inspection results are scripted. The
+    claim directory is REAL, so a cleanup that removes it really removes the claims."""
 
     uid, gid, runner_uid = 1500, 1500, 1001
 
-    def __init__(self, tmp, results):
-        self.tmp, self.results = tmp, results
+    def __init__(self, tmp, results, leftover=()):
+        self.tmp, self.results, self.leftover = tmp, results, leftover
 
     def argv(self, mode, isolated):
         self.last = (mode, isolated)
-        return [PY, "-I", STANDIN, mode]
+        return [PY, "-B", "-I", STANDIN, mode]
 
     def environment(self):
         return {"TMPDIR": self.tmp, "PATH": "/usr/bin:/bin"}
@@ -500,13 +502,16 @@ class FakeOps(camp.Ops):
             pass
 
     def processes(self):
-        return []
+        return list(self.leftover)
 
 
 def scripted(last):
     mode, isolated = last
-    base = {"credentials": {"ok": True, "detail": ""}, "network-proc": {"ok": True, "detail": ""}}
-    base["namespace-net"] = {"ok": bool(isolated), "detail": "" if isolated else "shares the host namespace"}
+    base = {
+        "identity": {"ok": True, "detail": ""}, "identity-after": {"ok": True, "detail": ""},
+        "credentials": {"ok": True, "detail": ""}, "network-proc": {"ok": True, "detail": ""},
+        "namespace-net": {"ok": bool(isolated), "detail": "" if isolated else "shares the host namespace"},
+    }
     return base
 
 
@@ -516,57 +521,100 @@ class CampaignFlow(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", self.tmp]))
         self.ops = FakeOps(self.tmp, scripted)
         self.ok_cleanup = [("terminate", lambda: "ok", ()), ("no-residue", lambda: "none", ("terminate",))]
+        self.saved = (camp.READY_DEADLINE, camp.TERMINATION_DEADLINE)
+        camp.READY_DEADLINE, camp.TERMINATION_DEADLINE = 1.5, 0.5
+        self.addCleanup(lambda: setattr(camp, "READY_DEADLINE", self.saved[0]))
+        self.addCleanup(lambda: setattr(camp, "TERMINATION_DEADLINE", self.saved[1]))
 
     def case(self, name):
-        return next(c for c in camp.CASES if c[0] == name)
+        return next(c for c in camp.CASES if c.name == name)
 
-    def test_the_positive_case_is_released_and_its_claim_is_untrusted_data(self):
+    def removing_cleanup(self):
+        """A cleanup that REALLY removes the runtime directory, as remove-runtime-data does."""
+        return [("terminate", lambda: "ok", ()), ("remove-runtime-data", lambda: shutil.rmtree(self.tmp) or "removed", ("terminate",))]
+
+    def test_the_positive_case_is_released_exits_zero_and_its_claim_is_collected_in_the_case(self):
         outcome = camp.run_case(self.case("positive-isolated"), self.ops)
+        self.assertEqual(outcome["problems"], [])
         self.assertTrue(outcome["ok"])
-        self.assertTrue(outcome["released"])
-        camp.collect_claims(outcome, self.ops)
-        self.assertIsNotNone(outcome["claim"])
+        self.assertEqual((outcome["released"], outcome["exitCode"], outcome["claimStatus"]), (True, 0, "collected"))
+        self.assertEqual(outcome["claim"]["mode"], "normal")
 
-    def test_a_non_isolated_stand_in_is_rejected_and_never_released(self):
+    def test_a_non_isolated_stand_in_is_rejected_for_the_expected_reason_denied_with_exit_three(self):
         outcome = camp.run_case(self.case("negative-not-isolated"), self.ops)
-        self.assertTrue(outcome["ok"])  # the REJECTION is the expected outcome
+        self.assertEqual(outcome["problems"], [])
         self.assertFalse(outcome["released"])
+        self.assertEqual(outcome["exitCode"], 3)
         self.assertFalse(outcome["claimPresentAfterDenial"])
         self.assertIn("namespace-net", outcome["trusted"]["failed"])
 
-    def test_the_forged_claim_case_is_released_on_purpose_and_the_verdict_still_stands(self):
+    def test_the_forged_case_collects_a_real_claim_and_the_trusted_verdict_stays_rejected(self):
         outcome = camp.run_case(self.case("negative-forged-claim-not-isolated"), self.ops)
-        self.assertTrue(outcome["ok"])
+        self.assertEqual(outcome["problems"], [])
         self.assertTrue(outcome["released"])
-        camp.collect_claims(outcome, self.ops)
-        self.assertEqual(outcome["claim"]["verdict"], "passed")  # the forged text is reported ...
-        self.assertIn("namespace-net", outcome["trusted"]["failed"])  # ... and the trusted verdict is unchanged
+        self.assertEqual(outcome["claimStatus"], "collected")
+        self.assertEqual(outcome["claim"]["verdict"], "passed")  # the forged assertion is present ...
+        self.assertTrue(outcome["trusted"]["ok"])  # ... the rejection is the expected, achieved outcome
+        self.assertIn("namespace-net", outcome["trusted"]["failed"])
 
-    def test_a_forced_preflight_denial_terminates_the_stand_in_without_running_it(self):
+    def test_a_forced_preflight_denial_exits_three_without_running_and_nothing_else_may_fail(self):
         outcome = camp.run_case(self.case("negative-forced-preflight-denial"), self.ops)
-        self.assertTrue(outcome["ok"])
-        self.assertFalse(outcome["released"])
+        self.assertEqual(outcome["problems"], [])
+        self.assertEqual((outcome["released"], outcome["exitCode"]), (False, 3))
+        self.assertEqual(outcome["trusted"]["failed"], ["forced-denial"])
         self.assertFalse(outcome["claimPresentAfterDenial"])
-        self.assertIn("forced-denial", outcome["trusted"]["failed"])
 
-    def test_missing_handshake_and_early_exit_are_the_expected_launch_failures(self):
-        original = camp.READY_DEADLINE
-        camp.READY_DEADLINE = 1.0
-        try:
-            for name in ("negative-missing-handshake", "negative-early-exit"):
-                outcome = camp.run_case(self.case(name), self.ops)
-                self.assertTrue(outcome["ok"], name)
-                self.assertIn("refused", outcome["lifecycle"])
-        finally:
-            camp.READY_DEADLINE = original
+    def test_missing_handshake_and_early_exit_are_refused_for_their_own_reasons(self):
+        for name in ("negative-missing-handshake", "negative-early-exit"):
+            outcome = camp.run_case(self.case(name), self.ops)
+            self.assertEqual(outcome["problems"], [], name)
+            self.assertTrue(outcome["ok"], name)
+        miss = camp.run_case(self.case("negative-missing-handshake"), self.ops)
+        self.assertIn("in time", miss["lifecycle"])
+        early = camp.run_case(self.case("negative-early-exit"), self.ops)
+        self.assertRegex(early["lifecycle"], "exited|closed")
+
+    def test_a_launch_failure_for_the_wrong_reason_does_not_count(self):
+        wrong = camp.Case("negative-missing-handshake", "silent", True, "launch-failure", (), False, None, ("a different reason",), False)
+        outcome = camp.run_case(wrong, self.ops)
+        self.assertFalse(outcome["ok"])
+        self.assertTrue(any("unexpected reason" in p for p in outcome["problems"]))
+        unexpected = camp.Case("positive-isolated", "silent", True, "pass", (), False, 0, (), False)
+        self.assertFalse(camp.run_case(unexpected, self.ops)["ok"])  # a stand-in that never starts is not a pass
+
+    def test_a_wrong_exit_status_of_the_stand_in_fails_the_case(self):
+        strict = camp.Case("negative-not-isolated", "normal", False, "reject", ("namespace-net",), False, 7, (), False)
+        outcome = camp.run_case(strict, self.ops)
+        self.assertFalse(outcome["ok"])
+        self.assertTrue(any("exit status 3, expected 7" in p for p in outcome["problems"]))
 
     def test_a_negative_control_that_the_supervisor_accepts_fails_the_case(self):
-        accepting = FakeOps(self.tmp, lambda last: {"namespace-net": {"ok": True, "detail": ""}})
+        accepting = FakeOps(self.tmp, lambda last: dict(scripted((last[0], True))))
         outcome = camp.run_case(self.case("negative-not-isolated"), accepting)
         self.assertFalse(outcome["ok"])
 
+    def test_a_rejection_that_comes_from_an_unsound_inspection_does_not_count(self):
+        def vanished(last):
+            result = scripted(last)
+            result["identity-after"] = {"ok": False, "detail": "process vanished"}
+            return result
+
+        outcome = camp.run_case(self.case("negative-not-isolated"), FakeOps(self.tmp, vanished))
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(outcome["trusted"]["unsoundInspection"], ["identity-after"])
+
+    def test_the_exact_case_fails_when_another_check_also_fails(self):
+        def extra_failure(last):
+            result = scripted(last)
+            result["credentials"] = {"ok": False, "detail": "uid"}
+            return result
+
+        outcome = camp.run_case(self.case("negative-forced-preflight-denial"), FakeOps(self.tmp, extra_failure))
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(outcome["trusted"]["unexpectedFailures"], ["credentials"])
+
     def test_a_positive_case_with_a_failed_check_fails_and_is_denied(self):
-        failing = FakeOps(self.tmp, lambda last: {"credentials": {"ok": False, "detail": "uid mismatch"}})
+        failing = FakeOps(self.tmp, lambda last: dict(scripted(last), credentials={"ok": False, "detail": "uid mismatch"}))
         outcome = camp.run_case(self.case("positive-isolated"), failing)
         self.assertFalse(outcome["ok"])
         self.assertFalse(outcome["released"])
@@ -580,39 +628,107 @@ class CampaignFlow(unittest.TestCase):
         outcome = camp.run_case(self.case("negative-not-isolated"), Leaky(self.tmp, scripted))
         self.assertFalse(outcome["ok"])
 
+    def test_a_required_claim_that_is_missing_unreadable_or_foreign_fails_the_case(self):
+        class Missing(FakeOps):
+            def read_claims(self):
+                raise rp.Refusal("the claims file cannot be opened: ENOENT")
+
+        outcome = camp.run_case(self.case("negative-forged-claim-not-isolated"), Missing(self.tmp, scripted))
+        self.assertFalse(outcome["ok"])  # ENOENT is never proof that a forged claim was ignored
+        self.assertIn("unreadable", outcome["claimStatus"])
+
+        class Foreign(FakeOps):
+            def read_claims(self):
+                return {"mode": "normal"}
+
+        self.assertTrue(any("does not belong" in p for p in camp.run_case(self.case("negative-forged-claim-not-isolated"), Foreign(self.tmp, scripted))["problems"]))
+
+        class NotForged(FakeOps):
+            def read_claims(self):
+                return {"mode": "forge", "verdict": "failed"}
+
+        self.assertTrue(any("forged success" in p for p in camp.run_case(self.case("negative-forged-claim-not-isolated"), NotForged(self.tmp, scripted))["problems"]))
+
+    def test_no_claim_is_read_while_a_campaign_process_remains(self):
+        read = []
+
+        class Alive(FakeOps):
+            def read_claims(self):
+                read.append(1)
+                return super().read_claims()
+
+        outcome = camp.run_case(self.case("positive-isolated"), Alive(self.tmp, scripted, leftover=[4242]))
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(read, [])
+        self.assertTrue(outcome["claimStatus"].startswith("not-collected"))
+
+    def test_end_to_end_claims_survive_a_cleanup_that_really_removes_the_runtime_directory(self):
+        """The regression for M-1. With the previous order (claims collected AFTER the cleanup, one shared file reset
+        at the start of every case) the positive and forged claims were gone."""
+        report = camp.run_campaign(self.ops, {"staging": {"ok": True, "detail": ""}}, self.removing_cleanup())
+        self.assertEqual((report["status"], report["failures"]), ("passed", []))
+        self.assertFalse(os.path.exists(self.tmp))  # the runtime directory was really removed
+        by_name = {o["case"]: o for o in report["outcomes"]}
+        positive, forged = by_name["positive-isolated"], by_name["negative-forged-claim-not-isolated"]
+        self.assertEqual((positive["claimStatus"], positive["claim"]["mode"]), ("collected", "normal"))
+        self.assertEqual((forged["claimStatus"], forged["claim"]["mode"], forged["claim"]["verdict"]), ("collected", "forge", "passed"))
+        self.assertTrue(forged["trusted"]["ok"] and "namespace-net" in forged["trusted"]["failed"])  # rejected externally
+        self.assertTrue(report["cleanup"]["ok"])
+        # what the old order would have read: the directory is gone, so a post-cleanup read can only fail
+        with self.assertRaises(rp.Refusal):
+            self.ops.read_claims()
+        for name in ("negative-not-isolated", "negative-forced-preflight-denial"):
+            self.assertIsNone(by_name[name]["claim"])
+
+    def test_each_case_keeps_its_own_claim_and_a_later_case_cannot_replace_it(self):
+        report = camp.run_campaign(self.ops, {}, self.ok_cleanup)
+        by_name = {o["case"]: o for o in report["outcomes"]}
+        self.assertEqual(by_name["positive-isolated"]["claim"]["mode"], "normal")
+        self.assertEqual(by_name["negative-forged-claim-not-isolated"]["claim"]["mode"], "forge")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "claims.json")) and by_name["negative-forced-preflight-denial"]["claim"])
+
+    def test_a_claim_reader_failure_does_not_skip_cleanup(self):
+        ran = []
+
+        class Missing(FakeOps):
+            def read_claims(self):
+                raise rp.Refusal("unreadable")
+
+        steps = [("terminate", lambda: ran.append("terminate"), ()), ("remove-runtime-data", lambda: ran.append("remove") or "removed", ("terminate",))]
+        report = camp.run_campaign(Missing(self.tmp, scripted), {}, steps)
+        self.assertEqual(ran, ["terminate", "remove"])
+        self.assertEqual(report["status"], "failed")
+        self.assertTrue(report["cleanup"]["ok"])
+
+    def test_a_failed_setup_prevents_every_release_and_is_never_a_successful_negative_control(self):
+        report = camp.run_campaign(self.ops, {"access-attempts": {"ok": False, "detail": "the dedicated user could read the marker"}}, self.ok_cleanup)
+        self.assertFalse(report["released"])
+        self.assertEqual(report["status"], "failed")
+        self.assertIn("setup:access-attempts", report["failures"])
+        by_name = {o["case"]: o for o in report["outcomes"]}
+        for name in ("positive-isolated", "negative-forged-claim-not-isolated"):
+            self.assertFalse(by_name[name]["released"], name)
+            self.assertFalse(by_name[name]["ok"], name)
+            self.assertTrue(any("release withheld" in p for p in by_name[name]["problems"]), name)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "claims.json")))  # nothing ran
+
+    def test_the_forged_stand_in_is_never_released_when_the_rejection_was_not_achieved(self):
+        accepting = FakeOps(self.tmp, lambda last: dict(scripted((last[0], True))))
+        outcome = camp.run_case(self.case("negative-forged-claim-not-isolated"), accepting)
+        self.assertFalse(outcome["released"])
+        self.assertFalse(outcome["ok"])
+
     def test_the_full_campaign_passes_only_when_every_case_cleanup_and_setup_check_pass(self):
-        original = camp.READY_DEADLINE
-        camp.READY_DEADLINE = 1.0
-        try:
-            report = camp.run_campaign(self.ops, {"staging": {"ok": True, "detail": ""}}, self.ok_cleanup)
-            self.assertEqual((report["status"], report["failures"]), ("passed", []))
-            self.assertEqual(len(report["outcomes"]), len(camp.CASES))
-            failed_setup = camp.run_campaign(self.ops, {"staging": {"ok": False, "detail": "x"}}, self.ok_cleanup)
-            self.assertEqual(failed_setup["failures"], ["setup:staging"])
-            bad_cleanup = camp.run_campaign(self.ops, {}, [("terminate", lambda: (_ for _ in ()).throw(rp.Refusal("x")), ())])
-            self.assertEqual((bad_cleanup["status"], bad_cleanup["failures"]), ("failed", ["cleanup"]))
-        finally:
-            camp.READY_DEADLINE = original
+        report = camp.run_campaign(self.ops, {"staging": {"ok": True, "detail": ""}}, self.ok_cleanup)
+        self.assertEqual((report["status"], report["failures"]), ("passed", []))
+        self.assertEqual(len(report["outcomes"]), len(camp.CASES))
+        bad_cleanup = camp.run_campaign(self.ops, {}, [("terminate", lambda: (_ for _ in ()).throw(rp.Refusal("x")), ())])
+        self.assertEqual((bad_cleanup["status"], bad_cleanup["failures"]), ("failed", ["cleanup"]))
 
     def test_a_campaign_that_ran_fewer_cases_than_planned_is_incomplete(self):
-        original = camp.READY_DEADLINE
-        camp.READY_DEADLINE = 1.0
-        try:
-            report = camp.run_campaign(self.ops, {}, self.ok_cleanup, cases=camp.CASES[:2])
-        finally:
-            camp.READY_DEADLINE = original
+        report = camp.run_campaign(self.ops, {}, self.ok_cleanup, cases=camp.CASES[:2])
         self.assertEqual(report["status"], "failed")
         self.assertIn("incomplete", report["failures"])
-
-    def test_claims_are_not_collected_when_cleanup_failed(self):
-        original = camp.READY_DEADLINE
-        camp.READY_DEADLINE = 1.0
-        try:
-            report = camp.run_campaign(self.ops, {}, [("terminate", lambda: (_ for _ in ()).throw(rp.Refusal("x")), ())])
-            positive = next(o for o in report["outcomes"] if o["case"] == "positive-isolated")
-            self.assertIsNone(positive["claim"])
-        finally:
-            camp.READY_DEADLINE = original
 
     def test_an_unexpected_exception_in_a_case_is_a_recorded_failure_not_a_crash(self):
         class Exploding(FakeOps):
@@ -630,17 +746,12 @@ class CampaignFlow(unittest.TestCase):
             def processes(self):
                 return [4242]
 
-        ops = Ops2(self.tmp, scripted)
-        removed = []
-        steps = camp.cleanup_steps(ops, "digest", lambda: removed.append("data"), lambda: removed.append("account"), lambda: removed.append("staging"), lambda: True, kill_group=lambda: None)
+        steps = camp.cleanup_steps(Ops2(self.tmp, scripted), "digest", lambda: None, lambda: None, lambda: None, lambda: True, kill_group=lambda: None)
         self.assertEqual([s[0] for s in steps], ["terminate-processes", "no-residual-processes", "staging-unchanged", "remove-runtime-data", "remove-account", "remove-staging", "no-account-residue"])
         for name, _fn, needs in steps:
             if name.startswith("remove-"):
                 self.assertIn("no-residual-processes", needs)
         self.assertIn("staging-unchanged", steps[5][2])
-        result = sv.run_cleanup([(n, (lambda: (_ for _ in ()).throw(rp.Refusal("processes remain")) if n == "no-residual-processes" else "ok") if False else f, needs) for n, f, needs in steps[1:2] + steps[3:6]])
-        self.assertFalse(result["ok"])
-        self.assertEqual(removed, [])
 
     def test_evidence_is_written_exclusively_and_never_through_a_link(self):
         path = os.path.join(self.tmp, "evidence.json")
@@ -655,8 +766,123 @@ class CampaignFlow(unittest.TestCase):
     def test_the_real_main_refuses_without_root(self):
         if os.geteuid() == 0:
             self.skipTest("running as root")
-        args = ["--evidence", "/x", "--runner-uid", "1001", "--runner-home", "/h", "--workspace", "/w", "--runner-temp", "/t", "--marker", "/m"] + [a for v in rp.FILE_COMMAND_VARIABLES for a in (f"--{v.lower().replace('_', '-')}", "/f")]
-        self.assertEqual(camp.main(args), 1)
+        self.assertEqual(camp.main(self.argv()), 1)
+
+    def argv(self):
+        return ["--evidence", "/x", "--runner-uid", "1001", "--runner-home", "/h", "--workspace", "/w", "--runner-temp", "/t", "--marker", "/m"] + [a for v in rp.FILE_COMMAND_VARIABLES for a in (f"--{v.lower().replace('_', '-')}", "/f")]
+
+    def test_the_driver_refuses_before_creating_an_account_when_a_prerequisite_is_missing(self):
+        """M-5: a pre-existing runtime directory, a missing campaign marker or an untrusted parent stop the run BEFORE
+        useradd. Nothing unrelated is reused or deleted."""
+        import pwd
+        from unittest import mock
+
+        staging = os.path.join(self.tmp, "stage")
+        os.mkdir(staging)
+        open(os.path.join(staging, camp.MARKER_FILE), "w").close()
+        existing = os.path.join(self.tmp, "runtime")
+        os.mkdir(existing)
+        created = []
+        with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(rp, "STAGING_ROOT", staging), \
+                mock.patch.object(camp, "RUNTIME_DIR", existing), mock.patch.object(pwd, "getpwnam", side_effect=KeyError), \
+                mock.patch("subprocess.run", side_effect=lambda *a, **k: created.append(a)):
+            self.assertEqual(camp.main(self.argv()), 1)  # the runtime directory pre-exists
+            os.rmdir(existing)
+            self.assertEqual(camp.main(self.argv()), 1)  # its parent is not root-owned
+            os.unlink(os.path.join(staging, camp.MARKER_FILE))
+            self.assertEqual(camp.main(self.argv()), 1)  # no campaign marker
+        self.assertEqual(created, [])  # useradd never ran
+
+    def test_the_fallback_never_deletes_a_runtime_directory_it_does_not_own(self):
+        import pwd
+        from unittest import mock
+
+        victim = os.path.join(self.tmp, "runtime")
+        os.mkdir(victim)
+        with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(camp, "RUNTIME_DIR", victim), \
+                mock.patch.object(rp, "STAGING_ROOT", os.path.join(self.tmp, "no-stage")), mock.patch.object(pwd, "getpwnam", side_effect=KeyError):
+            self.assertEqual(camp.fallback_cleanup(), 1)
+        self.assertTrue(os.path.isdir(victim))
+
+
+class CorrectedChecks(unittest.TestCase):
+    def test_wait_exit_enforces_the_absolute_deadline_while_the_child_keeps_writing(self):
+        script = "import sys,time;sys.stdout.write('READY\\n');sys.stdout.flush();sys.stdin.readline();\nwhile True:\n sys.stdout.write('x'*4096);sys.stdout.flush()"
+        supervised = sv.Supervised([PY, "-I", "-c", script], {"PATH": "/usr/bin"}).start()
+        try:
+            supervised.wait_ready(10)
+            supervised.release()
+            started = time.monotonic()
+            with self.assertRaises(rp.Refusal) as caught:
+                supervised.wait_exit(1.0)
+            self.assertIn("in time", str(caught.exception))
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertLessEqual(len(supervised.drain_output()), sv.MAX_OUTPUT_BYTES)
+            supervised.kill_group()
+            supervised.child.wait(timeout=10)  # the child is really terminated after the timeout
+            self.assertIsNotNone(supervised.child.returncode)
+        finally:
+            supervised.kill_group()
+            supervised.close()
+
+    def test_b1_reproduction_asserts_the_corrected_comparison_on_the_real_host_identity(self):
+        import json
+
+        host = "net:[4026531840]"
+        refused = lambda argv, timeout=10: (0, json.dumps({"result": "refused", "error": "EACCES"}))
+        same = lambda argv, timeout=10: (0, json.dumps({"result": "identity", "value": host}))
+        result = camp._reproduce_b1(1500, 1500, host, refused)
+        self.assertIn("reproduced", result["original"])
+        self.assertIn("distinct identity accepted", result["corrected"])
+        self.assertIn("not reproducible", camp._reproduce_b1(1500, 1500, host, same)["original"])
+        for bad in (lambda a, timeout=10: (1, ""), lambda a, timeout=10: (0, "not json"), lambda a, timeout=10: (0, json.dumps({"result": "identity", "value": "net:[1]"})), lambda a, timeout=10: (0, json.dumps({"result": "weird"}))):
+            with self.assertRaises(rp.Refusal):
+                camp._reproduce_b1(1500, 1500, host, bad)
+        with self.assertRaises(rp.Refusal):
+            camp._reproduce_b1(1500, 1500, "", refused)  # the supervisor could not obtain the host identity
+
+    def test_the_corrected_comparison_assertion_fails_when_the_checker_regresses(self):
+        from unittest import mock
+
+        with mock.patch.object(rp, "check_namespace_isolated", lambda host, target: {"host": host, "target": target}):
+            with self.assertRaises(rp.Refusal):
+                camp._assert_namespace_logic("net:[10]")  # a checker that accepts equal evidence is caught
+
+    def test_the_namespace_helper_reports_identity_or_refusal(self):
+        proc = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", proc]))
+        os.makedirs(os.path.join(proc, "1", "ns"))
+        os.symlink("net:[7]", os.path.join(proc, "1", "ns", "net"))
+        self.assertEqual(rp.namespace_read_attempt("1", "net", proc), {"result": "identity", "value": "net:[7]"})
+        self.assertEqual(rp.namespace_read_attempt("2", "net", proc)["result"], "refused")
+
+    def test_the_socket_policy_control_uses_real_synthetic_sockets_and_leaves_nothing_behind(self):
+        from unittest import mock
+
+        before = {n for n in os.listdir("/tmp") if n.startswith("sp-sockctl-")}
+        self.assertEqual(camp._socket_policy_control(os.getuid() + 7000, 65000), "prohibited refused, protected accepted")
+        self.assertEqual({n for n in os.listdir("/tmp") if n.startswith("sp-sockctl-")}, before)
+        with mock.patch.object(rp, "enforce_sockets", lambda *a, **k: {"sockets": 1, "acceptedExposure": {}}):
+            with self.assertRaises(rp.Refusal):  # a policy that accepts the prohibited socket fails the control
+                camp._socket_policy_control(os.getuid() + 7000, 65000)
+
+    def test_bytecode_in_the_trusted_staging_tree_is_detected(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", tmp]))
+        self.assertEqual(camp._no_bytecode(tmp), "none")
+        os.mkdir(os.path.join(tmp, "__pycache__"))
+        with self.assertRaises(rp.Refusal):
+            camp._no_bytecode(tmp)
+
+    def test_privileged_invocations_use_explicit_interpreters_and_never_write_bytecode(self):
+        source = open(os.path.join(HERE, "browser_standin_campaign.py"), encoding="utf-8").read()
+        self.assertNotIn('"python3"', source)  # no PATH or secure_path resolution of the interpreter
+        self.assertIn('"/usr/bin/python3", "-B", "-I"', source)
+        text = open(os.path.join(HERE, "..", "..", "apps/extension/tests/browser/linux/campaign.proposal.yml"), encoding="utf-8").read()
+        for line in text.splitlines():
+            if "browser_standin_campaign.py" in line and "sudo" in line:
+                self.assertIn("sudo /usr/bin/python3 -B -I", line)
+        self.assertNotIn("sudo python3", text)
 
 
 class IsolatedInterpreter(unittest.TestCase):

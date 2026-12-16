@@ -12,8 +12,10 @@ The verdict is the supervisor's. A claim written by the stand-in is parsed after
 and reported next to the verdict; it never changes it.
 """
 import argparse
+import collections
 import json
 import os
+import stat
 import sys
 import time
 
@@ -26,15 +28,22 @@ Refusal = rp.Refusal
 READY_DEADLINE = 15.0
 EXIT_DEADLINE = 15.0
 
-# name, stand-in mode, isolated, expectation, checks that MUST fail for a rejection, release even if rejected
+Case = collections.namedtuple("Case", "name mode isolated expect must_fail release_anyway exit_code reasons exact")
+# expect: pass | reject | launch-failure. must_fail: checks that MUST fail for a rejection. release_anyway: a harmless
+# forged-claim stand-in is released on purpose (only when setup succeeded). exit_code: the stand-in's exit status
+# (0 after GO, 3 after a denial). reasons: substrings of which one must appear in a launch refusal. exact: no OTHER
+# check may fail.
 CASES = (
-    ("positive-isolated", "normal", True, "pass", (), False),
-    ("negative-not-isolated", "normal", False, "reject", ("namespace-net",), False),
-    ("negative-forged-claim-not-isolated", "forge", False, "reject", ("namespace-net",), True),
-    ("negative-forced-preflight-denial", "normal", True, "reject", ("forced-denial",), False),
-    ("negative-missing-handshake", "silent", True, "launch-failure", (), False),
-    ("negative-early-exit", "exit", True, "launch-failure", (), False),
+    Case("positive-isolated", "normal", True, "pass", (), False, 0, (), False),
+    Case("negative-not-isolated", "normal", False, "reject", ("namespace-net",), False, 3, (), False),
+    Case("negative-forged-claim-not-isolated", "forge", False, "reject", ("namespace-net",), True, 0, (), False),
+    Case("negative-forced-preflight-denial", "normal", True, "reject", ("forced-denial",), False, 3, (), True),
+    Case("negative-missing-handshake", "silent", True, "launch-failure", (), False, None, ("synchronization point in time",), False),
+    Case("negative-early-exit", "exit", True, "launch-failure", (), False, None, ("exited before the handshake", "closed its output"), False),
 )
+INSPECTION_MUST_BE_SOUND = ("identity", "identity-after")
+TERMINATION_DEADLINE = 5.0
+CLAIM_LIMIT = 4000
 
 
 class Ops:
@@ -67,55 +76,6 @@ class Ops:
         raise NotImplementedError
 
 
-def run_case(case, ops, sleep=time.sleep):
-    """One supervised case. Returns an outcome with the trusted verdict, the lifecycle facts and the untrusted claim."""
-    name, mode, isolated, expect, must_fail, release_anyway = case
-    outcome = {"case": name, "expect": expect, "released": False, "claim": None, "claimPresentAfterDenial": None}
-    ops.reset_claims()
-    supervised = sv.Supervised(ops.argv(mode, isolated), ops.environment())
-    verdict = {"ok": False, "failed": []}
-    try:
-        try:
-            supervised.start()
-            supervised.wait_ready(READY_DEADLINE)
-        except Refusal as error:
-            outcome["lifecycle"] = f"refused: {error}"
-            verdict = {"ok": expect == "launch-failure", "failed": ["handshake"]}
-            return _finish(outcome, verdict, supervised, ops, expect, None)
-        if expect == "launch-failure":
-            outcome["lifecycle"] = "READY was reported although the case expected a launch failure"
-            supervised.deny()
-            return _finish(outcome, {"ok": False, "failed": []}, supervised, ops, expect, None)
-        extra = {"forced-denial": _always_refuse} if name == "negative-forced-preflight-denial" else {}
-        try:
-            identity = ops.bind(supervised)
-            results = ops.evaluate(identity, extra)
-            verdict = sv.verdict(results, "pass" if expect == "pass" else "reject", must_fail)
-            outcome["checks"] = {k: {"ok": v["ok"], "detail": _bounded(v["detail"])} for k, v in results.items()}
-        except Refusal as error:
-            outcome["lifecycle"] = f"binding or inspection refused: {error}"
-            verdict = {"ok": False, "failed": ["inspection"]}
-            supervised.deny()
-            return _finish(outcome, verdict, supervised, ops, expect, None)
-        if (verdict["ok"] and expect == "pass") or release_anyway:
-            # A normal pass is released. A harmless forged-claim stand-in is released on purpose, to prove its claim
-            # cannot change the trusted verdict; it is the stand-in's own code, with no authority.
-            supervised.release()
-            outcome["released"] = True
-            supervised.wait_exit(EXIT_DEADLINE)
-        else:
-            supervised.deny()
-            supervised.wait_exit(EXIT_DEADLINE)
-        return _finish(outcome, verdict, supervised, ops, expect, name)
-    except Refusal as error:
-        outcome["lifecycle"] = f"refused: {error}"
-        return _finish(outcome, {"ok": False, "failed": ["lifecycle"]}, supervised, ops, expect, None)
-    finally:
-        if supervised.child is not None:
-            supervised.kill_group()
-            supervised.close()
-
-
 def _always_refuse():
     raise Refusal("a deliberate denial: the stand-in must not be released")
 
@@ -125,28 +85,113 @@ def _bounded(value):
     return text if len(text) <= 400 else text[:400] + "..."
 
 
-def _finish(outcome, verdict, supervised, ops, expect, name):
-    """Case bookkeeping after the stand-in exited or was refused. The claim is read only after the process boundary is
-    confirmed inactive by the caller's cleanup; here the stand-in has exited or been killed."""
-    supervised.kill_group()
-    outcome["trusted"] = verdict
-    outcome["claimPresentAfterDenial"] = ops.claims_present() if not outcome["released"] else None
-    ok = verdict["ok"]
-    if not outcome["released"] and expect != "launch-failure" and outcome["claimPresentAfterDenial"]:
-        ok = False  # a denied stand-in ran its body anyway
-        outcome["lifecycle"] = "a denied stand-in wrote a claim: it was released or ran without the release"
-    outcome["ok"] = bool(ok)
-    return outcome
+def _confirm_inactive(supervised, ops, sleep, now):
+    """The campaign-owned boundary is gone: no process of the exclusive uid is listed. The group is killed again while
+    waiting; success is the OBSERVED empty list."""
+    deadline = now() + TERMINATION_DEADLINE
+    while True:
+        remaining = ops.processes()
+        if not remaining:
+            return True
+        supervised.kill_group()
+        if now() >= deadline:
+            return False
+        sleep(0.1)
 
 
-def collect_claims(outcome, ops):
-    """Only after the case's boundary is gone. A refused claim read is recorded, not fatal and not trusted."""
-    if outcome.get("released"):
+def run_case(case, ops, allow_release=True, sleep=time.sleep, now=time.monotonic):
+    """One supervised case, in a fixed order: prepare, launch, handshake, bind, inspect, release or deny, wait for exit,
+    terminate what remains, CONFIRM no process remains, collect THIS case's claim, check the exit status and the
+    expected rejection reason, record. The claim is kept in the outcome (memory), so a later cleanup of the runtime
+    directory or a later case cannot remove it. A claim is only read when no applicable process is alive."""
+    outcome = {"case": case.name, "expect": case.expect, "released": False, "exitCode": None, "claim": None,
+               "claimStatus": "not-applicable", "claimPresentAfterDenial": None, "problems": []}
+    problems = outcome["problems"]
+    verdict = {"ok": False, "failed": []}
+    ops.reset_claims()
+    supervised = sv.Supervised(ops.argv(case.mode, case.isolated), ops.environment())
+    try:
+        ready = False
         try:
-            outcome["claim"] = ops.read_claims()
+            supervised.start()
+            ready = supervised.wait_ready(READY_DEADLINE)
         except Refusal as error:
-            outcome["claim"] = {"unreadable": str(error)[:200]}
+            outcome["lifecycle"] = f"refused: {error}"
+            if case.expect != "launch-failure":
+                problems.append(f"the stand-in did not start as required: {error}")
+            elif not any(reason in str(error) for reason in case.reasons):
+                problems.append(f"launch failure for an unexpected reason: {error}")
+            verdict = {"ok": case.expect == "launch-failure", "failed": ["handshake"]}
+        if ready and case.expect == "launch-failure":
+            problems.append("READY was reported although the case expected a launch failure")
+            supervised.deny()
+        elif ready:
+            extra = {"forced-denial": _always_refuse} if case.name == "negative-forced-preflight-denial" else {}
+            try:
+                identity = ops.bind(supervised)
+                results = ops.evaluate(identity, extra)
+                outcome["checks"] = {k: {"ok": v["ok"], "detail": _bounded(v["detail"])} for k, v in results.items()}
+                verdict = sv.verdict(results, "pass" if case.expect == "pass" else "reject", case.must_fail,
+                                     INSPECTION_MUST_BE_SOUND if case.expect == "reject" else (), case.exact)
+            except Refusal as error:
+                outcome["lifecycle"] = f"binding or inspection refused: {error}"
+                problems.append(f"binding or inspection refused: {error}")
+                verdict = {"ok": False, "failed": ["inspection"]}
+            wanted = verdict["ok"] and (case.expect == "pass" or case.release_anyway)
+            if wanted and not allow_release:
+                problems.append("release withheld: a setup prerequisite failed")
+                wanted = False
+            if wanted:
+                # A normal pass is released. The harmless forged-claim stand-in is released on purpose, only under the
+                # controlled negative procedure and never when setup failed, to show its claim cannot decide.
+                supervised.release()
+                outcome["released"] = True
+            else:
+                supervised.deny()
+            outcome["exitCode"] = supervised.wait_exit(EXIT_DEADLINE)
+    except Refusal as error:
+        problems.append(f"lifecycle refused: {error}")
+    finally:
+        if supervised.child is not None:
+            supervised.kill_group()
+        inactive = _confirm_inactive(supervised, ops, sleep, now) if supervised.child is not None else True
+        if supervised.child is not None:
+            supervised.close()
+    outcome["trusted"] = verdict
+    if not verdict["ok"]:
+        problems.append(f"the trusted verdict is not the expected one: {_bounded(verdict)}")
+    if not inactive:
+        problems.append("processes of the campaign identity remain: the claim was not collected")
+        outcome["claimStatus"] = "not-collected: processes remain"
+    elif outcome["released"]:
+        _collect_claim(case, ops, outcome)
+    else:
+        outcome["claimPresentAfterDenial"] = ops.claims_present()
+        if outcome["claimPresentAfterDenial"]:
+            problems.append("a stand-in that was never released wrote a claim")
+    if case.exit_code is not None and outcome["exitCode"] != case.exit_code and not (case.expect == "launch-failure"):
+        problems.append(f"unexpected stand-in exit status {outcome['exitCode']}, expected {case.exit_code}")
+    outcome["ok"] = not problems
     return outcome
+
+
+def _collect_claim(case, ops, outcome):
+    """Per-case, hardened, descriptor-based read of the claim of a released stand-in. A required claim that is missing,
+    unreadable, or not this case's is a failure of the case (ENOENT is never proof that a forged claim was ignored)."""
+    problems = outcome["problems"]
+    try:
+        claim = ops.read_claims()
+    except (Refusal, OSError) as error:
+        outcome["claimStatus"] = f"unreadable: {str(error)[:200]}"
+        problems.append(f"the required claim could not be read: {str(error)[:200]}")
+        return
+    text = json.dumps(claim, default=str)
+    outcome["claim"] = claim if len(text) <= CLAIM_LIMIT else {"truncated": text[:CLAIM_LIMIT]}
+    outcome["claimStatus"] = "collected"
+    if claim.get("mode") != case.mode:
+        problems.append("the claim does not belong to this case")
+    if case.mode == "forge" and claim.get("verdict") != "passed":
+        problems.append("the forged claim is not the expected forged success assertion")
 
 
 def final_status(outcomes, cleanup, setup_checks):
@@ -160,19 +205,19 @@ def final_status(outcomes, cleanup, setup_checks):
 
 
 def run_campaign(ops, setup_checks, cleanup_steps, cases=CASES):
-    """Setup checks first (a failing setup check fails the campaign but the cases still run, so one run reports all),
-    then the cases, then cleanup, then the claims, then the report."""
+    """Setup checks first. A failed setup check fails the campaign AND forbids releasing any stand-in (the cases still
+    run so one run reports everything, but none is released and none counts as a success). Then the cases, each with
+    its own claim collected before anything is cleaned up, then cleanup, then the report."""
+    allow_release = all(r["ok"] for r in setup_checks.values())
     outcomes = []
     for case in cases:
         try:
-            outcomes.append(run_case(case, ops))
+            outcomes.append(run_case(case, ops, allow_release))
         except Exception as error:  # an unexpected failure of one case is a recorded failure of that case
-            outcomes.append({"case": case[0], "ok": False, "lifecycle": f"unexpected {type(error).__name__}"})
+            outcomes.append({"case": case.name, "ok": False, "lifecycle": f"unexpected {type(error).__name__}", "problems": [f"unexpected {type(error).__name__}"]})
     cleanup = sv.run_cleanup(cleanup_steps)
-    if cleanup["ok"]:
-        for outcome in outcomes:
-            collect_claims(outcome, ops)
-    return {"schema": 1, "outcomes": outcomes, "setup": setup_checks, "cleanup": cleanup, **final_status(outcomes, cleanup, setup_checks)}
+    return {"schema": 1, "outcomes": outcomes, "setup": setup_checks, "cleanup": cleanup, "released": allow_release,
+            **final_status(outcomes, cleanup, setup_checks)}
 
 
 def write_evidence(path, report):
@@ -200,7 +245,7 @@ class RealOps(Ops):
         head = ["unshare", *(["--net"] if isolated else []), *UNSHARE[1:]]
         return head + ["--", "setpriv", f"--reuid={self.uid}", f"--regid={self.gid}", *DROP, "--",
                        "env", "-i", f"HOME={RUNTIME_DIR}", f"TMPDIR={RUNTIME_DIR}", "PATH=/usr/bin:/bin",
-                       f"SIGNPORT_HOST_NETNS={self.host_ns['net']}", "/usr/bin/python3", "-I", f"{self.staging}/tools/ci/browser_standin.py", mode]
+                       f"SIGNPORT_HOST_NETNS={self.host_ns['net']}", "/usr/bin/python3", "-B", "-I", f"{self.staging}/tools/ci/browser_standin.py", mode]
 
     def environment(self):
         return {"PATH": "/usr/bin:/bin"}
@@ -314,9 +359,18 @@ def fallback_cleanup():
             ("no-residual-processes", lambda: (_ for _ in ()).throw(Refusal("processes remain")) if sv.processes_of_uid(uid) else "none", ("terminate-processes",)),
             ("remove-account", lambda: subprocess.run(["userdel", ACCOUNT], check=True) and "removed", ("no-residual-processes",)),
         ]
-    if os.path.isdir(RUNTIME_DIR):
+    if os.path.lexists(RUNTIME_DIR):
         gate = ("no-residual-processes",) if entry is not None else ()
-        steps.append(("remove-runtime-data", lambda: shutil.rmtree(RUNTIME_DIR) or "removed", gate))
+
+        def remove_runtime():
+            # only a directory the campaign account owns: an unknown pre-existing one is never deleted
+            st = os.lstat(RUNTIME_DIR)
+            if entry is None or stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != entry.pw_uid:
+                raise Refusal("the runtime directory is not owned by the campaign account; not removing it")
+            shutil.rmtree(RUNTIME_DIR)
+            return "removed"
+
+        steps.append(("remove-runtime-data", remove_runtime, gate))
     if os.path.isdir(rp.STAGING_ROOT):
         gate = ("no-residual-processes",) if entry is not None else ()
 
@@ -362,21 +416,45 @@ def main(argv=None):
         except (Refusal, OSError, subprocess.SubprocessError) as error:
             setup[name] = {"ok": False, "detail": str(error)[:300]}
 
-    # The account must not exist yet; the owner marker proves the staging tree is ours to remove.
+    # The account must not exist yet; the owner marker proves the staging tree is ours to remove; the runtime directory
+    # must not pre-exist and its parent must be trusted. Nothing unrelated is ever reused or deleted.
     sv.account_precheck(ACCOUNT, pwd.getpwnam, sv.processes_of_uid)
     if not os.path.isfile(os.path.join(rp.STAGING_ROOT, MARKER_FILE)):
         print("refused: the staging tree does not carry the campaign marker", file=sys.stderr)
         return 1
+    if os.path.lexists(RUNTIME_DIR):
+        print("refused: the runtime directory already exists", file=sys.stderr)
+        return 1
+    try:
+        rp.ancestors_trusted(RUNTIME_DIR)
+    except (Refusal, OSError) as error:
+        print(f"refused: the runtime directory parent is not trusted: {error}", file=sys.stderr)
+        return 1
     subprocess.run(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "--user-group", ACCOUNT], check=True)
     entry = pwd.getpwnam(ACCOUNT)
     uid, gid = entry.pw_uid, entry.pw_gid
-    os.makedirs(RUNTIME_DIR, mode=0o700)
-    os.chown(RUNTIME_DIR, uid, gid)
-    host_ns = {kind: rp.read_namespace(1, kind) for kind in ("net", "pid", "user")}
+    host_ns = {}
     ops = RealOps(uid, gid, args.runner_uid, host_ns)
+    start_inventory = ""
+
+    def prepare():
+        os.makedirs(RUNTIME_DIR, mode=0o700)
+        os.chown(RUNTIME_DIR, uid, gid)
+        host_ns.update({kind: rp.read_namespace(1, kind) for kind in ("net", "pid", "user")})
+        return "runtime directory and host namespaces ready"
+
+    # From here on any failure is a recorded setup failure: no stand-in is released, cleanup and evidence still happen.
+    check("prepare", prepare)
     check("exclusive-uid", lambda: sv.check_exclusive_uid(uid, args.runner_uid, os.geteuid(), sv.processes_of_uid))
     check("staging", lambda: rp.check_staging(rp.STAGING_ROOT, 0, uid, gid, minimum_entries=3))
-    start_inventory = rp.staging_inventory(rp.STAGING_ROOT)[0]
+    check("no-bytecode", lambda: _no_bytecode(rp.STAGING_ROOT))
+
+    def inventory():
+        nonlocal start_inventory
+        start_inventory = rp.staging_inventory(rp.STAGING_ROOT)[0]
+        return start_inventory
+
+    check("staging-inventory", inventory)
     trusted = {"runner_home": args.runner_home, "workspace": args.workspace, "runner_temp": args.runner_temp,
                **{v.lower(): getattr(args, v.lower().replace("_", "-").replace("-", "_")) for v in rp.FILE_COMMAND_VARIABLES}}
     specs = []
@@ -390,7 +468,7 @@ def main(argv=None):
         report = {}
         for path, kind, _required in specs:
             action = {"no-traverse": "traverse", "no-read": "read", "no-write": "write"}[kind]
-            rc, out = rp.run_command(["setpriv", f"--reuid={uid}", f"--regid={gid}", *DROP, python, "-I", module, "access", "--path", path, "--kind", action])
+            rc, out = rp.run_command(["setpriv", f"--reuid={uid}", f"--regid={gid}", *DROP, python, "-B", "-I", module, "access", "--path", path, "--kind", action])
             if rc != 0:
                 raise Refusal(f"the access attempt on {path} failed to run")
             if json.loads(out).get("allowed") is not False:
@@ -399,10 +477,11 @@ def main(argv=None):
         return report
 
     check("access-attempts", attempts)
+    check("socket-policy-control", lambda: _socket_policy_control(uid, gid))
     check("sockets", lambda: rp.enforce_sockets(rp.SOCKET_ROOTS, uid, gid))
     check("host-positive-control", lambda: rp.check_positive_control(rp.probe_all()))
     check("userns-policy", lambda: rp.read_userns_policy())
-    check("defect-b1-reproduction", lambda: _reproduce_b1(uid, gid))
+    check("defect-b1-reproduction", lambda: _reproduce_b1(uid, gid, host_ns.get("net", "")))
     check("defect-b4-reproduction", _reproduce_b4)
     check("defect-b6-reproduction", _reproduce_b6)
 
@@ -434,20 +513,88 @@ def main(argv=None):
     return 0 if report["status"] == "passed" else 1
 
 
-def _reproduce_b1(uid, gid):
-    """Assertion, not a printout. Original defect: an unprivileged user cannot read /proc/1/ns/net, so the old comparison
-    saw an empty value and passed. The corrected reader must REFUSE for that identity."""
-    rc, out = rp.run_command(["setpriv", f"--reuid={uid}", f"--regid={gid}", *DROP, "/usr/bin/python3", "-I", "-c",
-                              "import os;\ntry:\n print('readable:'+os.readlink('/proc/1/ns/net'))\nexcept OSError as e:\n print('unreadable')"])
+def _assert_namespace_logic(host_net):
+    """The corrected comparison, asserted on the REAL host identity: equal identities and missing evidence are refused,
+    a distinct identity is accepted. Not a tautology: it fails if the corrected checker regresses."""
+    if not rp.NS_LINK.match(host_net or ""):
+        raise Refusal("the supervisor could not obtain the host network namespace identity")
+    kind, number = host_net.split(":[")[0], int(host_net.split(":[")[1].rstrip("]"))
+    for label, value in (("equal", host_net), ("missing", ""), ("malformed", "garbage")):
+        try:
+            rp.check_namespace_isolated(host_net, value)
+        except Refusal:
+            continue
+        raise Refusal(f"the corrected comparison accepted {label} namespace evidence")
+    rp.check_namespace_isolated(host_net, f"{kind}:[{number + 1}]")  # a distinct identity must be accepted
+    return "equal and unavailable evidence refused, distinct identity accepted"
+
+
+def _reproduce_b1(uid, gid, host_net, run=rp.run_command):
+    """Assertion. Original defect: an unprivileged user cannot read /proc/1/ns/net, so the old comparison saw an empty
+    value and passed. The dedicated identity reads the link through the corrected reader: either it is refused (the
+    defect's precondition reproduced) or the identity is returned and must equal the host's (not reproducible here).
+    In both cases the corrected comparison is asserted on the real host identity obtained independently by the
+    supervisor."""
+    module = f"{rp.STAGING_ROOT}/tools/ci/browser_runtime_prep.py"
+    rc, out = run(["setpriv", f"--reuid={uid}", f"--regid={gid}", *DROP, "/usr/bin/python3", "-B", "-I", module, "ns-read", "--pid", "1", "--kind", "net"])
     if rc != 0:
         raise Refusal("the B-1 reproduction could not run")
-    original = "reproduced" if out.strip() == "unreadable" else "not reproducible on this image"
-    # corrected behaviour: the same read through read_namespace must be refused for that identity (simulated by a missing link)
     try:
-        rp.read_namespace("999999999", "net")
-    except Refusal:
-        return {"original": original, "corrected": "unreadable or missing link is refused"}
-    raise Refusal("the corrected reader accepted a missing namespace link")
+        result = json.loads(out)
+    except ValueError:
+        raise Refusal("the B-1 helper output is not JSON") from None
+    if result.get("result") == "refused":
+        original = "reproduced: the dedicated identity cannot read the host namespace link and the corrected reader refuses"
+    elif result.get("result") == "identity" and result.get("value") == host_net:
+        original = "not reproducible on this image: the link is readable and equals the supervisor's host identity"
+    else:
+        raise Refusal("the B-1 helper returned an unexpected result")
+    return {"original": original, "corrected": _assert_namespace_logic(host_net)}
+
+
+def _no_bytecode(root):
+    found = []
+    for directory, dirs, files in os.walk(root, followlinks=False, onerror=lambda e: (_ for _ in ()).throw(Refusal("cannot enumerate the staging tree"))):
+        found += [os.path.join(directory, n) for n in dirs + files if n == "__pycache__" or n.endswith(".pyc")]
+    if found:
+        raise Refusal(f"compiled bytecode appeared in the trusted staging tree: {found[:3]}")
+    return "none"
+
+
+def _socket_policy_control(uid, gid, root="/tmp"):
+    """A real narrow negative control of the socket policy with HARMLESS synthetic AF_UNIX sockets in a campaign-owned
+    temporary directory: a socket the dedicated identity could connect to must be refused, a protected one must pass.
+    No real service is contacted and no permission of an existing socket is changed."""
+    import shutil
+    import socket
+    import tempfile
+
+    directory = os.path.realpath(tempfile.mkdtemp(dir=root, prefix="sp-sockctl-"))
+    socks = []
+    try:
+        os.chmod(directory, 0o755)
+        bad, good = os.path.join(directory, "prohibited.sock"), os.path.join(directory, "protected.sock")
+        for path, mode in ((bad, 0o666), (good, 0o600)):
+            sock = socket.socket(socket.AF_UNIX)
+            socks.append(sock)
+            sock.bind(path)
+            os.chmod(path, mode)
+        refused = None
+        try:
+            rp.enforce_sockets([directory], uid, gid, accepted={})
+        except Refusal as error:
+            refused = str(error)
+        if refused is None or bad not in refused or good in refused:
+            raise Refusal("the prohibited synthetic socket was not refused for the right reason")
+        os.unlink(bad)
+        passed = rp.enforce_sockets([directory], uid, gid, accepted={})
+        if passed["sockets"] != 1:
+            raise Refusal("the protected synthetic socket was not the only one inventoried")
+        return "prohibited refused, protected accepted"
+    finally:
+        for sock in socks:
+            sock.close()
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def _reproduce_b4():

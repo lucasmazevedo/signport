@@ -10,8 +10,10 @@
 # (browser_runtime_prep.py, browser_standin_supervisor.py, browser_standin_campaign.py); this file only stages them
 # root-owned, creates a synthetic marker, runs the supervisor and reports. The supervisor (root) owns the stand-in as a
 # child process, bounds every wait, inspects it FROM OUTSIDE through /proc/<pid> and nsenter, and decides. Anything the
-# stand-in writes is an untrusted claim: it is read only after the boundary is confirmed inactive, through a
-# descriptor-based reader, and never changes the verdict.
+# stand-in writes is an untrusted claim: it is read per case, after that case's processes are confirmed gone and
+# BEFORE any runtime resource is removed, through a descriptor-based reader, kept in the case outcome, and never
+# changes the verdict. A required claim that cannot be read fails its case. A failed setup check forbids releasing any
+# stand-in. Privileged commands use /usr/bin/python3 -B -I (no PATH or secure_path lookup, no bytecode in staging).
 #
 # Cases (each with the expectation the supervisor must reach):
 #   positive-isolated                    all trusted checks pass, stand-in released, claim reported as untrusted data
@@ -22,8 +24,10 @@
 #   negative-early-exit                  stand-in exits before READY: refused
 # Setup checks recorded in the same evidence: exclusive account, complete read-only root-owned staging, runner home /
 # workspace / temp / the five file commands / a synthetic marker inaccessible (permission arithmetic AND an actual
-# access attempt as the dedicated user), the synthetic-socket and real-socket policy, host-side positive control for
-# connectivity, user-namespace policy, and assertion-based reproductions of the original B-1, B-4 and B-6 defects.
+# access attempt as the dedicated user), a negative control of the socket policy with harmless synthetic AF_UNIX
+# sockets in a campaign-owned temporary directory (a prohibited one refused, a protected one accepted), the real-socket
+# policy (only the system D-Bus socket is accepted; nothing is widened), host-side positive control for
+# connectivity, user-namespace policy, and assertion-based reproductions of the original B-1 (helper run as the dedicated identity plus the corrected comparison on the real host identity), B-4 and B-6 defects.
 # Whatever the first real run shows about unlisted sockets is evidence for the maintainer, not an error to silence.
 name: PROPOSAL browser-free isolation campaign
 on:
@@ -74,7 +78,7 @@ jobs:
         run: |
           set -uo pipefail
           status=0
-          sudo python3 -I /opt/signport-run/tools/ci/browser_standin_campaign.py \
+          sudo /usr/bin/python3 -B -I /opt/signport-run/tools/ci/browser_standin_campaign.py \
             --evidence "$RUNNER_TEMP/standin-evidence.json" \
             --runner-uid "$(id -u)" \
             --runner-home "$HOME" \
@@ -101,7 +105,7 @@ jobs:
           status=0
           if [ -d /opt/signport-run ] || [ -n "$(getent passwd sp-run)" ] || [ -d /var/lib/sp-run-tmp ]; then
             if [ -f /opt/signport-run/tools/ci/browser_standin_campaign.py ]; then
-              sudo python3 -I /opt/signport-run/tools/ci/browser_standin_campaign.py --fallback-cleanup || status=$?
+              sudo /usr/bin/python3 -B -I /opt/signport-run/tools/ci/browser_standin_campaign.py --fallback-cleanup || status=$?
             else
               echo 'residue exists but the trusted cleanup code is gone: manual attention needed'
               status=1

@@ -240,7 +240,8 @@ class Supervised:
 
     def wait_exit(self, timeout):
         """Wait for the child to exit while draining its stdout, so a child that writes more than the pipe holds cannot
-        block on its own output. At most MAX_OUTPUT_BYTES are kept, the rest is discarded; the wait has a deadline."""
+        block on its own output. The ABSOLUTE deadline is checked on every iteration, also while the child keeps
+        writing; each read is at most 64 KiB; at most MAX_OUTPUT_BYTES are kept and the rest is discarded."""
         end = self.clock() + timeout
         while True:
             code = self.child.poll()
@@ -250,8 +251,8 @@ class Supervised:
                 room = MAX_OUTPUT_BYTES - len(self.output)
                 if room > 0:
                     self.output += data[:room]
-                if data:
-                    continue
+                if not data and code is None:
+                    code = self.child.poll()  # end of file: the child closed its output, exit is imminent
             if code is not None:
                 return code
             if self.clock() >= end:
@@ -364,7 +365,7 @@ def probe_argv(pid, uid, gid, python, module):
     to the dedicated identity. The helper is our own staged code; its output is validated, not trusted."""
     return nsenter_prefix(pid) + [
         "setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "--inh-caps=-all", "--ambient-caps=-all",
-        "--bounding-set=-all", "--no-new-privs", python, "-I", module, "probe",
+        "--bounding-set=-all", "--no-new-privs", python, "-B", "-I", module, "probe",
     ]
 
 
@@ -437,14 +438,19 @@ def _read_bytes(path):
         return b"\xff"  # unreadable evidence: makes check_environ refuse, never pass
 
 
-def verdict(results, expect="pass", expected_failures=()):
-    """`pass`: every check ok. `reject`: the case is a negative control and the named checks MUST fail (and nothing
-    else is required). A negative control that is accepted is a campaign failure."""
+def verdict(results, expect="pass", expected_failures=(), require_ok=(), exact=False):
+    """`pass`: every check ok. `reject`: the case is a negative control; the named checks MUST fail, every check in
+    `require_ok` (the process identity before and after) MUST be ok so that the rejection comes from a real inspection
+    and not from a vanished or unreadable process, and with `exact` NO other check may fail. A negative control that is
+    accepted, or rejected for another reason, is a campaign failure."""
     failed = sorted(name for name, r in results.items() if not r["ok"])
     if expect == "pass":
         return {"ok": not failed, "failed": failed}
     missing = [name for name in expected_failures if name not in failed]
-    return {"ok": bool(failed) and not missing, "failed": failed, "missingExpectedFailures": missing}
+    unsound = [name for name in require_ok if not results.get(name, {}).get("ok")]
+    unexpected = sorted(set(failed) - set(expected_failures)) if exact else []
+    return {"ok": bool(failed) and not missing and not unsound and not unexpected, "failed": failed,
+            "missingExpectedFailures": missing, "unsoundInspection": unsound, "unexpectedFailures": unexpected}
 
 
 # ---- cleanup (N-5) ---------------------------------------------------------------------------------------------

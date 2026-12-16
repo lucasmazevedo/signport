@@ -798,6 +798,14 @@ def preflight(environ=os.environ, proc_root="/proc"):
     return results
 
 
+def namespace_read_attempt(pid, kind, proc_root="/proc"):
+    """What THIS process (run as the dedicated identity) can learn about a namespace link: its identity, or the refusal."""
+    try:
+        return {"result": "identity", "value": read_namespace(pid, kind, proc_root)}
+    except Refusal as error:
+        return {"result": "refused", "error": str(error)[:120]}
+
+
 def access_attempt(path, kind):
     """What THIS process (run as the dedicated identity by the supervisor) is actually allowed to do. Nothing is opened,
     created or modified: `os.access` with effective ids only asks the kernel. Used next to the permission arithmetic,
@@ -816,6 +824,9 @@ def main(argv=None):
     render.add_argument("--root", required=True)
     sub.add_parser("preflight")
     sub.add_parser("probe")
+    ns_read = sub.add_parser("ns-read")
+    ns_read.add_argument("--pid", required=True)
+    ns_read.add_argument("--kind", choices=("net", "pid", "user"), required=True)
     access = sub.add_parser("access")
     access.add_argument("--path", required=True)
     access.add_argument("--kind", choices=("traverse", "read", "write"), required=True)
@@ -826,6 +837,8 @@ def main(argv=None):
                 sys.stdout.write(render_profile(handle.read(), args.root))
         elif args.command == "preflight":
             print(json.dumps(preflight(), sort_keys=True))
+        elif args.command == "ns-read":
+            print(json.dumps(namespace_read_attempt(args.pid, args.kind), sort_keys=True))
         elif args.command == "probe":
             print(json.dumps(probe_all(), sort_keys=True))
         else:
