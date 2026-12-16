@@ -334,7 +334,7 @@ describe("external observation points and the smoke scope", () => {
     expect(exitCode).toBe(EXIT.PASSED);
     expect(phases.map(([phase]) => phase)).toEqual(["browser-up", "host-live"]);
     expect(phases[0][1]).toBe(1); // after the first launch, before the second profile exists
-    expect(phases[1][1]).toBe(1);
+    expect(phases[1][1]).toBe(4); // the silent-host scenario of the first target: its profile is the fourth launch
     expect(evidence.counts.passed).toBe(2 * SCENARIOS_PER_TARGET);
   });
   it("stops the run, launching nothing further, when the observation refuses", async () => {
@@ -351,17 +351,18 @@ describe("external observation points and the smoke scope", () => {
     expect(w.launches.length).toBe(1);
     expect(w.removed.sort()).toEqual(w.created.sort());
   });
-  it("the smoke scope runs exactly the two isolation launches, counts the rest as blocked, and is not a full pass", async () => {
+  it("the smoke scope runs the two isolation launches and one held silent host, counts the rest as blocked, and is not a full pass", async () => {
     const w = world();
     const { evidence, exitCode } = await run({ ...w.deps, scope: "smoke" });
     expect([exitCode, evidence.status, evidence.scope]).toEqual([EXIT.PASSED, STATUS.PASSED, "smoke"]);
-    expect(w.launches.length).toBe(2);
+    expect(w.launches.length).toBe(3);
     expect(evidence.scenarios.map((scenario) => scenario.id)).toEqual([
       "smoke: registered profile",
       "smoke: unregistered profile",
+      "smoke: silent host held for observation",
     ]);
-    expect(evidence.counts.passed).toBe(2);
-    expect(evidence.counts.blocked).toBe(2 * SCENARIOS_PER_TARGET - 2);
+    expect(evidence.counts.passed).toBe(3);
+    expect(evidence.counts.blocked).toBe(2 * SCENARIOS_PER_TARGET - 3);
     expect(evidence.isolation.status).toBe("passed");
   });
   it("the full scope is the default and records no scope", async () => {

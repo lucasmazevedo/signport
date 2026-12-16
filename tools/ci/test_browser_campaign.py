@@ -493,7 +493,7 @@ class FakeOps:
 
     def __init__(self, tmp, mode="ok", counts=None, observe_ok=True):
         self.tmp, self.mode, self.observe_ok = tmp, mode, observe_ok
-        self.counts = counts or {"passed": 2, "failed": 0, "skipped": 0, "blocked": 144}
+        self.counts = counts or {"passed": 3, "failed": 0, "skipped": 0, "blocked": 143}
         self.observed, self.current = [], None
         self.script = os.path.join(tmp, "harness.py")
         open(self.script, "w").write(HARNESS)
@@ -560,7 +560,7 @@ class BrowserPhase(unittest.TestCase):
         self.assertTrue(outcome["ok"])
         self.assertEqual(ops.observed, ["browser-up", "host-live"])
         self.assertEqual((outcome["exitCode"], outcome["released"]), (0, True))
-        self.assertEqual(outcome["result"]["counts"]["passed"], 2)
+        self.assertEqual(outcome["result"]["counts"]["passed"], 3)
 
     def test_a_full_phase_needs_every_planned_scenario(self):
         _ops, outcome = self.run_phase("full")
@@ -600,7 +600,7 @@ class BrowserPhase(unittest.TestCase):
         self.assertEqual(ops.processes(), [])
 
     def test_check_result_requires_the_exact_shape(self):
-        good = {"status": "PASSED", "executed": True, "reasons": [], "scope": "smoke", "counts": {"passed": 2, "failed": 0}, "cleanup": {"ok": True},
+        good = {"status": "PASSED", "executed": True, "reasons": [], "scope": "smoke", "counts": {"passed": 3, "failed": 0}, "cleanup": {"ok": True},
                 "browser": {"treeVerifiedAfterRun": True}, "registrationsUnchanged": True, "isolation": {"status": "passed"}}
         self.assertEqual(bc.check_result(good, "smoke", 146), [])
         for key, value in (("status", "FAILED"), ("reasons", ["x"]), ("cleanup", {"ok": False}), ("registrationsUnchanged", False), ("isolation", {"status": "failed"})):

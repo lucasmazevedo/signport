@@ -466,7 +466,7 @@ def check_result(evidence, scope, planned):
     if evidence.get("reasons"):
         problems.append(f"the harness reports reasons: {str(evidence.get('reasons'))[:200]}")
     if scope == "smoke":
-        if evidence.get("scope") != "smoke" or counts.get("passed") != 2 or counts.get("failed") != 0:
+        if evidence.get("scope") != "smoke" or counts.get("passed") != 3 or counts.get("failed") != 0:
             problems.append(f"smoke counts are {counts}")
     elif scope == "full":
         if counts.get("passed") != planned or any(counts.get(k) for k in ("failed", "skipped", "blocked")):

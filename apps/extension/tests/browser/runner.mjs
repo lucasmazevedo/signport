@@ -352,6 +352,21 @@ export async function run(deps) {
       return { failures, lines };
     };
 
+    // The native host of the registered profile exits when its popup is done, so the host-live observation needs a host that is
+    // ALIVE: the silent-host scenario holds one until the extension's own timeout. The request reaching the host (the trace)
+    // proves it is running; the external observation happens then, and the scenario result is awaited afterwards.
+    const heldPopup = async (opened, scenario) => {
+      if (!deps.observe) return popup(opened, scenario);
+      const running = popup(opened, scenario);
+      running.catch(() => {});
+      for (let waited = 0; (await deps.fs.readTrace(opened.space, scenario.id)).length === 0; waited += 100) {
+        if (waited >= 20_000) throw new Error("the silent host never received the request, so it cannot be observed");
+        await new Promise((resolve) => deps.clock.setTimeout(resolve, 100));
+      }
+      await deps.observe("host-live");
+      return running;
+    };
+
     // 3. Discovery isolation: the same host name, registered in one profile and absent from another that exists at once.
     const first = targets[0];
     const registered = await open("isolation profile A", first);
@@ -365,7 +380,6 @@ export async function run(deps) {
       texts: { status: "^Connected$", error: "^—$" },
       trace: [["getVersion"], ["getVersion", "getCapabilities"]],
     });
-    await deps.observe?.("host-live");
     const unregistered = await open("isolation profile B", first);
     const stateBefore = (await deps.fs.readTrace(registered.space)).length;
     const negative = await popup(unregistered, {
@@ -392,7 +406,7 @@ export async function run(deps) {
     };
     if (evidence.isolation.status !== "passed") return;
     if (deps.scope === "smoke") {
-      // The smoke scope stops after the discovery-isolation experiment. Its two launches are recorded as scenarios of their own.
+      // The smoke scope stops after the discovery-isolation experiment and one held silent host (for the observation). Its launches are recorded as scenarios of their own.
       record(
         { id: "smoke: registered profile", group: "smoke", target: first, label: LABEL(first) },
         positive.failures,
@@ -400,6 +414,14 @@ export async function run(deps) {
       record(
         { id: "smoke: unregistered profile", group: "smoke", target: first, label: LABEL(first) },
         negative.failures,
+      );
+      const held = await open(`${first} silent host profile`, first);
+      await held.register();
+      const heldResult = await heldPopup(held, DEDICATED[0]);
+      await held.session.close();
+      record(
+        { id: "smoke: silent host held for observation", group: "smoke", target: first, label: LABEL(first) },
+        heldResult.failures,
       );
       evidence.scope = "smoke";
       return;
@@ -430,7 +452,7 @@ export async function run(deps) {
         if (interrupted) break;
         const dedicated = await open(`${target} ${scenario.id} profile`, target);
         await dedicated.register();
-        const result = await popup(dedicated, scenario);
+        const result = target === first ? await heldPopup(dedicated, scenario) : await popup(dedicated, scenario);
         record({ id: `${target}: ${scenario.id}`, group: "basic", target, label }, result.failures);
         await dedicated.session.close();
       }
