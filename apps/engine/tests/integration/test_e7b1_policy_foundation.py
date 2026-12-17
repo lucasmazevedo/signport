@@ -32,6 +32,7 @@ from support.engine import (
 from support.icp_policy import (
     SYNTHETIC_CNPJ,
     LpaItem,
+    attach_lpa,
     gentime,
     lpa_signer,
     octet,
@@ -66,6 +67,7 @@ from signport_engine.policies.icp_brasil.basis import OFFICIAL_BASIS, NormativeB
 from signport_engine.policies.icp_brasil.binding import binding_for, check_state_policy
 from signport_engine.policies.icp_brasil.bundle import PolicyBundle, load_policy_bundle
 from signport_engine.policies.icp_brasil.lpa import ITI_CNPJ, LpaStatus, authenticate_lpa
+from signport_engine.policies.icp_brasil.lpa_cms import MAX_CMS_BYTES, AttachedCmsError, detach_attached_cms
 from signport_engine.policies.icp_brasil.registry import (
     REGISTRY,
     ROOT_V5,
@@ -1686,3 +1688,307 @@ def test_expected_attribute_never_comes_from_the_frozen_bytes(prepare: Any) -> N
     )
     with pytest.raises(StateIntegrityError):
         check_state_policy("icpbr-pades-rb", decoded, ENABLED)
+
+
+# ===================================================================== attached CMS (ITI, 2026-12-17)
+# The one other representation of the LPA signature that is accepted; see lpa_cms.py. Synthetic only.
+MALFORMED = "LPA_SIGNATURE_MALFORMED"
+MISMATCH = "LPA_CONTENT_MISMATCH"
+
+
+def attached(lab: Lab, lpa: bytes, **kw: Any) -> bytes:
+    signing_time = kw.pop("signing_time", None)
+    return attach_lpa(sign_lpa(lpa, lab.signer, signing_time=signing_time), lpa, **kw)
+
+
+def refused(lpa: bytes, signature: bytes) -> str:
+    with pytest.raises(AttachedCmsError) as caught:
+        detach_attached_cms(lpa, signature)
+    return caught.value.reason
+
+
+# ------------------------------------------------------------------------------ acceptance
+@pytest.mark.parametrize("kw", [{}, {"segment": 7}, {"segment": None}, {"indefinite_certificates": False}])
+def test_attached_ber_with_identical_content_is_authenticated(
+    tmp_path: Path, lab: Lab, kw: dict[str, Any]
+) -> None:
+    lpa = make_lpa(lab)
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=attached(lab, lpa, **kw)), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.AUTHENTICATED, "LPA_AUTHENTICATED")
+    assert result.signer_certificate_sha256 == hashlib.sha256(lab.signer.der).hexdigest()
+
+
+def test_detached_der_is_unchanged(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    detached = sign_lpa(lpa, lab.signer)
+    bundle = load(tmp_path / "d", lab, lpa=lpa, signature=detached)
+    again = load(tmp_path / "a", lab, lpa=lpa, signature=attached(lab, lpa))
+    first = authenticate(bundle, lab, tmp_path)
+    second = authenticate(again, lab, tmp_path)
+    assert first.reason == second.reason == "LPA_AUTHENTICATED"
+    assert (first.signer_certificate_sha256, first.signed_at) == (
+        second.signer_certificate_sha256,
+        second.signed_at,
+    )
+
+
+def test_signing_time_survives_the_attached_form(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    signature = attached(lab, lpa, signing_time=NOW - dt.timedelta(days=2))
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=signature), lab, tmp_path)
+    assert result.reason == "LPA_AUTHENTICATED"
+    assert result.signed_at == NOW - dt.timedelta(days=2)
+
+
+def test_reduction_keeps_every_signed_byte(lab: Lab) -> None:
+    from asn1crypto import cms
+
+    lpa = make_lpa(lab)
+    detached = sign_lpa(lpa, lab.signer, signing_time=NOW - dt.timedelta(days=1))
+    reduced = detach_attached_cms(lpa, attach_lpa(detached, lpa))
+    original = cms.ContentInfo.load(detached)["content"]
+    rebuilt = cms.ContentInfo.load(reduced, strict=True)["content"]
+    assert rebuilt["signer_infos"].dump() == original["signer_infos"].dump()
+    assert rebuilt["digest_algorithms"].dump() == original["digest_algorithms"].dump()
+    assert rebuilt["encap_content_info"]["content"].native is None  # detached again
+    assert [c.dump() for c in rebuilt["certificates"]] == [c.dump() for c in original["certificates"]]
+
+
+# ------------------------------------------------------------------- content binding
+def test_modified_embedded_content_is_refused(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    signature = attached(lab, lpa, segment=None)
+    at = signature.index(lpa)
+    forged = bytearray(signature)
+    forged[at + len(lpa) // 2] ^= 0x01
+    assert refused(lpa, bytes(forged)) == MISMATCH
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=bytes(forged)), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, MISMATCH)
+
+
+def test_modified_external_lpa_is_refused(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    other = make_lpa(lab, next_update=NOW + dt.timedelta(days=61))
+    signature = attached(lab, lpa)  # embeds and signs `lpa`, but the provisioned file is `other`
+    assert refused(other, signature) == MISMATCH
+    result = authenticate(load(tmp_path, lab, lpa=other, signature=signature), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, MISMATCH)
+
+
+def test_embedded_content_that_is_a_prefix_or_extension_is_refused(lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    assert refused(lpa + b"\x00", attached(lab, lpa)) == MISMATCH
+    assert refused(lpa[:-1], attached(lab, lpa)) == MISMATCH
+    assert refused(lpa, attached(lab, lpa + b"\x00")) == MISMATCH
+
+
+def test_signature_over_other_content_inside_an_honest_container(tmp_path: Path, lab: Lab) -> None:
+    """The container embeds exactly the provisioned LPA, but the signature covers other bytes."""
+    lpa = make_lpa(lab)
+    other = make_lpa(lab, next_update=NOW + dt.timedelta(days=61))
+    swapped = attach_lpa(sign_lpa(other, lab.signer), lpa)
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=swapped), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, MISMATCH)
+
+
+# ----------------------------------------------------------------- signature tampering
+def test_signature_value_and_signed_attributes_tampering(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    signature = attached(lab, lpa, signing_time=NOW - dt.timedelta(days=1))
+    value = bytearray(signature)
+    value[-12] ^= 0xFF  # inside the RSA signature value (the trailer is five end-of-contents pairs)
+    bad_value = authenticate(load(tmp_path / "v", lab, lpa=lpa, signature=bytes(value)), lab, tmp_path)
+    assert (bad_value.status, bad_value.reason) == (LpaStatus.FAILED, "LPA_SIGNATURE_INVALID")
+    time_at = signature.rindex(b"\x17\x0d") + 4  # last UTCTime: signingTime, after the certificates
+    attrs = bytearray(signature)
+    attrs[time_at] ^= 0x01
+    bad_attrs = authenticate(load(tmp_path / "a", lab, lpa=lpa, signature=bytes(attrs)), lab, tmp_path)
+    assert bad_attrs.status is LpaStatus.FAILED
+    assert bad_attrs.reason == "LPA_SIGNATURE_INVALID"
+
+
+# --------------------------------------------------------- ambiguous or unsupported shapes
+def _surgery(lab: Lab) -> tuple[bytes, bytes]:
+    lpa = make_lpa(lab)
+    return lpa, attached(lab, lpa, segment=None)
+
+
+def test_unsupported_and_ambiguous_representations_are_malformed(lab: Lab) -> None:
+    lpa, good = _surgery(lab)
+    assert detach_attached_cms(lpa, good)  # control
+    eoc = b"\x00\x00"
+    cases: dict[str, bytes] = {
+        "trailing data": good + b"\x00",
+        "trailing end-of-contents": good + eoc,
+        "truncated": good[:-2],
+        "truncated mid-signature": good[: len(good) // 2],
+        "empty": b"",
+        "not a sequence": b"\x31" + good[1:],
+        "definite outer, wrong length": b"\x30\x05" + good[2:],
+        "wrong content type": good.replace(
+            bytes.fromhex("2a864886f70d010702"), bytes.fromhex("2a864886f70d010701"), 1
+        ),
+        "wrong eContentType": good.replace(
+            bytes.fromhex("2a864886f70d010701"), bytes.fromhex("2a864886f70d010707"), 1
+        ),
+        "high tag number": good[:1] + b"\x1f\x00" + good[1:],
+        "indefinite on a primitive tag": attach_lpa(
+            sign_lpa(lpa, lab.signer), lpa, content_element=b"\x04\x80" + lpa + b"\x00\x00"
+        ),
+    }
+    for label, data in cases.items():
+        assert refused(lpa, data) == MALFORMED, label
+
+
+def test_nested_or_indefinite_segments_are_malformed(lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    detached = sign_lpa(lpa, lab.signer)
+
+    def build(element: bytes) -> bytes:
+        return attach_lpa(detached, lpa, content_element=element)
+
+    one = b"\x04" + _len(len(lpa)) + lpa
+    assert detach_attached_cms(lpa, build(b"\x24\x80" + one + b"\x00\x00"))  # control: honest segment
+    assert detach_attached_cms(lpa, build(one))  # control: primitive
+    assert refused(lpa, build(b"\x24\x80" + b"\x24\x80" + one + b"\x00\x00" + b"\x00\x00")) == MALFORMED
+    assert refused(lpa, build(b"\x24\x80" + b"\x04\x80" + lpa + b"\x00\x00" + b"\x00\x00")) == MALFORMED
+    assert refused(lpa, build(b"\x24\x80\x00\x00")) == MALFORMED  # constructed, no segment
+    assert (
+        refused(lpa, build(b"\x24\x80" + b"\x0c" + one[1:] + b"\x00\x00")) == MALFORMED
+    )  # not an OCTET STRING
+    assert refused(lpa, build(one + one)) == MALFORMED  # two content elements
+
+
+def test_structure_outside_the_grammar_is_malformed(lab: Lab) -> None:
+    from asn1crypto import cms
+
+    lpa = make_lpa(lab)
+    detached = sign_lpa(lpa, lab.signer)
+    good = attach_lpa(detached, lpa)
+    info = cms.ContentInfo.load(detached)["content"]["signer_infos"].dump()
+    # a second signer (the SET content repeated)
+    two = b"\x31" + _len(len(info) - _hdr(info) + len(info) - _hdr(info)) + info[_hdr(info) :] * 2
+    assert refused(lpa, good.replace(info, two, 1)) == MALFORMED
+    # a crls [1] element before signerInfos
+    assert refused(lpa, good.replace(info, b"\xa1\x00" + info, 1)) == MALFORMED
+    # an unknown extra element after signerInfos
+    assert refused(lpa, good.replace(info, info + b"\x05\x00", 1)) == MALFORMED
+    # signerInfos with an indefinite length
+    assert refused(lpa, good.replace(info, b"\x31\x80" + info[_hdr(info) :] + b"\x00\x00", 1)) == MALFORMED
+    digests = cms.ContentInfo.load(detached)["content"]["digest_algorithms"].dump()
+    assert (
+        refused(lpa, good.replace(digests, b"\x31\x80" + digests[_hdr(digests) :] + b"\x00\x00", 1))
+        == MALFORMED
+    )
+    # a certificate set holding something other than a definite Certificate
+    assert refused(lpa, good.replace(b"\xa0\x80\x30\x82", b"\xa0\x80\x31\x82", 1)) == MALFORMED
+
+
+def _hdr(blob: bytes) -> int:
+    return 2 if blob[1] < 0x80 else 2 + (blob[1] & 0x7F)
+
+
+def _len(size: int) -> bytes:
+    if size < 0x80:
+        return bytes([size])
+    raw = size.to_bytes((size.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(raw)]) + raw
+
+
+def test_non_minimal_and_oversized_lengths_are_malformed(lab: Lab) -> None:
+    lpa, good = _surgery(lab)
+    # a long-form length for a short value inside the covered SignedData version
+    assert refused(lpa, good.replace(b"\x02\x01\x01", b"\x02\x81\x01\x01", 1)) == MALFORMED
+    # a length that runs past the end of the data
+    assert refused(lpa, good.replace(b"\x02\x01\x01", b"\x02\x84\x7f\xff\xff\xff\x01", 1)) == MALFORMED
+    assert refused(lpa, b"\x30" * (MAX_CMS_BYTES + 1)) == MALFORMED
+
+
+def test_nesting_bombs_are_bounded(lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    bomb = b"\x30\x80" * 20000 + b"\x00\x00" * 20000
+    assert refused(lpa, bomb[:MAX_CMS_BYTES]) == MALFORMED
+    deep = b"\x30\x80\x06\x09" + bytes.fromhex("2a864886f70d010702") + b"\xa0\x80" + b"\x30\x80" * 40
+    assert refused(lpa, deep + b"\x00\x00" * 42) == MALFORMED
+    many = b"\x24\x80" + b"\x04\x00" * 5000 + b"\x00\x00"
+    assert (
+        refused(lpa, b"\x30\x80\x06\x09" + bytes.fromhex("2a864886f70d010702") + many + b"\x00\x00")
+        == MALFORMED
+    )
+
+
+def test_a_reader_defect_is_a_refusal_not_an_acceptance(
+    tmp_path: Path, lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lpa = make_lpa(lab)
+    bundle = load(tmp_path, lab, lpa=lpa, signature=attached(lab, lpa))
+
+    def broken(*_: object) -> bytes:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr("signport_engine.policies.icp_brasil.lpa.detach_attached_cms", broken)
+    result = authenticate(bundle, lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, MALFORMED)
+
+
+# ----------------------------------------------------- the rest of the controls still apply
+def test_untrusted_signer_in_an_attached_signature_is_not_trusted(tmp_path: Path, lab: Lab) -> None:
+    rogue_root = make_root("ROGUE ROOT - NOT TRUSTED")
+    rogue_ca = make_intermediate(rogue_root, "ROGUE CA")
+    signer = lpa_signer(rogue_ca)
+    lpa = make_lpa(lab)
+    signature = attach_lpa(sign_lpa(lpa, signer, chain=(rogue_ca, rogue_root)), lpa)
+    bundle = load(
+        tmp_path,
+        lab,
+        lpa=lpa,
+        signature=signature,
+        certificates=(rogue_ca.der,),
+        crls=(crl(rogue_root), crl(rogue_ca)),
+    )
+    result = authenticate(bundle, lab, tmp_path)
+    assert result.status is not LpaStatus.AUTHENTICATED
+    assert "CHAIN" in result.reason
+
+
+def test_revoked_signer_in_an_attached_signature_fails(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    crls = (crl(lab.pki.root), crl(lab.pki.intermediate, revoked=(lab.signer.cert,)))
+    bundle = load(tmp_path, lab, lpa=lpa, signature=attached(lab, lpa), crls=crls)
+    result = authenticate(bundle, lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, "LPA_SIGNER_REVOCATION_FAILED")
+
+
+def test_missing_revocation_evidence_stays_indeterminate(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=attached(lab, lpa), crls=()), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.INDETERMINATE, "LPA_SIGNER_REVOCATION_INDETERMINATE")
+
+
+def test_wrong_signer_identity_in_an_attached_signature_fails(tmp_path: Path, lab: Lab) -> None:
+    lpa = make_lpa(lab)
+    signer = lpa_signer(lab.pki.intermediate, cnpj="99888777000166")
+    signature = attach_lpa(sign_lpa(lpa, signer), lpa)
+    result = authenticate(load(tmp_path, lab, lpa=lpa, signature=signature, signer=signer), lab, tmp_path)
+    assert (result.status, result.reason) == (LpaStatus.FAILED, "LPA_SIGNER_IDENTITY_MISMATCH")
+
+
+def test_freshness_controls_are_unchanged_for_the_attached_form(tmp_path: Path, lab: Lab) -> None:
+    """Container verification is one thing, normative acceptance another: a perfect container does
+    not outrun ``nextUpdate`` or the 90-day horizon (the published ITI LPA is in the second case until
+    its cycle begins)."""
+    soon = make_lpa(lab, next_update=NOW + dt.timedelta(hours=1))
+    bundle = load(tmp_path / "a", lab, lpa=soon, signature=attached(lab, soon))
+    late = authenticate(bundle, lab, tmp_path, now=bundle.lpa.next_update + dt.timedelta(seconds=1))
+    assert (late.status, late.reason) == (LpaStatus.FAILED, "LPA_EXPIRED")
+    far = make_lpa(lab, next_update=NOW + dt.timedelta(days=91))
+    signature = attached(lab, far, signing_time=NOW - dt.timedelta(days=2))
+    assert detach_attached_cms(far, signature)  # the container is fine ...
+    result = authenticate(load(tmp_path / "b", lab, lpa=far, signature=signature), lab, tmp_path)
+    assert (result.status, result.reason) == (
+        LpaStatus.FAILED,
+        "LPA_DATES_INCOHERENT",
+    )  # ... the dates are not
+    on_the_day = NOW + dt.timedelta(days=1)  # exactly 90 days before nextUpdate
+    ok = authenticate(load(tmp_path / "c", lab, lpa=far, signature=signature), lab, tmp_path, now=on_the_day)
+    assert ok.reason == "LPA_AUTHENTICATED"

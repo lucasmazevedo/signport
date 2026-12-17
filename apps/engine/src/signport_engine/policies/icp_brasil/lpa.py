@@ -3,8 +3,10 @@
 
 The LPA is AUTHENTICATED only when every condition holds:
 
-1. the detached CMS signature verifies over the exact LPA bytes (contentType id-data,
-   messageDigest of the LPA, RSA PKCS#1 v1.5 over the signed attributes);
+1. the CMS signature verifies over the exact LPA bytes (contentType id-data, messageDigest of the
+   LPA, RSA PKCS#1 v1.5 over the signed attributes). It is detached DER; the one other accepted
+   form is the ITI's attached BER of 2026-12 (``lpa_cms``), whose embedded content must equal the
+   provisioned LPA bytes and which is reduced to the detached form before any of this runs;
 2. the signer is the ITI: CNPJ in the ICP-Brasil otherName 2.16.76.1.3.3 (never Subject/CN/OU);
 3. the certificate fits the role: ICP-Brasil legal-person certificate (otherNames 2.16.76.1.3.3
    and 2.16.76.1.3.4), signature certificate policy (A1 to A4 arcs), digitalSignature, and no EKU
@@ -60,6 +62,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from signport_engine.policies.icp_brasil.basis import ITI_CNPJ, LPA_SIGNER_ANCHORS, current_basis
 from signport_engine.policies.icp_brasil.bundle import PolicyBundle
+from signport_engine.policies.icp_brasil.lpa_cms import AttachedCmsError, detach_attached_cms
 from signport_engine.validation.certificate import (
     LibraryOutcome,
     ValidationExecutionError,
@@ -168,9 +171,35 @@ def _signer(signed_data: cms.SignedData, info: cms.SignerInfo) -> asn1_x509.Cert
     return next(iter(distinct.values()))
 
 
+def _is_attached(signature_der: bytes) -> bool:
+    """True when the signature embeds its content. Only decides the route: a structure that cannot be
+    read here takes the detached route and is refused there, exactly as before."""
+    try:
+        info = cms.ContentInfo.load(signature_der, strict=True)
+        signed = cast(cms.SignedData, info["content"])
+        encap = cast(cms.EncapsulatedContentInfo, signed["encap_content_info"])
+        return info["content_type"].native == "signed_data" and encap["content"].native is not None
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def _verify_cms(lpa_der: bytes, signature_der: bytes) -> tuple[bytes, list[bytes], dt.datetime | None]:
-    """Conditions 1 and 7. Returns the signer certificate DER, the other embedded certificates and
-    the declared signingTime (None when absent)."""
+    """Conditions 1 and 7. The ITI's attached representation (2026-12) is first reduced, by the
+    bounded reader of ``lpa_cms``, to the detached DER form that is verified below, after its
+    embedded content has been compared byte for byte with the provisioned LPA."""
+    if _is_attached(signature_der):
+        try:
+            signature_der = detach_attached_cms(lpa_der, signature_der)
+        except AttachedCmsError as error:
+            raise _fail(error.reason) from None
+        except Exception:  # noqa: BLE001 - a defect of the reader is a refusal, never an acceptance
+            raise _fail("LPA_SIGNATURE_MALFORMED") from None
+    return _verify_detached(lpa_der, signature_der)
+
+
+def _verify_detached(lpa_der: bytes, signature_der: bytes) -> tuple[bytes, list[bytes], dt.datetime | None]:
+    """Returns the signer certificate DER, the other embedded certificates and the declared
+    signingTime (None when absent)."""
     try:
         content_info = cms.ContentInfo.load(signature_der, strict=True)
         if content_info["content_type"].native != "signed_data":

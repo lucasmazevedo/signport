@@ -94,3 +94,7 @@ E7a showed facts that make an implicit, download-based or library-driven approac
 - Remaining gates: E7c and E8; E7b awaits external review.
 
 E7b security review: [P1 E7b review](notes/P1-E7b-review.md). Publication and recovery: [ADR-0016](ADR-0016-durable-publication-authorization.md).
+
+## Proposed amendment (2026-12-18, pending maintainer approval): attached LPA signature
+
+The ITI republished `LPA_PAdES.p7s` on 2026-12-17 as an attached CMS in BER (indefinite lengths, segmented OCTET STRING), where the decision above and the code expected a detached DER signature. Proposal: the LPA signature path (and only it) also accepts that one representation, through the bounded reader `policies/icp_brasil/lpa_cms.py`, under these conditions: the embedded content equals, byte for byte, the provisioned LPA; every signed byte and every certificate is copied, never re-encoded; only the unsigned wrappers are re-emitted, producing the detached form that the unchanged verification then checks (digest, signature, identity, role, pinned path, strict revocation, freshness); anything else is `LPA_SIGNATURE_MALFORMED` or `LPA_CONTENT_MISMATCH`. Generic CMS handling elsewhere is unchanged. Does not activate any LPA identity. See [the republication note](notes/P2-D7-lpa-republication-2026-12-17.md) and [the temporal note](notes/P2-D7-lpa-temporal-semantics.md).

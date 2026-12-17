@@ -4,7 +4,7 @@ Plan: [`P2-D7-hardware-acceptance.md`](P2-D7-hardware-acceptance.md) §3.6 and �
 
 ## 1. Result in one paragraph
 
-The ITI republished `LPA_PAdES.der` and `LPA_PAdES.p7s` on 17/12/2026. The new pair is **authentic under the existing trust model** (checked outside the product with the two pinned roots, below), and the AD-RB 1.3 entry is unchanged. But the Engine **refuses it, correctly and fail-closed**, for a reason that is a change of publication format, not of policy: the new `.p7s` is an **attached** CMS (the LPA is embedded) in BER with indefinite lengths, where the Engine requires a **detached** DER signature (`LPA_SIGNATURE_MALFORMED`). Even with the container accepted, the new `nextUpdate` (01/04/2027) is more than 90 days after today, so the Engine's cycle rule would answer `LPA_DATES_INCOHERENT` until 31/12/2026. Accepting the new publication therefore needs a maintainer decision and a reviewed Engine change (§6). No fallback, converted file or relaxed check was used.
+The ITI republished `LPA_PAdES.der` and `LPA_PAdES.p7s` on 17/12/2026. The new pair is **authentic under the existing trust model** (checked outside the product with the two pinned roots, below), and the AD-RB 1.3 entry is unchanged. But the Engine **refuses it, correctly and fail-closed**, for a reason that is a change of publication format, not of policy: the new `.p7s` is an **attached** CMS (the LPA is embedded) in BER with indefinite lengths, where the Engine requires a **detached** DER signature (`LPA_SIGNATURE_MALFORMED`). Even with the container accepted, the new `nextUpdate` (01/04/2027) is more than 90 days after today, so the Engine's cycle rule would answer `LPA_DATES_INCOHERENT` until 2027-01-01T00:00:00Z. Accepting the new publication therefore needs a maintainer decision and a reviewed Engine change (§6). No fallback, converted file or relaxed check was used.
 
 ## 2. Reproduction (23:17 UTC, 17/12/2026, anonymous HTTP(S) GET, fresh empty directory)
 
@@ -48,7 +48,7 @@ Limit of this evidence: it is one reading by the orchestrator on one host, over 
 
 - **Trust anchors, signer identity rules, algorithms, AD-RB 1.3 period and digest: no change observed.**
 - **Container:** attached BER instead of detached DER. The signed attributes (content type, signing time, message digest) are those the Engine already checks. Attached content is not a new trust input *if* the Engine verifies that the embedded bytes equal the separately downloaded LPA; the Engine does not have that code path.
-- **Cycle:** the LPA now declares a next update 105 days ahead on 17/12/2026. DOC-ICP-15.03 Annex 3 §4.3 says "no máximo 90 dias", and the publication seems to be made ahead of its cycle, as in B-01 of P1-E8 §6 (the ITI listing page for the new cycle was not consulted). The Engine's rule `nextUpdate − now ≤ 90 d` is the interpretation recorded as decision A of B-01; it is not touched here. On 31/12/2026 and later the rule passes for this `nextUpdate`.
+- **Cycle:** the LPA now declares a next update 105 days ahead on 17/12/2026 (104 from the `.der` publication instant). DOC-ICP-15.03 Annex 3 §4.3 says "no máximo 90 dias", and the publication seems to be made ahead of its cycle, as in B-01 of P1-E8 §6 (the ITI listing page for the new cycle was not consulted). The Engine's rule `nextUpdate − now ≤ 90 d` is the interpretation recorded as decision A of B-01; it is not touched here. From 2027-01-01T00:00:00Z the rule passes for this `nextUpdate` (`nextUpdate - 90 d`); that shows only that the verification instant is within the horizon, not that the publication interval complies (see [P2-D7-lpa-temporal-semantics.md](P2-D7-lpa-temporal-semantics.md)).
 - The previous LPA expires on 01/01/2027, so a decision before that date is only needed if the official campaign must run on a basis with the previous or the new file.
 
 ## 6. Decisions required from the maintainer
@@ -57,10 +57,16 @@ Limit of this evidence: it is one reading by the orchestrator on one host, over 
    - **(a)** wait for the ITI to republish a detached DER `.p7s` (no code change; official-basis signing stays blocked until then); or
    - **(b)** approve an Engine change that accepts an attached CMS in BER for the LPA signature, *only* if the embedded content equals the pinned-by-hash LPA bytes, with the rest unchanged (anchors, identity, role, revocation, freshness), negative tests (mismatch, extra signers, wrong content type, truncated BER) and an independent security review before merge. This is a trust-boundary change.
 2. **Identity.** After (a) or (b), approve the new LPA identity (`ba303ed7…` and the corresponding `.p7s` hash) as the pinned basis, with the exact `nextUpdate` (01/04/2027) and the `sources.json` and D7 §3.6 updates, once the maintainer has reviewed §4.
-3. **Cycle rule.** Confirm that the 90-day rule stays as is (the official campaign then runs on or after 31/12/2026) or decide otherwise; the orchestrator does not recommend loosening it.
+3. **Cycle rule.** Confirm that the 90-day rule stays as is (the official campaign then runs on or after 2027-01-01T00:00:00Z) or decide otherwise; the orchestrator does not recommend loosening it.
 
 Until then: pins unchanged, the Engine unchanged, the §3.6 hashes are **not reproducible** (the old bytes are gone), official-basis signing and VALIDAR remain pending.
 
 ## 7. Not done
 
 No Engine, fixture, hash-pin or trust-bundle change; no fallback to an unverified policy file; no conversion of the new `.p7s` into a detached form; no freshness or expiry check disabled.
+
+## 8. Follow-up (18/12/2026)
+
+- The Engine candidate for decision 1(b) is a separate PR (`apps/engine/.../lpa_cms.py`); it is **not merged** and activates no LPA identity. With it, the new pair passes the container and the CMS signature in a local check and is still refused by `LPA_DATES_INCOHERENT` until 2027-01-01T00:00:00Z. Temporal analysis: [P2-D7-lpa-temporal-semantics.md](P2-D7-lpa-temporal-semantics.md).
+- CI of PR #82: `desktop (ubuntu-24.04)` failed once in `ConsumeTests.No_server_behaviour_causes_a_second_request("close before body")` (`hub.Requests` empty) and passed on rerun. The cause was not investigated, so the failure is **intermittent and unexplained**; it is not established that it predates the change (the change touched no test or product code). The test is the coverage cited for F-10, so it deserves its own diagnosis.
+- Local check on the candidate (17/12/2026 23:42 UTC, freshly downloaded official artifacts, pinned roots, no clock override): `provision` fails with `PolicyStateError: LPA_DATES_INCOHERENT`. The container, the embedded-content binding, the CMS signature, the signer identity and role passed (they run first); the path and revocation checks run after the date rule, so this run is **not** the Engine's verdict on them (the independent OpenSSL check of §4 is). Nothing was edited or re-dated to obtain a different result.

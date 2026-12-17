@@ -289,6 +289,55 @@ def sign_lpa(
     return cms_obj.dump()
 
 
+def attach_lpa(
+    detached: bytes,
+    data: bytes,
+    *,
+    segment: int | None = 1000,
+    indefinite_certificates: bool = True,
+    content_element: bytes | None = None,
+) -> bytes:
+    """The ITI's attached representation (2026-12), assembled from a detached CMS: BER indefinite
+    wrappers, the LPA embedded as a segmented constructed OCTET STRING (``segment`` bytes per piece;
+    ``None`` for one primitive OCTET STRING; ``content_element`` replaces that element wholesale, for
+    malformed cases). The signed material is the detached one's, unchanged."""
+    signed = cms.ContentInfo.load(detached)["content"]
+    certs = [c.dump() for c in signed["certificates"]]
+
+    def definite(tag: int, content: bytes) -> bytes:
+        size = len(content)
+        if size < 0x80:
+            head = bytes([size])
+        else:
+            raw = size.to_bytes((size.bit_length() + 7) // 8, "big")
+            head = bytes([0x80 | len(raw)]) + raw
+        return bytes([tag]) + head + content
+
+    def indefinite(tag: int, content: bytes) -> bytes:
+        return bytes([tag, 0x80]) + content + b"\x00\x00"
+
+    if content_element is not None:
+        econtent = content_element
+    elif segment is None:
+        econtent = definite(0x04, data)
+    else:
+        econtent = indefinite(
+            0x24, b"".join(definite(0x04, data[i : i + segment]) for i in range(0, len(data), segment))
+        )
+    encap = indefinite(0x30, definite(0x06, bytes.fromhex("2a864886f70d010701")) + indefinite(0xA0, econtent))
+    certificates = (indefinite if indefinite_certificates else definite)(0xA0, b"".join(certs))
+    body = (
+        signed["version"].dump()
+        + signed["digest_algorithms"].dump()
+        + encap
+        + certificates
+        + signed["signer_infos"].dump()
+    )
+    return indefinite(
+        0x30, definite(0x06, bytes.fromhex("2a864886f70d010702")) + indefinite(0xA0, indefinite(0x30, body))
+    )
+
+
 def write_bundle(
     directory: Path,
     *,
