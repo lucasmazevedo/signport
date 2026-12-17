@@ -8,14 +8,18 @@ form that ``lpa._verify_detached`` has always verified, so there is a single ver
 
 What it does, and what it never does:
 
-- It parses the container with its own strict, bounded reader (no leniency borrowed from a library):
-  a fixed grammar, single-byte tags, indefinite lengths only on the wrappers listed below, no
-  trailing data, no nested constructed segments, hard limits on size, depth and node count.
+- It reads the wrappers and the headers of their direct children with its own strict, bounded
+  reader: a fixed grammar, single-byte tags, minimal lengths, indefinite lengths only on the
+  wrappers listed below, no trailing data, no nested constructed segments, hard limits on size, depth
+  and node count. It does not look inside a definite ``SignerInfo``, certificate or
+  ``digestAlgorithms``: those bytes are copied unchanged and parsed afterwards by the same strict
+  asn1crypto load that the detached path has always used.
 - The embedded content must be byte-for-byte the separately provisioned, hash-pinned LPA bytes.
   A difference is ``LPA_CONTENT_MISMATCH`` before any cryptography is evaluated.
 - Everything the signature covers or identifies is copied verbatim and never re-encoded:
   ``version``, ``digestAlgorithms`` and ``signerInfos`` (hence ``signedAttrs`` and the signature value)
-  must already be definite-length, and so must every certificate. Only the wrappers that no signature
+  must already be definite-length (the allowed-wrapper set refuses anything else; the explicit check
+  below is a second barrier), and so must every certificate. Only the wrappers that no signature
   covers (ContentInfo, ``[0]``, SignedData, ``encapContentInfo`` and the ``certificates`` set, which
   is unsigned path material) are re-emitted with DER lengths, and the
   embedded content is dropped, which is exactly the detached form. The result is then verified by the

@@ -1796,7 +1796,7 @@ def test_signature_value_and_signed_attributes_tampering(tmp_path: Path, lab: La
     lpa = make_lpa(lab)
     signature = attached(lab, lpa, signing_time=NOW - dt.timedelta(days=1))
     value = bytearray(signature)
-    value[-12] ^= 0xFF  # inside the RSA signature value (the trailer is five end-of-contents pairs)
+    value[-12] ^= 0xFF  # inside the RSA value: no unsigned attributes, then three EOC pairs
     bad_value = authenticate(load(tmp_path / "v", lab, lpa=lpa, signature=bytes(value)), lab, tmp_path)
     assert (bad_value.status, bad_value.reason) == (LpaStatus.FAILED, "LPA_SIGNATURE_INVALID")
     time_at = signature.rindex(b"\x17\x0d") + 4  # last UTCTime: signingTime, after the certificates
@@ -1831,7 +1831,7 @@ def test_unsupported_and_ambiguous_representations_are_malformed(lab: Lab) -> No
         "wrong eContentType": good.replace(
             bytes.fromhex("2a864886f70d010701"), bytes.fromhex("2a864886f70d010707"), 1
         ),
-        "high tag number": good[:1] + b"\x1f\x00" + good[1:],
+        "high tag number": b"\x30\x80\x3f\x01\x00\x00\x00",
         "indefinite on a primitive tag": attach_lpa(
             sign_lpa(lpa, lab.signer), lpa, content_element=b"\x04\x80" + lpa + b"\x00\x00"
         ),
@@ -1910,11 +1910,10 @@ def test_nesting_bombs_are_bounded(lab: Lab) -> None:
     assert refused(lpa, bomb[:MAX_CMS_BYTES]) == MALFORMED
     deep = b"\x30\x80\x06\x09" + bytes.fromhex("2a864886f70d010702") + b"\xa0\x80" + b"\x30\x80" * 40
     assert refused(lpa, deep + b"\x00\x00" * 42) == MALFORMED
-    many = b"\x24\x80" + b"\x04\x00" * 5000 + b"\x00\x00"
-    assert (
-        refused(lpa, b"\x30\x80\x06\x09" + bytes.fromhex("2a864886f70d010702") + many + b"\x00\x00")
-        == MALFORMED
-    )
+    # content that matches, split into more segments than the reader allows: only the limit refuses it
+    one = b"\x04" + _len(len(lpa)) + lpa
+    many = b"\x24\x80" + one + b"\x04\x00" * 5000 + b"\x00\x00"
+    assert refused(lpa, attach_lpa(sign_lpa(lpa, lab.signer), lpa, content_element=many)) == MALFORMED
 
 
 def test_a_reader_defect_is_a_refusal_not_an_acceptance(
