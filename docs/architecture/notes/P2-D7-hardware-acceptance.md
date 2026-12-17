@@ -200,6 +200,8 @@ Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -eq 'CN=SignPort syn
 
 ### 3.6 Campaign on the official normative basis
 
+> **Blocked since 17/12/2026 (F-11).** The ITI republished the LPA pair after the hashes below were recorded. The Engine refuses the new pair (`LPA_SIGNATURE_MALFORMED`: the new `.p7s` is attached BER, the Engine requires detached DER) and the previous bytes are no longer served, so step 1 cannot pass. Do not edit the hashes or skip a check. Evidence and the maintainer decisions: [P2-D7-lpa-republication-2026-12-17.md](P2-D7-lpa-republication-2026-12-17.md).
+
 First executed on 14/12/2026 (§6). The maintainer ran these steps through a fail-closed wrapper script, delivered outside the repository (SHA-256 `9af975bd28d81725918834bca78aabe2fda63273a99e51341363ee0b96bed093`), which adds the baseline, freshness and result checks to the commands below.
 
 Reuses plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) and `tools/engine-research/interop/signport_interop.py`. The key stays in Windows: no PKCS#12 is used and no `external_signer.py` step runs.
@@ -351,7 +353,7 @@ Status: **awaiting execution on Windows 11**; §6 holds the partial Windows 10 o
 | A1-10 | refusals | sign the same `command.json` again; driver choice `r`; for expiry, leave the consent window alone until it closes by itself at the expiry (plan §4.5: the window closes at `exp`, so approving after expiry is not possible) | `REPLAY`, `AUTHORIZATION_REVOKED`, `AUTHORIZATION_EXPIRED` (window closed without any click), consume counts |
 | A1-11 | disconnect | close the extension page while the window is open | whether the window closes and the authorization stays `issued` (browser behaviour not yet observed) |
 | A1-12 | 5 s signing start | any full signature that ends `AUTHORIZATION_CONSUME_FAILED` with the Hub `consumed` | `host.log` lines |
-| A1-13 | registration and cleanup | `register-hardware-host.ps1`, then `-Unregister` | that the page stops reaching the host |
+| A1-13 | registration and cleanup | `register-hardware-host.ps1`, then `-Unregister`; to register again, repeat `trust add` (§3.3) | that the page stops reaching the host. The test page shows the browser's raw text (`Specified native messaging host not found.`); the product extension's `HOST_MISSING` is a different layer (F-12) |
 | A1-14 | VALIDAR (official policy only) | upload `signed\<attempt>.pdf` to <https://validar.iti.gov.br> | tool versions, verdict, recognized policy, warnings, and whether verification was online. The PDF carries your identity: uploading it is your decision |
 
 Cleanup, from `apps\desktop`. First block: the registration, and only the authorities whose thumbprints were recorded; Windows asks for confirmation for each.
@@ -658,6 +660,32 @@ Findings and dispositions:
 | F-7 | the governance guard needs `python3`, which Windows lacks | tooling defect | interpreter discovery added with tests; enforcement unchanged |
 | F-8 | additional rejected requests with no signing | informational: refusals did not sign | none |
 
+### Incremental Windows 11 campaign (reported 17/12/2026, after #81)
+
+**Status of this evidence:** supplied by the maintainer from the physical Windows 11 workstation; not executed or reproduced by the orchestrator. No certificate data, DER, signed PDF, identity screenshot or holder log is in the repository. Nothing here changes a formal acceptance count, `OperationalSigning` (false), the operational PKCS#11 allow-list (empty) or Protocol 1. Functional validation, cleanup confirmation and formal acceptance are separate columns of the table below.
+
+| Item | Reported result | Kind |
+|---|---|---|
+| Preflight on physical Windows 11 | passed | functional |
+| Two additional synthetic-policy A1 signatures | passed | functional (synthetic) |
+| A8 `getVersion`, registered and unregistered | both observed | functional; cleanup of the registration is a separate confirmation |
+| F-1(a), F-1(c) | passed as reported | functional |
+| F-1(b) signed manifest identity label | **unobserved** | open, see the checklist below |
+| A1-12 conditional five-second case | **unobserved** | not evidence that the bound holds |
+| Official-basis signing and A1-14 VALIDAR on Windows 11 | **pending**, now blocked by F-11 | |
+| Physical A3 | **not tested** | D7c unchanged |
+| Formal acceptance | none granted | counts unchanged |
+
+| Id | Finding | Classification | Disposition |
+|---|---|---|---|
+| F-9 | `register-hardware-host.ps1 -Unregister` removes the harness `trust.json`, so a new registration has no trusted installation | intended behaviour (header of the script; `HardwareHarnessTests` asserts the removal), harness-only data directory. Trust boundaries are unchanged: registering never adds trust and the harness refuses without it | **Re-registration must repeat `trust add`** (§3.3 order: trust, then registration). The script now prints a reminder when `trust.json` is absent after registering. No automatic restore of trust |
+| F-10 | the campaign session (`session.json`, 1-24 h) expired while a consumed authorization had lost its response | not a product defect. The session is checked **before** the pipeline (`OUTSIDE_CAMPAIGN` → `DRIVER_UNAVAILABLE`, no consume); it is not re-checked after consume. A consumed authorization whose result is lost is the ambiguous case of SPEC §8.5 *Regras de consumo do host* (C-04 a C-06): exactly one consume request, never repeated, `AUTHORIZATION_CONSUME_FAILED`, no key access | no change to product authorization. Existing automated coverage: `ConsumeTests` (a single request, ambiguous outcomes, never retried). Procedure: after a lost result or an expired session, create a **new** session and a **new** authorization; never retry the consumed one. Remaining evidence: none beyond the maintainer's report, no Hub-side count was supplied |
+| F-11 | LPA republished (17/12/2026) | normative-basis update; authentic, format incompatible with the Engine | [P2-D7-lpa-republication-2026-12-17.md](P2-D7-lpa-republication-2026-12-17.md); **maintainer decision required** |
+| F-12 | the browser reported `Specified native messaging host not found.` on the harness page for an unregistered host | harness presentation: the page prints `chrome.runtime.lastError.message` raw. The product extension normalizes exactly that text to `HOST_MISSING` (`apps/extension/src/lib/errors.ts`, tests in `transport.test.ts` and `failure-source.test.ts`) | no change; A1-13 procedure states both layers |
+| F-1(b) | the label of the signed manifest identity was never observed | open evidence | add to the checklist below; observe locally, report only seen / not seen and the label *kind*, never raw manifest content or certificate identity |
+
+**Remaining Windows checklist (official-basis continuation):** synchronize to the approved baseline; dependency and environment checks; minimum regression checks; trust initialization after registration (F-9); fresh campaign session (F-10); one official-basis A1 signature; Engine `valid` under the approved policy; local confirmation of the signed manifest identity label (F-1(b)); maintainer-controlled manual ITI VALIDAR submission; evidence collection and verified cleanup. The A1-12 conditional case stays conditional; A3 stays untested.
+
 ## 7. Open items
 
 | Id | Question | What A1 can show | State |
@@ -729,6 +757,7 @@ Also not handed back: `host.log`. The D1 focus spike and the focus part of O-4 a
 
 - A Windows 11 x64 machine for D7b (and the D1 spike).
 - The remaining actions of §9.1.
+- F-11: the ITI republished the LPA on 17/12/2026 in a format the Engine refuses; official-basis signing and VALIDAR on Windows 11 wait for the maintainer's decisions in [P2-D7-lpa-republication-2026-12-17.md](P2-D7-lpa-republication-2026-12-17.md) §6.
 - A3 hardware (D7c): blocks formal acceptance of D3, and therefore of D4 and D6, and closing D7.
 - O-5 (certificate A refused at preparation) is deferred, cause unknown.
 - Maintainer review. Then, separately, any decision about operational signing.
