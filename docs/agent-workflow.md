@@ -87,8 +87,8 @@ Limits:
 
 - The guard is defense in depth, not a sandbox. It compares tool names and paths. It does not parse shell commands, because no subagent has a shell.
 - **Caller identity.** Main-session calls are identified structurally after strict parsing: a well-formed PreToolUse envelope with neither `agent_type` nor `agent_id`. This is the documented and observed hook contract (Claude Code 2.1.341). A session started with `--agent <name>` is guarded as that agent.
-- **Guard unavailable.** If `python3` or the guard files are missing, or the guard crashes, every tool call is blocked, including the main session's, because the caller cannot be identified without parsing.
-  - Recovery without bypassing authorization: in a terminal outside Claude Code, restore `python3` on `PATH` or restore the files with `git checkout -- .claude/hooks .claude/settings.json`; then start a new session.
+- **Guard unavailable.** If no working Python 3 (`python3`, `python` or `py -3`; on Windows the Microsoft Store alias does not count) or the guard files are missing, or the guard crashes, every tool call is blocked, including the main session's, because the caller cannot be identified without parsing.
+  - Recovery without bypassing authorization: in a terminal outside Claude Code, restore a working Python 3 on `PATH` or restore the files with `git checkout -- .claude/hooks .claude/settings.json`; then start a new session.
   - Do not disable the hook or use bypass mode to work around it.
 - **Not fail-closed by design of Claude Code.** A hook that times out (30 s) does not block the call. A failure to load or run the hook configuration itself is outside the guard's control.
   - Hooks in agent frontmatter are skipped in folders that are not trusted; the guard therefore lives in project settings. It was verified in a non-interactive session; workspace trust remains a prerequisite to check in interactive use.

@@ -75,6 +75,13 @@ Use the same commit on Windows and on Linux. Never copy a PFX, password or priva
 
 Needs Windows 11 x64, Git for Windows, Chrome and Edge, and the A1 already imported by you into `CurrentUser\My` with the key **not** marked exportable, with its issuer certificates installed. Record the Windows import options you chose.
 
+Prerequisite details learned on the first Windows 11 run (17/12/2026, §6):
+
+- **Intermediate certificates (F-2).** The host builds the chain with `DisableCertificateDownloads` (plan §4.2), so an intermediate that is not already installed is never fetched. Install the issuer chain of the A1 (intermediates into `CurrentUser\CA`, roots only through your own trust decision) before the campaign and confirm it with `& $probe chain <sha256>` (§3.5) after building: it must report the intermediates found.
+- **Git Bash, `openssl` and WSL (F-3).** `bash.exe` in `System32` is the WSL launcher, not Git Bash. Git for Windows keeps `openssl.exe` in `usr\bin`, which is not on the PowerShell PATH (use `$openssl` of §3.1). The preflight now says which of these it found and whether WSL has a distribution; run the Windows side from Git Bash itself.
+- **Registration must be visible to the browser (F-6).** Register the host in the same interactive Windows user session that runs the branded Chrome and Edge. A registration made from an isolated execution environment (a different user, a container, Windows Sandbox or a shell inside WSL) writes to a different registry and is not seen by the browser; the symptom is `HOST_MISSING` right after a successful registration. Check with the page's `getVersion`.
+- **Governance tooling on Windows (F-7).** The repository's agent guard (`.claude/hooks/subagent-guard.sh`) now finds `python3`, `python` or `py -3`, skipping the Microsoft Store alias; it still denies every call when no working Python 3 exists.
+
 Git Bash, from the repository root:
 
 ```bash
@@ -341,7 +348,7 @@ Status: **awaiting execution on Windows 11**; §6 holds the partial Windows 10 o
 | A1-07 | browser-launched consent | page `signHash` with `command.json`, from Chrome and from Edge, with and without *service worker*, and with the 5 s delay while another application is in front | window visible, in front or only flashing in the taskbar; focus on *Cancel*; any console flash; provider window placement |
 | A1-08 | keyboard | approve with Tab and Space after 1.5 s; cancel with Esc, Enter and by closing the window | outcome of each; nothing signed on cancel |
 | A1-09 | full signature | approve in the window | driver summary: `signed`, `consumed`, one consume request, `openssl_cms`, Engine checks |
-| A1-10 | refusals | sign the same `command.json` again; driver choice `r`; wait more than 2 minutes before approving | `REPLAY`, `AUTHORIZATION_REVOKED`, `AUTHORIZATION_EXPIRED`, consume counts |
+| A1-10 | refusals | sign the same `command.json` again; driver choice `r`; for expiry, leave the consent window alone until it closes by itself at the expiry (plan §4.5: the window closes at `exp`, so approving after expiry is not possible) | `REPLAY`, `AUTHORIZATION_REVOKED`, `AUTHORIZATION_EXPIRED` (window closed without any click), consume counts |
 | A1-11 | disconnect | close the extension page while the window is open | whether the window closes and the authorization stays `issued` (browser behaviour not yet observed) |
 | A1-12 | 5 s signing start | any full signature that ends `AUTHORIZATION_CONSUME_FAILED` with the Hub `consumed` | `host.log` lines |
 | A1-13 | registration and cleanup | `register-hardware-host.ps1`, then `-Unregister` | that the page stops reaching the host |
@@ -621,6 +628,35 @@ The signature date is the date declared in the signature, **not** a trusted time
 The results are mutually consistent and positive. This is external conformance evidence for **this one PDF**, produced by the integrated Desktop, Hub and Engine campaign. It is not certification or homologation of SignPort, nor evidence about other configurations.
 
 **Artifact binding, confirmed:** the file name matches, and the maintainer compared locally the SHA-256 of the original signed PDF with the one shown in the original report: `True`. Neither value is recorded here.
+
+### Windows 11 x64 campaign (reported 17/12/2026)
+
+**Status of this evidence:** supplied by the maintainer from the physical Windows 11 workstation; it was not executed or reproduced by the orchestrator on the Mac, and its raw material (certificate data, DER, signed PDFs, identity screenshots, logs with holder data) is **not** in the repository. Nothing here changes a formal acceptance count, `OperationalSigning` (false), the operational PKCS#11 allow-list (empty) or Protocol 1.
+
+| Item | Reported result | Limit |
+|---|---|---|
+| Browsers | Chrome and **branded Microsoft Edge** exercised | one workstation, one A1 |
+| Signatures | seven synthetic A1 signatures passed | synthetic policy; A1 only |
+| A1-07 consent focus (D1 focus spike), A1-08 keyboard | passed | A1 path; the PIN-window part of O-4 needs A3 |
+| A1-10 replay, revocation, expiration | passed (expiration closes the window by itself, F-4) | |
+| A1-11 disconnect | passed | |
+| A1-13 registration (A8) | **partial** until `getVersion` after `-Unregister` is confirmed | |
+| A1-12 five-second start failure | conditional case **not observed** | not evidence that the bound holds |
+| Official normative basis signing and A1-14 VALIDAR on Windows 11 | **pending**: blocked by the Guzzle advisory (F-5, PR #80) | |
+| Physical A3 | **not tested** | D7c unchanged |
+
+Findings and dispositions:
+
+| Id | Finding | Classification | Disposition |
+|---|---|---|---|
+| F-1 | holder name visible in the page and in the consent window | informational, consistent with the approved P2-D8 and §14.1 (minimized holder common name in the consent window; CPF and other identifiers masked, nothing logged) | no change. A maintainer decision is needed only if the disclosure policy itself is to change (for example hiding the name on the campaign test page). To confirm on the next run: only the common name appears, with no CPF or other identifier |
+| F-2 | missing intermediates resolved by installing the chain | workstation limitation (the host never downloads certificates) | prerequisite documented (§3.1); `probe chain` is the check |
+| F-3 | preflight detected WSL and PATH tools inaccurately | tooling defect | corrected in `hardware-preflight.ps1` (bash kind, Git `openssl`, WSL distributions); not yet run on Windows by the orchestrator, the Windows CI job runs the existing preflight test |
+| F-4 | expiry closes the consent window, so "approve after more than 2 minutes" cannot be done | test procedure defect (the product behaves as plan §4.5 designs) | A1-10 procedure corrected |
+| F-5 | Guzzle HTTP_PROXY advisory failed `composer audit` | dependency advisory | PR #80 (guzzle 8.8.1, psr7 3.6.2) |
+| F-6 | registration inside an isolated environment invisible to the branded browser | execution-environment limitation | prerequisite documented (§3.1) |
+| F-7 | the governance guard needs `python3`, which Windows lacks | tooling defect | interpreter discovery added with tests; enforcement unchanged |
+| F-8 | additional rejected requests with no signing | informational: refusals did not sign | none |
 
 ## 7. Open items
 

@@ -169,6 +169,53 @@ class Orchestrator(GuardTestCase):
         self.assert_denied(self.run_event(ev, no_dir, configured=True), "guard unavailable")
 
 
+class InterpreterDiscovery(GuardTestCase):
+    """F-7: Windows hosts have `python` or `py` instead of python3, and a Store alias that only looks like python3."""
+
+    def fake_bin(self, **scripts: str) -> Path:
+        bin_dir = self.bin_without_python()
+        for name, body in scripts.items():
+            path = bin_dir / name
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o755)
+        return bin_dir
+
+    def run_with(self, bin_dir: Path):
+        ev = self.main_event("Bash", {"command": "ls"})
+        return self.run_event(ev, dict(self.env, PATH=str(bin_dir)))
+
+    def real(self) -> str:
+        found = shutil.which("python3")
+        assert found is not None
+        return found
+
+    def test_python_without_python3_runs_the_guard(self) -> None:
+        self.assert_allowed(self.run_with(self.fake_bin(python=f'exec "{self.real()}" "$@"')))
+
+    def test_the_py_launcher_with_dash_three_runs_the_guard(self) -> None:
+        body = f'[ "$1" = "-3" ] || exit 9; shift; exec "{self.real()}" "$@"'
+        self.assert_allowed(self.run_with(self.fake_bin(py=body)))
+
+    def test_a_store_alias_python3_is_skipped_for_a_working_python(self) -> None:
+        bin_dir = self.fake_bin(python3='echo "Python was not found" >&2; exit 9009',
+                                python=f'exec "{self.real()}" "$@"')
+        self.assert_allowed(self.run_with(bin_dir))
+
+    def test_a_python_two_is_never_used(self) -> None:
+        bin_dir = self.fake_bin(python='echo 2 >&2; exit 1', py='exit 1')
+        self.assert_denied(self.run_with(bin_dir), "python3 is unavailable")
+
+    def test_only_broken_candidates_still_deny_every_caller(self) -> None:
+        bin_dir = self.fake_bin(python3='exit 9009', python='exit 1', py='exit 1')
+        self.assert_denied(self.run_with(bin_dir), "python3 is unavailable")
+        sub = self.event("Bash", {"command": "ls"}, agent="test-engineer")
+        self.assert_denied(self.run_event(sub, dict(self.env, PATH=str(bin_dir))), "python3 is unavailable")
+
+    def test_a_working_python3_is_still_preferred(self) -> None:
+        bin_dir = self.fake_bin(python3=f'exec "{self.real()}" "$@"', python='exit 1')
+        self.assert_allowed(self.run_with(bin_dir))
+
+
 class Envelope(GuardTestCase):
     """AW47-REV-01: identity is decided only after strict structural parsing."""
 
