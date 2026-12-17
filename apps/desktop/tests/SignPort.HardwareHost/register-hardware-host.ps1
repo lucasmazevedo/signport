@@ -55,3 +55,6 @@ foreach ($key in $keys) {
     Set-Item -Path $key -Value $manifest
 }
 Write-Output "Registered $name until $expires."
+if (-not (Test-Path -LiteralPath (Join-Path $directory 'trust.json'))) {
+    Write-Output 'No trusted installation is stored (-Unregister removes it). Run "SignPort.HardwareHost.exe trust add ..." again before signing.'
+}
