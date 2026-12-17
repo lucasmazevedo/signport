@@ -52,10 +52,8 @@ The text of §4.3 is the same in the version consulted for E7a; this note did no
 
 No change of `MAX_LPA_CYCLE`, no date-based bypass, no freshness check disabled, no use of the production clock or edited dates in any test. The CMS compatibility change is independent of this question (see the Engine PR); with it the official LPA passes the container and the signature, and is still refused by date until its cycle begins.
 
-## 6. Technical proposal (not implemented; needs explicit approval)
+## 6. Disposition of the proposals (18/12/2026)
 
-**P-1 (recommended, documentation only).** Keep the rule. Rename its description to "freshness horizon" in ADR-0015 and the docstring, state that it does not verify the republication interval, and split the reason code in reporting (`LPA_NOT_YET_IN_HORIZON` for `nextUpdate - now > 90 d` when `signingTime` is coherent) without changing any verdict. Regression: every existing date test keeps its verdict; the new code appears only in the report.
+**P-1: approved and applied as documentation only.** The module docstring of `lpa.py`, ADR-0015 (Decision item 4 and the clarification) and this note now call the check an Engine **freshness horizon**, distinguish it from the maximum republication interval, and state that acceptance from 2027-01-01T00:00:00Z does not establish normative compliance. **No new error code**: `LPA_DATES_INCOHERENT` keeps its meaning and its verdicts. The renaming of the reason code once suggested here is withdrawn.
 
-**P-2 (optional, changes semantics).** To accept an early publication on its own terms, add a maintainer-reviewed, hash-pinned `cycle` datum to the policy manifest (start and end from the ITI page, reviewed with the artifact hashes) and require `now >= start`, `nextUpdate - start <= 90 d`, `now <= nextUpdate`. Requirements: the datum can never extend `nextUpdate`, only narrow acceptance; a manifest mismatch fails closed; tests for a missing, inverted, longer-than-90-day and future-start cycle; the production clock is never overridden; independent review because it adds a trust input that is not signed by the LPA signer.
-
-Recommendation: P-1 now; P-2 only if early adoption of a published cycle is a real requirement.
+**P-2: not authorized.** A hash-pinned cycle datum (requiring `now >= start` and `nextUpdate - start <= 90 d`) would change temporal acceptance. It stays a proposal; if it is ever pursued it needs its own approval, an independent review, tests for missing, inverted, over-90-day and future-start cycles, and it may only narrow acceptance, never extend `nextUpdate`.

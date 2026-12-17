@@ -70,3 +70,21 @@ No Engine, fixture, hash-pin or trust-bundle change; no fallback to an unverifie
 - The Engine candidate for decision 1(b) is a separate PR (`apps/engine/.../lpa_cms.py`); it is **not merged** and activates no LPA identity. With it, the new pair passes the container and the CMS signature in a local check and is still refused by `LPA_DATES_INCOHERENT` until 2027-01-01T00:00:00Z. Temporal analysis: [P2-D7-lpa-temporal-semantics.md](P2-D7-lpa-temporal-semantics.md).
 - CI of PR #82: `desktop (ubuntu-24.04)` failed once in `ConsumeTests.No_server_behaviour_causes_a_second_request("close before body")` (`hub.Requests` empty) and passed on rerun. The cause was not investigated, so the failure is **intermittent and unexplained**; it is not established that it predates the change (the change touched no test or product code). The test is the coverage cited for F-10, so it deserves its own diagnosis.
 - Local check on the candidate (17/12/2026 23:42 UTC, freshly downloaded official artifacts, pinned roots, no clock override): `provision` fails with `PolicyStateError: LPA_DATES_INCOHERENT`. The container, the embedded-content binding, the CMS signature, the signer identity and role passed (they run first); the path and revocation checks run after the date rule, so this run is **not** the Engine's verdict on them (the independent OpenSSL check of §4 is). Nothing was edited or re-dated to obtain a different result.
+
+## 9. Pending normative identity (recorded 18/12/2026; nothing activated)
+
+Candidates, as publicly observed on 17/12/2026 and reported by the maintainer; **no pin in `sources.json`, no D7 §3.6 hash, no trust bundle and no manifest was changed**.
+
+| Item | Value |
+|---|---|
+| `LPA_PAdES.der` | SHA-256 `ba303ed71765aca6da8742aa5e0c88fdf23d3a926faa3043f42b17647c0f0b16` (matches the ITI-published `LPA_PAdES_der-sha256.txt`) |
+| `LPA_PAdES.p7s` | SHA-256 `f13e81694804a25853c1583a4c7c8289d66eec94d9b0b8065ea3e610a4a01891` (matches `LPA_PAdES_p7s-sha256.txt`) |
+| Published / signed | `.der` Last-Modified 2026-12-17 17:42:37 GMT, `.p7s` 18:15:21 GMT; CMS `signingTime` 2026-12-15T14:49:32Z |
+| Declared cycle | ITI page: 2027-01-01 to 2027-04-01, VIGENTE; `nextUpdate` 2027-04-01T00:00:00Z |
+| Unchanged | `PA_PAdES_AD_RB_v1_3.der` `23da544a…`, AC Raiz v5 `5bd85f21…`, v12 `ce6c66c7…` |
+
+**What the earlier OpenSSL verification is and is not.** It was an independent reading (embedded content equals the `.der`, CMS signature, chain to the pinned v5 root with the AC PR v5 intermediate, CRLs not revoking the signer, signer identity by the Engine's own function). It is **not** an Engine verdict: the Engine's run on these artifacts ended at `LPA_DATES_INCOHERENT`, before its path and revocation steps. The earlier text calling the pair "authentic" is to be read with that limit.
+
+**Limits that remain:** the temporal interpretation of §4.3 is unresolved (the cycle comes from an unsigned HTML page), the previous bytes are no longer served, and the plain-HTTP transport proves nothing by itself.
+
+**Before any activation, repeat from scratch** on the day: artifact identity (published hashes, fresh download, pinned roots over HTTPS), the Engine's own verdict (signature, signer identity and role, pinned path, revocation from fresh CRLs, `nextUpdate` and the freshness horizon) without any change to the clock or the dates, the applicable policy entry (AD-RB 1.3 file digest and period), and a maintainer review of that evidence. Only then may pins, §3.6 and the Windows prompt be updated, in a separate PR.

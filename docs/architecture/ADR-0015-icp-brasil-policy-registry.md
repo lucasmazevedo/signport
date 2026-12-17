@@ -37,13 +37,15 @@ E7a showed facts that make an implicit, download-based or library-driven approac
    - No official file is stored in Git or shipped in distributions until L08 is cleared.
    - Each provisioned file is checked before use: size limits, exact manifest members, duplicate and ambiguous entries, strict DER, hashes against the registry, and agreement between PA, registry and LPA.
 4. **LPA authentication** requires all of the following:
-   1. a valid CMS signature over the exact LPA bytes;
+   1. a valid CMS signature over the exact LPA bytes (detached DER; the only other accepted form is the attached BER of the amendment below);
    2. the signer bound to the ITI by the CNPJ in the ICP-Brasil otherName 2.16.76.1.3.3 — never by Subject/CN/OU text;
    3. a certificate fit for the role: legal-person ICP-Brasil signature certificate, digitalSignature, no restricting EKU;
    4. a PKIX path to an allowed ICP-Brasil anchor of the explicit E5 trust store (no system roots; embedded or provisioned intermediates are never anchors);
    5. strict revocation (CRL or OCSP) at the current time, from provisioned evidence or the opt-in guarded fetcher;
    6. the current time not after `nextUpdate`;
    7. the parsed content being the content that was signed.
+
+   Date coherence (E7B1-R01) is a separate **freshness horizon** [D]: `nextUpdate` at most 90 days after the current time, and a declared `signingTime` neither in the future nor at or after `nextUpdate`. It is not a check of the 4.3 republication interval (see the clarification below).
 
    Mathematical verification alone authenticates nothing. Anything short of all seven is *not authenticated*.
 5. **Monotonic update with authenticated state.**
@@ -95,6 +97,18 @@ E7a showed facts that make an implicit, download-based or library-driven approac
 
 E7b security review: [P1 E7b review](notes/P1-E7b-review.md). Publication and recovery: [ADR-0016](ADR-0016-durable-publication-authorization.md).
 
-## Proposed amendment (2026-12-18, pending maintainer approval): attached LPA signature
+## Amendment (2026-12-18, approved by the maintainer): attached LPA signature
 
-The ITI republished `LPA_PAdES.p7s` on 2026-12-17 as an attached CMS in BER (indefinite lengths, segmented OCTET STRING), where the decision above and the code expected a detached DER signature. Proposal: the LPA signature path (and only it) also accepts that one representation, through the bounded reader `policies/icp_brasil/lpa_cms.py`, under these conditions: the embedded content equals, byte for byte, the provisioned LPA; every signed byte and every certificate is copied, never re-encoded; only the unsigned wrappers are re-emitted, producing the detached form that the unchanged verification then checks (digest, signature, identity, role, pinned path, strict revocation, freshness); anything else is `LPA_SIGNATURE_MALFORMED` or `LPA_CONTENT_MISMATCH`. Generic CMS handling elsewhere is unchanged. Does not activate any LPA identity. See [the republication note](notes/P2-D7-lpa-republication-2026-12-17.md) and [the temporal note](notes/P2-D7-lpa-temporal-semantics.md).
+The ITI republished `LPA_PAdES.p7s` on 2026-12-17 as an attached CMS in BER (indefinite lengths, segmented OCTET STRING), where the decision above and the code expected a detached DER signature. **Approved scope, and no more:** the LPA signature path (and only it) also accepts that one representation, through the bounded reader `policies/icp_brasil/lpa_cms.py`:
+
+- the embedded content must equal, byte for byte, the provisioned LPA (itself pinned by the manifest hash);
+- every signed byte (`signerInfos`, hence `signedAttrs` and the signature value) and every certificate is copied, never re-encoded; only the unsigned wrappers are re-emitted, which yields the detached form;
+- the unchanged detached verification then checks digest, signature, identity, role, pinned path, strict revocation and freshness;
+- anything outside the fixed grammar, over the limits, with trailing or missing data, or raising inside the reader is `LPA_SIGNATURE_MALFORMED` or `LPA_CONTENT_MISMATCH` (fail closed);
+- detached DER behaves exactly as before, and generic CMS handling elsewhere is unchanged.
+
+It adds no trust anchor and no cryptographic dependency and **activates no LPA identity**. Reviewed once independently (a model reading, not external assurance): no critical, high or medium finding. Evidence: [republication note](notes/P2-D7-lpa-republication-2026-12-17.md), [temporal note](notes/P2-D7-lpa-temporal-semantics.md).
+
+## Clarification (2026-12-18, approved P-1): the 90-day check is a freshness horizon
+
+The check `nextUpdate - now <= 90 days` is the Engine's **freshness horizon**, an internal bound [D]. It is distinct from the **maximum republication interval** of DOC-ICP-15.03 Annex 3, 4.3, which binds the AC Raiz, whose start the text does not define and which a verifier cannot measure (the LPA has no issue date; `signingTime` is not one). Accepting an LPA at or after the instant `nextUpdate - 90 days` shows that the LPA is fresh enough to be used then; it does not establish that its publication complied with 4.3. This is documentation only: no verdict, error code or boundary changed, and no change of temporal acceptance semantics is approved.
