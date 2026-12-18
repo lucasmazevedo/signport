@@ -1,0 +1,118 @@
+# P3-D2 — contracts and host trust: implementation record
+
+**Status: IMPLEMENTED on branch `feat/p3-d2-contracts-host-trust` (base `c8eb6ee`), not synthetically validated until the Protocol and Desktop suites pass on Windows and Linux CI, not integrated, not formally accepted.** Controlling plan: [plan P3](P3-browser-extension.md) §5, §6.1–§6.5, §7 D2; [ADR-0018](../architecture/ADR-0018-p3-overlap-with-p2-acceptance.md) decision 6. Development or synthetic integration is not formal P3 acceptance (D7 and an accepted P2 remain required).
+
+| Level | State |
+|---|---|
+| Implemented | yes (this branch) |
+| Synthetically validated | pending CI on Windows and Linux |
+| Integrated | no (merge only with the maintainer's acceptance) |
+| Formally accepted | no; blocked by D7 and P2 |
+| Operationally enabled | no; `StageGates.OperationalSigning` stays `false`, the PKCS#11 list stays empty |
+
+## 1. Scope delivered
+
+1. **Page bridge envelope** (`packages/protocol/schemas/v1/bridge/`, fixtures `fixtures/v1/bridge/`): request, response and results of envelope version 1, closed schemas; operations `detect`, `listCertificates`, `readCertificate`, `signHash` (the page never supplies `origin`); trust operations are not page operations.
+2. **Request limit error contract** (P3-Q7): `RATE_LIMITED` on the new `bridge` surface of `errors/registry.json`; oversize envelopes are `INVALID_MESSAGE`. Numbers stay with each implementing stage.
+3. **Protocol 2** (`packages/protocol/schemas/v1/native/protocol-2/`, fixtures `fixtures/v1/native/protocol-2/`): protocol 1 plus `getTrustStatus {issuer}` and `removeTrust {issuer, instanceId}`, an explicit extensible capability model, a reference negotiation client (`tests/support/reference-negotiation.mjs`, test-only) and the §6.5 matrix (`tests/protocol-2.test.mjs`).
+4. **Host trust actions** (`apps/desktop`): `TrustActions` (Core), `WpfTrustRemovalPrompt` (Consent), protocol 2 dispatch and composition in `Program.cs`; protocol 1 answered exactly as before except `supportedProtocolVersions: [1, 2]`.
+5. **§6.1 evaluation only** (§5 below). Nothing of it is implemented.
+
+## 2. Decisions taken in this stage (for maintainer review)
+
+| ID | Decision | Reason |
+|---|---|---|
+| D2-1 | Protocol 1 files are byte-for-byte unchanged (schemas, shared `common`/`errors` schemas, the seven fixture files); a Protocol test pins their normalized SHA-256 at `c8eb6ee` | plan §6.5 "protocol 1 does not change" made checkable |
+| D2-2 | Protocol 2 schemas live in `schemas/v1/native/protocol-2/` and reuse protocol 1 `$defs` by reference | no copy that could drift; existing consumers glob `fixtures/v1/native/*.cases.json` non-recursively and are unaffected |
+| D2-3 | `getVersion` is **not** a protocol 2 action: negotiation stays in the frozen protocol 1 request; a protocol 2 `getVersion` is `INVALID_MESSAGE` | one negotiation shape (SPEC §8.4); no second `getVersion` result |
+| D2-4 | The protocol 1 `getVersion.capabilities` of a dual host lists protocol 1 actions only (its schema is closed); the protocol 2 action set is read with a protocol 2 `getCapabilities`, whose result adds `capabilities` | plan §6.5 "reads protocol 2 capabilities with a protocol 2 request" |
+| D2-5 | Extensible capability model: names matching `^[a-z][A-Za-z0-9]{0,63}$`, unique, 1–32; an unknown name is valid and enables nothing; a client enables an action only if it implements it **and** the host lists it | §6.5 rows "unknown capability", "duplicate capability" |
+| D2-6 | Protocol 2 adds **no error code**: errors are protocol 1 `NativeError`; `VERSION_UNSUPPORTED` is forbidden inside a protocol 2 envelope (its only conforming form is the protocol 1 failure); protocol 2 `requestId` is never null | a new native code would change the protocol 1 `NativeErrorCode` enum |
+| D2-7 | `removeTrust` outcomes: `{removed: true}`; `CONSENT_DECLINED` (cancel, close, expiry; fixed text "The removal was not approved."); `NATIVE_DISCONNECTED`; `INSTANCE_UNTRUSTED` (no record matches both issuer and instance id, or the displayed record changed before the write); `INTERNAL_ERROR` (store unreadable, inconsistent or not writable). `getTrustStatus`: `{trusted: false}` or `{trusted: true, instanceId}`; unreadable store `INTERNAL_ERROR` | INSTANCE_UNTRUSTED's registry meaning ("not in the trusted store") covers a displayed record that no longer exists as displayed |
+| D2-8 | A host offers protocol 2 only where the trust actions are composed (`Program.cs`); test dispatchers without them stay protocol 1 only, so the protocol 1 golden file is unchanged | no protocol 2 without its actions |
+| D2-9 | Page bridge errors use `BridgeErrorCode` = the native codes without `EXTENSION_MISSING` (an SDK reports it, no envelope carries it) plus `RATE_LIMITED`; registry `bridge` surface added to those entries; `RATE_LIMITED` origin `extension`, retryable `true` (nothing reached the host; never retried automatically) | P3-Q7 error contract; the protocol 1 `NativeErrorCode` is untouched |
+| D2-10 | Bridge `VERSION_UNSUPPORTED` carries `supportedVersions` only when the page's envelope version is the problem; a native incompatibility discloses no host version lists to the page | minimal disclosure |
+| D2-11 | `detect` returns extension version and host presence only (`available`, and when available `applicationVersion`, negotiated `protocolVersion`); no certificate, trust or capability data | plan §5 |
+| D2-12 | Bridge certificate results reference the protocol 1 native result shapes as the maximum a page may receive; the disclosure policy reviewed before P3-D4 may narrow them | plan §5 certificate disclosure is a D4 decision |
+| D2-13 | The removal window shows issuer, instance id and the number of pinned keys from the **stored** record, never key ids or thumbprints; title `SignPort — remover instalação confiada` (distinct from signing consent); focus and default on Cancel; removal enabled after 1.5 s; closes as a refusal after 120 s or on disconnection | plan §6.2 |
+
+SPEC §8.4 still describes protocol 1 only. A SPEC text for protocol 2 and the page bridge envelope is **not** written here: it is a normative change for the maintainer to approve.
+
+## 3. Host invariants (plan §6.2) and where they are enforced
+
+| Requirement | Enforcement | Test (Core unless noted) |
+|---|---|---|
+| target by issuer **and** instance id; window only when exactly one record matches both | `TrustActions.Remove`, `Same()` | `TrustActionTests.No_window_opens_unless_one_record_matches_both_issuer_and_instance` (4 cases) |
+| whole instance, never a key | protocol 2 schema and `RequestValidator2` (closed payload) | protocol fixtures "removeTrust with key id/thumbprint"; `ProtocolTests` parity; golden `keyInRemoval` |
+| issuer only selects a stored record | ordinal equality, no normalization | `Status_reports_the_instance_of_a_trusted_issuer_and_nothing_else` |
+| caller allow-list | unchanged `HostSession` gate before any request | `SessionTests.A_caller_that_is_not_allowed_never_reaches_the_trust_actions` |
+| status: no listing, keys or thumbprints; unreadable store is an error | `TrustActions.Status`, result schema | `Status_of_an_unreadable_store_is_a_failure_never_untrusted`; result fixtures |
+| native window, text from the stored record, focus on Cancel, delayed accept | `WpfTrustRemovalPrompt`, `TrustRemovalText` | `The_window_text_comes_from_the_stored_record...`; Windows `TrustRemovalWindowTests` (CI) |
+| cancel, close, disconnect change nothing | `Remove` returns before `Update`; disconnect also checked under the lock | `A_declined_window_changes_nothing`, `A_disconnection_*` (2), `SessionTests.Closing_the_pipe_while_the_removal_window_is_open_changes_nothing`, Windows cancel/close/disconnect |
+| every removal needs a new confirmation; repeat on absent record changes nothing | no state kept between requests | `Every_removal_needs_its_own_confirmation_and_a_repeat_changes_nothing` |
+| no lock during the window; re-match the whole record (issuer, instance id, key set) under the lock; abort if changed | `TrustStore.Update` callback | `A_record_changed_while_the_window_was_open_is_left_as_it_is` (4 cases; the change itself is written by another writer while the window is open, which proves no lock is held) |
+| new store = old minus exactly that record; temporary file and rename | the filter in the `Update` callback; existing `TrustStore.Update` | `Removal_confirms_the_stored_record_and_removes_exactly_it`, `Another_record_changed_while_the_window_was_open_is_kept` |
+| unreadable store fails closed and is never overwritten | `TrustStore.Update` loads before writing | `A_store_that_became_unreadable_is_not_overwritten`, `An_unreadable_store_opens_no_window` |
+| browser path reaches no `add`, `add-key` or HTTP client; `trust` command unreachable from a browser launch | composition and types | `ArchitectureTests.The_browser_trust_path_cannot_add_trust_or_reach_the_network`, `A_browser_launch_never_reaches_the_trust_command` |
+| audit: event and result code only | `HostEvent.TrustStatus` (1011), `TrustRemoval` (1012) | `The_audit_holds_events_and_result_codes_only` |
+| browser mode only reduces trust | one write, a filter of the stored list | architecture test + mutants "removal takes other records", "record not re-matched" |
+
+`removeTrust` does not take or wait for the signing turn and adds no broad lock: the only lock is the existing trust writer lock, held for the final re-match and write.
+
+## 4. §6.5 compatibility matrix
+
+Client side: reference client in `packages/protocol/tests/protocol-2.test.mjs`. Host side: `ProtocolTests` (golden `apps/desktop/tests/golden/responses.protocol-2.jsonl`, validated by `validate-golden.mjs` against protocol 1 and protocol 2 schemas). The existing D1 extension client was checked against the dual-host golden answers with a temporary, uncommitted Vitest file (see §6).
+
+| Case | Expected | Result |
+|---|---|---|
+| existing client, dual-version host | picks 1; nothing changes | pass: reference client; D1 extension client picks 1 (temporary check); host answers every protocol 1 request byte-identically except `[1,2]` (`A_dual_version_host_answers_protocol_1_as_before`) |
+| new client, existing host | host `[1]`; trust actions unavailable, never emulated | pass: reference client reports `DRIVER_UNAVAILABLE` for both trust actions on a protocol 1 connection |
+| new client, dual-version host | picks 2; protocol 2 `getCapabilities` | pass: reference client; golden line 2 |
+| protocol 2 request to existing host | protocol 1 `VERSION_UNSUPPORTED` with `supportedProtocolVersions` and the request's `requestId`; client reports both lists, closes, no retry | pass: existing golden `versionUnsupported` (protocol 2 to a protocol 1 host); reference client, plus wrong-`requestId`, missing-list and null-`requestId` negatives |
+| version-specific validation | protocol 2 action in protocol 1 request → `INVALID_MESSAGE` | pass: protocol schemas; `RequestValidator`; golden `trustActionInProtocol1`; `Each_protocol_refuses_the_other_protocols_requests` |
+| cross-version confusion | version pinned per connection; another protocol → `INVALID_MESSAGE`, except the conforming protocol 1 `VERSION_UNSUPPORTED` | pass: reference client (4 cases); protocol 2 schema refuses `VERSION_UNSUPPORTED`; D1 client rejects every protocol 2 answer (temporary check) |
+| known but unavailable action | `DRIVER_UNAVAILABLE` | pass: reference client; golden `listCertificates`/`signHash` in protocol 2 without catalog or signer |
+| unknown operation | `INVALID_MESSAGE` | pass: schema, reference client, golden `unknownAction` |
+| duplicate capability | rejected | pass: both versions |
+| unknown capability | invalid in protocol 1; valid in protocol 2 and enables nothing | pass |
+| malformed response | `INVALID_MESSAGE`, port closed | pass: reference client (6 shapes) |
+| unsupported version on both sides | `VERSION_UNSUPPORTED`; client stops | pass: host `[3]`; client `[2]` versus host `[1]`; host answer to protocol 3 lists `[1,2]` |
+
+Compatibility was preserved; no alternative had to be returned.
+
+## 5. Evaluation of the §6.1 issuer-origin check (not implemented)
+
+**Current behaviour, verified in source.** The Hub sets `claims.origin` and `iss` both to the installation's issuer origin and refuses an attempt recorded with another origin (`apps/hub/app/Domain/LocalAuthorization/IssueAuthorization.php`, "origin derives from the configured issuer origin"). The host checks `claims.iss` and `claims.instance_id` against the trusted record (`AuthorizationVerifier.cs`, `INSTANCE_UNTRUSTED`), `claims.origin` against the command origin (`ORIGIN_DENIED`) and `consent.instance.origin` against `claims.origin`; it never compares `claims.origin` with the record's issuer.
+
+**What the check adds.** A trusted installation whose key signs an authorization for another origin (key misuse, a Hub defect or a future multi-origin Hub) is accepted today whenever the extension reports that origin. With the check it is refused with `ORIGIN_DENIED` before consent and nothing is consumed. It also makes trust status and removal keyed on the issuer describe exactly the origins that installation can sign for.
+
+**Representation.** `claims.origin`, the stored issuer and the command origin are all `HttpsOrigin` (lowercase host, IDNA A-labels, no default port, no path, no trailing dot) in the claims schema, the trust store parser and the provisioner, so ordinal equality is sound and needs no normalization and no store migration.
+
+**Effect on existing evidence.** Of the protocol vectors only "untrusted issuer" has `origin ≠ iss`, and it is refused earlier with `INSTANCE_UNTRUSTED`; its outcome does not change. `tests/integration/p2_signing.py` signs with `origin` equal to the issuer. **No supported configuration needs different origins today**, so no conflict had to be raised.
+
+**Proposed implementation (needs its own authorization).** In `AuthorizationVerifier.Verify`, after the issuer/instance check: `claims.Origin != instance.Issuer` → `ORIGIN_DENIED` ("origin/issuer"). It runs in both verifications of the pipeline (before consent and before consumption). It is a named restriction of the current deployment model, recorded in the plan and in a code comment, **not** in a schema, the trust store format or a fixture's expected semantics, so a reviewed P3-Q12 decision can replace it (for example by a per-installation set of authorized origins from trusted CLI configuration) without a contract change.
+
+**Proposed tests.** Issuer B with `origin` A (accepted today, refused after); `origin` with another port, explicit `:443`, uppercase and trailing-dot variants (schema-invalid, refused before the check); `consent.instance.origin` equal to the forged origin; the "untrusted issuer" vector unchanged; a Hub test pinning `origin` to `iss` (Hub change, separately authorized); `VerifierTests` and `PipelineTests` rerun; one mutant ("issuer-origin unchecked").
+
+**Interaction with P3-Q12.** The check closes direct use by an application on another origin until P3-Q12 is decided; that is already true of the current Hub. Nothing in this stage writes the equality into schemas, the store or evidence: `getTrustStatus` and `removeTrust` take an `issuer`, and which origin the extension passes as issuer is a D3 decision.
+
+**Recommendation.** Implement as a separately authorized, small change before D5 (the signing relay), with the tests above.
+
+## 6. Evidence
+
+Local (macOS, this workstation):
+
+- Protocol: Vitest 800/800 (10 files), including the protocol 1 pins and the §6.5 matrix; `validate-golden.mjs`: 17 protocol 1 responses and 16 dual-host responses validated.
+- Desktop: product projects (`Contracts`, `Security`, `Core`, `Consent`, `NativeHost` with Windows targeting) and `TestHost` build with warnings as errors; whitespace format check on every changed C# file; `eng/mutate.py --check` 77 anchors; each of the 18 new mutants compiles.
+- Extension (read only, no committed change): `pnpm run gen` regenerates **byte-identical** product validators; Vitest 567/567, typecheck and Biome pass; the D1 client against the dual-host golden answers (temporary test, deleted): picks 1, rejects every protocol 2 answer, reads the protocol 1 `VERSION_UNSUPPORTED` with both lists.
+
+Not run locally: the xUnit projects do not restore on macOS (NuGet signature verification stays on), so `TrustStoreTests`, `ProvisioningTests`, `VerifierTests`, `PipelineTests`, `ArchitectureTests`, `CallerPolicyTests`, `SessionTests`, `ProtocolTests`, `SchemaParityTests`, `TrustActionTests`, the Windows tests (`NativeHostTests`, `FocusSpikeTests`, `TrustRemovalWindowTests`), `negative-controls.sh`, the mutation run and `tests/integration/p2_signing.py` run in CI (Linux and Windows) and are reported in the PR.
+
+**Hardware evidence pending:** the removal window's focus and visibility when a browser starts the host on Windows 11 (plan §6.2 residual, §12). Automated UI Automation evidence is not that.
+
+## 7. Left for later stages
+
+- **D2b** (design first, maintainer approval): revocation of in-flight operations (§6.4, P3-Q9), its guarantee, linearization point, entry identity or store generation and any store format change. D2's `removeTrust` does not wait for the signing turn and adds no broad lock; a removal committed after the pipeline's second trust read does not stop a signature (unchanged, T-16).
+- **D3**: options-page onboarding and revocation, which origin is passed as issuer, origin entry and P3-Q13 (IP and loopback origins).
+- **D4**: page bridge implementation, request limit numbers, certificate disclosure policy.
+- **P3-Q12** stays open; §6.1 needs its own authorization.
