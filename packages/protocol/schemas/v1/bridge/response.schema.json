@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/bridge/response.schema.json",
+  "title": "Page bridge response, envelope version 1",
+  "description": "Message the content script posts back to the page that asked, with the exact targetOrigin (plan P3 §5). It repeats the request's requestId and operation. Exactly one of 'result' (success) or 'error'; the result shape depends on the operation (results.schema.json of this directory). Error messages are fixed texts chosen by the extension: host or browser text never reaches a page.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "channel",
+    "version",
+    "direction",
+    "requestId",
+    "operation",
+    "success"
+  ],
+  "properties": {
+    "channel": {
+      "const": "signport"
+    },
+    "version": {
+      "const": 1
+    },
+    "direction": {
+      "const": "response"
+    },
+    "requestId": {
+      "$ref": "../common.schema.json#/$defs/Uuid"
+    },
+    "operation": {
+      "$ref": "request.schema.json#/$defs/Operation"
+    },
+    "success": {
+      "type": "boolean"
+    },
+    "result": {
+      "type": "object"
+    },
+    "error": {
+      "$ref": "#/$defs/BridgeError"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "success": {
+          "const": true
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "not": {
+        "required": [
+          "error"
+        ]
+      }
+    },
+    {
+      "properties": {
+        "success": {
+          "const": false
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "not": {
+        "required": [
+          "result"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "BridgeError": {
+      "description": "A failure as a page sees it. 'retryable' is the registry default or false, never true where the registry says false. RATE_LIMITED: a request bound of the extension refused the request at once, before anything reached the host; nothing was queued and nothing happened, so the identical request may be sent again later (retryable), but neither the extension nor an SDK retries automatically. NATIVE_DISCONNECTED and TIMEOUT for signHash leave the result unknown: reconcile at the Hub, never resend. VERSION_UNSUPPORTED with supportedVersions: the page used an envelope version this extension does not implement (supportedVersions lists the envelope versions it does); without supportedVersions: the extension and the native host have no protocol in common, and their version lists are not disclosed to the page.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/BridgeErrorCode"
+        },
+        "message": {
+          "$ref": "../common.schema.json#/$defs/DisplayText"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "supportedVersions": {
+          "description": "Only with VERSION_UNSUPPORTED, and only when the page's envelope version is the problem.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      },
+      "if": {
+        "not": {
+          "properties": {
+            "code": {
+              "const": "VERSION_UNSUPPORTED"
+            }
+          },
+          "required": [
+            "code"
+          ]
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "supportedVersions"
+          ]
+        }
+      }
+    },
+    "BridgeErrorCode": {
+      "description": "Codes a page may receive: those of errors/registry.json whose surfaces include 'bridge' (enforced by contract tests). EXTENSION_MISSING is not among them: an SDK reports it when no extension answers, so no envelope carries it.",
+      "type": "string",
+      "enum": [
+        "HOST_MISSING",
+        "VERSION_UNSUPPORTED",
+        "ORIGIN_DENIED",
+        "INSTANCE_UNTRUSTED",
+        "INVALID_MESSAGE",
+        "AUTHORIZATION_INVALID",
+        "AUTHORIZATION_EXPIRED",
+        "AUTHORIZATION_REVOKED",
+        "REPLAY",
+        "AUTHORIZATION_CONSUME_FAILED",
+        "CONSENT_DECLINED",
+        "CERT_NOT_FOUND",
+        "TOKEN_REMOVED",
+        "PIN_CANCELLED",
+        "PIN_BLOCKED",
+        "DRIVER_UNAVAILABLE",
+        "UNSUPPORTED_ALGORITHM",
+        "NATIVE_DISCONNECTED",
+        "TIMEOUT",
+        "RATE_LIMITED",
+        "INTERNAL_ERROR"
+      ]
+    }
+  }
+}

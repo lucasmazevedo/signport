@@ -205,7 +205,8 @@ describe('Hub contract harmonization (C-01..C-09)', () => {
       for (const r of Object.values(o.op.responses)) expect(response(r).description, o.key).not.toContain('ORIGIN_DENIED');
     }
     const origin = byCode.get('ORIGIN_DENIED');
-    expect(origin.surfaces).toEqual(['native']);
+    // Native and page bridge only (P3-D2 added the bridge surface): never an HTTP code.
+    expect(origin.surfaces).toEqual(['native', 'bridge']);
     expect(origin.http_status).toBeNull();
     expect(byCode.get('ATTEMPT_NOT_ACTIVE').description).toBe('Signing attempt, or its request, consent or preparation, is no longer usable.');
   });

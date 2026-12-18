@@ -1,0 +1,412 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/native/protocol-2/request.schema.json",
+  "description": "Protocol 2 requests: protocol 1 actions except getVersion, plus getTrustStatus and removeTrust.",
+  "valid": [
+    {
+      "name": "getCapabilities",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "getCapabilities",
+        "payload": {}
+      }
+    },
+    {
+      "name": "listCertificates",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "listCertificates",
+        "payload": {
+          "includeExpired": true
+        }
+      }
+    },
+    {
+      "name": "readCertificate",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "readCertificate",
+        "payload": {
+          "certificateSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "signHash",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "signHash",
+        "payload": {
+          "origin": "https://hub.example.invalid",
+          "attemptId": "01936f3c-0000-7000-8000-000000000004",
+          "signedAttributesDigestB64": "//0rVG4gB7nrYwgVR0XZn5PfJlNXUS9vUn5kzLY9NAc=",
+          "digestAlgorithm": "SHA-256",
+          "signatureAlgorithm": "RSA_PKCS1_V1_5",
+          "certificateSha256": "0d3c61a18544a97916ff01682072bba0f6ca447cd04e4b64c67075795529a35c",
+          "authorization": "eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZQ"
+        }
+      }
+    },
+    {
+      "name": "getTrustStatus",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "getTrustStatus",
+        "payload": {
+          "issuer": "https://hub.example.invalid"
+        }
+      }
+    },
+    {
+      "name": "removeTrust",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "removeTrust",
+        "payload": {
+          "issuer": "https://hub.example.invalid",
+          "instanceId": "01936f3c-0000-7000-8000-000000000008"
+        }
+      }
+    },
+    {
+      "name": "getTrustStatus, issuer with a port",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "getTrustStatus",
+        "payload": {
+          "issuer": "https://hub.example.invalid:8443"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "protocol 1",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/protocol",
+          "value": 1
+        }
+      ],
+      "reason": "a protocol 2 request carries protocol 2; protocol 1 has its own schema"
+    },
+    {
+      "name": "protocol 3",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/protocol",
+          "value": 3
+        }
+      ],
+      "reason": "unknown protocol number"
+    },
+    {
+      "name": "protocol as string",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/protocol",
+          "value": "2"
+        }
+      ],
+      "reason": "protocol is an integer"
+    },
+    {
+      "name": "getVersion in protocol 2",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/action",
+          "value": "getVersion"
+        }
+      ],
+      "reason": "negotiation stays in protocol 1; getVersion is not a protocol 2 action"
+    },
+    {
+      "name": "signBatch",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/action",
+          "value": "signBatch"
+        }
+      ],
+      "reason": "reserved, outside protocol 2"
+    },
+    {
+      "name": "unknown action",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/action",
+          "value": "addTrust"
+        }
+      ],
+      "reason": "enrollment is never a protocol action"
+    },
+    {
+      "name": "addKey",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/action",
+          "value": "addKey"
+        }
+      ],
+      "reason": "key registration is never a protocol action"
+    },
+    {
+      "name": "getCapabilities with payload",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/x",
+          "value": 1
+        }
+      ],
+      "reason": "empty payload only"
+    },
+    {
+      "name": "getTrustStatus without issuer",
+      "base": 4,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/issuer"
+        }
+      ],
+      "reason": "issuer required"
+    },
+    {
+      "name": "getTrustStatus with instanceId",
+      "base": 4,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/instanceId",
+          "value": "01936f3c-0000-7000-8000-000000000008"
+        }
+      ],
+      "reason": "closed payload"
+    },
+    {
+      "name": "getTrustStatus listing request",
+      "base": 4,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/all",
+          "value": true
+        }
+      ],
+      "reason": "no listing of trusted installations"
+    },
+    {
+      "name": "issuer with path",
+      "base": 4,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/issuer",
+          "value": "https://hub.example.invalid/"
+        }
+      ],
+      "reason": "an origin, not a URL"
+    },
+    {
+      "name": "issuer http",
+      "base": 4,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/issuer",
+          "value": "http://hub.example.invalid"
+        }
+      ],
+      "reason": "https only"
+    },
+    {
+      "name": "issuer uppercase",
+      "base": 4,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/issuer",
+          "value": "https://Hub.example.invalid"
+        }
+      ],
+      "reason": "lowercase host"
+    },
+    {
+      "name": "issuer explicit 443",
+      "base": 4,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/issuer",
+          "value": "https://hub.example.invalid:443"
+        }
+      ],
+      "reason": "default port is never written"
+    },
+    {
+      "name": "issuer trailing dot",
+      "base": 4,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/issuer",
+          "value": "https://hub.example.invalid."
+        }
+      ],
+      "reason": "no trailing dot"
+    },
+    {
+      "name": "issuer with credentials",
+      "base": 4,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/issuer",
+          "value": "https://user@hub.example.invalid"
+        }
+      ],
+      "reason": "no userinfo"
+    },
+    {
+      "name": "issuer IPv6",
+      "base": 4,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/issuer",
+          "value": "https://[::1]"
+        }
+      ],
+      "reason": "HttpsOrigin cannot express IPv6 (P3-Q13 open, no new form introduced)"
+    },
+    {
+      "name": "removeTrust without instanceId",
+      "base": 5,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/instanceId"
+        }
+      ],
+      "reason": "both issuer and instance id are required"
+    },
+    {
+      "name": "removeTrust without issuer",
+      "base": 5,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/issuer"
+        }
+      ],
+      "reason": "both issuer and instance id are required"
+    },
+    {
+      "name": "removeTrust with key id",
+      "base": 5,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/kid",
+          "value": "k1"
+        }
+      ],
+      "reason": "whole instance, never a key"
+    },
+    {
+      "name": "removeTrust with thumbprint",
+      "base": 5,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/thumbprint",
+          "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "reason": "whole instance, never a key"
+    },
+    {
+      "name": "removeTrust with origin",
+      "base": 5,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/origin",
+          "value": "https://hub.example.invalid"
+        }
+      ],
+      "reason": "never targeted by page origin"
+    },
+    {
+      "name": "removeTrust uppercase instance id",
+      "base": 5,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/instanceId",
+          "value": "01936F3C-0000-7000-8000-000000000008"
+        }
+      ],
+      "reason": "canonical lowercase UUID"
+    },
+    {
+      "name": "removeTrust instance id as array",
+      "base": 5,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/instanceId",
+          "value": [
+            "01936f3c-0000-7000-8000-000000000008"
+          ]
+        }
+      ],
+      "reason": "one instance only"
+    },
+    {
+      "name": "signHash without origin",
+      "base": 3,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/origin"
+        }
+      ],
+      "reason": "protocol 1 signHash payload, unchanged"
+    },
+    {
+      "name": "extra envelope member",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/version",
+          "value": 2
+        }
+      ],
+      "reason": "closed envelope"
+    }
+  ]
+}

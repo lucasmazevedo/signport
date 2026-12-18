@@ -1,0 +1,188 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/native/protocol-2/results.schema.json#/$defs/GetCapabilitiesResult",
+  "description": "Protocol 2 getCapabilities: protocol 1 cryptographic capabilities plus the extensible protocol 2 capability list.",
+  "valid": [
+    {
+      "name": "trust actions, signing closed",
+      "data": {
+        "digestAlgorithms": [
+          "SHA-256"
+        ],
+        "signatureAlgorithms": [
+          "RSA_PKCS1_V1_5"
+        ],
+        "keyProviders": [],
+        "maxMessageBytes": 262144,
+        "capabilities": [
+          "getCapabilities",
+          "listCertificates",
+          "readCertificate",
+          "getTrustStatus",
+          "removeTrust"
+        ]
+      }
+    },
+    {
+      "name": "unknown future capability is valid and enables nothing",
+      "data": {
+        "digestAlgorithms": [
+          "SHA-256"
+        ],
+        "signatureAlgorithms": [
+          "RSA_PKCS1_V1_5"
+        ],
+        "keyProviders": [],
+        "maxMessageBytes": 262144,
+        "capabilities": [
+          "getCapabilities",
+          "futureAction"
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "duplicate capability",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/capabilities/-",
+          "value": "removeTrust"
+        }
+      ],
+      "reason": "duplicates are rejected"
+    },
+    {
+      "name": "empty capabilities",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/capabilities",
+          "value": []
+        }
+      ],
+      "reason": "at least one"
+    },
+    {
+      "name": "missing capabilities",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/capabilities"
+        }
+      ],
+      "reason": "protocol 2 result lists its actions"
+    },
+    {
+      "name": "capability with a dot",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/capabilities/-",
+          "value": "sign.hash"
+        }
+      ],
+      "reason": "name syntax"
+    },
+    {
+      "name": "capability upper case first",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/capabilities/-",
+          "value": "RemoveTrust"
+        }
+      ],
+      "reason": "name syntax"
+    },
+    {
+      "name": "capability object",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/capabilities/-",
+          "value": {
+            "name": "x"
+          }
+        }
+      ],
+      "reason": "names only"
+    },
+    {
+      "name": "too many capabilities",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/capabilities",
+          "value": [
+            "c0",
+            "c1",
+            "c2",
+            "c3",
+            "c4",
+            "c5",
+            "c6",
+            "c7",
+            "c8",
+            "c9",
+            "c10",
+            "c11",
+            "c12",
+            "c13",
+            "c14",
+            "c15",
+            "c16",
+            "c17",
+            "c18",
+            "c19",
+            "c20",
+            "c21",
+            "c22",
+            "c23",
+            "c24",
+            "c25",
+            "c26",
+            "c27",
+            "c28",
+            "c29",
+            "c30",
+            "c31",
+            "c32"
+          ]
+        }
+      ],
+      "reason": "bounded list"
+    },
+    {
+      "name": "capability too long",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/capabilities/-",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "bounded name"
+    },
+    {
+      "name": "message limit above protocol",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/maxMessageBytes",
+          "value": 262145
+        }
+      ],
+      "reason": "protocol 1 bound kept"
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import { ROOT, readJson } from './support/schemas.mjs';
 
 const registry = readJson(join(ROOT, 'errors/registry.json')).errors;
 const schema = readJson(join(ROOT, 'schemas/v1/errors.schema.json')).$defs;
+const bridge = readJson(join(ROOT, 'schemas/v1/bridge/response.schema.json')).$defs;
 const sorted = (a) => [...a].sort();
 
 describe('error taxonomy', () => {
@@ -28,6 +29,28 @@ describe('error taxonomy', () => {
     );
   });
 
+  it('bridge codes mirror the registry and add only extension-local refusals to the native codes', () => {
+    const bridgeCodes = registry.filter((e) => e.surfaces.includes('bridge')).map((e) => e.code);
+    expect(sorted(bridge.BridgeErrorCode.enum)).toEqual(sorted(bridgeCodes));
+    // An SDK reports a missing extension; no envelope carries it.
+    expect(bridgeCodes).not.toContain('EXTENSION_MISSING');
+    expect(bridgeCodes.filter((c) => !schema.NativeErrorCode.enum.includes(c))).toEqual(['RATE_LIMITED']);
+    for (const e of registry.filter((x) => x.surfaces.includes('bridge'))) expect(e.origins.length, e.code).toBeGreaterThan(0);
+    const limit = registry.find((e) => e.code === 'RATE_LIMITED');
+    expect(limit.origins).toEqual(['extension']);
+    // Nothing reached the host: the identical request may be sent again later (never automatically).
+    expect(limit.retryable).toBe(true);
+  });
+
+  it('keeps the protocol 1 native code list unchanged (protocol 2 adds no code)', () => {
+    expect(sorted(schema.NativeErrorCode.enum)).toEqual(sorted([
+      'EXTENSION_MISSING', 'HOST_MISSING', 'VERSION_UNSUPPORTED', 'ORIGIN_DENIED', 'INSTANCE_UNTRUSTED',
+      'INVALID_MESSAGE', 'AUTHORIZATION_INVALID', 'AUTHORIZATION_EXPIRED', 'AUTHORIZATION_REVOKED', 'REPLAY',
+      'AUTHORIZATION_CONSUME_FAILED', 'CONSENT_DECLINED', 'CERT_NOT_FOUND', 'TOKEN_REMOVED', 'PIN_CANCELLED',
+      'PIN_BLOCKED', 'DRIVER_UNAVAILABLE', 'UNSUPPORTED_ALGORITHM', 'NATIVE_DISCONNECTED', 'TIMEOUT', 'INTERNAL_ERROR',
+    ]));
+  });
+
   it('includes every Native Messaging error listed in SPEC §8.4', () => {
     const spec = [
       'EXTENSION_MISSING', 'HOST_MISSING', 'VERSION_UNSUPPORTED', 'ORIGIN_DENIED', 'INVALID_MESSAGE',
@@ -43,7 +66,8 @@ describe('error taxonomy', () => {
       const http = e.surfaces.includes('hub') || e.surfaces.includes('engine');
       if (http) expect(e.http_status, e.code).toBeGreaterThanOrEqual(400);
       else expect(e.http_status, e.code).toBeNull();
-      if (e.surfaces.includes('native')) expect(e.origins.length, e.code).toBeGreaterThan(0);
+      if (e.surfaces.includes('native') || e.surfaces.includes('bridge')) expect(e.origins.length, e.code).toBeGreaterThan(0);
+      for (const s of e.surfaces) expect(['native', 'bridge', 'hub', 'engine']).toContain(s);
       for (const o of e.origins) expect(['sdk', 'extension', 'host']).toContain(o);
       expect(e.description.length, e.code).toBeGreaterThan(10);
     }

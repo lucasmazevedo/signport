@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/bridge/results.schema.json",
+  "title": "Page bridge results, envelope version 1",
+  "description": "Result objects per page operation, selected by the operation of the correlated request. The certificate results reference the protocol 1 native shapes as the MOST a page may receive; the disclosure and selection policy reviewed before P3-D4 may narrow them (plan P3 §5). Nothing here is trusted by Hub or Engine without server-side verification.",
+  "$defs": {
+    "DetectResult": {
+      "description": "Extension and host presence and versions only: no certificate data, no trust data, no host capability list. host.available=false covers a missing, unregistered or unreachable host and a host without a common protocol; the page learns no more than that.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "extensionVersion",
+        "host"
+      ],
+      "properties": {
+        "extensionVersion": {
+          "$ref": "../common.schema.json#/$defs/SemVer"
+        },
+        "host": {
+          "$ref": "#/$defs/HostPresence"
+        }
+      }
+    },
+    "HostPresence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "available"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "applicationVersion": {
+          "$ref": "../common.schema.json#/$defs/SemVer"
+        },
+        "protocolVersion": {
+          "description": "The Native Messaging protocol negotiated on that connection.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "if": {
+        "properties": {
+          "available": {
+            "const": true
+          }
+        },
+        "required": [
+          "available"
+        ]
+      },
+      "then": {
+        "required": [
+          "applicationVersion",
+          "protocolVersion"
+        ]
+      },
+      "else": {
+        "properties": {
+          "applicationVersion": false,
+          "protocolVersion": false
+        }
+      }
+    },
+    "ListCertificatesResult": {
+      "$ref": "../native/results.schema.json#/$defs/ListCertificatesResult"
+    },
+    "ReadCertificateResult": {
+      "$ref": "../native/results.schema.json#/$defs/ReadCertificateResult"
+    },
+    "SignHashResult": {
+      "$ref": "../native/results.schema.json#/$defs/SignHashResult"
+    }
+  }
+}

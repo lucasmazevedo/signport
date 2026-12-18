@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/bridge/request.schema.json",
+  "title": "Page bridge request, envelope version 1",
+  "description": "Message a web page posts to the SignPort content script with window.postMessage (SPEC §27.2, plan P3 §5). Defined here so that SDKs never import extension code. The page is untrusted, also on an approved origin: this schema decides only what is well formed, never what is allowed. Envelope 'version' is the page bridge envelope version, independent of the Native Messaging protocol number, the REST API version and every release version. The page never supplies an origin: the worker takes the origin, tab, frame and document from the browser. The correlation identifier is the page's requestId; the worker maps it to its own native requestId and never forwards it to the host. Trust operations (trust status, removal, enrollment) are never page operations. LIMITS (plan P3 §5, P3-Q7; numbers are set in the stage that implements each bound): the UTF-8 length of the whole envelope, as serialized by the receiver with JSON.stringify, is at most 262144 bytes, and a longer one is answered INVALID_MESSAGE; requests beyond a bound per origin, per tab and frame, on outstanding requests overall or on native ports are refused at once with RATE_LIMITED, before anything is sent to the host, and are never queued, delayed or retried by the extension. Worker termination discards every counter and pending request. A message whose channel is not 'signport', whose direction is not 'request' or whose requestId is not a canonical UUID gets no answer; any other invalid request is answered INVALID_MESSAGE with its requestId, and an unsupported envelope version VERSION_UNSUPPORTED with supportedVersions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "channel",
+    "version",
+    "direction",
+    "requestId",
+    "operation",
+    "payload"
+  ],
+  "properties": {
+    "channel": {
+      "const": "signport"
+    },
+    "version": {
+      "const": 1
+    },
+    "direction": {
+      "const": "request"
+    },
+    "requestId": {
+      "$ref": "../common.schema.json#/$defs/Uuid"
+    },
+    "operation": {
+      "$ref": "#/$defs/Operation"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "detect"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "../native/request.schema.json#/$defs/EmptyPayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "listCertificates"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "../native/request.schema.json#/$defs/ListCertificatesPayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "readCertificate"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "../native/request.schema.json#/$defs/ReadCertificatePayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "signHash"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/SignHashPayload"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Operation": {
+      "description": "Page operations. detect: extension and host presence and versions, no certificate data (exposed in P3-D4). listCertificates, readCertificate: off by default and enabled per origin by explicit user approval; the field-level disclosure and selection policy is reviewed before P3-D4 and may narrow what is returned (P3-D4). signHash: P3-D5. Every operation is refused unless its stage exposes it and the origin is approved with its permission still granted.",
+      "type": "string",
+      "enum": [
+        "detect",
+        "listCertificates",
+        "readCertificate",
+        "signHash"
+      ]
+    },
+    "SignHashPayload": {
+      "description": "The native signHash payload WITHOUT 'origin': the page never supplies it. The worker adds the origin it takes from the browser's sender information. Everything else is bound by the signed authorization and checked by the host.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attemptId",
+        "signedAttributesDigestB64",
+        "digestAlgorithm",
+        "signatureAlgorithm",
+        "certificateSha256",
+        "authorization"
+      ],
+      "properties": {
+        "attemptId": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "signedAttributesDigestB64": {
+          "$ref": "../common.schema.json#/$defs/Sha256Base64"
+        },
+        "digestAlgorithm": {
+          "$ref": "../common.schema.json#/$defs/DigestAlgorithm"
+        },
+        "signatureAlgorithm": {
+          "$ref": "../common.schema.json#/$defs/SignatureAlgorithm"
+        },
+        "certificateSha256": {
+          "$ref": "../common.schema.json#/$defs/Sha256Hex"
+        },
+        "authorization": {
+          "$ref": "../common.schema.json#/$defs/CompactJws"
+        }
+      }
+    }
+  }
+}

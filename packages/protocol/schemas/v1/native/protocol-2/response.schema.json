@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/native/protocol-2/response.schema.json",
+  "title": "Native Messaging response, protocol 2",
+  "description": "Answer to a protocol 2 request. Exactly one of 'result' or 'error'; the result shape depends on the correlated request action (results.schema.json of this directory). requestId is always the request's: a message the host cannot parse, or whose protocol it does not support, is answered with a protocol-1 envelope (SPEC §8.4), never with this one. For the same reason VERSION_UNSUPPORTED never appears here: its only conforming form is the protocol-1 failure carrying supportedProtocolVersions and the request's requestId. A client pinned to protocol 2 treats any other protocol value as INVALID_MESSAGE, except that protocol-1 VERSION_UNSUPPORTED failure. Error objects and codes are those of protocol 1 (errors.schema.json NativeError); protocol 2 adds no error code.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "requestId",
+    "success"
+  ],
+  "properties": {
+    "protocol": {
+      "const": 2
+    },
+    "requestId": {
+      "$ref": "../../common.schema.json#/$defs/Uuid"
+    },
+    "success": {
+      "type": "boolean"
+    },
+    "result": {
+      "type": "object"
+    },
+    "error": {
+      "allOf": [
+        {
+          "$ref": "../../errors.schema.json#/$defs/NativeError"
+        },
+        {
+          "not": {
+            "properties": {
+              "code": {
+                "const": "VERSION_UNSUPPORTED"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "success": {
+          "const": true
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "not": {
+        "required": [
+          "error"
+        ]
+      }
+    },
+    {
+      "properties": {
+        "success": {
+          "const": false
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "not": {
+        "required": [
+          "result"
+        ]
+      }
+    }
+  ]
+}

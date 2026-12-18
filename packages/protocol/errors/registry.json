@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Canonical SignPort error taxonomy. 'retryable' is the default for the code: true means the identical request may be re-sent without risk of a duplicate effect; false means the caller must reconcile state and/or start a new attempt. Producers may set retryable=false where the registry says true, never the reverse. 'surfaces' lists where the code may appear: native (Native Messaging responses and SDK errors), hub (Hub HTTP API), engine (Engine HTTP API). 'origins' lists which native component may emit a native code.",
+  "description": "Canonical SignPort error taxonomy. 'retryable' is the default for the code: true means the identical request may be re-sent without risk of a duplicate effect; false means the caller must reconcile state and/or start a new attempt. Producers may set retryable=false where the registry says true, never the reverse. 'surfaces' lists where the code may appear: native (Native Messaging responses and SDK errors), bridge (page bridge responses from the extension to a web page, schemas/v1/bridge), hub (Hub HTTP API), engine (Engine HTTP API). 'origins' lists which native component may emit a native or bridge code.",
   "errors": [
     {
       "code": "EXTENSION_MISSING",
@@ -17,7 +17,8 @@
     {
       "code": "HOST_MISSING",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "extension"
@@ -30,6 +31,7 @@
       "code": "VERSION_UNSUPPORTED",
       "surfaces": [
         "native",
+        "bridge",
         "hub"
       ],
       "origins": [
@@ -44,7 +46,8 @@
     {
       "code": "ORIGIN_DENIED",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "extension",
@@ -57,7 +60,8 @@
     {
       "code": "INSTANCE_UNTRUSTED",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "host"
@@ -69,7 +73,8 @@
     {
       "code": "INVALID_MESSAGE",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "extension",
@@ -83,6 +88,7 @@
       "code": "AUTHORIZATION_INVALID",
       "surfaces": [
         "native",
+        "bridge",
         "hub"
       ],
       "origins": [
@@ -96,6 +102,7 @@
       "code": "AUTHORIZATION_EXPIRED",
       "surfaces": [
         "native",
+        "bridge",
         "hub"
       ],
       "origins": [
@@ -109,6 +116,7 @@
       "code": "AUTHORIZATION_REVOKED",
       "surfaces": [
         "native",
+        "bridge",
         "hub"
       ],
       "origins": [
@@ -122,6 +130,7 @@
       "code": "REPLAY",
       "surfaces": [
         "native",
+        "bridge",
         "hub"
       ],
       "origins": [
@@ -134,7 +143,8 @@
     {
       "code": "AUTHORIZATION_CONSUME_FAILED",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "host"
@@ -146,7 +156,8 @@
     {
       "code": "CONSENT_DECLINED",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "host"
@@ -158,7 +169,8 @@
     {
       "code": "CERT_NOT_FOUND",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "host"
@@ -170,7 +182,8 @@
     {
       "code": "TOKEN_REMOVED",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "host"
@@ -182,7 +195,8 @@
     {
       "code": "PIN_CANCELLED",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "host"
@@ -194,7 +208,8 @@
     {
       "code": "PIN_BLOCKED",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "host"
@@ -206,7 +221,8 @@
     {
       "code": "DRIVER_UNAVAILABLE",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "host"
@@ -219,6 +235,7 @@
       "code": "UNSUPPORTED_ALGORITHM",
       "surfaces": [
         "native",
+        "bridge",
         "hub",
         "engine"
       ],
@@ -232,7 +249,8 @@
     {
       "code": "NATIVE_DISCONNECTED",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "sdk",
@@ -245,7 +263,8 @@
     {
       "code": "TIMEOUT",
       "surfaces": [
-        "native"
+        "native",
+        "bridge"
       ],
       "origins": [
         "sdk",
@@ -450,18 +469,22 @@
     {
       "code": "RATE_LIMITED",
       "surfaces": [
+        "bridge",
         "hub",
         "engine"
       ],
-      "origins": [],
+      "origins": [
+        "extension"
+      ],
       "http_status": 429,
       "retryable": true,
-      "description": "Rate limit reached; honor Retry-After."
+      "description": "Rate limit reached; honor Retry-After. On the page bridge: a request bound of the extension (per origin, per tab and frame, outstanding requests or native ports) refused the request at once, before anything reached the native host; nothing is queued and nothing is retried automatically."
     },
     {
       "code": "INTERNAL_ERROR",
       "surfaces": [
         "native",
+        "bridge",
         "hub",
         "engine"
       ],

@@ -1,0 +1,122 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/native/protocol-2/results.schema.json#/$defs/GetTrustStatusResult",
+  "description": "Trust status of one issuer: trusted or not, the instance id only when trusted, never keys or a list.",
+  "valid": [
+    {
+      "name": "trusted",
+      "data": {
+        "trusted": true,
+        "instanceId": "01936f3c-0000-7000-8000-000000000008"
+      }
+    },
+    {
+      "name": "not trusted",
+      "data": {
+        "trusted": false
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "trusted without instance id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/instanceId"
+        }
+      ],
+      "reason": "instance id required when trusted"
+    },
+    {
+      "name": "untrusted with instance id",
+      "base": 1,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/instanceId",
+          "value": "01936f3c-0000-7000-8000-000000000008"
+        }
+      ],
+      "reason": "no identifier when not trusted"
+    },
+    {
+      "name": "keys disclosed",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/keys",
+          "value": [
+            {
+              "kid": "k1"
+            }
+          ]
+        }
+      ],
+      "reason": "no keys"
+    },
+    {
+      "name": "thumbprint disclosed",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/thumbprint",
+          "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "reason": "no thumbprints"
+    },
+    {
+      "name": "issuer echoed",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/issuer",
+          "value": "https://hub.example.invalid"
+        }
+      ],
+      "reason": "closed result"
+    },
+    {
+      "name": "list of installations",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/instances",
+          "value": [
+            "01936f3c-0000-7000-8000-000000000008"
+          ]
+        }
+      ],
+      "reason": "no listing"
+    },
+    {
+      "name": "unknown state",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/trusted",
+          "value": "unknown"
+        }
+      ],
+      "reason": "an unreadable store is a failure, never a state"
+    },
+    {
+      "name": "uppercase instance id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/instanceId",
+          "value": "01936F3C-0000-7000-8000-000000000008"
+        }
+      ],
+      "reason": "canonical UUID"
+    }
+  ]
+}
