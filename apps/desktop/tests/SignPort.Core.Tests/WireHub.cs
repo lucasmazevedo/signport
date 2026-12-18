@@ -51,6 +51,33 @@ internal sealed class WireHub : IDisposable
 
     public List<Exchange> Requests { get; } = [];
 
+    /// <summary>
+    /// Waits until the server has recorded a request. A client that gave up (its deadline) before it
+    /// sent anything leaves <see cref="Requests"/> empty; this tells that case apart from a request
+    /// that was never made once, instead of asserting on a collection that is still empty.
+    /// </summary>
+    public bool WaitForRequest(TimeSpan limit)
+    {
+        DateTime end = DateTime.UtcNow + limit;
+        while (DateTime.UtcNow < end)
+        {
+            lock (Requests)
+            {
+                if (Requests.Count > 0)
+                {
+                    return true;
+                }
+            }
+
+            Thread.Sleep(10);
+        }
+
+        lock (Requests)
+        {
+            return Requests.Count > 0;
+        }
+    }
+
     /// <summary>Writes the answer; the connection is closed when it returns.</summary>
     public Func<Stream, Exchange, CancellationToken, Task> Answer { get; set; } = (stream, _, cancel) => Reply(stream, 200, "{}", cancel);
 

@@ -143,7 +143,15 @@ public sealed class ConsumeTests : IDisposable
             _ => (_, _, _) => Task.CompletedTask,
         };
 
-        ConsumeOutcome outcome = ConsumeOrFailed(TimeSpan.FromMilliseconds(1500));
+        // Only "late" is ended by the client's own deadline, so only it needs a short one, and then with
+        // room to spare on a loaded runner: a deadline that expires before the request is sent ends in
+        // Failed with nothing on the wire, which says nothing about a second request. Every other
+        // behaviour ends by itself when the server closes, so its deadline is only a safety net.
+        TimeSpan deadline = behaviour == "late" ? LateDeadline : TimeSpan.FromSeconds(30);
+        ConsumeOutcome outcome = ConsumeOrFailed(deadline);
+        Assert.True(
+            hub.WaitForRequest(TimeSpan.FromSeconds(10)),
+            "the server never recorded the request: the client gave up before sending it (test timing)");
         Thread.Sleep(300);
 
         Assert.Equal(ConsumeOutcome.Failed, outcome);
@@ -151,9 +159,11 @@ public sealed class ConsumeTests : IDisposable
         Assert.Equal(1, hub.Connections);
     }
 
+    private static readonly TimeSpan LateDeadline = TimeSpan.FromSeconds(5);
+
     private async Task LateAnswer(Stream stream, Exchange exchange, CancellationToken cancel)
     {
-        await Task.Delay(3000, cancel);
+        await Task.Delay(LateDeadline * 3, cancel);
         await WireHub.Reply(stream, 200, Consumed(), cancel);
     }
 
