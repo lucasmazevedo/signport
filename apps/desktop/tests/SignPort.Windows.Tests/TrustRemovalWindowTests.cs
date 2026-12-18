@@ -24,7 +24,7 @@ public sealed class TrustRemovalWindowTests
     [Theory]
     [InlineData("cancel")]
     [InlineData("close")]
-    public void Cancel_or_close_is_a_refusal(string how)
+    public async Task Cancel_or_close_is_a_refusal(string how)
     {
         Task<bool> answer = Task.Run(() => new WpfTrustRemovalPrompt(0).Confirm(Request(), CancellationToken.None), TestContext.Current.CancellationToken);
         AutomationElement window = Await();
@@ -37,13 +37,12 @@ public sealed class TrustRemovalWindowTests
             ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern)).Close();
         }
 
-        Assert.True(answer.Wait(Patience, TestContext.Current.CancellationToken));
-        Assert.False(answer.Result);
+        Assert.False(await answer.WaitAsync(Patience, TestContext.Current.CancellationToken));
         Assert.False(Open());
     }
 
     [Fact]
-    public void Removal_is_disabled_at_first_focus_is_on_cancel_and_the_text_is_the_stored_record()
+    public async Task Removal_is_disabled_at_first_focus_is_on_cancel_and_the_text_is_the_stored_record()
     {
         var shown = Stopwatch.StartNew();
         Task<bool> answer = Task.Run(() => new WpfTrustRemovalPrompt(0).Confirm(Request(), CancellationToken.None), TestContext.Current.CancellationToken);
@@ -56,8 +55,7 @@ public sealed class TrustRemovalWindowTests
 
         Press(window, WpfTrustRemovalPrompt.ConfirmId);
 
-        Assert.True(answer.Wait(Patience, TestContext.Current.CancellationToken));
-        Assert.True(answer.Result);
+        Assert.True(await answer.WaitAsync(Patience, TestContext.Current.CancellationToken));
         Assert.True(!early || !enabledAtOnce, "the removal button was enabled before the delay");
         Assert.True(cancelFocused, "focus was not on Cancel");
         Assert.Contains("https://a.example.invalid", text, StringComparison.Ordinal);
@@ -67,7 +65,7 @@ public sealed class TrustRemovalWindowTests
     }
 
     [Fact]
-    public void A_disconnection_closes_the_window_as_a_refusal()
+    public async Task A_disconnection_closes_the_window_as_a_refusal()
     {
         using var disconnect = new CancellationTokenSource();
         Task<bool> answer = Task.Run(() => new WpfTrustRemovalPrompt(0).Confirm(Request(), disconnect.Token), TestContext.Current.CancellationToken);
@@ -75,8 +73,7 @@ public sealed class TrustRemovalWindowTests
 
         disconnect.Cancel();
 
-        Assert.True(answer.Wait(Patience, TestContext.Current.CancellationToken));
-        Assert.False(answer.Result);
+        Assert.False(await answer.WaitAsync(Patience, TestContext.Current.CancellationToken));
         Assert.True(WaitFor(() => !Open()), "the window stayed open");
     }
 
