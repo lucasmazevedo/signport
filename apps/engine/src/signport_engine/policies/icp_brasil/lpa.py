@@ -3,8 +3,10 @@
 
 The LPA is AUTHENTICATED only when every condition holds:
 
-1. the detached CMS signature verifies over the exact LPA bytes (contentType id-data,
-   messageDigest of the LPA, RSA PKCS#1 v1.5 over the signed attributes);
+1. the CMS signature verifies over the exact LPA bytes (contentType id-data, messageDigest of the
+   LPA, RSA PKCS#1 v1.5 over the signed attributes). It is detached DER; the one other accepted
+   form is the ITI's attached BER of 2026-12 (``lpa_cms``), whose embedded content must equal the
+   provisioned LPA bytes and which is reduced to the detached form before any of this runs;
 2. the signer is the ITI: CNPJ in the ICP-Brasil otherName 2.16.76.1.3.3 (never Subject/CN/OU);
 3. the certificate fits the role: ICP-Brasil legal-person certificate (otherNames 2.16.76.1.3.3
    and 2.16.76.1.3.4), signature certificate policy (A1 to A4 arcs), digitalSignature, and no EKU
@@ -15,15 +17,18 @@ The LPA is AUTHENTICATED only when every condition holds:
 6. the current time is not after ``nextUpdate``;
 7. the parsed content is the signed content (same bytes object, hashed and parsed).
 
-Plus one coherence rule (E7B1-R01, interpretation [I] of DOC-ICP-15.03 Annex 3, 4.3 "updated at
-most every 90 days"): ``nextUpdate`` is at most 90 days after the current time (a conservative
-internal bound [D], not a proof of the real publication interval) and, when the detached
-signature declares a ``signingTime``, that time is not in the future and precedes ``nextUpdate``.
-Incoherent dates are refused, never repaired. Revised in E8 (B-01, decision A, 08/12/2026): the
-former "``signingTime`` at most 90 days before ``nextUpdate``" was removed. The CMS signing
-instant is not the start of the publication cycle (the ITI signs ahead of the cycle: official
-LPA_PAdES signed 2026-09-15 for the cycle 2026-10-03 .. 2027-01-01), and Annex 3 does not
-measure the cycle from ``signingTime``.
+Plus one coherence rule (E7B1-R01), the Engine's **freshness horizon**: ``nextUpdate`` is at most
+90 days after the current time and, when the signature declares a ``signingTime``, that time is not
+in the future and precedes ``nextUpdate``. Incoherent dates are refused, never repaired. The horizon
+is an internal bound [D] on how far ahead of the verification instant the end of the LPA's life may
+lie. It is NOT a check of the maximum republication interval of DOC-ICP-15.03 Annex 3, 4.3 ("updated
+at most every 90 days"): that interval binds the AC Raiz, the LPA carries no issue date from which a
+verifier could measure it, and the CMS ``signingTime`` is not one (the ITI signs ahead of the cycle:
+official LPA_PAdES signed 2026-09-15 for the cycle 2026-10-03 .. 2027-01-01; signed 2026-12-15 for
+the cycle 2027-01-01 .. 2027-04-01). Acceptance inside the horizon therefore says that the LPA is
+fresh enough to use now, not that its publication complied with 4.3. Revised in E8 (B-01, decision
+A, 08/12/2026): the former "``signingTime`` at most 90 days before ``nextUpdate``" was removed.
+See docs/architecture/notes/P2-D7-lpa-temporal-semantics.md.
 
 The expected signer identity (CNPJ) and the allowed anchors come from ``current_basis()``: they
 are constants of the build, never parameters or configuration (E7B1-R04).
@@ -60,6 +65,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from signport_engine.policies.icp_brasil.basis import ITI_CNPJ, LPA_SIGNER_ANCHORS, current_basis
 from signport_engine.policies.icp_brasil.bundle import PolicyBundle
+from signport_engine.policies.icp_brasil.lpa_cms import AttachedCmsError, detach_attached_cms
 from signport_engine.validation.certificate import (
     LibraryOutcome,
     ValidationExecutionError,
@@ -71,7 +77,7 @@ from signport_engine.validation.trust import TrustStore
 
 __all__ = ["ITI_CNPJ", "LPA_SIGNER_ANCHORS", "LpaAuthentication", "LpaStatus", "authenticate_lpa"]
 
-MAX_LPA_CYCLE = dt.timedelta(days=90)  # DOC-ICP-15.03 Annex 3, 4.3 (see the module docstring)
+MAX_LPA_CYCLE = dt.timedelta(days=90)  # the freshness horizon [D], not the 4.3 republication interval
 CNPJ_OID = "2.16.76.1.3.3"
 PJ_RESPONSIBLE_OID = "2.16.76.1.3.4"
 _SIGNATURE_POLICY_ARCS = tuple(f"2.16.76.1.2.{n}." for n in (1, 2, 3, 4))  # A1..A4 (DOC-ICP-04 Tab. 3)
@@ -168,9 +174,35 @@ def _signer(signed_data: cms.SignedData, info: cms.SignerInfo) -> asn1_x509.Cert
     return next(iter(distinct.values()))
 
 
+def _is_attached(signature_der: bytes) -> bool:
+    """True when the signature embeds its content. Only decides the route: a structure that cannot be
+    read here takes the detached route and is refused there, exactly as before."""
+    try:
+        info = cms.ContentInfo.load(signature_der, strict=True)
+        signed = cast(cms.SignedData, info["content"])
+        encap = cast(cms.EncapsulatedContentInfo, signed["encap_content_info"])
+        return info["content_type"].native == "signed_data" and encap["content"].native is not None
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def _verify_cms(lpa_der: bytes, signature_der: bytes) -> tuple[bytes, list[bytes], dt.datetime | None]:
-    """Conditions 1 and 7. Returns the signer certificate DER, the other embedded certificates and
-    the declared signingTime (None when absent)."""
+    """Conditions 1 and 7. The ITI's attached representation (2026-12) is first reduced, by the
+    bounded reader of ``lpa_cms``, to the detached DER form that is verified below, after its
+    embedded content has been compared byte for byte with the provisioned LPA."""
+    if _is_attached(signature_der):
+        try:
+            signature_der = detach_attached_cms(lpa_der, signature_der)
+        except AttachedCmsError as error:
+            raise _fail(error.reason) from None
+        except Exception:  # noqa: BLE001 - a defect of the reader is a refusal, never an acceptance
+            raise _fail("LPA_SIGNATURE_MALFORMED") from None
+    return _verify_detached(lpa_der, signature_der)
+
+
+def _verify_detached(lpa_der: bytes, signature_der: bytes) -> tuple[bytes, list[bytes], dt.datetime | None]:
+    """Returns the signer certificate DER, the other embedded certificates and the declared
+    signingTime (None when absent)."""
     try:
         content_info = cms.ContentInfo.load(signature_der, strict=True)
         if content_info["content_type"].native != "signed_data":
@@ -437,7 +469,7 @@ def stability_horizon(
     evaluation (``authenticate_lpa`` and ``policy_status``) may change its value.
 
     Every such predicate compares the evaluation instant with a constant taken from the inputs:
-    the LPA (``nextUpdate``, ``signingTime``, the 90-day cycle, each entry's period and
+    the LPA (``nextUpdate``, ``signingTime``, the 90-day freshness horizon, each entry's period and
     revocation; compared by the Engine only, exactly), the certificates and the revocation
     evidence (``_evidence_instants``; compared by the Engine exactly and by the library shifted by
     ``LIBRARY_TIME_TOLERANCE``, so the three instants are boundaries). Between ``at`` and the returned
