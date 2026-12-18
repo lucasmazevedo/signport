@@ -4,6 +4,8 @@ All notable changes to SignPort are recorded here. Repository releases follow th
 
 ## [Unreleased]
 
+P3-D2: contracts and host trust (development scope; not formally accepted). Native Messaging protocol 2 (protocol 1 plus `getTrustStatus` and `removeTrust`, extensible capability list, no new error code) and the page bridge envelope version 1, as new files under `packages/protocol/schemas/v1/native/protocol-2/` and `schemas/v1/bridge/`; `RATE_LIMITED` gains the `bridge` surface in the error registry. Protocol 1 schemas, shared schemas and fixtures are unchanged and pinned by a test; the package version stays `0.1.0-draft.3` because the change is additive. The Desktop host answers protocol 2 when started by a browser and removes one trusted installation only after native confirmation of the stored record and an exact re-match under the writer lock (exception of plan P3 §6.3, authorized by the maintainer on 18/12/2026); the browser path cannot add trust or keys and does not reach the `trust` commands. SPEC §§8.3, 8.4 and 27 revised (record in `docs/plans/P3-D2-contracts-host-trust.md`).
+
 P2 D7b campaign tooling fixes: verified reuse of an installed Hub vendor tree, a Composer download cache, tolerant campaign input, and a published hardware harness that finds the project runtime without environment variables.
 
 P2 D7a and D7b preparation (D7 not complete; D3, D4 and D6 not accepted): the process error mode is restored after every request and a PKCS#11 library that failed to load is not loaded again; Windows checks of module access control, restricted library search, consent with CNG/CAPI under it; test-only hardware harness, probe, preflight and Hub/Engine campaign mode. No operational signing and no listed module.

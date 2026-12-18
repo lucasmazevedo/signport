@@ -84,7 +84,7 @@ SignPort.NativeHost.exe trust list
 - A removal is not forced to the disk beyond the file content: after a power loss right after `remove`, check `trust list`.
 - A key id already pinned is never replaced or shared between installations. A changed issuer or instance id is a new installation: remove the old one first.
 - The store is `%LOCALAPPDATA%\SignPort\trust.json`: public keys only, replaced atomically. If it is unreadable or inconsistent, nothing in it is used and no command overwrites it. Its integrity rests on the profile's access control; software already running as the same user can change it.
-- A browser launch never reaches these commands.
+- A browser launch never reaches these commands. Its only trust operation is the confirmed removal of one installation described above.
 
 The page origin checked against the authorization is the one the extension reports; the host does not authenticate it independently.
 
