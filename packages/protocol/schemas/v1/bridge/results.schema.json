@@ -5,7 +5,7 @@
   "description": "Result objects per page operation, selected by the operation of the correlated request. The certificate results reference the protocol 1 native shapes as the MOST a page may receive; the disclosure and selection policy reviewed before P3-D4 may narrow them (plan P3 §5). Nothing here is trusted by Hub or Engine without server-side verification.",
   "$defs": {
     "DetectResult": {
-      "description": "Extension and host presence and versions only: no certificate data, no trust data, no host capability list. host.available=false covers a missing, unregistered or unreachable host and a host without a common protocol; the page learns no more than that.",
+      "description": "Extension and host presence and versions only: no certificate data, no trust data, no host capability list. host.available=false covers a missing, unregistered or unreachable host and a host without a common protocol; the page learns no more than that (other operations report all of these as HOST_MISSING).",
       "type": "object",
       "additionalProperties": false,
       "required": [

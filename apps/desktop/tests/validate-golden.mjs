@@ -68,7 +68,7 @@ const results2 = {
   getTrustStatus: 'GetTrustStatusResult',
   removeTrust: 'RemoveTrustResult',
 };
-const firstInDual = new Set(['getVersion', 'trustActionInProtocol1', 'versionUnsupported']);
+const firstInDual = new Set(['getVersion', 'trustActionInProtocol1', 'noRequestIdInProtocol2', 'versionUnsupported']);
 const dual = readFileSync(join(here, 'golden/responses.protocol-2.jsonl'), 'utf8').trimEnd().split('\n');
 let checked2 = 0;
 for (const line of dual) {
@@ -85,5 +85,5 @@ for (const line of dual) {
   }
   checked2 += 1;
 }
-if (checked2 !== 16) throw new Error(`expected 16 protocol 2 golden responses, got ${checked2}`);
+if (checked2 !== 18) throw new Error(`expected 18 protocol 2 golden responses, got ${checked2}`);
 console.log(`validated ${checked} protocol 1 responses and ${checked2} responses of a dual-version host`);

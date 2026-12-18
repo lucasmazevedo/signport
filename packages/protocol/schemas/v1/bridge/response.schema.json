@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://signport.invalid/schemas/v1/bridge/response.schema.json",
   "title": "Page bridge response, envelope version 1",
-  "description": "Message the content script posts back to the page that asked, with the exact targetOrigin (plan P3 §5). It repeats the request's requestId and operation. Exactly one of 'result' (success) or 'error'; the result shape depends on the operation (results.schema.json of this directory). Error messages are fixed texts chosen by the extension: host or browser text never reaches a page.",
+  "description": "Message the content script posts back to the page that asked, with the exact targetOrigin (plan P3 §5). It repeats the request's requestId and, when the request named a page operation of its envelope version, that operation. A refusal of an invalid request (INVALID_MESSAGE) or of an unsupported envelope version (VERSION_UNSUPPORTED) omits 'operation' unless the request's operation is a page operation of version 1: an unknown, trust or other-version operation is never echoed. Exactly one of 'result' (success) or 'error'; the result shape depends on the operation (results.schema.json of this directory). Error messages are fixed texts chosen by the extension: host or browser text never reaches a page.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,7 +10,6 @@
     "version",
     "direction",
     "requestId",
-    "operation",
     "success"
   ],
   "properties": {
@@ -71,9 +70,45 @@
       }
     }
   ],
+  "allOf": [
+    {
+      "description": "Every answer except a refusal of an invalid request or of an envelope version repeats the operation.",
+      "if": {
+        "not": {
+          "properties": {
+            "success": {
+              "const": false
+            },
+            "error": {
+              "properties": {
+                "code": {
+                  "enum": [
+                    "INVALID_MESSAGE",
+                    "VERSION_UNSUPPORTED"
+                  ]
+                }
+              },
+              "required": [
+                "code"
+              ]
+            }
+          },
+          "required": [
+            "success",
+            "error"
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "operation"
+        ]
+      }
+    }
+  ],
   "$defs": {
     "BridgeError": {
-      "description": "A failure as a page sees it. 'retryable' is the registry default or false, never true where the registry says false. RATE_LIMITED: a request bound of the extension refused the request at once, before anything reached the host; nothing was queued and nothing happened, so the identical request may be sent again later (retryable), but neither the extension nor an SDK retries automatically. NATIVE_DISCONNECTED and TIMEOUT for signHash leave the result unknown: reconcile at the Hub, never resend. VERSION_UNSUPPORTED with supportedVersions: the page used an envelope version this extension does not implement (supportedVersions lists the envelope versions it does); without supportedVersions: the extension and the native host have no protocol in common, and their version lists are not disclosed to the page.",
+      "description": "A failure as a page sees it. 'retryable' is the registry default or false, never true where the registry says false. RATE_LIMITED: a request bound of the extension refused the request at once, before anything reached the host; nothing was queued and nothing happened, so the identical request may be sent again later (retryable), but neither the extension nor an SDK retries automatically. NATIVE_DISCONNECTED and TIMEOUT for signHash leave the result unknown: reconcile at the Hub, never resend. VERSION_UNSUPPORTED: only the page's envelope version, always with supportedVersions (the envelope versions this extension implements). A native host without a protocol in common with the extension is reported to the page exactly as a missing host (HOST_MISSING, or host.available=false for detect): the page cannot tell an incompatible host from an absent one, and no host version list reaches it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -92,7 +127,7 @@
           "type": "boolean"
         },
         "supportedVersions": {
-          "description": "Only with VERSION_UNSUPPORTED, and only when the page's envelope version is the problem.",
+          "description": "Exactly with VERSION_UNSUPPORTED: the envelope versions this extension implements.",
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
@@ -105,18 +140,21 @@
         }
       },
       "if": {
-        "not": {
-          "properties": {
-            "code": {
-              "const": "VERSION_UNSUPPORTED"
-            }
-          },
-          "required": [
-            "code"
-          ]
-        }
+        "properties": {
+          "code": {
+            "const": "VERSION_UNSUPPORTED"
+          }
+        },
+        "required": [
+          "code"
+        ]
       },
       "then": {
+        "required": [
+          "supportedVersions"
+        ]
+      },
+      "else": {
         "not": {
           "required": [
             "supportedVersions"

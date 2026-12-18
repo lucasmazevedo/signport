@@ -49,7 +49,8 @@ public sealed class Dispatcher(
             // Each protocol has its own closed validator: an action of one is invalid in the other.
             if (!(version == Protocol.TrustVersion ? RequestValidator2.IsValid(request) : RequestValidator.IsValid(request)))
             {
-                return Refuse(requestId, ErrorCodes.InvalidMessage, version);
+                // A protocol 2 envelope always carries a request id; without a usable one the refusal is protocol 1.
+                return Refuse(requestId, ErrorCodes.InvalidMessage, requestId is null ? Protocol.Version : version);
             }
 
             return Execute(version, requestId!, request.GetProperty("action").GetString()!, request.GetProperty("payload"), cancel);

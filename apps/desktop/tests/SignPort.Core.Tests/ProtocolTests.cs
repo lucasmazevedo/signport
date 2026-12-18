@@ -80,7 +80,13 @@ public sealed class ProtocolTests
         foreach ((string name, string json, bool valid) in Cases("protocol-2", "request.cases.json"))
         {
             using JsonDocument document = JsonDocument.Parse(json);
-            Assert.False(RequestValidator.IsValid(document.RootElement), name);
+            // The protocol 2 negative case "protocol 1" is a protocol 1 request: the only one protocol 1 may accept.
+            bool first = document.RootElement.TryGetProperty("protocol", out JsonElement number)
+                && number.ValueKind == JsonValueKind.Number && number.GetRawText() == "1";
+            if (!first)
+            {
+                Assert.False(RequestValidator.IsValid(document.RootElement), name);
+            }
             if (valid)
             {
                 // The same request as protocol 1: valid exactly when its action is a protocol 1 action.
@@ -112,8 +118,8 @@ public sealed class ProtocolTests
             string before = Encoding.UTF8.GetString(single.Handle(Encoding.UTF8.GetBytes(request)));
             string after = Encoding.UTF8.GetString(dual.Handle(Encoding.UTF8.GetBytes(request)));
             string expected = name == "versionUnsupported"
-                // A protocol 2 request is no longer unsupported on a dual host.
-                ? Encoding.UTF8.GetString(dual.Handle(Encoding.UTF8.GetBytes(TestData.Request("getVersion", protocol: "3"))))
+                // Protocol 2 is supported on a dual host, and getVersion is not a protocol 2 action.
+                ? """{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}"""
                 : before.Replace("\"supportedProtocolVersions\":[1]", "\"supportedProtocolVersions\":[1,2]", StringComparison.Ordinal);
             Assert.Equal(expected, after);
         }
@@ -166,6 +172,8 @@ public sealed class ProtocolTests
             ("trustActionInProtocol1", TestData.Request("getTrustStatus", status)),
             ("unknownAction", TestData.Request("addTrust", status, protocol: "2")),
             ("keyInRemoval", TestData.Request("removeTrust", removal.Replace("}", ",\"kid\":\"kid-a\"}", StringComparison.Ordinal), protocol: "2")),
+            ("noRequestIdInProtocol2", """{"protocol":2,"requestId":"not-a-uuid","action":"getCapabilities","payload":{}}"""),
+            ("noRequestIdInProtocol2", """{"protocol":2,"action":"getCapabilities","payload":{}}"""),
             ("versionUnsupported", TestData.Request("getCapabilities", protocol: "3")),
         ];
         // The first confirmed removal is declined in the window, the second confirmed.

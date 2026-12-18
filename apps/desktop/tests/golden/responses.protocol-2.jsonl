@@ -13,4 +13,6 @@
 {"name":"trustActionInProtocol1","response":{"protocol":1,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}}
 {"name":"unknownAction","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}}
 {"name":"keyInRemoval","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}}
+{"name":"noRequestIdInProtocol2","response":{"protocol":1,"requestId":null,"success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}}
+{"name":"noRequestIdInProtocol2","response":{"protocol":1,"requestId":null,"success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}}
 {"name":"versionUnsupported","response":{"protocol":1,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"VERSION_UNSUPPORTED","message":"The protocol version is not supported.","retryable":false,"supportedProtocolVersions":[1,2]}}}

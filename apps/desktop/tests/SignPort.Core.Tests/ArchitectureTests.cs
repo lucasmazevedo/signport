@@ -207,6 +207,12 @@ public sealed class ArchitectureTests
             {
                 Assert.DoesNotContain("TrustProvisioner", File.ReadAllText(file), StringComparison.Ordinal);
             }
+
+            // The trust store has two writers: the operator's provisioner and the browser's removal filter.
+            if (name is not ("TrustProvisioner.cs" or "TrustActions.cs" or "TrustStore.cs"))
+            {
+                Assert.DoesNotContain(".Update(", File.ReadAllText(file), StringComparison.Ordinal);
+            }
         }
 
         Assert.Contains("TrustProvisioner.CreateHandler)", program, StringComparison.Ordinal);

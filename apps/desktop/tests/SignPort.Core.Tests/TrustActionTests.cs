@@ -161,6 +161,7 @@ public sealed class TrustActionTests : IDisposable
     [Theory]
     [InlineData("key added")]
     [InlineData("key replaced")]
+    [InlineData("same key id, other coordinates")]
     [InlineData("record removed")]
     [InlineData("record replaced by another issuer")]
     public void A_record_changed_while_the_window_was_open_is_left_as_it_is(string change)
@@ -168,28 +169,33 @@ public sealed class TrustActionTests : IDisposable
         TrustBoth();
         using var other = new Installation("a2", "kid-a2", InstanceA, a.Issuer);
         using var stranger = new Installation("z", "kid-z", InstanceA);
-        var prompt = new Prompt(true, _ => Store.Update(snapshot =>
+        byte[]? changed = null;
+        var prompt = new Prompt(true, _ =>
         {
-            TrustedInstance[] rest = [.. snapshot.Instances.Where(i => i.InstanceId != InstanceA)];
-            return change switch
+            Store.Update(snapshot =>
             {
-                "key added" => new TrustSnapshot([.. rest, a.Record with { Keys = [a.Jwk, other.Jwk] }]),
-                "key replaced" => new TrustSnapshot([.. rest, other.Record]),
-                "record removed" => new TrustSnapshot(rest),
-                _ => new TrustSnapshot([.. rest, stranger.Record]),
-            };
-        }));
+                TrustedInstance[] rest = [.. snapshot.Instances.Where(i => i.InstanceId != InstanceA)];
+                return change switch
+                {
+                    "key added" => new TrustSnapshot([.. rest, a.Record with { Keys = [a.Jwk, other.Jwk] }]),
+                    "key replaced" => new TrustSnapshot([.. rest, other.Record]),
+                    "same key id, other coordinates" => new TrustSnapshot([.. rest, a.Record with { Keys = [other.Jwk with { Kid = a.Jwk.Kid }] }]),
+                    "record removed" => new TrustSnapshot(rest),
+                    _ => new TrustSnapshot([.. rest, stranger.Record]),
+                };
+            });
+            // The store as the other writer left it, while the window is still open.
+            changed = File.ReadAllBytes(StorePath);
+        });
         TrustActions actions = Actions(prompt);
-        TrustedInstance[] changed = [.. Store.Load().Instances];
-        Assert.Equal(2, changed.Length);
 
         Assert.Equal(ErrorCodes.InstanceUntrusted, actions.Remove(a.Issuer, InstanceA, CancellationToken.None));
 
-        byte[] written = File.ReadAllBytes(StorePath);
+        Assert.NotNull(changed);
+        Assert.Equal(changed, File.ReadAllBytes(StorePath));
         TrustedInstance[] now = [.. Store.Load().Instances];
         Assert.Contains(now, i => i.InstanceId == InstanceB);
         Assert.Equal(change == "record removed" ? 1 : 2, now.Length);
-        Assert.Equal(written, File.ReadAllBytes(StorePath));
     }
 
     [Fact]

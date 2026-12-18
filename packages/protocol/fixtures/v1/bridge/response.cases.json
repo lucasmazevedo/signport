@@ -55,17 +55,17 @@
       }
     },
     {
-      "name": "no common native protocol",
+      "name": "host without a common protocol reported as missing",
       "data": {
         "channel": "signport",
         "version": 1,
         "direction": "response",
         "requestId": "01936f3c-0000-7000-8000-00000000000b",
-        "operation": "detect",
+        "operation": "listCertificates",
         "success": false,
         "error": {
-          "code": "VERSION_UNSUPPORTED",
-          "message": "The host is not compatible.",
+          "code": "HOST_MISSING",
+          "message": "The SignPort application is not available.",
           "retryable": false
         }
       }
@@ -83,6 +83,39 @@
           "code": "CONSENT_DECLINED",
           "message": "The signature was not approved.",
           "retryable": false
+        }
+      }
+    },
+    {
+      "name": "unknown or trust operation refused without echoing it",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "response",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "success": false,
+        "error": {
+          "code": "INVALID_MESSAGE",
+          "message": "The request is not valid.",
+          "retryable": false
+        }
+      }
+    },
+    {
+      "name": "envelope version unsupported without an operation",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "response",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "success": false,
+        "error": {
+          "code": "VERSION_UNSUPPORTED",
+          "message": "Unsupported bridge version.",
+          "retryable": false,
+          "supportedVersions": [
+            1
+          ]
         }
       }
     }
@@ -150,7 +183,7 @@
           ]
         }
       ],
-      "reason": "host version lists are not disclosed to pages"
+      "reason": "host version lists are not disclosed to pages; closed error"
     },
     {
       "name": "result and error",
@@ -181,7 +214,7 @@
       "reason": "responses only"
     },
     {
-      "name": "missing operation",
+      "name": "missing operation on success",
       "base": 0,
       "patch": [
         {
@@ -189,7 +222,7 @@
           "path": "/operation"
         }
       ],
-      "reason": "operation repeated"
+      "reason": "a success repeats its operation"
     },
     {
       "name": "trust operation answered",
@@ -202,6 +235,40 @@
         }
       ],
       "reason": "never a page operation"
+    },
+    {
+      "name": "missing operation on a host refusal",
+      "base": 4,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/operation"
+        }
+      ],
+      "reason": "only refusals of invalid requests or envelope versions may omit it"
+    },
+    {
+      "name": "trust operation echoed in a refusal",
+      "base": 5,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/operation",
+          "value": "removeTrust"
+        }
+      ],
+      "reason": "never a page operation, never echoed"
+    },
+    {
+      "name": "VERSION_UNSUPPORTED without supportedVersions",
+      "base": 2,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/error/supportedVersions"
+        }
+      ],
+      "reason": "an incompatible host is HOST_MISSING; version refusals list the envelope versions"
     },
     {
       "name": "stack trace field",
