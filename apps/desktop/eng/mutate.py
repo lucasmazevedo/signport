@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Targeted mutations of the security decisions of D2 to D5. Each mutant must compile and make its test
+"""Targeted mutations of the security decisions of P2 D2 to D5 and of P3-D2 (trust actions, protocol 2). Each mutant must compile and make its test
 class fail. Run from apps/desktop with the SDK environment of eng/env.sh; the sources are restored
 after each mutant. Usage: python3 -I eng/mutate.py [--check]  (--check only verifies the anchors)."""
 import pathlib
@@ -17,6 +17,10 @@ TEXT = "src/SignPort.Cryptography/CertificateText.cs"
 CATALOG = "src/SignPort.Cryptography/CertificateCatalog.cs"
 PKCS11 = "src/SignPort.Cryptography/Pkcs11Keys.cs"
 MODULES = "src/SignPort.Cryptography/Pkcs11Modules.cs"
+TRUST = "src/SignPort.Core/TrustActions.cs"
+DISPATCHER = "src/SignPort.Core/Dispatcher.cs"
+VALIDATOR2 = "src/SignPort.Contracts/RequestValidator2.cs"
+SESSION = "src/SignPort.Core/HostSession.cs"
 
 # (name, file, original, mutant, test class)
 MUTANTS = [
@@ -95,6 +99,34 @@ MUTANTS = [
     ("identifiers not masked", TEXT, "Email().Replace(Digits().Replace(text, \"***\"), \"***\")", "Email().Replace(text, \"***\")", "CertificateTests"),
     ("expired listed by default", CATALOG, "(includeExpired || summary.Eligibility != \"expired\")",
      "(includeExpired || summary.Eligibility.Length > 0)", "CertificateTests"),
+    # P3-D2 trust actions (plan P3 §6.2, §6.3) and protocol 2 (§6.5).
+    ("removal ignores the issuer", TRUST, "string.Equals(instance.Issuer, issuer, StringComparison.Ordinal)\n        && ", "", "TrustActionTests"),
+    ("removal ignores the instance", TRUST, "\n        && string.Equals(instance.InstanceId, instanceId, StringComparison.Ordinal)", "", "TrustActionTests"),
+    ("removal window bypassed", TRUST, "bool confirmed = prompt.Confirm(new TrustRemovalRequest(shown), cancel);", "bool confirmed = prompt is not null;", "TrustActionTests"),
+    ("removal shows the request, not the record", TRUST, "prompt.Confirm(new TrustRemovalRequest(shown), cancel)",
+     "prompt.Confirm(new TrustRemovalRequest(shown with { Keys = [], Issuer = issuer + \"/\" }), cancel)", "TrustActionTests"),
+    ("record not re-matched under the lock", TRUST, "if (current.Length != 1 || !SameKeys(current[0], shown))", "if (current.Length < 0)", "TrustActionTests"),
+    ("key set not re-matched", TRUST, "if (current.Length != 1 || !SameKeys(current[0], shown))", "if (current.Length != 1)", "TrustActionTests"),
+    ("disconnection after confirmation ignored", TRUST, "                if (cancel.IsCancellationRequested)\n                {\n                    throw new Abandoned(ErrorCodes.NativeDisconnected);",
+     "                if (cancel.IsCancellationRequested && snapshot.Instances.Count < 0)\n                {\n                    throw new Abandoned(ErrorCodes.NativeDisconnected);", "TrustActionTests"),
+    ("removal takes other records", TRUST, "snapshot.Instances.Where(i => !ReferenceEquals(i, current[0]))", "snapshot.Instances.Where(i => i.Keys.Count < 0)", "TrustActionTests"),
+    ("unreadable store reported untrusted", TRUST, "exception: exception);\n            return new TrustStatus(ErrorCodes.InternalError, null);",
+     "exception: exception);\n            return new TrustStatus(null, null);", "TrustActionTests"),
+    ("status issuer not exact", TRUST, "string.Equals(i.Issuer, issuer, StringComparison.Ordinal)", "string.Equals(i.Issuer, issuer, StringComparison.OrdinalIgnoreCase)", "TrustActionTests"),
+    ("audit records the target", TRUST, "log.Write(HostEvent.TrustRemoval, code ?? \"OK\", exception: exception);",
+     "log.Write(HostEvent.TrustRemoval, code ?? \"OK\", \"01936f3c-0000-7000-8000-0000000000aa\", exception);", "TrustActionTests"),
+    ("protocol 2 action accepted in protocol 1", DISPATCHER,
+     "(version == Protocol.TrustVersion ? RequestValidator2.IsValid(request) : RequestValidator.IsValid(request))",
+     "(RequestValidator2.IsValid(request) || RequestValidator.IsValid(request))", "ProtocolTests"),
+    ("protocol 2 offered without trust actions", DISPATCHER, "trust is null ? [Protocol.Version] : [Protocol.Version, Protocol.TrustVersion]",
+     "identity is null ? [Protocol.Version] : [Protocol.Version, Protocol.TrustVersion]", "ProtocolTests"),
+    ("trust action listed in protocol 1", DISPATCHER, "                    if (protocol == Protocol.TrustVersion)\n",
+     "                    if (protocol > 0)\n", "ProtocolTests"),
+    ("declined removal reported done", DISPATCHER, "return refused is null\n", "return refused is null || refused == ErrorCodes.ConsentDeclined\n", "ProtocolTests"),
+    ("removal accepts a key id", VALIDATOR2, "Closed(payload, [\"issuer\", \"instanceId\"], [])", "Closed(payload, [\"issuer\", \"instanceId\"], [\"kid\"])", "ProtocolTests"),
+    ("trust issuer unchecked", VALIDATOR2, "Actions.GetTrustStatus => Closed(payload, [\"issuer\"], [])\n            && Matches(",
+     "Actions.GetTrustStatus => Closed(payload, [\"issuer\"], [])\n            || Matches(", "ProtocolTests"),
+    ("caller policy skipped", SESSION, "if (!callerAllowed)", "if (!callerAllowed && next.Message.Length < 0)", "SessionTests"),
 ]
 
 

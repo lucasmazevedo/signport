@@ -20,7 +20,8 @@ public static class RequestValidator
 
     public static bool IsUuid(JsonElement value) => Matches(value, Patterns.Uuid());
 
-    private static bool IsValidPayload(string action, JsonElement payload) => action switch
+    /// <summary>The protocol 1 payload of an action; also used by protocol 2 for the actions it keeps.</summary>
+    internal static bool IsValidPayload(string action, JsonElement payload) => action switch
     {
         Actions.GetVersion or Actions.GetCapabilities => Closed(payload, [], []),
         Actions.ListCertificates => Closed(payload, [], ["includeExpired"])

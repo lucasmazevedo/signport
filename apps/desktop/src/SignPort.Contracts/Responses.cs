@@ -7,31 +7,48 @@ namespace SignPort.Contracts;
 /// <summary>Writes the closed response envelope of native/response.schema.json.</summary>
 public static class Responses
 {
-    public static byte[] Success(string requestId, Action<Utf8JsonWriter> writeResult) =>
-        Envelope(requestId, success: true, writer =>
+    public static byte[] Success(string requestId, Action<Utf8JsonWriter> writeResult, int protocol = Protocol.Version) =>
+        Envelope(protocol, requestId, success: true, writer =>
         {
             writer.WriteStartObject("result");
             writeResult(writer);
             writer.WriteEndObject();
         });
 
+    private static readonly int[] OnlyFirst = [Protocol.Version];
+
     /// <summary>Messages are fixed texts chosen here; nothing from a request or an exception reaches them.</summary>
-    public static byte[] Failure(string? requestId, string code) =>
-        Envelope(requestId, success: false, writer =>
+    public static byte[] Failure(string? requestId, string code) => Failure(requestId, code, Protocol.Version, OnlyFirst);
+
+    /// <summary>
+    /// A failure in the given protocol. VERSION_UNSUPPORTED is always a protocol 1 envelope listing the versions
+    /// this host supports (SPEC §8.4), whatever protocol was asked for.
+    /// </summary>
+    public static byte[] Failure(string? requestId, string code, int protocol, IReadOnlyList<int> supported, string? action = null)
+    {
+        ArgumentNullException.ThrowIfNull(supported);
+        return Envelope(code == ErrorCodes.VersionUnsupported ? Protocol.Version : protocol, requestId, success: false, writer =>
         {
             writer.WriteStartObject("error");
             writer.WriteString("code", code);
-            writer.WriteString("message", Message(code));
+            writer.WriteString("message", action == Actions.RemoveTrust && code == ErrorCodes.ConsentDeclined
+                ? "The removal was not approved."
+                : Message(code));
             writer.WriteBoolean("retryable", false);
             if (code == ErrorCodes.VersionUnsupported)
             {
                 writer.WriteStartArray("supportedProtocolVersions");
-                writer.WriteNumberValue(Protocol.Version);
+                foreach (int version in supported)
+                {
+                    writer.WriteNumberValue(version);
+                }
+
                 writer.WriteEndArray();
             }
 
             writer.WriteEndObject();
         });
+    }
 
     private static string Message(string code) => code switch
     {
@@ -55,13 +72,13 @@ public static class Responses
         _ => "The host failed unexpectedly.",
     };
 
-    private static byte[] Envelope(string? requestId, bool success, Action<Utf8JsonWriter> writeBody)
+    private static byte[] Envelope(int protocol, string? requestId, bool success, Action<Utf8JsonWriter> writeBody)
     {
         var buffer = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            writer.WriteNumber("protocol", Protocol.Version);
+            writer.WriteNumber("protocol", protocol);
             if (requestId is null)
             {
                 writer.WriteNull("requestId");

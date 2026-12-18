@@ -63,6 +63,7 @@ It registers the host for the current user (Chrome and Edge) and allows only the
 - Exit codes: 0 end of input, 1 trust command refused or failed, 64 neither a browser launch nor a valid trust command, 65 framing failure, 70 unexpected failure, 77 caller denied, 78 runtime dumps configured.
 - At start-up the host takes the standard streams for itself and points the standard handles and UCRT descriptors 0-2 at `NUL`. This protects the frames from ordinary writes of later code. It is not a sandbox against code that goes looking for a handle, and a statically linked CRT already loaded before start-up is not covered.
 - Diagnostics on standard error hold a fixed event id, the request id, exception type names, HResults and an outcome code. Nothing else.
+- Protocols: 1, and 2 when the trust actions are composed (the product host). Protocol 2 is protocol 1 plus `getTrustStatus` and `removeTrust` (plan P3 §6.2, P3-D2); a protocol 1 request is answered exactly as before, except that `getVersion` lists `[1, 2]`.
 
 ## Trusted installations
 
@@ -76,6 +77,7 @@ SignPort.NativeHost.exe trust remove     --instance-id <uuid>
 SignPort.NativeHost.exe trust list
 ```
 
+- From a browser (protocol 2, the allowed extension only): `getTrustStatus` says whether one issuer is trusted and, if so, its instance id, nothing else; `removeTrust` removes the one installation that matches both issuer and instance id after the user confirms the stored record in the window "SignPort — remover instalação confiada" (Cancel has the focus; removal is enabled after 1.5 s; cancel, close, expiry or disconnection change nothing). It can only remove a whole installation: a browser launch never adds an installation or a key and never reaches the `trust` command. If the record changed while the window was open, nothing is removed.
 - Thumbprints are RFC 7638 SHA-256, base64url without padding (43 characters).
 - `add` and `add-key` read `/api/v1/instance` and `/.well-known/jwks.json` from that issuer only, over TLS with platform validation, without redirects, and store a key only when issuer, instance id, key id and computed thumbprint all match. `jwks_uri` is not followed. Signing never fetches keys.
 - TLS revocation is checked online; an issuer whose certificate is revoked, or whose revocation status cannot be established, is not provisioned.

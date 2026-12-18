@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Validates the host responses recorded in golden/responses.jsonl against the protocol schemas.
+// Validates the host responses recorded in golden/responses.jsonl and golden/responses.protocol-2.jsonl against the
+// protocol schemas.
 // Run from packages/protocol (for its pinned AJV): node ../../apps/desktop/tests/validate-golden.mjs
 // It also validates certificate responses, successful and refused, that the built TestHost produces over
 // synthetic certificates. Both default to the paths of this project; pass <dotnet> <SignPort.TestHost.dll> to override.
@@ -57,4 +58,32 @@ for (const line of lines) {
   }
   checked += 1;
 }
-console.log(`validated ${checked} responses`);
+
+// Protocol 2 (plan P3 §6.5): a host with the trust actions. Every line is validated in the protocol its envelope
+// declares; the protocol-1 lines are exactly the conforming answers a pinned client may receive (getVersion and
+// VERSION_UNSUPPORTED), and a protocol 2 line never carries VERSION_UNSUPPORTED (the schema refuses it).
+const second = 'https://signport.invalid/schemas/v1/native/protocol-2/';
+const results2 = {
+  getCapabilities: 'GetCapabilitiesResult',
+  getTrustStatus: 'GetTrustStatusResult',
+  removeTrust: 'RemoveTrustResult',
+};
+const firstInDual = new Set(['getVersion', 'trustActionInProtocol1', 'versionUnsupported']);
+const dual = readFileSync(join(here, 'golden/responses.protocol-2.jsonl'), 'utf8').trimEnd().split('\n');
+let checked2 = 0;
+for (const line of dual) {
+  const { name, response } = JSON.parse(line);
+  if (response.protocol !== (firstInDual.has(name) ? 1 : 2)) throw new Error(`${name}: unexpected protocol ${response.protocol}`);
+  const base = response.protocol === 1 ? native : second;
+  const envelope = validatorFor(`${base}response.schema.json`);
+  if (!envelope(response)) throw new Error(`${name}: ${JSON.stringify(envelope.errors)}`);
+  if (response.success) {
+    const definition = response.protocol === 1 ? results[name] : results2[name];
+    if (!definition) throw new Error(`${name}: no result schema`);
+    const result = validatorFor(`${base}results.schema.json#/$defs/${definition}`);
+    if (!result(response.result)) throw new Error(`${name}: ${JSON.stringify(result.errors)}`);
+  }
+  checked2 += 1;
+}
+if (checked2 !== 16) throw new Error(`expected 16 protocol 2 golden responses, got ${checked2}`);
+console.log(`validated ${checked} protocol 1 responses and ${checked2} responses of a dual-version host`);

@@ -65,7 +65,8 @@ internal static class Program
             using FallbackProvider providers = SigningServices.Providers();
             var certificates = new CertificateCatalog(providers, TimeProvider.System);
             log.Write(HostEvent.Started, "OK");
-            var dispatcher = new Dispatcher(identity, log, certificates, Signer(arguments, providers, log), Pkcs11Modules.Verified.Count > 0);
+            var dispatcher = new Dispatcher(
+                identity, log, certificates, Signer(arguments, providers, log), Pkcs11Modules.Verified.Count > 0, Trust(arguments, log));
             return HostSession.Run(streams.Input, streams.Output, policy.Allows(arguments), dispatcher, log);
         }
 #pragma warning disable CA1031 // Last resort: no runtime dump, one sanitized record, a fixed exit code.
@@ -87,6 +88,24 @@ internal static class Program
                 log,
                 TrustProvisioner.CreateHandler)
             : null;
+
+    /// <summary>
+    /// The two trust actions of protocol 2 (plan P3 §6.2): read the status of one issuer, remove one installation
+    /// after a native confirmation. They can only reduce trust; enrollment and keys stay with the trust command,
+    /// which a browser launch never reaches. Without a usable data directory there is no protocol 2.
+    /// </summary>
+    private static TrustActions? Trust(string[] arguments, HostLog log)
+    {
+        try
+        {
+            return new TrustActions(new TrustStore(DataDirectory()), new WpfTrustRemovalPrompt(ParentWindow(arguments)), log);
+        }
+        catch (TrustStoreException exception)
+        {
+            log.Write(HostEvent.ConfigurationRejected, "NO_TRUST_ACTIONS", exception: exception);
+            return null;
+        }
+    }
 
     /// <summary>The browser's window, or 0 when the caller is a service worker or says nothing usable.</summary>
     private static nint ParentWindow(string[] arguments)

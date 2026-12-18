@@ -16,8 +16,16 @@ public sealed record HostIdentity(string ApplicationVersion, string Platform);
 /// signer nothing is signed.
 /// </summary>
 public sealed class Dispatcher(
-    HostIdentity identity, HostLog log, CertificateCatalog? certificates = null, ISigner? signer = null, bool pkcs11 = false)
+    HostIdentity identity,
+    HostLog log,
+    CertificateCatalog? certificates = null,
+    ISigner? signer = null,
+    bool pkcs11 = false,
+    TrustActions? trust = null)
 {
+    /// <summary>Protocol 2 exists only where the trust actions were composed; otherwise the host is protocol 1 only.</summary>
+    private int[] Supported => trust is null ? [Protocol.Version] : [Protocol.Version, Protocol.TrustVersion];
+
     public byte[] Handle(ReadOnlyMemory<byte> message, CancellationToken cancel = default)
     {
         string? requestId = null;
@@ -30,26 +38,28 @@ public sealed class Dispatcher(
             }
 
             requestId = RequestIdOf(request);
+            int version = Protocol.Version;
             if (request.TryGetProperty("protocol", out JsonElement protocol)
                 && protocol.ValueKind == JsonValueKind.Number
-                && !(protocol.TryGetInt32(out int version) && version == Protocol.Version))
+                && !(protocol.TryGetInt32(out version) && Supported.Contains(version)))
             {
                 return Refuse(requestId, ErrorCodes.VersionUnsupported);
             }
 
-            if (!RequestValidator.IsValid(request))
+            // Each protocol has its own closed validator: an action of one is invalid in the other.
+            if (!(version == Protocol.TrustVersion ? RequestValidator2.IsValid(request) : RequestValidator.IsValid(request)))
             {
-                return Refuse(requestId, ErrorCodes.InvalidMessage);
+                return Refuse(requestId, ErrorCodes.InvalidMessage, version);
             }
 
-            return Execute(requestId!, request.GetProperty("action").GetString()!, request.GetProperty("payload"), cancel);
+            return Execute(version, requestId!, request.GetProperty("action").GetString()!, request.GetProperty("payload"), cancel);
         }
 #pragma warning disable CA1031 // The boundary of a request: anything unexpected becomes one fixed answer.
         catch (Exception exception)
 #pragma warning restore CA1031
         {
             log.Write(HostEvent.Failure, ErrorCodes.InternalError, requestId, exception);
-            return Responses.Failure(requestId, ErrorCodes.InternalError);
+            return Responses.Failure(requestId, ErrorCodes.InternalError, ProtocolOf(message), Supported);
         }
         finally
         {
@@ -67,16 +77,33 @@ public sealed class Dispatcher(
             ? value.GetString()
             : null;
 
-    private byte[] Execute(string requestId, string action, JsonElement payload, CancellationToken cancel)
+    /// <summary>
+    /// The protocol of an answer to a message that failed while being served: 2 only for a well-formed protocol 2
+    /// request of a host that supports it, so a client pinned to 2 can read it; otherwise 1.
+    /// </summary>
+    private int ProtocolOf(ReadOnlyMemory<byte> message) =>
+        trust is not null
+        && StrictJson.TryParse(message, Protocol.MaxJsonDepth, out JsonElement request)
+        && RequestValidator2.IsValid(request)
+            ? Protocol.TrustVersion
+            : Protocol.Version;
+
+    private byte[] Execute(int protocol, string requestId, string action, JsonElement payload, CancellationToken cancel)
     {
         switch (action)
         {
             case Actions.GetVersion:
-                return Succeed(requestId, writer =>
+                // Protocol 1 only (the protocol 2 validator refuses it), in its frozen shape: the capabilities stay
+                // the protocol 1 actions; a client that selects 2 reads the protocol 2 list with getCapabilities.
+                return Succeed(protocol, requestId, writer =>
                 {
                     writer.WriteString("applicationVersion", identity.ApplicationVersion);
                     writer.WriteStartArray("supportedProtocolVersions");
-                    writer.WriteNumberValue(Protocol.Version);
+                    foreach (int supported in Supported)
+                    {
+                        writer.WriteNumberValue(supported);
+                    }
+
                     writer.WriteEndArray();
                     writer.WriteStartArray("capabilities");
                     writer.WriteStringValue(Actions.GetVersion);
@@ -96,7 +123,7 @@ public sealed class Dispatcher(
                     writer.WriteString("platform", identity.Platform);
                 });
             case Actions.GetCapabilities:
-                return Succeed(requestId, writer =>
+                return Succeed(protocol, requestId, writer =>
                 {
                     writer.WriteStartArray("digestAlgorithms");
                     writer.WriteStringValue("SHA-256");
@@ -118,20 +145,40 @@ public sealed class Dispatcher(
 
                     writer.WriteEndArray();
                     writer.WriteNumber("maxMessageBytes", Protocol.MaxMessageBytes);
+                    if (protocol == Protocol.TrustVersion)
+                    {
+                        // The protocol 2 actions this host accepts; listing one enables nothing by itself.
+                        writer.WriteStartArray("capabilities");
+                        writer.WriteStringValue(Actions.GetCapabilities);
+                        if (certificates is not null)
+                        {
+                            writer.WriteStringValue(Actions.ListCertificates);
+                            writer.WriteStringValue(Actions.ReadCertificate);
+                        }
+
+                        if (signer is not null)
+                        {
+                            writer.WriteStringValue(Actions.SignHash);
+                        }
+
+                        writer.WriteStringValue(Actions.GetTrustStatus);
+                        writer.WriteStringValue(Actions.RemoveTrust);
+                        writer.WriteEndArray();
+                    }
                 });
             case Actions.ListCertificates when certificates is not null:
                 bool includeExpired = payload.TryGetProperty("includeExpired", out JsonElement include) && include.GetBoolean();
                 IReadOnlyList<CertificateSummary> listed = certificates.List(includeExpired);
-                return Succeed(requestId, writer => WriteList(writer, listed));
+                return Succeed(protocol, requestId, writer => WriteList(writer, listed));
             case Actions.ReadCertificate when certificates is not null:
                 PublicCertificate? certificate = certificates.Find(payload.GetProperty("certificateSha256").GetString()!);
                 if (certificate is null)
                 {
-                    return Refuse(requestId, ErrorCodes.CertificateNotFound);
+                    return Refuse(requestId, ErrorCodes.CertificateNotFound, protocol);
                 }
 
                 IReadOnlyList<byte[]> chain = certificates.Chain(certificate);
-                return Succeed(requestId, writer =>
+                return Succeed(protocol, requestId, writer =>
                 {
                     writer.WriteString("certificateSha256", certificate.Sha256);
                     writer.WriteBase64String("certificateDerB64", certificate.Der);
@@ -153,10 +200,31 @@ public sealed class Dispatcher(
                         writer.WriteString("certificateSha256", command.CertificateSha256);
                         writer.WriteString("signatureAlgorithm", command.SignatureAlgorithm);
                         writer.WriteBase64String("signatureB64", result.Signature);
-                    })
-                    : Responses.Failure(requestId, result.Code!);
+                    }, protocol)
+                    : Responses.Failure(requestId, result.Code!, protocol, Supported);
+            case Actions.GetTrustStatus when trust is not null:
+                TrustStatus status = trust.Status(payload.GetProperty("issuer").GetString()!);
+                if (status.Code is not null)
+                {
+                    return Refuse(requestId, status.Code, protocol);
+                }
+
+                return Succeed(protocol, requestId, writer =>
+                {
+                    writer.WriteBoolean("trusted", status.Trusted);
+                    if (status.Trusted)
+                    {
+                        writer.WriteString("instanceId", status.InstanceId);
+                    }
+                });
+            case Actions.RemoveTrust when trust is not null:
+                string? refused = trust.Remove(
+                    payload.GetProperty("issuer").GetString()!, payload.GetProperty("instanceId").GetString()!, cancel);
+                return refused is null
+                    ? Succeed(protocol, requestId, writer => writer.WriteBoolean("removed", true))
+                    : Refuse(requestId, refused, protocol, Actions.RemoveTrust);
             default:
-                return Refuse(requestId, ErrorCodes.DriverUnavailable);
+                return Refuse(requestId, ErrorCodes.DriverUnavailable, protocol);
         }
     }
 
@@ -188,15 +256,15 @@ public sealed class Dispatcher(
 
     private static string Timestamp(DateTime utc) => utc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
-    private byte[] Succeed(string requestId, Action<Utf8JsonWriter> writeResult)
+    private byte[] Succeed(int protocol, string requestId, Action<Utf8JsonWriter> writeResult)
     {
         log.Write(HostEvent.Request, "OK", requestId);
-        return Responses.Success(requestId, writeResult);
+        return Responses.Success(requestId, writeResult, protocol);
     }
 
-    private byte[] Refuse(string? requestId, string code)
+    private byte[] Refuse(string? requestId, string code, int protocol = Protocol.Version, string? action = null)
     {
         log.Write(HostEvent.Request, code, requestId);
-        return Responses.Failure(requestId, code);
+        return Responses.Failure(requestId, code, protocol, Supported, action);
     }
 }
