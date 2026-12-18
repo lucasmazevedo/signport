@@ -126,6 +126,38 @@ public sealed class ProtocolTests
     }
 
     /// <summary>
+    /// An unexpected failure while serving a request is answered in the protocol of that request: 2 only for a
+    /// well-formed protocol 2 request to a host that supports it, so a client pinned to 2 can read it; 1 otherwise.
+    /// </summary>
+    [Theory]
+    [InlineData("2", true, 2)]
+    [InlineData("1", true, 1)]
+    [InlineData("1", false, 1)]
+    public void An_unexpected_failure_is_answered_in_the_protocol_of_the_request(string requested, bool dualVersionHost, int answered)
+    {
+        using var world = new TrustWorld();
+        var dispatcher = new Dispatcher(
+            Identity, new HostLog(Stream.Null), signer: new ThrowingSigner(), trust: dualVersionHost ? world.Actions() : null);
+
+        string response = Encoding.UTF8.GetString(
+            dispatcher.Handle(Encoding.UTF8.GetBytes(TestData.Request("signHash", SignHashPayload, protocol: requested))));
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement root = document.RootElement;
+        Assert.Equal(answered, root.GetProperty("protocol").GetInt32());
+        Assert.Equal("01936f3c-0000-7000-8000-00000000000b", root.GetProperty("requestId").GetString());
+        Assert.False(root.GetProperty("success").GetBoolean());
+        Assert.Equal(ErrorCodes.InternalError, root.GetProperty("error").GetProperty("code").GetString());
+        Assert.DoesNotContain("ThrowingSigner", response, StringComparison.Ordinal);
+    }
+
+    private sealed class ThrowingSigner : ISigner
+    {
+        public SigningResult Execute(string requestId, SignHashCommand command, CancellationToken cancel) =>
+            throw new InvalidOperationException("ThrowingSigner");
+    }
+
+    /// <summary>
     /// The exact responses of this build. tests/validate-golden.mjs validates the same file against the
     /// protocol schemas, so the two together show that the host output conforms.
     /// </summary>
@@ -230,8 +262,9 @@ public sealed class ProtocolTests
 
         public void Trust() => Store.Update(_ => Installation.Trust);
 
-        public Dispatcher Dispatcher() =>
-            new(Identity, new HostLog(Stream.Null), trust: new TrustActions(Store, this, new HostLog(Stream.Null)));
+        public TrustActions Actions() => new(Store, this, new HostLog(Stream.Null));
+
+        public Dispatcher Dispatcher() => new(Identity, new HostLog(Stream.Null), trust: Actions());
 
         public bool Confirm(TrustRemovalRequest request, CancellationToken cancel) => Answers.Dequeue();
 

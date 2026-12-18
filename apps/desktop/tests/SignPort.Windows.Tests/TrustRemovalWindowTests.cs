@@ -42,26 +42,46 @@ public sealed class TrustRemovalWindowTests
     }
 
     [Fact]
-    public async Task Removal_is_disabled_at_first_focus_is_on_cancel_and_the_text_is_the_stored_record()
+    public async Task Removal_is_enabled_after_the_delay_focus_is_on_cancel_and_the_text_is_the_stored_record()
     {
-        var shown = Stopwatch.StartNew();
         Task<bool> answer = Task.Run(() => new WpfTrustRemovalPrompt(0).Confirm(Request(), CancellationToken.None), TestContext.Current.CancellationToken);
         AutomationElement window = Await();
-        bool enabledAtOnce = Element(window, WpfTrustRemovalPrompt.ConfirmId).Current.IsEnabled;
-        bool early = shown.Elapsed < WpfTrustRemovalPrompt.EnableDelay;
         bool cancelFocused = WaitFor(() => Element(window, WpfTrustRemovalPrompt.CancelId).Current.HasKeyboardFocus);
         string text = string.Join("\n", window.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text))
             .Cast<AutomationElement>().Select(e => e.Current.Name));
 
+        // Press waits until the removal button is enabled, so this also shows that it becomes enabled.
         Press(window, WpfTrustRemovalPrompt.ConfirmId);
 
         Assert.True(await answer.WaitAsync(Patience, TestContext.Current.CancellationToken));
-        Assert.True(!early || !enabledAtOnce, "the removal button was enabled before the delay");
         Assert.True(cancelFocused, "focus was not on Cancel");
         Assert.Contains("https://a.example.invalid", text, StringComparison.Ordinal);
         Assert.Contains("01936f3c-0000-7000-8000-0000000000aa", text, StringComparison.Ordinal);
         Assert.DoesNotContain(new string('A', 43), text, StringComparison.Ordinal);
         Assert.NotEqual(ConsentText.Title, TrustRemovalText.Title);
+    }
+
+    /// <summary>
+    /// The delay is longer than any observation here, so the disabled state does not depend on how fast the window
+    /// appeared (a test against the 1.5 s of the product could pass without checking anything on a slow runner).
+    /// </summary>
+    [Fact]
+    public async Task Removal_cannot_be_pressed_before_its_delay_has_passed()
+    {
+        var prompt = new WpfTrustRemovalPrompt(0, TimeSpan.FromMinutes(10));
+        Task<bool> answer = Task.Run(() => prompt.Confirm(Request(), CancellationToken.None), TestContext.Current.CancellationToken);
+        AutomationElement window = Await();
+
+        Assert.False(Element(window, WpfTrustRemovalPrompt.ConfirmId).Current.IsEnabled);
+        Thread.Sleep(WpfTrustRemovalPrompt.EnableDelay * 2);
+        AutomationElement remove = Element(window, WpfTrustRemovalPrompt.ConfirmId);
+        Assert.False(remove.Current.IsEnabled, "enabled after the product delay although the window was given another one");
+        Assert.Throws<ElementNotEnabledException>(() => ((InvokePattern)remove.GetCurrentPattern(InvokePattern.Pattern)).Invoke());
+        Assert.False(answer.IsCompleted, "the window closed or answered without a click");
+
+        Press(window, WpfTrustRemovalPrompt.CancelId);
+
+        Assert.False(await answer.WaitAsync(Patience, TestContext.Current.CancellationToken));
     }
 
     [Fact]

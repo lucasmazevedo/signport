@@ -123,6 +123,8 @@ MUTANTS = [
      "            && Matches(payload.GetProperty(\"authorization\"), Patterns.CompactJws(), maxLength: 8192, minLength: 16),\n        _ => action is Actions.GetTrustStatus or Actions.RemoveTrust,", "ProtocolTests"),
     ("protocol 1 negotiation accepted in protocol 2", VALIDATOR2, "        Actions.GetCapabilities or Actions.ListCertificates or Actions.ReadCertificate or Actions.SignHash =>",
      "        Actions.GetVersion or Actions.GetCapabilities or Actions.ListCertificates or Actions.ReadCertificate or Actions.SignHash =>", "ProtocolTests"),
+    ("failure of a protocol 2 request answered in protocol 1", DISPATCHER, "        trust is not null\n        && StrictJson.TryParse(message", "        trust is null\n        && StrictJson.TryParse(message", "ProtocolTests"),
+    ("failure of a protocol 1 request answered in protocol 2", DISPATCHER, "        && RequestValidator2.IsValid(request)\n            ? Protocol.TrustVersion", "        && request.ValueKind == JsonValueKind.Object\n            ? Protocol.TrustVersion", "ProtocolTests"),
     ("protocol 2 refusal without a request id", DISPATCHER, "requestId is null ? Protocol.Version : version", "version", "ProtocolTests"),
     ("protocol 2 offered without trust actions", DISPATCHER, "trust is null ? [Protocol.Version] : [Protocol.Version, Protocol.TrustVersion]",
      "identity is null ? [Protocol.Version] : [Protocol.Version, Protocol.TrustVersion]", "ProtocolTests"),

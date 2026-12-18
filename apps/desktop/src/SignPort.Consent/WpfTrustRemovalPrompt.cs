@@ -17,8 +17,9 @@ namespace SignPort.Consent;
 /// the removal button is a refusal, also a failure of the window itself. Windows decides whether it comes to the
 /// foreground; that is hardware evidence, not established here.
 /// </summary>
-public sealed class WpfTrustRemovalPrompt(nint owner) : ITrustRemovalPrompt
+public sealed class WpfTrustRemovalPrompt(nint owner, TimeSpan? enableDelay = null) : ITrustRemovalPrompt
 {
+    /// <summary>The product delay. Only tests pass another one, to observe the disabled state without a race.</summary>
     public static readonly TimeSpan EnableDelay = TimeSpan.FromMilliseconds(1500);
 
     /// <summary>The window closes by itself after this long, as a refusal.</summary>
@@ -136,7 +137,7 @@ public sealed class WpfTrustRemovalPrompt(nint owner) : ITrustRemovalPrompt
 
         _ = interop.EnsureHandle();
 
-        var enable = new DispatcherTimer { Interval = EnableDelay };
+        var enable = new DispatcherTimer { Interval = enableDelay ?? EnableDelay };
         enable.Tick += (_, _) =>
         {
             enable.Stop();
