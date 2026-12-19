@@ -103,6 +103,7 @@ $uploadController = 'app/Http/Controllers/Web/Documents/DocumentUploadController
 $fileController = 'app/Http/Controllers/Web/Documents/DocumentFileController.php';
 $pagesController = 'app/Http/Controllers/Web/Documents/DocumentsController.php';
 $homeController = 'app/Http/Controllers/Web/Account/HomeController.php';
+$workerController = 'app/Http/Controllers/Web/Documents/PdfWorkerController.php';
 $postSize = 'app/Http/Middleware/ValidatePostSizeExceptUploads.php';
 $access = 'app/Domain/Documents/DocumentAccess.php';
 $denyPolicy = 'app/Domain/Documents/DenyApplicationDocuments.php';
@@ -434,6 +435,7 @@ $mutations = [
     [$denyPolicy, "?string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "?string \$documentId): void\n    {\n        return;", $applicationTests],
     [$denyPolicy, "ApplicationIdentity \$application, string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "ApplicationIdentity \$application, string \$documentId): void\n    {\n        return;", $applicationTests],
     [$intake, "\$documentId) !== 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", "\$documentId) === 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", $applicationTests],
+    [$workerController, "'Content-Security-Policy' => self::POLICY,", '', $documentTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],

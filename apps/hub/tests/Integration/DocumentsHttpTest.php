@@ -404,6 +404,24 @@ it('searches by part of the name and ignores wildcard characters', function (): 
         ->and(dwPage('/documentos?q=laudo')['props']['filters']['q'])->toBe('laudo');
 });
 
+it('serves the viewer worker with its own policy, on the App origin, and nothing else from that path', function (): void {
+    $public = $this->hub->path('public');
+    mkdir("$public/build/pdfjs/6.5.438", 0700, true);
+    file_put_contents("$public/build/pdfjs/6.5.438/pdf.worker.min.js", 'self.synthetic = true;');
+    app()->usePublicPath($public);
+    $response = test()->get(Hub::ORIGIN.'/pdfjs-worker/6.5.438.js');
+    expect($response->getStatusCode())->toBe(200)
+        ->and($response->getContent())->toBe('self.synthetic = true;')
+        ->and($response->headers->get('Content-Security-Policy'))->toBe("default-src 'none'; script-src 'self'; connect-src 'self'")
+        ->and($response->headers->get('Content-Type'))->toStartWith('text/javascript')
+        ->and($response->headers->get('X-Content-Type-Options'))->toBe('nosniff')
+        ->and($response->headers->getCookies())->toBe([]);
+    foreach (['/pdfjs-worker/6.5.439.js', '/pdfjs-worker/6.5.438', '/pdfjs-worker/..%2f..%2findex.js'] as $path) {
+        expect(test()->get(Hub::ORIGIN.$path)->getStatusCode())->toBe(404);
+    }
+    expect(test()->get('https://other.example.test/pdfjs-worker/6.5.438.js')->getStatusCode())->toBe(404);
+});
+
 it('treats a search that is not valid UTF-8 as an empty search, not as an error', function (): void {
     dwSignIn('ana@example.test');
     dw('POST', '/documentos', dwPdf('Laudo.pdf'), Streams::pdf(1_000, 'enc'));

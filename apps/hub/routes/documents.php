@@ -8,6 +8,7 @@ declare(strict_types=1);
 use App\Http\Controllers\Web\Documents\DocumentFileController;
 use App\Http\Controllers\Web\Documents\DocumentsController;
 use App\Http\Controllers\Web\Documents\DocumentUploadController;
+use App\Http\Controllers\Web\Documents\PdfWorkerController;
 use Illuminate\Support\Facades\Route;
 
 // The App's documents (MVP-2), served only on the issuer origin and only to a signed-in person. An upload
@@ -24,3 +25,6 @@ Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', '
         Route::get('/documentos/{document}/versoes/{number}/visualizar', [DocumentFileController::class, 'preview'])->whereNumber('number');
     });
 });
+
+// Public code of the viewer (no session, no tenant data): served by the Hub so that it carries its own policy.
+Route::middleware('signport.surface:app')->get('/pdfjs-worker/{version}.js', PdfWorkerController::class)->where('version', '\d+\.\d+\.\d+');

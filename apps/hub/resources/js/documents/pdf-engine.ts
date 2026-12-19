@@ -2,7 +2,8 @@
  * The only place that touches pdf.js. It is loaded when a document is opened, never with the first page of the App, and
  * it is configured to do nothing that a document could use against the reader:
  *  - the worker and every data file (standard fonts, character maps, ICC profiles, JBIG2 and JPEG 2000 fallbacks) are
- *    hosted by this server under /build/pdfjs/<version>/; nothing comes from a CDN;
+ *    hosted by this server under /build/pdfjs/<version>/ (the worker is delivered by /pdfjs-worker/<version>.js, with its
+ *    own Content-Security-Policy); nothing comes from a CDN;
  *  - pages are drawn on a canvas only: no text layer, no annotation layer, so a link in a document is never a link;
  *  - no document script runs (the scripting sandbox is not loaded) and XFA forms are off;
  *  - WebAssembly is off (the CSP does not allow it); glyphs are drawn as paths, which needs no font loading;
@@ -33,7 +34,8 @@ async function load() {
   const pdfjs = await import("pdfjs-dist");
   // Always this origin's /build/: in development the Vite server is another origin, and a worker must be same-origin.
   const base = `/build/pdfjs/${pdfjs.version}/`;
-  pdfjs.GlobalWorkerOptions.workerSrc = `${base}pdf.worker.min.js`;
+  // The worker comes from a Hub route, not from the static files: its own response carries its security policy.
+  pdfjs.GlobalWorkerOptions.workerSrc = `/pdfjs-worker/${pdfjs.version}.js`;
   return { pdfjs, base };
 }
 
