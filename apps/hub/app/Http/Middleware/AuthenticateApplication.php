@@ -40,7 +40,10 @@ final readonly class AuthenticateApplication
         try {
             $principal = $this->credentials->authenticate($request->headers->get('Authorization'));
         } catch (CredentialRejected) {
-            $this->limiter->hit($failures, 60);
+            // The returned count decides too, so a concurrent burst cannot run past the limit.
+            if ($this->limiter->hit($failures, 60) > config()->integer('signport.public_api_auth_failures_per_minute_per_network')) {
+                throw new TooManyRequestsHttpException($this->limiter->availableIn($failures));
+            }
             throw new UnauthorizedHttpException('Bearer');
         }
         $this->limit('api-credential|'.$principal->credentialId, config()->integer('signport.public_api_requests_per_minute_per_credential'));

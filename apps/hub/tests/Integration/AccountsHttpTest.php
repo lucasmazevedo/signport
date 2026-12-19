@@ -816,10 +816,11 @@ it('never lets requests aimed elsewhere hold back the revocation of a credential
     $first = Developers::credential($context, $application);
     $second = Developers::credential($context, $application, label: 'Segunda');
     config()->set('signport.console_mutation_limits.revoke', ['attempts' => 2, 'seconds' => 3600]);
-    // A hijacked session uses up everything it can: unknown targets and one real credential, over and over.
-    foreach (range(1, 5) as $_) {
-        web('POST', "/console/applications/$application/credentials/".Str::uuid7().'/revoke');
-    }
+    // A hijacked session uses up everything it can: unknown targets and one real credential, over and over. Made-up
+    // targets share one allowance, so they are bounded however many are invented.
+    $statuses = array_map(fn (): int => web('POST', "/console/applications/$application/credentials/".Str::uuid7().'/revoke')->getStatusCode(), range(1, 5));
+    expect($statuses)->toBe([404, 404, 429, 429, 429]);
+    web('POST', '/console/applications/'.Str::uuid7().'/disable')->assertStatus(429);
     foreach (range(1, 4) as $_) {
         web('POST', "/console/applications/$application/credentials/{$first->credential['id']}/revoke");
     }

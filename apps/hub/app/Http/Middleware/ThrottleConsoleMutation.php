@@ -10,6 +10,7 @@ namespace App\Http\Middleware;
 use App\Http\Middleware\RequireWebUser as User;
 use Closure;
 use Illuminate\Cache\RateLimiter;
+use Illuminate\Database\Connection;
 use Illuminate\Http\Request;
 use LogicException;
 use Symfony\Component\HttpFoundation\Response;
@@ -27,7 +28,7 @@ final readonly class ThrottleConsoleMutation
 {
     private const string EMERGENCY = 'revoke';
 
-    public function __construct(private RateLimiter $limiter) {}
+    public function __construct(private RateLimiter $limiter, private Connection $database) {}
 
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next, string $bucket): Response
@@ -40,10 +41,7 @@ final readonly class ThrottleConsoleMutation
         // The emergency allowance is per target: whoever uses it up has sent accepted requests for that very target,
         // and an accepted revocation has already happened. No amount of requests elsewhere can hold it back.
         if ($bucket === self::EMERGENCY) {
-            foreach (['application', 'credential'] as $parameter) {
-                $value = $request->route($parameter);
-                $key .= '|'.(is_string($value) ? strtolower($value) : '');
-            }
+            $key .= '|'.$this->target($request, User::profile($request)['id']);
         }
         // Count first and compare the returned value: with an atomic store, concurrent requests cannot pass together.
         if ($this->limiter->hit($key, $limit['seconds']) > $limit['attempts']) {
@@ -51,5 +49,27 @@ final readonly class ThrottleConsoleMutation
         }
 
         return $next($request);
+    }
+
+    /**
+     * The target of a revocation or a disabling, only when it exists and belongs to the person: a made-up identifier
+     * must not get an allowance of its own, so every unknown target shares one, which never affects a real one.
+     */
+    private function target(Request $request, string $userId): string
+    {
+        $application = $request->route('application');
+        $credential = $request->route('credential');
+        if (! is_string($application) || ($credential !== null && ! is_string($credential))) {
+            return 'unknown';
+        }
+        $owned = 'SELECT 1 FROM applications a JOIN tenants t ON t.id = a.tenant_id WHERE t.owner_user_id = ? AND a.id = ?';
+        $found = $credential === null
+            ? $this->database->selectOne($owned, [$userId, $application])
+            : $this->database->selectOne(
+                $owned.' AND EXISTS (SELECT 1 FROM application_credentials c WHERE c.tenant_id = a.tenant_id AND c.application_id = a.id AND c.id = ?)',
+                [$userId, $application, $credential],
+            );
+
+        return $found === null ? 'unknown' : strtolower($application.'|'.($credential ?? ''));
     }
 }
