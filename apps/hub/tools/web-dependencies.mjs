@@ -27,6 +27,7 @@ export const LICENCES = new Set([
   "BSD-3-Clause",
   "ISC",
   "MIT",
+  "MIT-0",
   "MPL-2.0",
   "MIT OR Apache-2.0",
   "(MIT OR Apache-2.0)",
@@ -97,8 +98,8 @@ export function checkManifest(manifest, lockText, workspaceText) {
     for (const name of lockedDirect.keys()) if (!(name in direct)) failures.push(`lockfile: ${name} is locked but not in package.json`);
   }
   const pnpm = documents[0]?.importers.get(".");
-  const pinned = pnpm?.get("packageManagerDependencies:pnpm")?.version ?? [...(pnpm ?? [])].find(([k]) => k.endsWith(":pnpm"))?.[1]?.version;
-  if (pinned !== undefined && manifest.packageManager !== `pnpm@${pinned}`) failures.push("package.json: packageManager differs from the lockfile's pnpm");
+  const pinned = [...(pnpm ?? [])].find(([key]) => key.endsWith(":pnpm"))?.[1]?.resolved;
+  if (pinned === undefined || manifest.packageManager !== pinned) failures.push("package.json: packageManager differs from the lockfile's pnpm");
   return { failures, documents };
 }
 
@@ -137,6 +138,8 @@ export function checkRecord(record, lockText, inventoryText) {
   if (!["pending-maintainer-approval", "approved-by-maintainer"].includes(record.status)) failures.push("web-graph-approval.json: unknown status");
   if (record.lockfileSha256 !== sha256(lockText)) failures.push("web-graph-approval.json: the lockfile changed since the record; rerun `write` and submit the new hashes for review");
   if (record.inventoryFileSha256 !== sha256(inventoryText)) failures.push("web-graph-approval.json: the inventory changed since the record");
+  const rows = JSON.parse(inventoryText).documents?.reduce((n, d) => n + d.length, 0);
+  if (record.packages !== rows) failures.push("web-graph-approval.json: the package count differs from the inventory");
   return failures;
 }
 

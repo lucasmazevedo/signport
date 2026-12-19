@@ -52,7 +52,7 @@ export async function check(dir) {
       continue;
     }
     const text = await readFile(join(dir, file), "utf8");
-    for (const url of text.match(/https?:\/\/[^\s"'`)\\<>]+/g) ?? []) {
+    for (const url of text.match(/(?:https?|wss?):\/\/[^\s"'`)\\<>]+/g) ?? []) {
       if (!ALLOWED_URLS.some((re) => re.test(url))) problems.push(`${file}: external URL ${url}`);
     }
     if (/\/\/#\s*sourceMappingURL=/.test(text)) problems.push(`${file}: sourceMappingURL comment`);
@@ -61,7 +61,8 @@ export async function check(dir) {
     if (/\bnew Function\s*\(|\beval\s*\(/.test(text) && file.endsWith(".js")) problems.push(`${file}: dynamic code evaluation`);
     if (file.endsWith(".js") && /\bBEGIN (?:RSA |EC )?PRIVATE KEY\b/.test(text)) problems.push(`${file}: key material`);
     if (file.endsWith(".css") && /@import\s+url\(\s*["']?https?:/.test(text)) problems.push(`${file}: remote CSS import`);
-    if (file.endsWith(".css") && /url\(\s*["']?https?:/.test(text)) problems.push(`${file}: remote CSS resource`);
+    // Also protocol-relative (//host), which a stylesheet resolves to a remote origin.
+    if (file.endsWith(".css") && /(?:url\(|@import)\s*["']?(?:https?:)?\/\//.test(text)) problems.push(`${file}: remote CSS resource`);
   }
   // The manifest must point at files that exist.
   if (files.includes("manifest.json")) {
@@ -87,6 +88,8 @@ async function controls(dir) {
     ["a development client", async (d) => writeFile(join(d, js), `${await readFile(join(d, js), "utf8")}\nimport("/@vite/client");`)],
     ["dynamic evaluation", async (d) => writeFile(join(d, js), `${await readFile(join(d, js), "utf8")}\neval("1");`)],
     ["a remote stylesheet resource", async (d) => writeFile(join(d, css), `${await readFile(join(d, css), "utf8")}\n.x{background:url(https://cdn.example.invalid/a.png)}`)],
+    ["a protocol-relative stylesheet resource", async (d) => writeFile(join(d, css), `${await readFile(join(d, css), "utf8")}\n.y{background:url(//cdn.example.invalid/a.png)}`)],
+    ["a WebSocket URL", async (d) => writeFile(join(d, js), `${await readFile(join(d, js), "utf8")}\nnew WebSocket("wss://cdn.example.invalid/x");`)],
     ["a loopback address", async (d) => writeFile(join(d, js), `${await readFile(join(d, js), "utf8")}\n"http://127.0.0.1:5173";`)],
     ["a missing manifest", async (d) => rm(join(d, "manifest.json"))],
     ["a manifest naming a missing file", async (d) => writeFile(join(d, "manifest.json"), JSON.stringify({ x: { file: "assets/gone.js" } }))],
