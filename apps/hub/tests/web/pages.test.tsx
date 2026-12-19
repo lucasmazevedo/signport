@@ -226,7 +226,10 @@ describe("console and errors", () => {
     shared = { ...signedIn(), surface: "console", basePath: "/console" };
     render(<NotActive />);
     expect(screen.getAllByText("Acesso de desenvolvedor não ativado").length).toBeGreaterThan(0);
-    expect(screen.getByRole("link", { name: /Ir para o aplicativo/ })).toHaveAttribute("href", "https://app.example.test");
+    expect(screen.getByRole("link", { name: /Ir para o aplicativo/ })).toHaveAttribute(
+      "href",
+      "https://app.example.test",
+    );
   });
 
   it.each([403, 404, 419, 429, 500])("error page %i has a heading and a link home", (status) => {
