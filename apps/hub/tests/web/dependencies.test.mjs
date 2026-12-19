@@ -38,6 +38,13 @@ describe("dependency gate", () => {
     );
   });
 
+  it("refuses another package manager version and a wrong package count", () => {
+    const other = { ...manifest, packageManager: "pnpm@0.0.1" };
+    expect(checkManifest(other, lock, workspace).failures.join("\n")).toContain("packageManager differs");
+    const text = read("web-dependencies.json");
+    expect(checkRecord({ ...record, packages: record.packages + 1 }, lock, text).join("\n")).toContain("package count");
+  });
+
   it("refuses an allowed build and an unknown workspace setting", () => {
     expect(readWorkspacePolicy("allowBuilds:\n  fsevents: true\n").join("\n")).toContain("a build is allowed");
     expect(readWorkspacePolicy("allowBuilds:\n  fsevents: false\nhoist: true\n").join("\n")).toContain(

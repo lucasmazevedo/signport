@@ -378,10 +378,10 @@ it('counts every spelling of an address against one sign-in budget', function ()
 
 it('refuses an expired reset link', function (): void {
     verifiedUser();
-    open('/recuperar-senha');
-    web('POST', '/recuperar-senha', ['email' => 'ana@example.test'])->assertOk();
-    $token = deliveredToken();
-    DB::update("UPDATE account_tokens SET expires_at = created_at + interval '1 microsecond' WHERE used_at IS NULL");
+    $token = str_repeat('e', 43);
+    // The times of a token cannot be changed (trigger), so one that is already past is inserted.
+    DB::insert("INSERT INTO account_tokens (user_id, purpose, token_hash, created_at, expires_at)
+        SELECT id, 'password_reset', decode(?, 'hex'), now() - interval '2 hours', now() - interval '1 hour' FROM users", [hash('sha256', $token)]);
     expect(app(AccountService::class)->resetPassword($token, 'another synthetic password!'))->toBeFalse();
 });
 

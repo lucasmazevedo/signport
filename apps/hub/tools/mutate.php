@@ -490,18 +490,18 @@ $mutations = array_merge($mutations, [
     [$accountService, "if (! \$this->hasher->check(\$password, Row::of(\$found)->string('password'))) {\n                return self::WRONG_PASSWORD;", "if (false) {\n                return self::WRONG_PASSWORD;", $accountsHttp],
     [$accountService, 'if ($changed !== 1) {', 'if (false) {', $accountsHttp],
     [$outbox, "locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND attempts = ?", "locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND ? > 0", $accountsHttp],
+    [$outbox, '[$code, $id, $attempts]) === 1;', '[$code, $id, $attempts]) >= 0;', $accountsHttp],
     [$restore, 'UPDATE account_tokens SET used_at = now() WHERE used_at IS NULL', 'UPDATE account_tokens SET used_at = now() WHERE false', $recoveryTests],
     [$surfaces, 'return self::origin($value) ?? throw new \\UnexpectedValueException(', 'return self::origin($value) ?: null; throw new \\UnexpectedValueException(', ['tests/Unit/SurfaceRoutingTest.php']],
     [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND expires_at > now() RETURNING user_id', $accountsHttp],
     [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND used_at IS NULL RETURNING user_id', $accountsHttp],
     [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND used_at IS NULL AND expires_at > now() RETURNING user_id', $accountsHttp],
     [$accountTokens, 'WHERE user_id = ? AND purpose = ? AND used_at IS NULL\', [$userId, $purpose]);', 'WHERE false\', []);', $accountsHttp],
-    // Not listed: the token shape check in AccountTokens::spend (a malformed token cannot match a stored SHA-256 anyway; the
+    // Not listed: `status = 'pending'` in the activation UPDATE (the locked SELECT before it already requires it), the token shape check in AccountTokens::spend (a malformed token cannot match a stored SHA-256 anyway; the
     // check only avoids a query), the dummy hash for an unknown address in AccountService::login (a timing equaliser that no
     // test can observe) and `email_verified_at IS NOT NULL` in the login query (an active user always has it: only
     // verification and the operator command activate an account).
     [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND (used_at IS NULL OR true) AND expires_at > now() RETURNING user_id', $accountsRaces],
-    [$accountService, "UPDATE users SET status = 'active', email_verified_at = now() WHERE id = ? AND status = 'pending'", "UPDATE users SET status = 'active', email_verified_at = now() WHERE id = ?", $accountsHttp],
     [$accountService, "            \$this->workspaces->provisionPersonal(\$userId);\n            \$this->audit->record(AuditEvent::AccountEmailVerified", '            $this->audit->record(AuditEvent::AccountEmailVerified', $accountsHttp],
     [$accountService, "UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? AND status = 'active'", "UPDATE users SET password = ? WHERE id = ? AND status = 'active'", $accountsHttp],
     [$accountService, 'UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? RETURNING session_generation', 'UPDATE users SET password = ? WHERE id = ? RETURNING session_generation', $accountsHttp],

@@ -88,12 +88,15 @@ it('fences a restored authorization and a previously used attempt even when its 
         ->and($before->table('signing_attempts')->where('id', $without)->value('status'))->toBe('awaiting_signature');
 
     $id = recoveryCommand(newRecovery($cluster->verifier()));
+    // A link issued after the restored ones were spent (an outbox worker left running) does not hold recovery back.
+    DB::connection('recovery')->insert("INSERT INTO account_tokens (user_id, purpose, token_hash, expires_at)
+        SELECT id, 'password_reset', sha256('issued during recovery'), now() + interval '1 hour' FROM users WHERE email = 'restore@example.test'");
     recoveryCommand(['--finish' => $id]);
     recoveryCommand(['--finish' => $id]);
     expect(fn () => $cluster->connect(RecoveryDatabase::DATABASE, RecoveryDatabase::RUNTIME, RecoveryDatabase::INITIAL_PASSWORD))
         ->toThrow(PDOException::class);
     $owner = DB::connection('recovery');
-    expect((int) $owner->table('account_tokens')->whereNull('used_at')->count())->toBe(0)
+    expect((int) $owner->table('account_tokens')->whereNull('used_at')->count())->toBe(1)
         ->and($owner->table('local_authorizations')->where('id', $auth)->value('revocation_reason'))->toBe('restore_recovery')
         ->and($owner->table('local_authorizations')->where('id', $auth)->value('sealed_response'))->toBeNull()
         ->and((int) $owner->table('signing_attempts')->where('status', 'reconciliation_required')->where('integrity_hold', true)->count())->toBe(3)
