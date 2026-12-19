@@ -1,6 +1,6 @@
 # ADR-0020 — Accelerated MVP delivery with controlled overlap of P2 to P5
 
-Status: **Proposed** (19/12/2026). The maintainer authorized its preparation, not its content. Nothing here is in force until the maintainer accepts it and this record is merged. It would amend the sequencing of [ADR-0013](ADR-0013-authorization-foundation-and-sequencing.md) and use the separate assessment that [ADR-0018](ADR-0018-p3-overlap-with-p2-acceptance.md) decision 4 requires for P4–P9. ADR-0019 is reserved by P3-D2b.
+Status: **Accepted** (19/12/2026, maintainer decisions MD-01 to MD-11, recorded below) for development. Takes effect when this record is merged. This is not formal acceptance of any phase, authorization of operational signing, production, release or real user data. It would amend the sequencing of [ADR-0013](ADR-0013-authorization-foundation-and-sequencing.md) and use the separate assessment that [ADR-0018](ADR-0018-p3-overlap-with-p2-acceptance.md) decision 4 requires for P4–P9. ADR-0019 belongs to P3-D2b and its requirements are preserved.
 
 ## Context
 ADR-0013 makes `ROADMAP.md` the canonical order, and ADR-0018 allows only P3 to overlap P2. The Hub web application and the external API are in P5, after the JavaScript SDK (P4), so no user can upload a document and no external system can request a signature until P2, P3 and P4 are done. P2 acceptance depends on hardware (Windows 11 campaigns, an A3 token) that does not limit Hub work.
@@ -18,6 +18,9 @@ The Hub already has identity, tenancy, immutable document versions, signing requ
 5. **Authorization per milestone.** Each milestone needs one maintainer authorization, which covers the routine work listed in the delivery plan §7. Stop conditions are listed there too.
 6. **P3 dependencies are unchanged.** P3-D3, D4, D5 and D6 keep their own authorizations and order. D5 stays blocked by the D2b implementation and the threat-model decision of ADR-0019. Browser signing in MVP-4 cannot finish before D5.
 7. **No gate moves.** Formal acceptance of P2 and P3, physical evidence, normative activation, `StageGates.OperationalSigning = false`, the empty PKCS#11 list, the refusal of production and pre-alpha modes, and release authorization are unchanged. P4 and P5 are not formally accepted before P3.
+
+## Maintainer decisions (19/12/2026)
+MD-01 this ADR. MD-02 App is the issuer and signing origin, `/api/v1` kept, configurable domains and a single-domain profile, no Cloud domain chosen. MD-03 invited signers register and verify the invited address; the requesting application pays. MD-04 the direct frontend dependency list of Prompt 40 for development, exact versions, final graph approved by the maintainer before merge. MD-05 `awaiting_signer`. MD-06 dedicated credential table, no Sanctum. MD-07 PostgreSQL outbox. MD-08 name, brand and legal review stay pending; SignPort is the working name, with branding centralized for rebranding. MD-09 expected-holder verification is required before operational signing. MD-10 archiving only; deletion and retention before real data. MD-11 pre-alpha risk assessment before outside real users. P3-Q13 DNS names only in distributed builds.
 
 ## Alternatives
 - Keep the sequence: no new risk, but no usable product until hardware campaigns end.

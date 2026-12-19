@@ -1,6 +1,6 @@
 # SignPort MVP — product architecture
 
-**Status: proposal of 19/12/2026, for maintainer decision with [ADR-0020](../architecture/ADR-0020-accelerated-mvp-delivery.md).** Base: `main` `ea417f4`. Sequencing, ownership and backlog are in the [delivery plan](MVP-delivery-plan.md); open decisions (`MD-nn`) are in its §8. Names of new tables, routes and classes are proposals; existing ones are cited as they are in the code.
+**Status: approved for development on 19/12/2026 with [ADR-0020](../architecture/ADR-0020-accelerated-mvp-delivery.md).** Base: `main` `ea417f4`. Sequencing, ownership and backlog are in the [delivery plan](MVP-delivery-plan.md); open decisions (`MD-nn`) are in its §8. Names of new tables, routes and classes are proposals; existing ones are cited as they are in the code.
 
 ## 1. Product
 

@@ -62,7 +62,7 @@ Decisão: Hub é fonte de verdade do workflow. Engine é privado e mantém artef
 | Camada | Ferramenta | Uso |
 |---|---|---|
 | Hub | PHP 8.4+, Laravel 13 (compatibilidade a validar), React, TypeScript, Inertia, Shadcn, Tailwind | API e interface |
-| Hub | Laravel Sanctum ou sessão web; tokens de integração com escopos; Policies | Autenticação e autorização |
+| Hub | Sessão web; credenciais de aplicação com escopos em tabela própria (ADR-0020, MD-06; Sanctum não é usado para elas); Policies | Autenticação e autorização |
 | Hub | PostgreSQL, Valkey, Horizon, Scheduler; Reverb opcional | Dados, filas, expiração, notificações |
 | Engine | Python 3.13, FastAPI, Uvicorn, Pydantic, pyHanko, pyhanko-certvalidator, cryptography, asn1crypto | PAdES e validação |
 | Extension | TypeScript, WXT, Manifest V3, React opcional | Chrome e Edge; service worker e popup de diagnóstico |
@@ -177,7 +177,7 @@ Interface de adaptador conceitual: `discoverCertificates(session)`, `authorize(r
 UUIDs, FKs, índices tenant/status, unicidade de `(tenant_id, app_id, external_id)` quando aplicável, uma tentativa ativa por solicitação, idempotência por tenant e operação. CPF não deve ser chave de busca em claro; se necessária busca, usar HMAC dedicado e criptografia de valor. Definir retenção conforme finalidade e obrigação clínica/legal.
 
 ### Máquina de estados
-`created → awaiting_certificate → awaiting_consent → preparing → awaiting_signature → finalizing → validating → signed`.
+`created → awaiting_signer (somente solicitação cujo signatário convidado ainda não a assumiu, ADR-0020) → awaiting_certificate → awaiting_consent → preparing → awaiting_signature → finalizing → validating → signed`.
 Estados alternativos: `failed`, `cancelled`, `expired`, `validation_indeterminate`. Transições atômicas por compare-and-set; tentativas terminais não ressuscitam. Após falha ambígua de rede, reconciliar com artefato e estado do Engine antes de gerar nova tentativa. Em lote, cada item tem máquina independente; lote pode ser `partially_signed`. Assinatura criptográfica concluída após cancelamento não significa publicação autorizada.
 
 ### API pública proposta (/api/v1)
@@ -221,7 +221,7 @@ Resposta HTTP 202: `{"id":"uuid","status":"awaiting_certificate","status_url":"/
 Tela de documentos, visualizador PDF, escolha de provedor, detecção e instalação da extensão e do host nativo, seletor de certificados, confirmação de titular, consentimento, progresso, cancelamento, download e relatório. Lote com contagem e falhas por documento. Painel de versões dos clientes e apps revogáveis; auditoria por tenant. Usar polling web de status com backoff ou Reverb; nenhum polling do host nativo. Nunca coletar PIN do token. Para Bird ID preferir autorização no provedor; não coletar OTP no MVP.
 
 ### Webhooks
-Eventos `signature.signed`, `signature.failed`, `signature.expired`, `batch.completed`. Payload mínimo: event_id, tenant/app, request_id, external_reference, status, timestamp. HMAC SHA-256 do corpo bruto mais timestamp; rotação de segredo, janela anti-replay, retries exponenciais, dead-letter, entrega pelo menos uma vez. Proibir destinos privados/metadata e validar DNS/redirecionamentos para evitar SSRF. Não enviar PDF, CPF ou token via webhook.
+Eventos `signature.signed`, `signature.failed`, `signature.expired`, `signature.cancelled`, `batch.completed`. Payload mínimo: event_id, tenant/app, request_id, external_reference, status, timestamp. HMAC SHA-256 do corpo bruto mais timestamp; rotação de segredo, janela anti-replay, retries exponenciais, dead-letter, entrega pelo menos uma vez. Proibir destinos privados/metadata e validar DNS/redirecionamentos para evitar SSRF. Não enviar PDF, CPF ou token via webhook.
 
 ## 7. SignPortEngine — implementação Python
 
@@ -483,6 +483,8 @@ Usar documentos sintéticos e certificados de teste; não subir laudos reais a s
 
 ## 12. Implantação e operação
 
+**Origens (ADR-0020, MD-02).** `app.<domínio>` é o emissor da instalação e a única origem de assinatura (JWKS, `/api/v1/instance`, `/api/v1/local/*`); `console.<domínio>` administra aplicações; `api.<domínio>` serve a API pública sob `/api/v1`. Todas são configuráveis (`SIGNPORT_ISSUER_ORIGIN`, `SIGNPORT_CONSOLE_ORIGIN`, `SIGNPORT_API_ORIGIN`); vazio significa a origem do emissor (perfil de domínio único, com isolamento mais fraco). Nenhuma origem de aplicação externa é autorizada a usar a extensão ou o Desktop. O emissor é praticamente permanente, pois cada Desktop o fixa. Builds distribuídos aceitam apenas nomes DNS (P3-Q13); loopback só em desenvolvimento. Valkey e Horizon (ADR-0008) ficam para depois do MVP, que usa uma fila de saída (outbox) no PostgreSQL (MD-07).
+
 Monorepo inicial com módulos `hub`, `engine`, `extension`, `desktop` e SDKs (ver seção 17); contratos OpenAPI versionados e testes de compatibilidade. Ambientes dev/homolog/prod separados, credenciais e trust bundles distintos. Docker Compose inicial: caddy, hub-php, hub-worker, scheduler, engine, postgres, valkey; volume privado ou storage externo. Engine sem porta publicada. Pipeline CI executa testes, SAST, dependency scan, build, SBOM e assinatura de releases. Migrações backward-compatible e rollback ensaiado.
 
 Variáveis sugeridas (sem valores secretos): `ENGINE_BASE_URL` (`http://` apenas em desenvolvimento/testes isolados, EXC-01 na seção 10), `ENGINE_SERVICE_TOKEN`, `BIRDID_BASE_URL`, `BIRDID_CLIENT_ID`, `BIRDID_CLIENT_SECRET`, `BIRDID_REDIRECT_URI`, `SIGNING_PREPARATION_TTL`, `S3_BUCKET`, `TRUST_BUNDLE_VERSION`, `WEBHOOK_SIGNING_KEY`. Desktop recebe URL oficial do Hub, chaves públicas de autorização e configuração de ambiente autenticada; nenhum segredo global embutido. Hub mantém chave privada JWS separada da chave de webhook. Engine: `ENGINE_DATA_DIR`, `ENGINE_INSTANCE_ID`, `ENGINE_STATE_KEY` + `ENGINE_STATE_KEY_ID` ou `ENGINE_STATE_KEY_FILE` (keyring fora do diretório de dados; sem chave o Engine não inicia) e `ENGINE_SQLITE_BUSY_TIMEOUT_MS`; detalhes em `apps/engine/AGENTS.md`. Configurar `LOCAL_AUTH_SIGNING_KEY`, `LOCAL_AUTH_KEY_ID`, `LOCAL_AUTH_TTL`, IDs da extensão Chrome/Edge e versões mínimas por ambiente. CI adicional: build MV3, testes de mensagens, instalação em Windows, assinatura de binário e submissão às lojas.
@@ -578,6 +580,8 @@ O SignPort será uma plataforma API-first, self-hosted, com foco inicial em ICP-
 | Self-hosted; núcleo completo, sem tarifa por assinatura do SignPort | Hospedagem gerenciada do mesmo núcleo |
 | Suporte comunitário; operador responde por infraestrutura e atualizações | SLA, suporte, backups, monitoramento e atualizações contratados |
 | Credenciais Bird ID e certificados fornecidos pelo operador/titular | Custos de provedores e armazenamento transparentes no contrato |
+
+Modelos comerciais da Cloud (ADR-0020; preços e cotas não decididos): assinatura recorrente para usuários da plataforma e créditos pré-pagos de API para desenvolvedores, atrás de uma interface de entitlement (`SIGNPORT_DEPLOYMENT`); o self-hosted nunca depende deles. Faturamento fica fora do MVP.
 
 Receitas possíveis: implantação, suporte, consultoria, hospedagem e integrações sob demanda. O modelo híbrido permite serviços concorrentes e uso comercial; modificações do núcleo AGPL acessadas remotamente devem oferecer o código-fonte correspondente aos usuários, nos termos da licença. SDKs Apache permitem integração proprietária independente. O diferencial comercial será qualidade, suporte, confiança e experiência. Não implantar faturamento no MVP.
 
@@ -903,7 +907,7 @@ As versões maiores abaixo são alvos de engenharia, não afirmações de que s�
 
 | Ferramenta | Uso | Prioridade |
 |---|---|---|
-| Sanctum, sessão, Policies, Spatie Permission | Auth, escopos, RBAC e tenant | P0 |
+| Sessão, Policies, Spatie Permission; credenciais de aplicação em tabela própria (ADR-0020, MD-06) | Auth, escopos, RBAC e tenant | P0 |
 | Horizon, Scheduler, Valkey, PhpRedis | Jobs, locks, expiração | P0; compatibilidade testada |
 | Flysystem | Storage privado, S3 opcional | P0 |
 | Laravel HTTP Client / Saloon | Adaptadores externos; Saloon quando justificar abstração | P0 / opcional |

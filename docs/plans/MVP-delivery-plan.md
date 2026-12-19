@@ -1,6 +1,6 @@
 # SignPort MVP — delivery plan
 
-**Status: proposal of 19/12/2026, in force only when [ADR-0020](../architecture/ADR-0020-accelerated-mvp-delivery.md) is accepted.** What is built: [product architecture](MVP-product-architecture.md) (cited as *PA*). Ready prompts for MVP-1 to MVP-3: [handoff prompts](MVP-handoff-prompts.md). A milestone proves product behaviour in development; it is never formal acceptance of a phase.
+**Status: approved for development on 19/12/2026 with [ADR-0020](../architecture/ADR-0020-accelerated-mvp-delivery.md); decisions recorded there.** What is built: [product architecture](MVP-product-architecture.md) (cited as *PA*). Ready prompts for MVP-1 to MVP-3: [handoff prompts](MVP-handoff-prompts.md). A milestone proves product behaviour in development; it is never formal acceptance of a phase.
 
 ## 1. Outcomes
 
@@ -155,7 +155,7 @@ Commits carry exactly one `Signed-off-by` and no AI attribution. Nobody merges w
 
 ## 9. Texts to apply on acceptance
 
-Applied in the pull request of ADR-0020 after the D2b documentation is merged, so that two branches do not edit the same files. Not applied now.
+Applied on 19/12/2026 in the pull request of ADR-0020, after the D2b documentation (#87) was merged.
 
 **`ROADMAP.md`**
 - After the first paragraph, with links to both documents: "Under ADR-0020, the listed P4, P5 and P8 components may be implemented as milestones MVP-1 to MVP-6 (delivery plan) while P2 and P3 acceptance is outstanding. Milestones are not phase acceptance."
