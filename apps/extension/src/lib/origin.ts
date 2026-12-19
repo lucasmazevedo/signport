@@ -21,7 +21,8 @@ export type OriginProblem =
   | "non-ascii"
   | "ip-address"
   | "loopback"
-  | "invalid-port";
+  | "invalid-port"
+  | "invalid-host";
 
 export interface OriginOk {
   ok: true;
@@ -41,6 +42,10 @@ export interface OriginRefused {
 export type OriginCheck = OriginOk | OriginRefused;
 
 const MAX_LENGTH = 255;
+
+/** The HttpsOrigin profile of packages/protocol (common.schema.json), so that an origin is never accepted that the host would refuse. */
+const HTTPS_ORIGIN =
+  /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::(?:[1-9]|[1-9][0-9]|[1-35-9][0-9]{2}|4[0-35-9][0-9]|44[0-24-9]|[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$/;
 
 function refuse(problem: OriginProblem, suggestion?: string): OriginRefused {
   return suggestion === undefined ? { ok: false, problem } : { ok: false, problem, suggestion };
@@ -86,6 +91,7 @@ export function parseOrigin(input: string, policy: OriginPolicy): OriginCheck {
   } else if (url.hostname.endsWith(".localhost") || url.hostname === "localhost.") {
     return refuse("loopback");
   }
+  if (!HTTPS_ORIGIN.test(url.origin)) return refuse("invalid-host");
   const port = url.port === "" ? "443" : url.port;
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65_535) return refuse("invalid-port");
   return { ok: true, origin: url.origin, pattern: `https://${url.hostname}:${port}/*` };

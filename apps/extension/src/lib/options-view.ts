@@ -42,6 +42,8 @@ const PROBLEMS: Record<OriginProblem, (suggestion?: string) => string> = {
   "ip-address": () => "Endereços numéricos (IP) não são aceitos. Use o nome do site.",
   loopback: () => "Endereços do próprio computador não são aceitos nesta versão da extensão.",
   "invalid-port": () => "A porta do endereço não é válida.",
+  "invalid-host": () =>
+    "O nome do site tem caracteres ou formato que não são aceitos. Use só letras minúsculas, números e hífens.",
 };
 
 export function originProblemText(problem: OriginProblem, suggestion?: string): string {
@@ -165,10 +167,7 @@ export function approveNotice(result: ApproveResult, site: string): Notice {
     ? {
         tone: "ok",
         title: "Site conectado",
-        detail: [
-          site,
-          "As páginas desse site agora podem conversar com o SignPort. Nenhuma assinatura é feita sem a sua confirmação.",
-        ],
+        detail: [site, "O site está conectado a este navegador. Nenhuma assinatura é feita sem a sua confirmação."],
       }
     : { tone: "error", title: "O site não foi conectado", detail: [refusalText(result)] };
 }
@@ -190,6 +189,13 @@ const NATIVE: Record<NativeRemoval, (code?: string) => Notice> = {
     detail: [
       "Neste navegador o site não tem mais acesso. O registro no SignPort Desktop continua: ele ainda reconhece o site neste computador.",
       "Para remover também lá, clique em “Verificar” e peça a remoção de novo.",
+    ],
+  }),
+  changed: () => ({
+    tone: "warn",
+    title: "Site desconectado neste navegador; o registro no SignPort Desktop mudou durante a remoção",
+    detail: [
+      "O registro no SignPort Desktop pode continuar: ele pode ainda reconhecer o site. Clique em “Verificar” para conferir e peça a remoção de novo.",
     ],
   }),
   unreachable: (code) => ({

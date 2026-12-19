@@ -160,6 +160,23 @@ describe("approving a site", () => {
     expect(w.scripting.scripts.size).toBe(0);
   });
 
+  it("keeps the scripts of the other sites when one registration fails", async () => {
+    const w = world();
+    ready(w, SITE_A, INSTANCE_A);
+    ready(w, SITE_B, INSTANCE_B);
+    const manager = new SiteManager(w.deps);
+    await manager.approve(SITE_A);
+    const failing = w.scripting.registerContentScripts.bind(w.scripting);
+    w.scripting.registerContentScripts = async (scripts) => {
+      await failing(scripts);
+      throw new Error("refused after registering");
+    };
+
+    expect(await manager.approve(SITE_B)).toMatchObject({ ok: false, code: "SCRIPT" });
+
+    expect([...w.scripting.scripts.values()].map((s) => s.matches[0])).toEqual([patternFor(SITE_A)]);
+  });
+
   it("keeps the previous approval of other sites when a later one fails", async () => {
     const w = world();
     ready(w, SITE_A, INSTANCE_A);
@@ -340,6 +357,27 @@ describe("revoking a site", () => {
     expect(stored(w)).toEqual([]);
   });
 
+  it("does not call the removal absent when the host refuses it because the record changed meanwhile", async () => {
+    const w = world();
+    const manager = await connected(w);
+    w.host.removeFailure = "INSTANCE_UNTRUSTED";
+
+    const result = await manager.revoke(SITE_A);
+
+    expect(result).toEqual({ ok: true, local: "revoked", native: "changed", nativeCode: "INSTANCE_UNTRUSTED" });
+    expect(w.host.trusted.get(SITE_A)).toBe(INSTANCE_A);
+  });
+
+  it("reports a partial revocation when the browser says the permission is gone and it is not", async () => {
+    const w = world();
+    const manager = await connected(w);
+    w.permissions.lieOnRemove = true;
+
+    expect(await manager.revoke(SITE_A)).toMatchObject({ ok: true, local: "partial", native: "removed" });
+    expect(stored(w)).toEqual([]);
+    expect(w.scripting.scripts.size).toBe(0);
+  });
+
   it("says absent, and removes nothing, when the host no longer trusts the origin", async () => {
     const w = world();
     const manager = await connected(w);
@@ -470,6 +508,30 @@ describe("reconciliation", () => {
     await manager.reconcile();
 
     expect([...w.scripting.scripts.values()].map((s) => s.matches[0])).toEqual([patternFor(SITE_A)]);
+  });
+
+  it.each([
+    ["another run time", { runAt: "document_start" }],
+    ["a script that does not persist", { persistAcrossSessions: false }],
+    ["another file", { js: ["other.js"] }],
+    ["another frame rule", { allFrames: true }],
+    ["another world", { world: "MAIN" }],
+  ])("makes again a registration that differs in %s", async (_name, change) => {
+    const w = world();
+    const manager = await connected(w);
+    const id = await scriptId(SITE_A);
+    const found = w.scripting.scripts.get(id);
+    if (found) w.scripting.scripts.set(id, { ...found, ...change } as typeof found);
+
+    await manager.reconcile();
+
+    expect(w.scripting.scripts.get(id)).toMatchObject({
+      runAt: "document_idle",
+      persistAcrossSessions: true,
+      js: ["inert.js"],
+      allFrames: false,
+      world: "ISOLATED",
+    });
   });
 
   it("drops entries of storage that are not approvals, and writes the rest back", async () => {

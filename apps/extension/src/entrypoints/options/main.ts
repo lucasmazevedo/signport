@@ -222,6 +222,11 @@ async function showSites(): Promise<void> {
 }
 
 element("check").addEventListener("click", () => void verify());
+element("origin").addEventListener("input", () => {
+  // What was verified is no longer what is typed: the actions that depend on it go away.
+  verified = null;
+  showButtons(false, false);
+});
 element("origin").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();

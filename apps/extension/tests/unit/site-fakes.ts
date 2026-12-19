@@ -46,6 +46,8 @@ export class FakePermissions implements PermissionsApi {
   readonly granted = new Set<string>();
   failContains = false;
   failRemove = false;
+  /** Answers that the permission was removed and keeps it (a broader grant of the browser, for instance). */
+  lieOnRemove = false;
   /** Runs when the code under test asks whether a permission is held, to change the world in the meantime. */
   onContains: (() => void) | undefined;
   constructor(private readonly log: Log) {}
@@ -57,6 +59,7 @@ export class FakePermissions implements PermissionsApi {
   async remove(request: { origins: string[] }): Promise<boolean> {
     this.log.push(`permissions:remove ${request.origins.join(",")}`);
     if (this.failRemove) return false;
+    if (this.lieOnRemove) return true;
     for (const origin of request.origins) this.granted.delete(origin);
     return true;
   }

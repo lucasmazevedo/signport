@@ -35,6 +35,7 @@ export interface RegisteredScript {
   allFrames?: boolean | undefined;
   world?: string | undefined;
   runAt?: string | undefined;
+  persistAcrossSessions?: boolean | undefined;
 }
 
 /** A fixed-length id from the origin, so that the id is stable, short and never the origin itself. */
@@ -80,6 +81,8 @@ export function isExpected(found: RegisteredScript, expected: ScriptRegistration
     JSON.stringify(found.matches) === JSON.stringify(expected.matches) &&
     JSON.stringify(found.js) === JSON.stringify(expected.js) &&
     found.allFrames === expected.allFrames &&
-    found.world === expected.world
+    found.world === expected.world &&
+    found.runAt === expected.runAt &&
+    found.persistAcrossSessions === expected.persistAcrossSessions
   );
 }

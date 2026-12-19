@@ -50,10 +50,10 @@ const ALLOWED_FILES = [
  * which a page could reach the extension or the extension could reach a page, and reads nothing from the page.
  */
 const INERT_FORBIDDEN =
-  /\b(?:addEventListener|dispatchEvent|postMessage|sendMessage|connect|connectNative|onMessage|runtime|storage|document|location|window|self|top|parent|chrome|browser|fetch|localStorage|sessionStorage|indexedDB|cookie)\b/;
+  /\b(?:addEventListener|dispatchEvent|postMessage|sendMessage|connect|connectNative|onMessage|runtime|storage|document|location|window|self|top|parent|frames|opener|globalThis|chrome|browser|fetch|localStorage|sessionStorage|indexedDB|cookie|Reflect|Proxy|import|eval|Function|constructor|XMLHttpRequest|WebSocket|WebAssembly)\b/;
 
 /** `allowLocalhost:` as the bundler leaves it: a literal that is the build's P3-Q13 policy. */
-const LOCALHOST_FLAG = /allowLocalhost\s*:\s*(!0|!1|true|false)/g;
+const LOCALHOST_FLAG = /allowLocalhost\s*:\s*([^,}\s;)]+)/g;
 /** Ajv keeps, as data, the source text of its two runtime helpers. Nothing else may spell require(. */
 const INERT_REQUIRE = /`require\("ajv\/dist\/runtime\/(?:ucs2length|equal)"\)\.default`/g;
 const FORBIDDEN_NAMES = new Set([
@@ -522,6 +522,7 @@ export const CONTROLS = [
   ["inert script listens", /inert\.js: not inert/, append("inert.js", 'window.addEventListener("message", () => {});')],
   ["inert script messages the worker", /inert\.js: not inert/, append("inert.js", "chrome.runtime.sendMessage({});")],
   ["inert script reads the page", /inert\.js: not inert/, append("inert.js", "const t = document.title;")],
+  ["inert script reaches the global object", /inert\.js: not inert/, append("inert.js", "globalThis.x = 1;")],
   ["inert script missing", /inert\.js: missing/, (files) => files.delete("inert.js")],
   ["options page missing", /options\.html: missing/, (files) => files.delete("options.html")],
   ["options page inline script", /options\.html: inline script/, append("options.html", "<script>1</script>")],
@@ -545,6 +546,11 @@ export const CONTROLS = [
     "localhost accepted by a built artifact",
     /localhost policy: the \w+ artifact accepts localhost/,
     append("background.js", "const policy = { allowLocalhost: !0 };"),
+  ],
+  [
+    "localhost policy computed at run time",
+    /localhost policy: the \w+ artifact accepts localhost/,
+    append("background.js", "const policy = { allowLocalhost: location.hash };"),
   ],
   [
     "localhost policy absent",

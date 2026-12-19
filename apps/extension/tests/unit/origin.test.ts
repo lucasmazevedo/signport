@@ -88,7 +88,7 @@ describe("origin entry", () => {
   it.each(["https://app.example.com:0", "https://app.example.com:65536", "https://app.example.com:99999"])(
     "refuses an invalid port %s",
     (text) => {
-      expect(["not-a-url", "invalid-port", "not-canonical"]).toContain(problem(text));
+      expect(["not-a-url", "invalid-port", "invalid-host", "not-canonical"]).toContain(problem(text));
     },
   );
 
@@ -100,6 +100,15 @@ describe("origin entry", () => {
     "https://app.example.com\u0000",
   ])("refuses white space and control characters inside %j", (text) => {
     expect(parseOrigin(text, distributed).ok).toBe(false);
+  });
+
+  it.each([
+    "https://a_b.example.com",
+    "https://-a.example.com",
+    "https://a-.example.com",
+    `https://${"a".repeat(64)}.example.com`,
+  ])("refuses %j, which the URL parser accepts and the canonical profile does not", (text) => {
+    expect(problem(text)).toBe("invalid-host");
   });
 
   it("refuses a name longer than the canonical profile allows", () => {

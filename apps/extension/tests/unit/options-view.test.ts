@@ -196,7 +196,7 @@ describe("removal and its guarantee (ADR-0019)", () => {
   });
 
   it("says the native record remains whenever the host did not remove it", () => {
-    for (const native of ["declined", "unreachable", "unsupported", "failed"] as const) {
+    for (const native of ["declined", "changed", "unreachable", "unsupported", "failed"] as const) {
       const notice = revokeNotice({ ok: true, local: "revoked", native });
       expect(notice.tone, native).toBe("warn");
       expect(everything(notice), native).toContain("continua");
@@ -207,7 +207,7 @@ describe("removal and its guarantee (ADR-0019)", () => {
     expect(revokeNotice({ ok: true, local: "revoked", native: "removed" }).title).toBe(
       "Site desconectado e removido do SignPort Desktop",
     );
-    for (const native of ["declined", "unreachable", "unsupported", "failed", "absent"] as const) {
+    for (const native of ["declined", "changed", "unreachable", "unsupported", "failed", "absent"] as const) {
       expect(revokeNotice({ ok: true, local: "revoked", native }).title, native).not.toContain("e removido");
     }
   });

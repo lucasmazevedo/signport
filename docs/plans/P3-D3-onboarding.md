@@ -34,9 +34,9 @@ Preserved: `OperationalSigning` false; PKCS#11 list empty; protocols 1 and 2, th
 
 Node level, with fakes for storage, permissions, scripting and the host, and with the exact bytes of the host's golden file for the trust actions:
 
-- Extension tests **831 passed, 3 skipped** (22 files); typecheck and lint clean; `deps:check` unchanged.
-- **Mutation campaign (`pnpm run mutate`): 67/67 killed**, 1 examined and equivalent and recorded in the tool (the removal asks the host for the instance that storage names, which cannot matter because the approval is deleted first). Targets: origin equality including the port, loopback and address refusals, stored-entry validation, the permission and trust an approval needs, rollback of a failed registration, the order of a revocation, what a revocation says when the host fails, reconciliation, the sender rule and the negotiation of the trust actions.
-- Artifact checks: 4 artifacts, **99/99 negative controls rejected** (81 before; 18 new: options page, inert script, `localhost` policy of both artifacts, optional host permission, file allow-list).
+- Extension tests **844 passed, 3 skipped** (22 files); typecheck and lint clean; `deps:check` unchanged.
+- **Mutation campaign (`pnpm run mutate`): 72/72 killed** (run in CI by the new non-Quick step of the extension job), 1 examined and equivalent and recorded in the tool (the removal asks the host for the instance that storage names, which cannot matter because the approval is deleted first). Targets: origin equality including the port, loopback and address refusals, stored-entry validation, the permission and trust an approval needs, rollback of a failed registration, the order of a revocation, what a revocation says when the host fails, reconciliation, the sender rule and the negotiation of the trust actions.
+- Artifact checks: 4 artifacts, **101/101 negative controls rejected** (81 before; 20 new: options page, inert script, `localhost` policy of both artifacts, optional host permission, file allow-list).
 - Defects found by the tests while writing them and fixed: a trailing-dot host was accepted as an origin; an approval removal also unregistered the script before pending ports were closed; reconciliation compared only ids and not the pattern, file, frame and world of a registration.
 
 **Not done, and not claimed:**
@@ -45,6 +45,23 @@ Node level, with fakes for storage, permissions, scripting and the host, and wit
 - Real Windows 11 evidence of the native removal window; real Chrome and Edge execution of the options page.
 - The extension unit tests do not exercise the DOM of the options page (no DOM library is in the approved graph); its logic is in `options-view.ts` and `manager.ts`, and the page is a thin shell.
 - The synthetic native host for browser scenarios (`tests/host/host.mjs`) was not extended to protocol 2.
+
+## 3b. Independent security review (one, focused, read-only)
+
+Verdict **accept with changes**; no blocker. Sound: origin entry equals `url.origin` exactly, the sender rule, approval/permission/trust coupling, revocation order, the transport, privacy. Findings and disposition:
+
+| ID | Finding | Disposition |
+|---|---|---|
+| M1 | a `removeTrust` refusal `INSTANCE_UNTRUSTED` (record changed during the window) was shown as "already absent" with the success tone | fixed: reported as `changed` (warning, "may still recognise the site, verify"); `absent` only for a status `trusted:false`; test and mutant |
+| L1 | local revocation trusted the boolean of `permissions.remove` | fixed: the permission is asked again; otherwise `partial`; test with a browser that says removed and keeps it |
+| L2 | the origin parser accepted names (underscore, leading hyphen, label over 63) that the canonical `HttpsOrigin` profile refuses | fixed: the profile pattern is applied; new problem `invalid-host`; tests and mutant |
+| L3 | the inertness and `localhost` artifact checks were a literal denylist | fixed: wider denylist (global object, frames, import, eval, Proxy, Reflect, ...) and the flag is read as any value, which must be `!1` or `false`; 2 new controls |
+| N1 | a failed registration removed the scripts of every site | fixed: only that origin's script, every one only if even that fails; test and mutant |
+| N2 | a success text claimed that pages can talk to SignPort (D4) | fixed |
+| N3 | the options page kept acting on an origin verified before the text was edited | fixed: editing clears the verification and hides the actions |
+| N4 | registration comparison ignored run time and persistence | fixed, with a test and a mutant |
+
+Not established by the review or by anything else here: how Chrome and Edge report the explicit `:443` pattern in `permissions.contains`, `permissions.remove` and `getRegisteredContentScripts` (if they normalise it, reconciliation would remake the registration each time: churn, not a hole). It belongs to the browser experiments.
 
 ## 4. User flows available
 

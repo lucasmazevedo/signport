@@ -81,7 +81,7 @@ export type CheckResult =
   | { ok: true; trusted: boolean; approved: boolean; permission: boolean; approvalRemoved: boolean }
   | Refusal;
 export type ApproveResult = { ok: true } | Refusal;
-export type NativeRemoval = "removed" | "declined" | "absent" | "unreachable" | "unsupported" | "failed";
+export type NativeRemoval = "removed" | "declined" | "absent" | "changed" | "unreachable" | "unsupported" | "failed";
 export type RevokeResult =
   | { ok: true; local: "revoked" | "partial"; native: NativeRemoval; nativeCode?: string }
   | Refusal;
@@ -363,7 +363,8 @@ export class SiteManager {
           } catch {
             // The next reconciliation drops an approval that has no script and no way to be used.
           }
-          await this.unregisterAll();
+          // Only this origin's registration is removed; every other one goes only if even that fails.
+          if (!(await this.unregister(origin))) await this.unregisterAll();
           return refusal("SCRIPT");
         }
         return { ok: true };
@@ -390,7 +391,10 @@ export class SiteManager {
         const unregistered = await this.unregister(origin); //  3. unregister the script ...
         let gone = false;
         try {
-          gone = await this.deps.permissions.remove({ origins: [pattern] }); //  ... and remove the permission
+          // ... and remove the permission; the browser's own answer is not enough, it is asked again (a broader grant
+          // of the browser may keep the access although the narrower one was removed).
+          gone =
+            (await this.deps.permissions.remove({ origins: [pattern] })) && (await this.granted(pattern)) === false;
         } catch {
           gone = false;
         }
@@ -411,7 +415,8 @@ export class SiteManager {
 /** What a failed native step means for the person: the extension side is revoked either way. */
 function nativeFailure(code: string): { native: NativeRemoval; nativeCode?: string } {
   if (code === "CONSENT_DECLINED") return { native: "declined", nativeCode: code };
-  if (code === "INSTANCE_UNTRUSTED") return { native: "absent", nativeCode: code };
+  // The host refuses the removal when no record matches or the record it showed changed meanwhile: it may still trust the origin.
+  if (code === "INSTANCE_UNTRUSTED") return { native: "changed", nativeCode: code };
   if (code === "DRIVER_UNAVAILABLE" || code === "VERSION_UNSUPPORTED")
     return { native: "unsupported", nativeCode: code };
   if (["HOST_MISSING", "NATIVE_DISCONNECTED", "TIMEOUT", "ORIGIN_DENIED", "RATE_LIMITED"].includes(code)) {
