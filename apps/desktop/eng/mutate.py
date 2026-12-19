@@ -173,7 +173,7 @@ MUTANTS = [
      "using IDisposable? held = new NoTurn();", "TrustMigrationCommandTests"),
     ("recovery without confirmation", COMMAND, "if (arguments is not [_, _, \"--confirm\"])", "if (arguments.Count < 2)", "TrustMigrationCommandTests"),
     ("removal ignores the pins of the confirmed record", TRUST, "        && SamePins(current, shown)\n", "", "TrustActionTests"),
-    ("a mismatch refused without a second look", STORE, "when (exception.Problem == TrustStoreProblem.Rollback)\n            {\n                return ReadPair(until, cancel);", "when (exception.Problem == TrustStoreProblem.Busy)\n            {\n                return ReadPair(until, cancel);", "TrustStoreFormat2Tests"),
+    ("a mismatch refused without a second look", STORE, "when (exception.Problem == TrustStoreProblem.Rollback)\n            {\n                try\n                {\n                    return ReadPair(until, cancel);", "when (exception.Problem == TrustStoreProblem.Busy)\n            {\n                try\n                {\n                    return ReadPair(until, cancel);", "TrustStoreFormat2Tests"),
     ("duplicate pin id accepted", STORE, "|| !Patterns.Uuid().IsMatch(pin) || !pinIds.Add(pin))", "|| !Patterns.Uuid().IsMatch(pin))", "TrustStoreFormat2Tests"),
     ("generation zero accepted", STORE, "|| !counter.TryGetInt64(out generation) || generation is < 1 or > TrustLimits.MaxGeneration)", "|| !counter.TryGetInt64(out generation) || generation is < 0 or > TrustLimits.MaxGeneration)", "TrustStoreFormat2Tests"),
     ("gate failure not logged", PIPELINE, "if (decision == ReleaseDecision.Failed)", "if (decision == ReleaseDecision.Cancelled && decision == ReleaseDecision.Failed)", "RevocationTests"),
