@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: 2026 Lucas Azevedo
 
 declare(strict_types=1);
+use App\Domain\Documents\ApplicationIdentity;
+use App\Domain\Tenancy\Actor;
 
 arch('domain code does not depend on HTTP or the console')
     ->expect('App\Domain')
@@ -201,4 +203,68 @@ it('lets only the account domain write users, memberships and account tokens', f
         'tenants' => ['Domain/Accounts/Workspaces.php'],
         'users' => ['Domain/Accounts/AccountService.php'],
     ]);
+});
+
+// MVP-2: documents and their versions are written by the document domain only (intake and archive), so that every write
+// passes the actor check, the locks and the audit event. Tests insert fixtures directly, which is not application code.
+it('lets only the document domain write documents and versions', function (): void {
+    $writers = [];
+    $root = dirname(__DIR__, 2).'/app';
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match_all('/(?:INSERT INTO|UPDATE|DELETE FROM)\s+(documents|document_versions|document_type_labels)\b/', (string) file_get_contents($file->getPathname()), $found)) {
+            foreach ($found[1] as $table) {
+                $writers[$table][substr($file->getPathname(), strlen($root) + 1)] = true;
+            }
+        }
+    }
+    ksort($writers);
+    expect(array_map(static function (array $files): array {
+        $names = array_keys($files);
+        sort($names);
+
+        return $names;
+    }, $writers))->toBe([
+        'document_type_labels' => ['Domain/Accounts/Workspaces.php'],
+        'document_versions' => ['Domain/Documents/DocumentIntake.php'],
+        'documents' => ['Domain/Documents/DocumentIntake.php', 'Domain/Documents/DocumentLibrary.php'],
+    ]);
+});
+
+it('keeps the document routes behind one guard and pins their paths', function (): void {
+    $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/documents.php');
+    preg_match_all("/Route::(get|post|put|patch|delete)\\('([^']+)'/", $source, $found, PREG_SET_ORDER);
+    expect($source)->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf', 'signport.web-user'])->group(")
+        ->and(preg_match_all('/^Route::/m', $source))->toBe(1)
+        ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
+            'POST /documentos', 'POST /documentos/{document}/versoes',
+            'GET /documentos/{document}/versoes/{number}/arquivo', 'GET /documentos/{document}/versoes/{number}/visualizar',
+        ]);
+});
+
+it('keeps the image and the body limits consistent: post_max_size stays low, no PHP file uploads, uploads exempt only by route', function (): void {
+    $docker = (string) file_get_contents(dirname(__DIR__, 2).'/docker/Dockerfile');
+    $config = require dirname(__DIR__, 2).'/config/signport.php';
+    $bootstrap = (string) file_get_contents(dirname(__DIR__, 2).'/bootstrap/app.php');
+    expect($docker)->toContain('post_max_size=128K')->toContain('file_uploads=Off')
+        ->and($config['max_body_bytes'])->toBe(65536)
+        ->and($config['max_document_bytes'])->toBe(20 * 1024 * 1024)
+        ->and($bootstrap)->toContain('ValidatePostSizeExceptUploads::class')->not->toContain('ValidatePostSize::class');
+});
+
+it('keeps an application apart from a person in the document services and refuses applications by default', function (): void {
+    $properties = array_map(fn (ReflectionProperty $property): string => $property->getName(), (new ReflectionClass(ApplicationIdentity::class))->getProperties());
+    $provider = (string) file_get_contents(dirname(__DIR__, 2).'/app/Providers/SignPortServiceProvider.php');
+    expect($properties)->toBe(['tenantId', 'applicationId', 'credentialId'])
+        ->and((new ReflectionClass(ApplicationIdentity::class))->isFinal())->toBeTrue()
+        ->and(is_subclass_of(ApplicationIdentity::class, Actor::class))->toBeFalse()
+        ->and($provider)->toContain('ApplicationDocumentPolicy::class, DenyApplicationDocuments::class');
+    // Only DocumentAccess picks the audit actor type of a read or a write; the one fixed use left is the archive, which
+    // only a person can do.
+    $root = dirname(__DIR__, 2).'/app/Domain/Documents';
+    // MVP-2 must compile and pass without MVP-3: nothing in Documents names the Applications namespace.
+    foreach (glob("$root/*.php") ?: [] as $file) {
+        expect((string) file_get_contents($file))->not->toContain('App\\Domain\\Applications');
+    }
+    expect((string) file_get_contents("$root/DocumentIntake.php"))->not->toContain('ActorType::')
+        ->and(substr_count((string) file_get_contents("$root/DocumentLibrary.php"), 'ActorType::'))->toBe(1);
 });
