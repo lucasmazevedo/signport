@@ -136,7 +136,8 @@ public enum MigrationOutcome
 /// trust.json in the user's profile (format 2, ADR-0019) and its anchor trust.anchor. Public keys only; integrity
 /// rests on the profile ACL (plan P2 §6.5). Readers see the previous or the next version, never a partial one:
 /// writers are serialized by a lock file and replace each file by renaming a fully written one over it. A reader
-/// takes no lock and reads the anchor first, then the store; a writer writes the store first, then the anchor.
+/// takes no lock and reads the anchor first, then the store; a writer writes the store first, then the anchor. A reader
+/// whose pair stays apart on two reads takes the lock for one last read (see ReadSnapshot), which can wait for a writer.
 /// A format 1 store (the P2 format) is still read and written as it is, but it has no pin identity: nothing can be
 /// signed under it until the operator migrates it.
 /// </summary>
@@ -171,7 +172,7 @@ public sealed class TrustStore
 
     private string LockPath => Path.Combine(directory, "trust.lock");
 
-    /// <summary>A missing store is empty; anything unreadable, inconsistent or not matching its anchor throws.</summary>
+    /// <summary>A missing store is empty; anything unreadable, inconsistent or not matching its anchor throws. When the pair stays apart on two reads it takes (and may create, empty) trust.lock for a last read and can throw Busy.</summary>
     public TrustSnapshot Load() => ReadSnapshot(null, holdsLock: false, CancellationToken.None);
 
     /// <summary>

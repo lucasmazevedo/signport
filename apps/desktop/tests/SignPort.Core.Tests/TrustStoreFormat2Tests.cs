@@ -282,8 +282,12 @@ public sealed class TrustStoreFormat2Tests : IDisposable
         byte[]? before = File.Exists(StorePath) ? File.ReadAllBytes(StorePath) : null;
 
         TrustStoreException thrown = Assert.Throws<TrustStoreException>(() => store.Load());
-        Assert.Throws<TrustStoreException>(() => store.Update(_ => a.Trust));
-        Assert.Throws<TrustStoreException>(() => store.Authorize(_ => true, TimeSpan.FromSeconds(5), CancellationToken.None));
+        // Writers and the gate already hold the lock: they must never wait for it again (that would be Busy, hiding the real problem).
+        TrustStoreException updated = Assert.Throws<TrustStoreException>(() => store.Update(_ => a.Trust));
+        TrustStoreException gated = Assert.Throws<TrustStoreException>(() => store.Authorize(_ => true, TimeSpan.FromSeconds(5), CancellationToken.None));
+        Assert.NotEqual(TrustStoreProblem.Busy, thrown.Problem);
+        Assert.Equal(thrown.Problem, updated.Problem);
+        Assert.Equal(thrown.Problem, gated.Problem);
         Assert.True(thrown.Problem is TrustStoreProblem.Rollback or TrustStoreProblem.Inconsistent);
         if (before is not null)
         {
@@ -345,8 +349,9 @@ public sealed class TrustStoreFormat2Tests : IDisposable
         Store().Update(_ => a.Trust);
         byte[] anchor = File.ReadAllBytes(AnchorPath);
         File.Delete(AnchorPath);
-        var writer = new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var writer = new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         int passes = 0;
+        bool lockedDuringLastRead = false;
         TrustStore reader = Store(() =>
         {
             if (++passes == 2)
@@ -354,11 +359,17 @@ public sealed class TrustStoreFormat2Tests : IDisposable
                 File.WriteAllBytes(AnchorPath, anchor);
                 writer.Dispose();
             }
+            else if (passes == 3)
+            {
+                // The last read is made while the reader itself holds the lock: nobody else can open it.
+                lockedDuringLastRead = Assert.Throws<IOException>(() => new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) is not null;
+            }
         });
 
         TrustSnapshot read = reader.Load();
 
         Assert.Equal(3, passes);
+        Assert.True(lockedDuringLastRead);
         Assert.Equal(1L, read.Generation);
     }
 
