@@ -83,3 +83,7 @@ O launch usa `chromiumSandbox: true`; `--no-sandbox` é condição de parada. O 
 ## CI
 
 Job `extension` de `scaffold.yml`: Quick CI quando mudam `apps/extension/`, `packages/protocol/`, `apps/desktop/tests/golden/`, `tools/ci/` ou workflows; ou Targeted CI com escopo `extension` (só depois que o workflow estiver em `main`). Fora do Full Milestone CI. O step `deps:check` exige o código de saída 0 **e** a linha de conclusão exata (`tools/ci/require-completion.sh`): protege só contra um gate que sai 0 sem executar; não autentica nada. O step de navegador roda `tests/browser/run.mjs` sem navegador e exige o código 2 (NOT RUN): CI verde significa verificações estáticas, nunca validação de D1. A classificação do Quick CI falha fechada (`tools/ci/classify-diff.sh`). Execução em navegador numa máquina efêmera: ver DEPENDENCIES.md (proposta, não habilitada).
+
+## P3-D3 browser scenarios (not yet executed)
+
+`tests/browser/d3-scenarios.mjs` holds the options-page scenarios (26 automatic and 13 that need a browser-granted permission, per target), counted apart from the 146 D1 regression scenarios and reported by suite (`d3-permissions`, `d3-onboarding`, `d3-revocation`, `d3-reconciliation`). The granted tier runs only if the browser is observed to grant the access request; otherwise it is listed as unavailable and the campaign is reported incomplete. Seven properties need a person in a branded browser and are listed, never executed. See `docs/plans/P3-D3-browser-validation.md`. Zero of these scenarios have run in a browser so far.

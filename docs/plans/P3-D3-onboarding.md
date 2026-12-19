@@ -75,3 +75,7 @@ Not established by the review or by anything else here: how Chrome and Edge repo
 - Experiments and real-browser validation above; the protected job is waiting for the maintainer.
 - Policy of certificate disclosure (decision before D4), page bridge, request limits and `sender.origin` enforcement for page messages are D4. The worker already accepts nothing from a content script.
 - D5 stays blocked by the threat-model decision of ADR-0019 and the §6.1 host check.
+
+## Browser validation (19/12/2026)
+
+The D3 scenarios for a real browser, the protocol 2 synthetic host, the tiers (auto, granted, human), the permission experiments, the certificate disclosure decision for D4 and the Windows procedure are recorded in `P3-D3-browser-validation.md` and `P3-D3-windows-procedure.md`. They have **not been executed in a browser**: the protected `browser-runtime` job awaits the maintainer.
