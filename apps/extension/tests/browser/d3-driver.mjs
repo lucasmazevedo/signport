@@ -169,6 +169,20 @@ export async function createKit({ context, extensionId }) {
         return Array.isArray(stored) ? stored : Object.values(stored ?? {});
       },
     },
+    /** Gives the next scenario a clean extension in the SAME browser: no granted pattern, no approval, no registered script. */
+    resetExtension: () =>
+      inWorker(async () => {
+        const held = await chrome.permissions.getAll();
+        for (const origin of held.origins ?? [])
+          await chrome.permissions.remove({ origins: [origin] }).catch(() => false);
+        await chrome.storage.local.clear();
+        await chrome.scripting.unregisterContentScripts().catch(() => {});
+      }),
+    /** The service worker's own session storage: it is wiped when the extension is reloaded, which makes a reload observable. */
+    sessionMarker: {
+      set: () => inWorker(() => chrome.storage.session.set({ d3marker: 1 })),
+      present: async () => Boolean((await inWorker(() => chrome.storage.session.get("d3marker"))).d3marker),
+    },
     async popupSend(message) {
       const page = await context.newPage();
       try {
@@ -209,7 +223,7 @@ export async function createKit({ context, extensionId }) {
               returnByValue: true,
             })
             .then((reply) => reply.result?.value ?? `error: ${reply.exceptionDetails?.text ?? "no value"}`),
-          pause(20_000).then(() => "no answer"),
+          pause(Number(globalThis.process?.env?.SIGNPORT_D3_PROMPT_WAIT_MS) || 20_000).then(() => "no answer"),
         ]);
         await cdp.detach().catch(() => {});
         return answer;

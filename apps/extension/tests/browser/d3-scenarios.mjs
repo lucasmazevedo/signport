@@ -24,12 +24,15 @@ export const SUBDOMAIN = "https://sub.a.example.invalid";
 export const OTHER = "https://b.example.invalid";
 export const INSTANCE = "01936f3c-0000-7000-8000-0000000000aa";
 
-const trusting = (...sites) => ({ dual: true, trust: Object.fromEntries(sites.map((site) => [site, INSTANCE])) });
+export const trusting = (...sites) => ({
+  dual: true,
+  trust: Object.fromEntries(sites.map((site) => [site, INSTANCE])),
+});
 const nobody = { dual: true, trust: {} };
 /** One host process = one native port. The page's own diagnostic is one request; each trust action is three. */
-const diagnostic = (step = {}) => [step];
-const action = (step = {}) => [{}, {}, step];
-const request = (...processes) => ({ processes });
+export const diagnostic = (step = {}) => [step];
+export const action = (step = {}) => [{}, {}, step];
+export const request = (...processes) => ({ processes });
 
 export const TEXT = Object.freeze({
   hostOk: /instalado e disponível/,
@@ -55,19 +58,23 @@ export const TEXT = Object.freeze({
 const NO_ACCESS_NOTE = "nothing is granted by this check";
 
 /** Runs a check of one address and returns what the page says about it. */
-async function verify(k, text, timeoutMs) {
+export async function verify(k, text, timeoutMs) {
   await k.page.fill("#origin", text);
   await k.page.click("#check");
   return k.page.waitForText("#check-result", /^(?!Verificando)[\s\S]*\S/, timeoutMs);
 }
 
 /** The click that asks the browser for access. Outcome as observed: "granted", "refused" (the page says so) or "none". */
-async function allow(k) {
+// The wait for the browser's answer: seconds in the automated campaign (nothing answers a prompt there), minutes in the assisted
+// campaign, where a person clicks the native prompt.
+const PROMPT_WAIT_MS = Number(globalThis.process?.env?.SIGNPORT_D3_PROMPT_WAIT_MS) || 20_000;
+
+export async function allow(k) {
   await k.page.click("#allow");
   const text = await k.page.waitForText(
     "#check-result",
     /Site conectado|não liberou o acesso|não foi conectado/,
-    20_000,
+    PROMPT_WAIT_MS,
   );
   if (text === null) return { outcome: "none", text: "" };
   if (TEXT.connected.test(text)) return { outcome: "granted", text };
@@ -76,7 +83,7 @@ async function allow(k) {
 }
 
 /** Verifies, asks for access and expects the site to be connected. Used by every granted scenario. */
-async function connect(k, t, origin = SITE) {
+export async function connect(k, t, origin = SITE) {
   const seen = await verify(k, origin);
   t.match(seen, TEXT.recognised, `the host recognises ${origin}`);
   const given = await allow(k);

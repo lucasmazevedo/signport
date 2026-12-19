@@ -1,30 +1,150 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
-# P3-D3: short Windows 11 procedure (Chrome and Microsoft Edge)
+# P3-D3: assisted Windows 11 campaign (level B), Google Chrome and Microsoft Edge
 
-Independent of the A1/A3 campaign. Synthetic data only. **Needs no** personal certificate, PFX, A3 token, PIN, real signature or change of `OperationalSigning`. Not for the repository's CI.
+Level B of the two-level validation of P3-D3 (maintainer decision, Prompt 38.4, option 3). Level A is the automated Linux campaign
+(Chrome for Testing, headless), which cannot answer the browser's native permission prompt. This procedure covers what level A
+lists as `HUMAN_REQUIRED`. Synthetic data only. **Needs no** personal certificate, PFX, A3 token, PIN, real signature, or change of
+`OperationalSigning`, and it does not use the real Desktop. Not for the repository's CI.
 
-## What this procedure can and cannot show
-It shows the **browser's** behavior: the native permission prompt with a real mouse, the granularity of the grant per port and subdomain, removal and re-grant in the browser's own settings, restart and update. It does **not** show the Desktop's native confirmation window: the synthetic host confirms a removal silently. That window needs the real Desktop and is a separate, separately authorized procedure. Nothing here is Desktop evidence.
+## What it can and cannot show
+It shows the **browser's** behavior with a real grant: the native prompt, the granularity of the grant per port, subdomain and host,
+frames, navigation, removal and re-grant in the browser's own settings, service worker and browser restart, reload. It does **not**
+show the Desktop's native confirmation window (the synthetic host confirms a removal silently): that is a separate, separately
+authorized campaign. A reload is not a version update: a true update is not simulated and stays HUMAN_REQUIRED.
 
-## Preconditions and a warning
-- A disposable browser profile per browser (new `--user-data-dir`).
-- **Native messaging registration on Windows is per user (HKCU), not per profile**, and Edge also reads the Chrome and Chromium keys: the registration of the synthetic host is visible to every profile and both browsers of that user while it exists. Use a dedicated test host name (`org.signport.extensiontest`), register it only for the duration of the test, and remove it in step 9. Do not register it if the real SignPort Desktop host is installed under the same user without reading its key first.
-- Synthetic host wrapper `run-host.cmd` (outside the repository): `@"C:\path\to\node.exe" "C:\path\to\repo\apps\extension\tests\host\host.mjs" --serve "C:\work\scenario.json" "C:\work\state\trace"`. Create `C:\work\state` first. `scenario.json`: `{"dual": true, "trust": {"https://a.example.invalid": "01936f3c-0000-7000-8000-0000000000aa"}, "processes": []}`. Without `dual: true` the options page reports an old Desktop.
-- Pages for the origins (`https://a.example.invalid`, the same host on `:8443`, `https://sub.a.example.invalid`, `https://b.example.invalid`) must be served over HTTPS by something the maintainer controls, with names pointing at the local machine through a hosts-file entry. The certificate trust needed for that is a **recorded deviation**: use a browser-profile-only exception if the maintainer decides it is acceptable, never a certificate in the system store, never a third-party domain.
+## Design (what is different from the first draft)
+- **No web server, no hosts-file entry, no certificate, no flag.** The synthetic HTTPS origins are answered *inside the browser* by
+  request interception (`d3-driver.mjs`), exactly as in the Linux campaign. The browser's own origin and permission matching is
+  what is under test, and it is the same with or without a network; nothing leaves the machine and no TLS check is changed.
+  Real TLS and DNS would test nothing about this question. (Trusting a certificate authority or editing the hosts file would be a
+  system change needing the maintainer's explicit authorization; it is not needed.)
+- **The extension is loaded by a person, once per browser** (Load unpacked), because branded Chrome and Edge no longer load an
+  extension from the command line. Everything else is driven through the browser's debugging port on `127.0.0.1`, which is a
+  measurement channel and not a security change.
+- **The native prompt is answered by a person** (that is the point). The script waits, then measures what the browser really did:
+  the pattern it returned, `permissions.contains`, which frames the extension can script, where the inert script was injected.
+- **Registration is per user (HKCU), not per profile**, and Edge also reads the Chrome key. The campaign registers the test host
+  `org.signport.extensiontest` for ONE browser at a time, refuses if any registration already exists under that name, never
+  writes or removes `org.signport.nativehost`, and removes only a key it created while it still points at its own manifest.
+- **Properties are never inferred from each other.** The report keeps apart: the request, the grant, the pattern returned by the
+  browser, the effective access, the content-script execution, the sender origin, the worker's approval, and the Desktop's trust
+  (which is the synthetic host's registry, controlled apart from the permission).
 
-## Steps (each browser; screenshot after each)
-1. Load the artifact unpacked in the disposable profile. Record browser version and extension id.
-2. Options page: screenshot of the Desktop state. Register the host (HKCU key with `path` = the wrapper and `allowed_origins` = the extension origin) and refresh.
-3. Verify an address, click "Permitir acesso" with the **real mouse**. Screenshot the native prompt and the result.
-4. Granularity: with the default port granted, open the same host on `:8443`, the subdomain and the other host. In the extension's service worker console run `chrome.permissions.getAll()`, `chrome.permissions.contains({origins:[...]})` for each pattern, `chrome.scripting.getRegisteredContentScripts()`, and (with the DevTools of each page) note whether the extension's isolated world exists. Repeat granting `:8443` first. Note every browser-side normalization.
-5. In `chrome://extensions` / `edge://extensions` remove the site access; reopen the options page; confirm the site is not shown as connected. Grant it again from the browser UI; confirm the earlier connection did not come back.
-6. Disconnect and remove a site (synthetic host); screenshot the result text. **No Desktop window is expected.**
-7. Restart the browser; confirm the state. Load a newer build over the extension (update) and repeat the check.
-8. Record everything to bring back (below).
-9. Cleanup: remove the extension, delete the profile, **delete the HKCU host registration**, the wrapper, `C:\work`, and any hosts-file entry or certificate exception; list the key, the profile folder and the hosts file to prove it.
+## Commands (run from `apps/extension`; `W` is the work directory printed by `prepare`)
+```
+node tests/browser/windows/campaign.mjs preflight --candidate <CANDIDATE_SHA>
+node tests/browser/windows/campaign.mjs prepare   --candidate <CANDIDATE_SHA>
+node tests/browser/windows/campaign.mjs start     --work W --browser chrome   (person: Load unpacked, when asked)
+node tests/browser/windows/campaign.mjs run       --work W --browser chrome   (person: clicks the native prompts, when asked)
+node tests/browser/windows/campaign.mjs answer    --work W --browser chrome --id keyboard --status pass|fail [--note "..."]
+node tests/browser/windows/campaign.mjs stop      --work W --browser chrome
+(repeat start/run/answer/stop for edge)
+node tests/browser/windows/campaign.mjs cleanup   --work W
+node tests/browser/windows/campaign.mjs report    --work W
+node tests/browser/windows/campaign.mjs status    [--work W]
+```
+Evidence goes to `%USERPROFILE%\signport-d3-evidence\<sha8>` (outside the repository, sanitized: no user name, no paths). Nothing is
+written to the repository.
 
-## Evidence to bring back
-Versions, extension id, screenshots, and for steps 3 to 7 the values read in step 4 per port and subdomain. If any origin other than the exact one is effectively reachable, stop and report.
+## Acceptance matrix
+Status per row and browser: `PASS`, `FAIL`, `HUMAN_REQUIRED` (waiting for a person's answer), `NOT_RUN`. A row is PASS only when every
+id it names is PASS. A broader reach than the approved origin is a **stop condition**: the run stops, the report is FAIL, no
+mitigation is applied, and the maintainer decides.
+
+| Row | What | Kind | Catalog ids and steps | Person does |
+|---|---|---|---|---|
+| W01 | Install the synthetic extension | gesture | `step: install the unpacked extension` | Load unpacked in the disposable profile (once per browser) |
+| W02 | Identify the synthetic Desktop | scenario | `onboarding: desktop available` | clicks the native prompt when it appears (scenario rows) |
+| W03 | Unknown site refused | scenario | `onboarding: site unknown to the Desktop` | clicks the native prompt when it appears (scenario rows) |
+| W04 | Known site recognised | scenario | `onboarding: site recognised, status not inferred from the permission` | clicks the native prompt when it appears (scenario rows) |
+| W05 | Real click on Permitir acesso | scenario | `onboarding: the permission request in this browser is observed, never assumed` | clicks the native prompt when it appears (scenario rows) |
+| W06 | Text of the native prompt | observe | `observe: the text of the native prompt` | Type the prompt's wording, or 'none' if no prompt appeared |
+| W07 | Permission accepted | scenario | `onboarding: the permission request in this browser is observed, never assumed` | clicks the native prompt when it appears (scenario rows) |
+| W08 | Permission refused | gesture | `step: the person refuses the native prompt` | Click Deny (or close) on the native prompt when asked |
+| W09 | Default origin | scenario | `permissions: a grant for the default port reaches that origin only` | clicks the native prompt when it appears (scenario rows) |
+| W10 | Alternate port | scenario | `permissions: a grant for another port reaches that port only` | clicks the native prompt when it appears (scenario rows) |
+| W11 | Subdomain | scenario | `permissions: a grant for the default port reaches that origin only`<br>`permissions: a grant for another port reaches that port only` | clicks the native prompt when it appears (scenario rows) |
+| W12 | Different host | scenario | `permissions: a grant for the default port reaches that origin only`<br>`permissions: a grant for another port reaches that port only` | clicks the native prompt when it appears (scenario rows) |
+| W13 | Main frame | scenario | `permissions: a grant for the default port reaches that origin only`<br>`permissions: subframes and navigation follow the granted origin` | clicks the native prompt when it appears (scenario rows) |
+| W14 | Subframes | scenario | `permissions: subframes and navigation follow the granted origin` | clicks the native prompt when it appears (scenario rows) |
+| W15 | Navigation and redirect | scenario | `permissions: subframes and navigation follow the granted origin` | clicks the native prompt when it appears (scenario rows) |
+| W16 | Revocation by the extension | scenario | `revocation: cancelling the removal changes nothing`<br>`revocation: confirmed removal`<br>`revocation: removal declined in the Desktop still revokes locally`<br>`revocation: registry changed during the removal`<br>`revocation: host disconnects during the removal`<br>`revocation: a double click removes once` | clicks the native prompt when it appears (scenario rows) |
+| W17 | Revocation in the browser's own settings | gesture | `step: site access removed in the browser's own settings` | Remove the site access in chrome://extensions or edge://extensions |
+| W18 | External re-grant without automatic reactivation | gesture | `reconciliation: a new grant does not revive the earlier approval`<br>`step: site access granted again in the browser's own settings` | Grant the site access again in the browser's own settings |
+| W19 | Service worker restart | scenario | `reconciliation: the connection survives a service worker restart` | clicks the native prompt when it appears (scenario rows) |
+| W20 | Browser restart | scenario | `reconciliation: the connection survives a browser restart` | clicks the native prompt when it appears (scenario rows) |
+| W21 | Extension reload (a true version update is not simulated) | gesture | `step: the extension is reloaded in the browser` | Click Reload on the extension's card |
+| W22 | Reconciliation | scenario | `reconciliation: a permission removed outside the extension deletes the approval` | clicks the native prompt when it appears (scenario rows) |
+| W23 | Persistence of the decision | scenario | `reconciliation: the connection survives a browser restart`<br>`reconciliation: the connection survives a service worker restart` | clicks the native prompt when it appears (scenario rows) |
+| W24 | Keyboard navigation | observe | `observe: keyboard navigation of the options page` | Tab through the options page: reachable in a logical order, visible focus, Enter activates? pass or fail |
+| W25 | Accessibility planned in the plan | observe | `observe: accessibility of the options page` | With the browser's screen reader or its accessibility tree: names, roles and the live status region announced? pass or fail |
+| W26 | Cleanup | auto | `step: cleanup verified` | clicks the native prompt when it appears (scenario rows) |
+
+Scenario ids are the entries of `apps/extension/tests/browser/d3-scenarios.mjs`; `step:` ids are in `windows/steps.mjs` and `observe:`
+ids are answered by a person with the `answer` command (`--id` matches a part of the id: `prompt`, `keyboard`, `accessibility`).
+
+## Deferred by level A (the 14 scenarios per browser that this campaign must cover)
+Each is listed in the Linux evidence as `HUMAN_REQUIRED` with its reason (the headless browser cannot answer the native prompt:
+`browser.permissions.request` never resolves), the missing precondition (a visible native prompt answered by a real gesture), this
+procedure as the equivalent, the evidence and the criterion (every assertion of the catalog scenario holds with a real grant):
+- `onboarding: the permission request in this browser is observed, never assumed`
+- `permissions: a grant for the default port reaches that origin only`
+- `permissions: a grant for another port reaches that port only`
+- `permissions: subframes and navigation follow the granted origin`
+- `revocation: cancelling the removal changes nothing`
+- `revocation: confirmed removal`
+- `revocation: removal declined in the Desktop still revokes locally`
+- `revocation: registry changed during the removal`
+- `revocation: host disconnects during the removal`
+- `revocation: a double click removes once`
+- `reconciliation: the connection survives a browser restart`
+- `reconciliation: the connection survives a service worker restart`
+- `reconciliation: a permission removed outside the extension deletes the approval`
+- `reconciliation: a new grant does not revive the earlier approval`
+
+## Origins and patterns
+Origins under test: `https://a.example.invalid`, `https://a.example.invalid:443` (the explicit default port: the issuer is the
+canonical origin without it, and the match pattern always carries the port, `https://a.example.invalid:443/*`),
+`https://a.example.invalid:8443`, `https://sub.a.example.invalid`, `https://b.example.invalid`. The Desktop's trust for each origin is
+set by the scenario, one origin at a time; the presets in the work directory (`default-only`, `port-8443-only`, `subdomain-only`,
+`other-host-only`, `none`) never approve every origin, and the permission is requested separately from the trust.
+
+## Cleanup
+`cleanup` stops the browsers it started, removes only the registration it created, deletes the work directory (profiles, manifests,
+wrapper) and verifies: no work directory, no test host key for either browser, the real host keys untouched. A failed verification
+is reported, never ignored.
 
 ## Prompt for the Claude Code of the Windows machine
-"Follow `docs/plans/P3-D3-windows-procedure.md` on this machine, once for Chrome and once for Microsoft Edge, with disposable profiles only. Use only synthetic data. Do not touch certificates, tokens, PINs or the real SignPort Desktop registration, and do not change `OperationalSigning`. Do not modify the repository. Report each step's observation with screenshots, then perform and verify the cleanup, including the HKCU registration. Stop and ask if any step would need a real credential or a system-wide change."
+```
+You are on the maintainer's physical Windows 11 machine. Run the assisted P3-D3 level B campaign for the exact candidate
+<CANDIDATE_SHA> of the repository lucasmazevedo/signport (branch feat/p3-d3-extension-onboarding, PR #90, NOT merged). Synthetic data
+only. Do not touch certificates, PFX files, A3 tokens, PINs, the real SignPort Desktop or its registration (org.signport.nativehost),
+and never change OperationalSigning. Do not modify the repository and do not commit. No browser flag, no certificate trust, no hosts
+file edit, no administrative elevation: stop and ask if any step seems to need one.
+
+1. Get the candidate in a SEPARATE checkout (not your working one):
+   git fetch origin feat/p3-d3-extension-onboarding
+   git worktree add ..\signport-d3-candidate <CANDIDATE_SHA>   (detached HEAD at exactly that commit)
+   cd ..\signport-d3-candidate ; git rev-parse HEAD  (must print <CANDIDATE_SHA>) ; git status --porcelain (must be empty)
+2. cd apps\extension ; pnpm install --frozen-lockfile
+3. node tests/browser/windows/campaign.mjs preflight --candidate <CANDIDATE_SHA>
+   Read the JSON. If "ok" is false, report the problems and stop (do not work around a refusal). Report the versions found
+   (Windows, Chrome, Edge, Node, pnpm, Git) without assuming they match any earlier campaign.
+4. node tests/browser/windows/campaign.mjs prepare --candidate <CANDIDATE_SHA>   (note the work and evidence directories)
+5. For chrome, then for edge:
+   a. node tests/browser/windows/campaign.mjs start --work <W> --browser <b>
+      Tell the maintainer, in one sentence, to use "Load unpacked" in the window that opened and pick the folder the script prints.
+   b. node tests/browser/windows/campaign.mjs run --work <W> --browser <b>
+      The script prints lines starting with "ACTION REQUIRED:". Relay each one to the maintainer in one short sentence (which window,
+      which button, Allow or Deny). The native prompt is outside the page: if you can take a screenshot of the screen, save it in
+      the evidence directory; if not, ask the maintainer to read the prompt's wording and record it with the answer command.
+      If the output contains "STOP CONDITION", stop everything, do not mitigate, run report and cleanup, and report it.
+   c. Ask the maintainer the three observation questions (prompt text, keyboard navigation, accessibility), and record each with
+      the answer command (--id prompt|keyboard|accessibility --status pass|fail --note "<short>").
+   d. node tests/browser/windows/campaign.mjs stop --work <W> --browser <b>
+6. node tests/browser/windows/campaign.mjs cleanup --work <W> ; then node tests/browser/windows/campaign.mjs report --work <W>
+   Confirm the cleanup JSON has "verified": true and the residue lists no work directory and the test host keys absent.
+7. Report to the maintainer: the report.json rows (PASS, FAIL, HUMAN_REQUIRED, NOT_RUN) per browser, the versions, the stop condition
+   if any, the residue check, and the path of the evidence directory. Do not claim the D3 is accepted: only list what passed.
+   Remove the git worktree (git worktree remove ..\signport-d3-candidate) after the evidence is saved.
+```
