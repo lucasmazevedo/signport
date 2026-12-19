@@ -6,6 +6,8 @@
 
 **P3-D2 — DEVELOPMENT-VALIDATED (synthetic) and INTEGRATED on 19/12/2026 (PR #85); not formally accepted.** The maintainer approved D2-1..D2-14 and the §6.3 exception on 18/12/2026. Record, decisions D2-1..D2-14, the §6.5 matrix and the §6.1 evaluation: [P3-D2 record](P3-D2-contracts-host-trust.md). Formal P3 acceptance stays blocked by P2 and D7; the §6.1 check is evaluated, not implemented; D2b is not started.
 
+**P3-D2b — DESIGN APPROVED for development implementation (19/12/2026).** Maintainer decisions M1 to M9 and [ADR-0019](../architecture/ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md); design and review record: [P3-D2b design](P3-D2b-revocation-design.md). The implementation is a separate branch and PR, not merged before its own security review and the maintainer's decision. Guarantee G1 covers the release authorization only; malicious same-user rollback, restore of a whole directory and snapshots are outside the initial guarantee, and a separate threat-model decision is mandatory before D5.
+
 ## 1. Requirements and scope
 
 Normative: SPEC §8.4 (Native Messaging v1), §27 (multi-instance trust), EXT-01..EXT-07, SEC-01, REL-01, §13 and §28 (exit evidence: Native Messaging and multi-instance flow in Chrome and Edge, security tests of §27); contracts in `packages/protocol` (ADR-0007); `apps/extension/AGENTS.md`.
@@ -338,7 +340,8 @@ CI for the extension (§10) reaches `main` with or before D1.
 - **Hardware:** confirmation window on Windows 11.
 
 ### D2b — revocation of in-flight operations
-- **Scope:** first the design of §6.4 (guarantee, linearization, entry identity) for maintainer approval, then its implementation.
+- **Status:** design approved 19/12/2026 ([ADR-0019](../architecture/ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md), [design](P3-D2b-revocation-design.md)); implementation authorized on its own branch, unmerged until the security review and the maintainer's decision. D5 stays blocked until D2b is implemented and validated and a separate threat-model decision is made.
+- **Scope:** the design of §6.4 (guarantee, linearization, entry identity), approved, then its implementation: trust store format 2, `trust migrate`, `trust recover`, the three-second release gate in `Run`.
 - **Excludes:** contract changes beyond those D2 defines; enabling signing.
 - **Files:** `apps/desktop/**` limited to the named pipeline and store work and its tests.
 - **Invariants:** single consumption; no broad lock; fail closed; `OperationalSigning` false.
@@ -493,7 +496,7 @@ An independent review of the first D0 candidate (14/12/2026) returned "accept wi
 
 | ID | Question | When |
 |---|---|---|
-| P3-Q9 | revocation guarantee, linearization point and entry identity | P3-D2b design |
+| P3-Q9 | revocation guarantee, linearization point and entry identity | P3-D2b design: decided 19/12/2026 (ADR-0019) |
 | P3-Q10 | provenance, integrity, licence and fit of the browser binary for the approved driver direction (§11) | P3-D1 authorization |
 | P3-Q11 | disposition of missing or unverified provenance, packages and browser binary | P3-D1 |
 | P3-Q12 | application origin distinct from the Hub issuer origin (§6.1) | before the definitive P4 SDK design |
