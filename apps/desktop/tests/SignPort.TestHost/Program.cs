@@ -48,6 +48,12 @@ internal static class Program
             return TrustWriter.Run(arguments[1], int.Parse(arguments[2], System.Globalization.CultureInfo.InvariantCulture));
         }
 
+        // Holds trust.lock like a writer that is busy, until its input ends or it is killed (cross-process lock tests).
+        if (mode == "trust-lock")
+        {
+            return TrustLockHolder.Run(arguments[1]);
+        }
+
         if (mode == "error-mode" && OperatingSystem.IsWindows())
         {
             return NativeProbes.ErrorMode();
@@ -252,6 +258,19 @@ internal static class CrashProbe
 #pragma warning disable CA1821 // Not empty: the probe needs a finalizer that fails.
         ~Thrower() => throw new InvalidOperationException(message);
 #pragma warning restore CA1821
+    }
+}
+
+internal static class TrustLockHolder
+{
+    public static int Run(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        using var held = new FileStream(Path.Combine(directory, "trust.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Console.Out.WriteLine("locked");
+        Console.Out.Flush();
+        _ = Console.In.ReadToEnd();
+        return 0;
     }
 }
 

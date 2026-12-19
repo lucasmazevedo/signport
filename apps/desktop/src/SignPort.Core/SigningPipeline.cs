@@ -21,6 +21,13 @@ public interface ISigner
 /// The order of plan P2 §5 and §6: verify, find the certificate, take the turn, ask the user, verify
 /// again, consume once, check again, open the key, check again, sign once. A private key is opened only
 /// after an approval and a confirmed consumption. The cancellation token is the end of the browser pipe.
+/// <para>
+/// Revocation (ADR-0019): the first verification fixes the binding of the operation to the key pin that verified its
+/// authorization; the second must find the same pin before anything is consumed; two more reads, after consumption and
+/// before signing, only avoid useless work; the release gate, the last step, is the one decision that orders the
+/// result against a removal. Producing a signature, authorizing its release, handing it to the pipe and its receipt
+/// are different events, and only the second is decided here.
+/// </para>
 /// </summary>
 public sealed class SigningPipeline(
     Func<TrustSnapshot> trust,
@@ -31,7 +38,8 @@ public sealed class SigningPipeline(
     OperationTurn turn,
     TimeProvider time,
     VerificationPolicy policy,
-    HostLog log) : ISigner
+    HostLog log,
+    IReleaseGate gate) : ISigner
 {
     private static readonly TimeSpan ConsumeDeadline = HttpConsumeClient.Deadline;
     private static readonly TimeSpan SignDeadline = TimeSpan.FromSeconds(5);
@@ -65,6 +73,7 @@ public sealed class SigningPipeline(
         }
 
         AuthorizationClaims claims = verified.Claims!;
+        TrustBinding binding = verified.Binding!;
         PublicCertificate? certificate = certificates.Find(claims.CertificateSha256);
         if (certificate is null || certificate.Sha256 != claims.CertificateSha256)
         {
@@ -117,6 +126,13 @@ public sealed class SigningPipeline(
             return Refuse(requestId, current.Code!);
         }
 
+        // The pin the user confirmed must be the pin that authorizes consumption: a removal and re-enrollment of the same
+        // key while the window was open is a different pin and consumes nothing.
+        if (!binding.SameAs(current.Binding))
+        {
+            return Refuse(requestId, ErrorCodes.InstanceUntrusted);
+        }
+
         if (approval.Withdrawn || cancel.IsCancellationRequested)
         {
             return Refuse(requestId, Abandoned(cancel));
@@ -163,6 +179,11 @@ public sealed class SigningPipeline(
             return Refuse(requestId, stopped);
         }
 
+        if (Revoked(requestId, binding))
+        {
+            return Refuse(requestId, ErrorCodes.InstanceUntrusted);
+        }
+
         byte[] digest = Convert.FromBase64String(claims.SignedAttributesDigestB64);
         byte[] signature;
         using (ISigningKey key = keys.Open(claims.CertificateSha256, approval.WindowHandle))
@@ -172,6 +193,11 @@ public sealed class SigningPipeline(
             if (Stop(approval, claims, answered, cancel) is { } late)
             {
                 return Refuse(requestId, late);
+            }
+
+            if (Revoked(requestId, binding))
+            {
+                return Refuse(requestId, ErrorCodes.InstanceUntrusted);
             }
 
             // Exactly once: no retry, no other provider.
@@ -190,8 +216,40 @@ public sealed class SigningPipeline(
             return Refuse(requestId, ErrorCodes.InternalError);
         }
 
+        // The release decision: the last step, after everything that can take time, and the only one that is ordered
+        // against a removal (ADR-0019). It checks neither the signing deadline nor the expiry: the PIN is typed inside
+        // SignHash, and the authorization was consumed before the key was opened. After it the host writes the frame.
+        ReleaseDecision decision = gate.Decide(binding, cancel);
+        if (decision != ReleaseDecision.Released)
+        {
+            if (decision == ReleaseDecision.Failed)
+            {
+                // The store or its lock could not be had: not a revocation. The code to the browser stays the same.
+                log.Write(HostEvent.TrustStoreRejected, ErrorCodes.InstanceUntrusted, requestId);
+            }
+
+            return Refuse(requestId, decision == ReleaseDecision.Cancelled ? Abandoned(cancel) : ErrorCodes.InstanceUntrusted);
+        }
+
         log.Write(HostEvent.Authorization, "OK", requestId);
         return new SigningResult(null, signature);
+    }
+
+    /// <summary>
+    /// A read without the lock: whether the pin of the operation is gone. It saves a PIN prompt or a key use for a
+    /// pin that was already removed; the release gate decides, this does not. An unreadable store counts as gone.
+    /// </summary>
+    private bool Revoked(string requestId, TrustBinding binding)
+    {
+        try
+        {
+            return !trust().Holds(binding);
+        }
+        catch (TrustStoreException exception)
+        {
+            log.Write(HostEvent.TrustStoreRejected, ErrorCodes.InstanceUntrusted, requestId, exception);
+            return true;
+        }
     }
 
     private long Now() => time.GetUtcNow().ToUnixTimeSeconds();
@@ -234,6 +292,11 @@ public sealed class SigningPipeline(
             return new Verification(ErrorCodes.InstanceUntrusted, "trust store", null, null);
         }
 
-        return AuthorizationVerifier.Verify(command, records, Now(), policy);
+        Verification result = AuthorizationVerifier.Verify(command, records, Now(), policy);
+
+        // Nothing is signed under a store without pin identity (format 1, or records that carry none).
+        return !result.Succeeded || result.Binding is { IsComplete: true }
+            ? result
+            : new Verification(ErrorCodes.InstanceUntrusted, "trust identity", null, null);
     }
 }

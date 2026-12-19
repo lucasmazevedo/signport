@@ -340,7 +340,7 @@ CI for the extension (§10) reaches `main` with or before D1.
 - **Hardware:** confirmation window on Windows 11.
 
 ### D2b — revocation of in-flight operations
-- **Status:** design approved 19/12/2026 ([ADR-0019](../architecture/ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md), [design](P3-D2b-revocation-design.md)); implementation authorized on its own branch, unmerged until the security review and the maintainer's decision. D5 stays blocked until D2b is implemented and validated and a separate threat-model decision is made.
+- **Status:** design approved 19/12/2026 ([ADR-0019](../architecture/ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md), [design](P3-D2b-revocation-design.md)); implementation on its own branch (PR #89, draft), reviewed once, **unmerged until the maintainer's decision**: [implementation record](P3-D2b-implementation.md). D5 stays blocked until D2b is implemented and validated and a separate threat-model decision is made.
 - **Scope:** the design of §6.4 (guarantee, linearization, entry identity), approved, then its implementation: trust store format 2, `trust migrate`, `trust recover`, the three-second release gate in `Run`.
 - **Excludes:** contract changes beyond those D2 defines; enabling signing.
 - **Files:** `apps/desktop/**` limited to the named pipeline and store work and its tests.

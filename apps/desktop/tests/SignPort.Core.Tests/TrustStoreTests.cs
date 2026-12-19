@@ -43,7 +43,7 @@ public sealed class TrustStoreTests : IDisposable
         TrustedInstance read = Assert.Single(store.Load().Instances);
         Assert.Equal((a.InstanceId, a.Issuer), (read.InstanceId, read.Issuer));
         Assert.Equal(a.Jwk, Assert.Single(read.Keys));
-        Assert.Equal(["trust.json", "trust.lock"], Directory.GetFiles(directory).Select(Path.GetFileName).Order());
+        Assert.Equal(["trust.anchor", "trust.json", "trust.lock"], Directory.GetFiles(directory).Select(Path.GetFileName).Order());
         Assert.DoesNotContain("\"d\"", File.ReadAllText(StorePath), StringComparison.Ordinal);
     }
 
@@ -78,7 +78,7 @@ public sealed class TrustStoreTests : IDisposable
                 bad = good[..^2];
                 break;
             case "duplicate member":
-                bad = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(good).Replace("\"version\":1", "\"version\":1,\"version\":1", StringComparison.Ordinal));
+                bad = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(good).Replace("\"version\":2", "\"version\":2,\"version\":2", StringComparison.Ordinal));
                 break;
             case "too large":
                 bad = [.. good, .. Enumerable.Repeat((byte)' ', 65_536)];
@@ -89,7 +89,7 @@ public sealed class TrustStoreTests : IDisposable
             default:
                 switch (corruption)
                 {
-                    case "version": root["version"] = 2; break;
+                    case "version": root["version"] = 3; break;
                     case "extra member": second["note"] = "x"; break;
                     case "duplicate instance": second["instance_id"] = a.InstanceId; break;
                     case "duplicate issuer": second["issuer"] = a.Issuer; break;

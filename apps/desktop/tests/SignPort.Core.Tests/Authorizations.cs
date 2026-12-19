@@ -28,9 +28,10 @@ internal sealed class Installation : IDisposable
 
     public PublicJwk Jwk { get; }
 
-    public TrustedInstance Record => new(InstanceId, Issuer, [Jwk]);
+    /// <summary>The record as the store would hold it: the pin of its key is a fixed function of the installation and the key id.</summary>
+    public TrustedInstance Record => new TrustedInstance(InstanceId, Issuer, [Jwk]) { PinIds = TestIdentity.Pins(InstanceId, [Jwk]) };
 
-    public TrustSnapshot Trust => new([Record]);
+    public TrustSnapshot Trust => new TrustSnapshot([Record]).Identified();
 
     public void Dispose() => key.Dispose();
 
