@@ -567,7 +567,7 @@ export async function run(deps) {
   }
   // A campaign whose planned scenarios did not all run is not PASSED, whatever the counters say (P3-D3): a browser that did
   // not grant the access request leaves the granted tier unavailable, and that is an incomplete campaign.
-  if (deps.d3 && !interrupted && evidence.executed) {
+  if (deps.d3 && deps.scope !== "smoke" && !interrupted && evidence.executed) {
     for (const target of deps.targets) {
       const grant = evidence.d3.targets[target]?.grant;
       if (grant !== "granted") {

@@ -874,6 +874,13 @@ describe("the P3-D3 suites in the campaign accounting", () => {
     expect(evidence.d3.humanRequired[0].status).toMatch(/^not executed/);
     expect(evidence.suites).toEqual({ seen: D1 + 10 });
   });
+  it("the smoke scope (isolation only) is not an incomplete D3 campaign and runs no D3 suite", async () => {
+    const w = world();
+    const { exitCode, evidence } = await run({ ...w.deps, scope: "smoke", d3: d3({ observed: "refused" }) });
+    expect([exitCode, evidence.status, evidence.scope]).toEqual([EXIT.PASSED, STATUS.PASSED, "smoke"]);
+    expect(evidence.reasons).toEqual([]);
+    expect(evidence.counts.passed).toBe(3);
+  });
   it("does not plan, and never counts, the granted scenarios a browser did not grant", async () => {
     const w = world();
     const { exitCode, evidence } = await run({ ...w.deps, d3: d3({ observed: "refused" }) });
