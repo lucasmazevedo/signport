@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Targeted mutations of the material checks of P3-D3 (plan P3 §7, D3): origin equality including the port, the
+// permission and trust that an approval needs, the order of a revocation, reconciliation, the sender rule and the
+// negotiation of the trust actions. Each mutant must make the tests that name it fail; the sources are restored after
+// each one. Standard library only. Run from apps/extension:
+//   node scripts/mutate.mjs [--check]     (--check only verifies that every anchor occurs exactly once)
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { isMain } from "./entry.mjs";
+
+const ORIGIN = "src/lib/origin.ts";
+const APPROVALS = "src/lib/approvals.ts";
+const MANAGER = "src/lib/manager.ts";
+const REGISTRATIONS = "src/lib/registrations.ts";
+const INTERNAL = "src/lib/internal.ts";
+const TRANSPORT = "src/lib/transport.ts";
+const PROTOCOL = "src/lib/protocol.ts";
+const CONFIG = "src/lib/config.ts";
+const VIEW = "src/lib/options-view.ts";
+const BACKGROUND = "src/entrypoints/background.ts";
+
+const T = (name) => `tests/unit/${name}.test.ts`;
+
+/** [name, file, original (exactly once), mutant, test files]. */
+export const MUTANTS = [
+  // Origin entry (EXT-06, P3-Q13)
+  [
+    "origin: the port is dropped from the pattern",
+    ORIGIN,
+    'const port = url.port === "" ? "443" : url.port;',
+    'const port = "443";',
+    [T("origin")],
+  ],
+  [
+    "origin: a non-canonical form is accepted",
+    ORIGIN,
+    'if (text !== url.origin) return refuse("not-canonical", url.origin);',
+    "",
+    [T("origin")],
+  ],
+  [
+    "origin: a path is accepted",
+    ORIGIN,
+    'if (url.pathname !== "/") return refuse("path", url.origin);',
+    "",
+    [T("origin")],
+  ],
+  [
+    "origin: plain http is accepted",
+    ORIGIN,
+    'if (url.protocol !== "https:") return refuse("not-https");',
+    "",
+    [T("origin")],
+  ],
+  [
+    "origin: credentials are accepted",
+    ORIGIN,
+    'if (url.username !== "" || url.password !== "" || text.includes("@")) return refuse("credentials");',
+    "",
+    [T("origin")],
+  ],
+  ["origin: a wildcard is accepted", ORIGIN, 'if (text.includes("*")) return refuse("wildcard");', "", [T("origin")]],
+  [
+    "origin: an address is accepted",
+    ORIGIN,
+    'if (isIpAddress(url.hostname)) return refuse("ip-address");',
+    "",
+    [T("origin")],
+  ],
+  [
+    "origin: localhost is always accepted",
+    ORIGIN,
+    'if (!policy.allowLocalhost) return refuse("loopback");',
+    "",
+    [T("origin")],
+  ],
+  [
+    "origin: other loopback names are accepted",
+    ORIGIN,
+    'url.hostname.endsWith(".localhost") || url.hostname === "localhost."',
+    "false",
+    [T("origin")],
+  ],
+  ["origin: a trailing dot is accepted", ORIGIN, 'if (url.hostname.endsWith(".")) {', "if (false) {", [T("origin")]],
+  [
+    "origin: an international name is accepted",
+    ORIGIN,
+    'if (!ascii) return refuse("non-ascii", url.origin);',
+    "",
+    [T("origin")],
+  ],
+  [
+    "origin: a too long text is accepted",
+    ORIGIN,
+    'if (text.length > MAX_LENGTH) return refuse("too-long");',
+    "",
+    [T("origin")],
+  ],
+  // Storage
+  [
+    "approvals: the issuer need not be the origin",
+    APPROVALS,
+    "entry.issuer === entry.origin",
+    "true",
+    [T("approvals")],
+  ],
+  [
+    "approvals: a stored origin is not rechecked",
+    APPROVALS,
+    "parsed.ok && parsed.origin === entry.origin &&",
+    "parsed.ok &&",
+    [T("approvals")],
+  ],
+  [
+    "approvals: a stored instance need not be a uuid",
+    APPROVALS,
+    "!UUID.test(entry.instanceId)",
+    "false",
+    [T("approvals")],
+  ],
+  [
+    "approvals: more than the host holds are kept",
+    APPROVALS,
+    "approvals.length < MAX_APPROVALS",
+    "true",
+    [T("approvals")],
+  ],
+  ["approvals: an origin may repeat", APPROVALS, "!seen.has(entry.origin) &&", "", [T("approvals")]],
+  [
+    "approvals: extra members are accepted",
+    APPROVALS,
+    "if (Object.keys(value).sort().join() !== KEYS.join()) return false;",
+    "",
+    [T("approvals")],
+  ],
+  // Approval
+  [
+    "manager: approval without the permission (first look)",
+    MANAGER,
+    'if ((await this.granted(pattern)) !== true) return refusal("PERMISSION_MISSING");\n      const status',
+    "const status",
+    [T("manager")],
+  ],
+  [
+    "manager: the permission is not looked at again before the write",
+    MANAGER,
+    'if ((await this.granted(pattern)) !== true) return refusal("PERMISSION_MISSING");\n        let before',
+    "let before",
+    [T("manager")],
+  ],
+  [
+    "manager: an origin the host does not trust is approved",
+    MANAGER,
+    'if (!status.value.trusted) return refusal("INSTANCE_UNTRUSTED", "host");',
+    "",
+    [T("manager")],
+  ],
+  [
+    "manager: a failed registration is not undone",
+    MANAGER,
+    "await writeApprovals(this.deps.storage, before);",
+    "void before;",
+    [T("manager")],
+  ],
+  [
+    "manager: the approval limit is not enforced",
+    MANAGER,
+    'if (others.length >= MAX_APPROVALS) return refusal("LIMIT");',
+    "",
+    [T("manager")],
+  ],
+  [
+    "manager: a second operation on an origin is not refused",
+    MANAGER,
+    'if (this.busy.has(origin)) return refusal("BUSY");',
+    "",
+    [T("manager")],
+  ],
+  [
+    "manager: native calls are not limited",
+    MANAGER,
+    'if (this.nativeRunning >= (this.deps.maxNative ?? 2)) return refusal("RATE_LIMITED");',
+    "",
+    [T("manager")],
+  ],
+  // Revocation order and honesty
+  ["manager: pending ports are not closed", MANAGER, "this.deps.closeOperations?.(origin);", "", [T("manager")]],
+  [
+    "manager: the approval is removed after the script",
+    MANAGER,
+    "const removed = await this.removeApproval(origin);",
+    "const removed = true;",
+    [T("manager")],
+  ],
+  [
+    "manager: the script is not removed",
+    MANAGER,
+    "const unregistered = await this.unregister(origin);",
+    "const unregistered = true;",
+    [T("manager")],
+  ],
+  [
+    "manager: the permission is not removed",
+    MANAGER,
+    "gone = await this.deps.permissions.remove({ origins: [pattern] });",
+    "gone = true;",
+    [T("manager")],
+  ],
+  [
+    "manager: a declined removal is reported as removed",
+    MANAGER,
+    'if (code === "CONSENT_DECLINED") return { native: "declined", nativeCode: code };',
+    'if (code === "CONSENT_DECLINED") return { native: "absent", nativeCode: code };',
+    [T("manager")],
+  ],
+  [
+    "manager: an unreachable host is reported as removed",
+    MANAGER,
+    '["HOST_MISSING", "NATIVE_DISCONNECTED", "TIMEOUT", "ORIGIN_DENIED", "RATE_LIMITED"].includes(code)',
+    "false",
+    [T("manager")],
+  ],
+  [
+    "manager: a partial local revocation is reported whole",
+    MANAGER,
+    'return removed && unregistered && gone ? ("revoked" as const) : ("partial" as const);',
+    'return "revoked" as const;',
+    [T("manager")],
+  ],
+  [
+    "manager: the host is not asked after a local revocation",
+    MANAGER,
+    "const removed = await this.native(() => this.deps.trust.remove(origin, instanceId));",
+    "const removed = { ok: true as const, value: { removed: true as const } };",
+    [T("manager")],
+  ],
+  // Reconciliation
+  [
+    "reconcile: an approval whose permission is gone is kept",
+    MANAGER,
+    "if (granted === false || pattern === null) {",
+    "if (pattern === null) {",
+    [T("manager")],
+  ],
+  [
+    "reconcile: a missing registration is not made again",
+    MANAGER,
+    "if (!present.has(id) || stale.includes(id)) {",
+    "if (stale.includes(id)) {",
+    [T("manager")],
+  ],
+  [
+    "reconcile: an orphaned registration is kept",
+    MANAGER,
+    "return pattern === undefined || found === undefined || !isExpected(found, expected(id, pattern));",
+    "return false;",
+    [T("manager")],
+  ],
+  [
+    "reconcile: unreadable storage keeps the registrations",
+    MANAGER,
+    "read = await readApprovals(this.deps.storage, this.deps.policy);\n    } catch {\n      await this.unregisterAll();",
+    "read = await readApprovals(this.deps.storage, this.deps.policy);\n    } catch {",
+    [T("manager")],
+  ],
+  [
+    "reconcile: a permission that cannot be read deletes the approval",
+    MANAGER,
+    "return await this.deps.permissions.contains({ origins: [pattern] });\n    } catch {\n      return null;",
+    "return await this.deps.permissions.contains({ origins: [pattern] });\n    } catch {\n      return false;",
+    [T("manager")],
+  ],
+  [
+    "reconcile: a suspended approval gets its script",
+    MANAGER,
+    "if (granted === true) wanted.set(",
+    "wanted.set(",
+    [T("manager")],
+  ],
+  [
+    "reconcile: a registration for another pattern is kept",
+    REGISTRATIONS,
+    "JSON.stringify(found.matches) === JSON.stringify(expected.matches) &&",
+    "",
+    [T("manager")],
+  ],
+  [
+    "check: an approval survives the host no longer trusting the origin",
+    MANAGER,
+    "const changed = !answer.trusted || (held !== null && held.instanceId !== answer.instanceId);",
+    "const changed = false;",
+    [T("manager")],
+  ],
+  [
+    "check: another instance does not end the approval",
+    MANAGER,
+    "const changed = !answer.trusted || (held !== null && held.instanceId !== answer.instanceId);",
+    "const changed = !answer.trusted;",
+    [T("manager")],
+  ],
+  // Registration
+  ["registration: every frame", REGISTRATIONS, "allFrames: false,", "allFrames: true,", [T("manager")]],
+  [
+    "registration: another file",
+    REGISTRATIONS,
+    'export const SCRIPT_FILE = "inert.js";',
+    'export const SCRIPT_FILE = "bridge.js";',
+    [T("manager")],
+  ],
+  [
+    "registration: a registration of another owner is touched",
+    REGISTRATIONS,
+    "if (script.id.startsWith(ID_PREFIX)) found.set(script.id, script);",
+    "found.set(script.id, script);",
+    [T("manager")],
+  ],
+  // Sender rule (plan P3 §5)
+  [
+    "sender: another extension is answered",
+    INTERNAL,
+    "if (sender.id !== own.id || sender.origin !== own.origin || sender.url !== own.optionsUrl) return null;",
+    "if (sender.origin !== own.origin || sender.url !== own.optionsUrl) return null;",
+    [T("management")],
+  ],
+  ["sender: any origin is answered", INTERNAL, "|| sender.origin !== own.origin", "", [T("management")]],
+  ["sender: any page is answered", INTERNAL, "|| sender.url !== own.optionsUrl", "", [T("management")]],
+  ["sender: a frame is answered", INTERNAL, "if (sender.frameId !== 0) return null;", "", [T("management")]],
+  [
+    "sender: extra members are accepted",
+    INTERNAL,
+    'if (type === "host" || type === "list") return keys === "type" ? { type } : null;',
+    'if (type === "host" || type === "list") return { type };',
+    [T("management")],
+  ],
+  [
+    "sender: an origin of any length is accepted",
+    INTERNAL,
+    "origin.length > MAX_ORIGIN_TEXT",
+    "false",
+    [T("management")],
+  ],
+  // Negotiation and reading of the trust actions
+  [
+    "trust: protocol 2 is not required",
+    TRANSPORT,
+    'if (selected.value < 2) return failure("DRIVER_UNAVAILABLE");',
+    "",
+    [T("trust-transport")],
+  ],
+  [
+    "trust: an action that the host does not list is sent",
+    TRANSPORT,
+    'if (!capabilities.value.capabilities.includes(action)) return failure("DRIVER_UNAVAILABLE");',
+    "",
+    [T("trust-transport")],
+  ],
+  [
+    "trust: the removal waits as long as a diagnostic",
+    TRANSPORT,
+    "{ issuer, instanceId }, REMOVE_TRUST_TIMEOUT_MS)",
+    "{ issuer, instanceId }, options(given).timeoutMs)",
+    [T("trust-transport")],
+  ],
+  [
+    "trust: a payload is not checked before a port opens",
+    TRANSPORT,
+    "buildRequest2(action, PROBE_ID, payload);",
+    "void PROBE_ID;",
+    [T("trust-transport")],
+  ],
+  [
+    "trust: the answer of another request is accepted",
+    PROTOCOL,
+    'if (envelope.requestId !== requestId) return failure("INVALID_MESSAGE");\n    if (!envelope.success) return failure((envelope.error as { code: string }).code, undefined, "host");',
+    'if (!envelope.success) return failure((envelope.error as { code: string }).code, undefined, "host");',
+    [T("trust-transport")],
+  ],
+  [
+    "trust: a result is not checked against its schema",
+    PROTOCOL,
+    'if (!RESULT_VALIDATORS_2[action](envelope.result)) return failure("INVALID_MESSAGE");',
+    "",
+    [T("trust-transport")],
+  ],
+  [
+    "trust: the protocol 1 refusal is not read",
+    PROTOCOL,
+    'refusal.error?.code === "VERSION_UNSUPPORTED"',
+    "false",
+    [T("trust-transport")],
+  ],
+  [
+    "trust: protocol 2 is not negotiated",
+    CONFIG,
+    "TRUST_PROTOCOL_VERSIONS: readonly number[] = [1, 2];",
+    "TRUST_PROTOCOL_VERSIONS: readonly number[] = [1];",
+    [T("trust-transport")],
+  ],
+  [
+    "trust: the diagnostics negotiate protocol 2",
+    CONFIG,
+    "CLIENT_PROTOCOL_VERSIONS: readonly number[] = [1];",
+    "CLIENT_PROTOCOL_VERSIONS: readonly number[] = [1, 2];",
+    [T("dual-host")],
+  ],
+  // What a person is told
+  [
+    "view: a removal is said to undo signatures",
+    VIEW,
+    "Assinaturas que já foram feitas ou entregues não são desfeitas.",
+    "Assinaturas já feitas ou entregues são desfeitas.",
+    [T("options-view")],
+  ],
+  [
+    "view: the native confirmation is not mentioned",
+    VIEW,
+    "Nada é removido sem essa confirmação.",
+    "",
+    [T("options-view")],
+  ],
+  [
+    "view: a failed approval says connected",
+    VIEW,
+    'title: "O site não foi conectado"',
+    'title: "Site conectado"',
+    [T("options-view")],
+  ],
+  [
+    "view: a declined removal is not said to remain",
+    VIEW,
+    "O registro no SignPort Desktop continua: ele ainda reconhece o site neste computador.",
+    "O site foi removido.",
+    [T("options-view")],
+  ],
+  // The worker
+  [
+    "worker: a permission change does not reconcile",
+    BACKGROUND,
+    "browser.permissions.onRemoved.addListener(reconcile);",
+    "",
+    [T("boundary")],
+  ],
+  [
+    "worker: start-up does not reconcile",
+    BACKGROUND,
+    "browser.runtime.onStartup.addListener(reconcile);",
+    "",
+    [T("boundary")],
+  ],
+  [
+    "worker: the options page is not required",
+    BACKGROUND,
+    "const request = managementOperation(message, sender, own);",
+    "const request = managementOperation(message, { ...sender, id: own.id, url: own.optionsUrl, origin: own.origin, frameId: 0 }, own);",
+    [T("boundary")],
+  ],
+];
+
+/**
+ * Mutants that were examined and are equivalent: no test can tell them from the original, because the code that they
+ * change cannot matter. They are listed, not hidden, and they are not run.
+ */
+export const EQUIVALENT = [
+  [
+    "manager: the host is asked about an instance that storage names",
+    "In revoke the approval is deleted (step 1) before the host is asked (step 4), so storage never has an instance to name: the host's own answer is the only one available. The behaviour is pinned by the test that makes storage and host disagree.",
+  ],
+];
+
+function occurrences(text, needle) {
+  let count = 0;
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) count += 1;
+  return count;
+}
+
+/** Every anchor must occur exactly once, or a mutant would silently not be what it says. */
+export function check() {
+  const bad = MUTANTS.filter(([, file, original]) => occurrences(readFileSync(file, "utf8"), original) !== 1);
+  for (const [name, file, original] of bad) {
+    console.error(
+      `mutant '${name}': anchor found ${occurrences(readFileSync(file, "utf8"), original)} times in ${file}`,
+    );
+  }
+  return bad.length === 0;
+}
+
+function run(tests) {
+  return spawnSync("pnpm", ["exec", "vitest", "run", ...tests], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+export function main() {
+  if (!check()) process.exit(1);
+  if (process.argv.includes("--check")) {
+    console.log(`${MUTANTS.length} anchors found`);
+    return;
+  }
+  const baseline = run([...new Set(MUTANTS.flatMap(([, , , , tests]) => tests))]);
+  if (baseline.status !== 0) {
+    console.error(`the tests fail without any mutant:\n${baseline.stdout}\n${baseline.stderr}`);
+    process.exit(1);
+  }
+  let killed = 0;
+  const survivors = [];
+  for (const [name, file, original, mutant, tests] of MUTANTS) {
+    const source = readFileSync(file, "utf8");
+    try {
+      writeFileSync(
+        file,
+        source.replace(original, () => mutant),
+      );
+      const result = run(tests);
+      if (result.status !== 0) {
+        killed += 1;
+        console.log(`mutant killed   ${name}`);
+      } else {
+        survivors.push(name);
+        console.log(`mutant SURVIVED ${name}`);
+      }
+    } finally {
+      writeFileSync(file, source);
+    }
+  }
+  console.log(
+    `${killed}/${MUTANTS.length} mutants killed; ${EQUIVALENT.length} examined and equivalent: ${EQUIVALENT.map(([name]) => name).join("; ")}`,
+  );
+  if (survivors.length > 0) process.exit(1);
+}
+
+if (isMain(import.meta.url)) main();

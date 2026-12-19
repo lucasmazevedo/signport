@@ -7,6 +7,10 @@ import { ARTIFACTS, BUILD_TARGETS, outputDirectory } from "./scripts/artifacts.m
 const artifact = process.env.SIGNPORT_ARTIFACT ?? "candidate";
 const host = ARTIFACTS[artifact];
 if (!host) throw new Error("SIGNPORT_ARTIFACT must be candidate or synthetic");
+// P3-Q13: `localhost` is accepted only by a development run of the tool. No built artifact accepts it, the synthetic one
+// included: the synthetic artifact differs from the candidate in the host name only, so that what is tested is what is
+// distributed. No build accepts an IP address.
+const allowLocalhost = (mode: string): boolean => mode === "development";
 
 export default defineConfig({
   srcDir: "src",
@@ -16,13 +20,15 @@ export default defineConfig({
   manifest: ({ mode }) => ({
     name: "SignPort",
     description: "SignPort browser extension (development build).",
-    permissions: ["nativeMessaging"],
+    permissions: ["nativeMessaging", "scripting", "storage"],
+    // Nothing is granted at install: the options page asks, for one origin at a time, from a click (plan P3 §4).
+    optional_host_permissions: ["https://*/*"],
     minimum_chrome_version: "111",
     // P2-D10: only development builds carry the fixed development identity.
     ...(mode === "development" ? { key: readFileSync("../desktop/dev/extension-key.pub.b64", "utf8").trim() } : {}),
   }),
   vite: (env) => ({
-    define: { __NATIVE_HOST__: JSON.stringify(host) },
+    define: { __NATIVE_HOST__: JSON.stringify(host), __ALLOW_LOCALHOST__: JSON.stringify(allowLocalhost(env.mode)) },
     build: { target: BUILD_TARGETS, modulePreload: false, sourcemap: process.env.SIGNPORT_SOURCEMAP === "1" },
     plugins: [
       {

@@ -2,9 +2,23 @@
 // Native transport (SPEC §8.3, plan P3 §4). Every request is settled exactly once: by its response, by a
 // disconnection or by its deadline. Nothing is retried and nothing outlives the worker.
 
-import { REQUEST_TIMEOUT_MS } from "./config";
+import { REMOVE_TRUST_TIMEOUT_MS, REQUEST_TIMEOUT_MS, TRUST_PROTOCOL_VERSIONS } from "./config";
 import { browserErrorCode, failure } from "./errors";
-import { buildRequest, interpret, type Operation, type Outcome, type Results, selectVersion } from "./protocol";
+import {
+  buildRequest,
+  buildRequest2,
+  type Capabilities2Result,
+  interpret,
+  interpret2,
+  type NativeRequest2,
+  type Operation,
+  type Outcome,
+  type RemoveTrustResult,
+  type Results,
+  selectVersion,
+  type TrustAction,
+  type TrustStatusResult,
+} from "./protocol";
 
 interface Event<L> {
   addListener(listener: L): void;
@@ -120,8 +134,20 @@ class Session {
   }
 
   async request<K extends Operation>(operation: K, requestId: string): Promise<Outcome<Results[K]>> {
-    if (this.closed !== null) return failure(this.closed);
     const request = buildRequest(operation, requestId);
+    return this.exchange(request, (message) => interpret(operation, request.requestId, message));
+  }
+
+  /**
+   * One request and its one answer on this port. `read` is the only reading of the answer. The deadline is per
+   * message: the removal of trust waits for a person and so gets a longer one than the diagnostics (plan P3 §4).
+   */
+  async exchange<T>(
+    request: object,
+    read: (message: unknown) => Outcome<T>,
+    timeoutMs: number = this.timeoutMs,
+  ): Promise<Outcome<T>> {
+    if (this.closed !== null) return failure(this.closed);
     const event = await new Promise<{ message: unknown } | { failed: string }>((resolve) => {
       const settle = (result: { message: unknown } | { failed: string }): void => {
         if (!this.pending) return;
@@ -129,7 +155,7 @@ class Session {
         clearTimeout(timer);
         resolve(result);
       };
-      const timer = setTimeout(() => settle({ failed: "TIMEOUT" }), this.timeoutMs);
+      const timer = setTimeout(() => settle({ failed: "TIMEOUT" }), timeoutMs);
       this.pending = { settle };
       try {
         this.port.postMessage(request);
@@ -137,8 +163,7 @@ class Session {
         settle({ failed: "NATIVE_DISCONNECTED" });
       }
     });
-    const outcome: Outcome<Results[K]> =
-      "failed" in event ? failure(event.failed) : interpret(operation, request.requestId, event.message);
+    const outcome: Outcome<T> = "failed" in event ? failure(event.failed) : read(event.message);
     if (!outcome.ok) this.close(outcome.code);
     return outcome;
   }
@@ -182,4 +207,73 @@ export async function readCapabilities(given: TransportOptions): Promise<Outcome
   } finally {
     session.close();
   }
+}
+
+// ---- Trust actions (protocol 2): one port per operation, negotiated on that port ---------------------------------
+
+/** A well-formed identifier that is only used to check a payload before a port is opened; it is never sent. */
+const PROBE_ID = "00000000-0000-4000-8000-000000000000";
+
+/**
+ * Negotiates protocol 2 on a fresh port (plan P3 §4, §6.5) and sends one trust action. The order is fixed: the
+ * protocol 1 getVersion, the highest protocol both sides implement, getCapabilities of protocol 2, and only an
+ * action that the host lists and this client implements is sent. A host that speaks protocol 1 only answers
+ * DRIVER_UNAVAILABLE: the action is never emulated. Nothing is retried.
+ */
+async function trustExchange<T>(
+  given: TransportOptions,
+  action: TrustAction,
+  payload: Record<string, string>,
+  actionTimeoutMs: number,
+): Promise<Outcome<T>> {
+  const { api, host, requestId, timeoutMs } = options(given);
+  // A payload that the schema would refuse never opens a port: nothing is sent for it, and no host process starts.
+  try {
+    buildRequest2(action, PROBE_ID, payload);
+  } catch {
+    return failure("INVALID_MESSAGE");
+  }
+  let session: Session;
+  try {
+    session = new Session(api, api.connectNative(host), timeoutMs);
+  } catch {
+    return failure("NATIVE_DISCONNECTED");
+  }
+  try {
+    const version = await session.request("getVersion", requestId());
+    if (!version.ok) return version;
+    const selected = selectVersion(version.value.supportedProtocolVersions, TRUST_PROTOCOL_VERSIONS);
+    if (!selected.ok) return selected;
+    if (selected.value < 2) return failure("DRIVER_UNAVAILABLE");
+    const listed = buildRequest2("getCapabilities", requestId());
+    const capabilities = await session.exchange<Capabilities2Result>(listed, (message) =>
+      interpret2("getCapabilities", listed.requestId, message, TRUST_PROTOCOL_VERSIONS),
+    );
+    if (!capabilities.ok) return capabilities;
+    if (!capabilities.value.capabilities.includes(action)) return failure("DRIVER_UNAVAILABLE");
+    const request: NativeRequest2 = buildRequest2(action, requestId(), payload);
+    return await session.exchange<T>(
+      request,
+      (message) => interpret2(action, request.requestId, message, TRUST_PROTOCOL_VERSIONS),
+      actionTimeoutMs,
+    );
+  } catch {
+    return failure("INTERNAL_ERROR");
+  } finally {
+    session.close();
+  }
+}
+
+/** Whether the host trusts this issuer, and with which instance. Reads nothing else and changes nothing. */
+export function getTrustStatus(given: TransportOptions, issuer: string): Promise<Outcome<TrustStatusResult>> {
+  return trustExchange<TrustStatusResult>(given, "getTrustStatus", { issuer }, options(given).timeoutMs);
+}
+
+/** Asks the host to remove one installation. The host shows its own window; this waits for the person. */
+export function removeTrust(
+  given: TransportOptions,
+  issuer: string,
+  instanceId: string,
+): Promise<Outcome<RemoveTrustResult>> {
+  return trustExchange<RemoveTrustResult>(given, "removeTrust", { issuer, instanceId }, REMOVE_TRUST_TIMEOUT_MS);
 }

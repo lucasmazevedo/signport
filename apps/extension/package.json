@@ -18,7 +18,8 @@
     "build:synthetic": "pnpm run gen && SIGNPORT_ARTIFACT=synthetic wxt build -b chrome --mv3 && SIGNPORT_ARTIFACT=synthetic wxt build -b edge --mv3",
     "check:artifacts": "node scripts/check-artifacts.mjs",
     "evidence": "node scripts/build-evidence.mjs",
-    "deps:check": "node scripts/dependencies.mjs check"
+    "deps:check": "node scripts/dependencies.mjs check",
+    "mutate": "node scripts/mutate.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",

@@ -21,10 +21,14 @@ export function expectedManifest(version) {
     name: "SignPort",
     description: "SignPort browser extension (development build).",
     version,
-    permissions: ["nativeMessaging"],
+    // P3-D3 (plan P3 §4): storage for the approvals, scripting for the inert registrations, and an optional host
+    // permission that is only a declaration of what may be requested, one origin at a time, from a click.
+    permissions: ["nativeMessaging", "scripting", "storage"],
+    optional_host_permissions: ["https://*/*"],
     minimum_chrome_version: "111",
     background: { service_worker: "background.js" },
     action: { default_title: "SignPort diagnostics", default_popup: "popup.html" },
+    options_ui: { open_in_tab: true, page: "options.html" },
   };
 }
 
@@ -32,7 +36,24 @@ const NATIVE_CALLS = new Set(["connectNative", "sendNativeMessage"]);
 const WINDOW_OBJECTS = new Set(["window", "self", "globalThis", "top", "parent", "opener"]);
 const NETWORK_ELEMENTS = /^(img|script|iframe|link|object|embed|video|audio|source|track|image|frame)$/i;
 
-const ALLOWED_FILES = [/^manifest\.json$/, /^background\.js$/, /^popup\.html$/, /^chunks\/popup-[\w-]{8}\.js$/];
+const ALLOWED_FILES = [
+  /^manifest\.json$/,
+  /^background\.js$/,
+  /^popup\.html$/,
+  /^options\.html$/,
+  /^inert\.js$/,
+  /^chunks\/(?:popup|options|browser)-[\w-]{8}\.js$/,
+];
+
+/**
+ * The script that is registered into approved pages must be inert in this stage (plan P3 §4): it names no API through
+ * which a page could reach the extension or the extension could reach a page, and reads nothing from the page.
+ */
+const INERT_FORBIDDEN =
+  /\b(?:addEventListener|dispatchEvent|postMessage|sendMessage|connect|connectNative|onMessage|runtime|storage|document|location|window|self|top|parent|chrome|browser|fetch|localStorage|sessionStorage|indexedDB|cookie)\b/;
+
+/** `allowLocalhost:` as the bundler leaves it: a literal that is the build's P3-Q13 policy. */
+const LOCALHOST_FLAG = /allowLocalhost\s*:\s*(!0|!1|true|false)/g;
 /** Ajv keeps, as data, the source text of its two runtime helpers. Nothing else may spell require(. */
 const INERT_REQUIRE = /`require\("ajv\/dist\/runtime\/(?:ucs2length|equal)"\)\.default`/g;
 const FORBIDDEN_NAMES = new Set([
@@ -389,9 +410,14 @@ function checkPage(path, text, failures) {
   if (/<(link|iframe|object|embed|base|form|img|video|audio|source|track|svg|math)\b/i.test(text)) {
     failures.push(`${path}: unexpected element`);
   }
-  // Only the two inert meta elements of the popup: the character set and the viewport.
+  // Only inert meta elements: the character set, the viewport, and the marker with which the build tool turns the
+  // options page into a tab. A meta that sets a policy or a refresh is refused.
   for (const [meta] of text.matchAll(/<meta\b[^>]*>/gi)) {
-    if (!/^<meta (?:charset="utf-8"|name="viewport" content="[\w=,. -]*")\s*\/?>$/i.test(meta)) {
+    if (
+      !/^<meta (?:charset="utf-8"|name="viewport" content="[\w=,. -]*"|name="manifest\.open_in_tab" content="true")\s*\/?>$/i.test(
+        meta,
+      )
+    ) {
       failures.push(`${path}: meta http-equiv (refresh or policy) or unexpected meta`);
     }
   }
@@ -421,7 +447,7 @@ export function checkArtifact(input, { artifact, version }) {
   for (const path of files.keys()) {
     if (!ALLOWED_FILES.some((allowed) => allowed.test(path))) failures.push(`${path}: unexpected file`);
   }
-  for (const required of ["manifest.json", "background.js", "popup.html"]) {
+  for (const required of ["manifest.json", "background.js", "popup.html", "options.html", "inert.js"]) {
     if (!files.has(required)) failures.push(`${required}: missing`);
   }
   const manifest = JSON.parse(files.get("manifest.json") ?? "{}");
@@ -440,6 +466,18 @@ export function checkArtifact(input, { artifact, version }) {
     if (path.endsWith(".html")) checkPage(path, text, failures);
   }
   if (hosts.size !== 1 || !hosts.has(host)) failures.push(`native host: expected only ${host}, found ${[...hosts]}`);
+  const inert = files.get("inert.js") ?? "";
+  const named = INERT_FORBIDDEN.exec(inert);
+  if (named) failures.push(`inert.js: not inert, it names ${named[0]}`);
+  // P3-Q13: no built artifact accepts `localhost`, the synthetic one included (it differs from the candidate in the host
+  // name only). The flag is read from the output, where the worker and the options page each carry the policy.
+  const flags = [
+    ...[...files].filter(([path]) => path.endsWith(".js")).flatMap(([, text]) => [...text.matchAll(LOCALHOST_FLAG)]),
+  ];
+  if (flags.length === 0) failures.push("localhost policy: not found in the worker");
+  if (flags.some(([, value]) => value !== "!1" && value !== "false")) {
+    failures.push(`localhost policy: the ${artifact} artifact accepts localhost`);
+  }
   return [...new Set(failures)];
 }
 
@@ -456,7 +494,68 @@ export const CONTROLS = [
   ["extra permission", /unexpected permissions/, key("permissions", ["nativeMessaging", "tabs"])],
   ["optional permission", /unexpected optional_permissions/, key("optional_permissions", ["tabs"])],
   ["host permission", /unexpected host_permissions/, key("host_permissions", ["https://*/*"])],
-  ["optional host permission", /unexpected optional_host_perm/, key("optional_host_permissions", ["https://*/*"])],
+  ["wider optional host permission", /unexpected optional_host_perm/, key("optional_host_permissions", ["<all_urls>"])],
+  [
+    "added optional host permission",
+    /unexpected optional_host_perm/,
+    key("optional_host_permissions", ["https://*/*", "http://*/*"]),
+  ],
+  ["host permission granted at install", /unexpected host_permissions/, key("host_permissions", ["https://*/*"])],
+  [
+    "tabs permission",
+    /unexpected permissions/,
+    key("permissions", ["nativeMessaging", "scripting", "storage", "tabs"]),
+  ],
+  [
+    "options page removed",
+    /unexpected options_ui/,
+    manifestControl((manifest) => {
+      delete manifest.options_ui;
+    }),
+  ],
+  ["options page not in a tab", /unexpected options_ui/, key("options_ui", { page: "options.html" })],
+  [
+    "static content script of the inert file",
+    /unexpected content_scripts/,
+    key("content_scripts", [{ matches: ["https://*/*"], js: ["inert.js"] }]),
+  ],
+  ["inert script listens", /inert\.js: not inert/, append("inert.js", 'window.addEventListener("message", () => {});')],
+  ["inert script messages the worker", /inert\.js: not inert/, append("inert.js", "chrome.runtime.sendMessage({});")],
+  ["inert script reads the page", /inert\.js: not inert/, append("inert.js", "const t = document.title;")],
+  ["inert script missing", /inert\.js: missing/, (files) => files.delete("inert.js")],
+  ["options page missing", /options\.html: missing/, (files) => files.delete("options.html")],
+  ["options page inline script", /options\.html: inline script/, append("options.html", "<script>1</script>")],
+  ["options page form", /options\.html: unexpected element/, append("options.html", "<form></form>")],
+  [
+    "options page meta refresh",
+    /options\.html: meta http-equiv/,
+    append("options.html", '<meta http-equiv="refresh" content="0;url=https://example.invalid">'),
+  ],
+  [
+    "options page remote script",
+    /options\.html: remote or relative script/,
+    append("options.html", '<script src="https://example.invalid/a.js"></script>'),
+  ],
+  [
+    "unexpected chunk",
+    /chunks\/extra-AAAAAAAA\.js: unexpected file/,
+    (files) => files.set("chunks/extra-AAAAAAAA.js", "1;"),
+  ],
+  [
+    "localhost accepted by a built artifact",
+    /localhost policy: the \w+ artifact accepts localhost/,
+    append("background.js", "const policy = { allowLocalhost: !0 };"),
+  ],
+  [
+    "localhost policy absent",
+    /localhost policy: not found/,
+    (files) => {
+      for (const [path, content] of files) {
+        if (path.endsWith(".js"))
+          files.set(path, Buffer.from(content).toString("utf8").replaceAll("allowLocalhost", "allowXocalhost"));
+      }
+    },
+  ],
   ["content script", /unexpected content_scripts/, key("content_scripts", [{ matches: ["<all_urls>"] }])],
   ["externally connectable", /unexpected externally_connectable/, key("externally_connectable", { matches: [] })],
   ["web-accessible resource", /unexpected web_accessible/, key("web_accessible_resources", [])],
