@@ -1,12 +1,12 @@
 # P3-D2 — contracts and host trust: implementation record
 
-**Status: IMPLEMENTED on branch `feat/p3-d2-contracts-host-trust` (base `c8eb6ee`), not synthetically validated until the Protocol and Desktop suites pass on Windows and Linux CI, not integrated, not formally accepted.** Controlling plan: [plan P3](P3-browser-extension.md) §5, §6.1–§6.5, §7 D2; [ADR-0018](../architecture/ADR-0018-p3-overlap-with-p2-acceptance.md) decision 6. Development or synthetic integration is not formal P3 acceptance (D7 and an accepted P2 remain required).
+**Status: DEVELOPMENT-VALIDATED on synthetic evidence and INTEGRATED by PR #85 (branch `feat/p3-d2-contracts-host-trust`, base `c8eb6ee`, 19/12/2026). Not formally accepted.** The maintainer approved decisions D2-1 to D2-14 and the exception of plan P3 §6.3 on 18/12/2026, subject to the development gates of section 8, which passed except the items listed there as pending. Controlling plan: [plan P3](P3-browser-extension.md) §5, §6.1–§6.5, §7 D2; [ADR-0018](../architecture/ADR-0018-p3-overlap-with-p2-acceptance.md) decision 6. Development or synthetic integration is not formal P3 acceptance (D7 and an accepted P2 remain required).
 
 | Level | State |
 |---|---|
-| Implemented | yes (this branch) |
-| Synthetically validated | pending CI on Windows and Linux |
-| Integrated | no (merge only with the maintainer's acceptance) |
+| Implemented | yes |
+| Synthetically validated | yes: Protocol suite, Desktop suites on Windows and Linux, Linux mutation campaign 82/82 (section 8); automated UI evidence only |
+| Integrated | yes, by PR #85 (development scope only) |
 | Formally accepted | no; blocked by D7 and P2 |
 | Operationally enabled | no; `StageGates.OperationalSigning` stays `false`, the PKCS#11 list stays empty |
 
@@ -18,7 +18,7 @@
 4. **Host trust actions** (`apps/desktop`): `TrustActions` (Core), `WpfTrustRemovalPrompt` (Consent), protocol 2 dispatch and composition in `Program.cs`; protocol 1 answered exactly as before except `supportedProtocolVersions: [1, 2]`.
 5. **§6.1 evaluation only** (§5 below). Nothing of it is implemented.
 
-## 2. Decisions taken in this stage (for maintainer review)
+## 2. Decisions taken in this stage (approved by the maintainer on 18/12/2026)
 
 | ID | Decision | Reason |
 |---|---|---|
@@ -104,10 +104,10 @@ Compatibility was preserved; no alternative had to be returned.
 Local (macOS, this workstation):
 
 - Protocol: Vitest 805/805 (10 files) and Redocly lint, including the protocol 1 pins and the §6.5 matrix; `validate-golden.mjs`: 17 protocol 1 responses and 18 dual-host responses validated.
-- Desktop: product projects (`Contracts`, `Security`, `Core`, `Consent`, `NativeHost` with Windows targeting) and `TestHost` build with warnings as errors; whitespace format check on every changed C# file; `eng/mutate.py --check` 80 anchors; each of the 21 new mutants compiles.
-- Extension (read only, no committed change): `pnpm run gen` regenerates **byte-identical** product validators; Vitest 567/567, typecheck and Biome pass; the D1 client against the dual-host golden answers (temporary test, deleted): picks 1, rejects every protocol 2 answer, reads the protocol 1 `VERSION_UNSUPPORTED` with both lists.
+- Desktop: product projects (`Contracts`, `Security`, `Core`, `Consent`, `NativeHost` with Windows targeting) and `TestHost` build with warnings as errors; whitespace format check on every changed C# file; `eng/mutate.py --check` 82 anchors; each new mutant compiles (the CI run in section 8 is the mutation evidence).
+- Extension (no product change): `pnpm run gen` regenerates **byte-identical** product validators; Vitest 571/571 (567 plus the permanent compatibility check of section 8), typecheck and Biome pass; the D1 client against the dual-host golden answers picks 1, rejects every protocol 2 answer and reads the protocol 1 `VERSION_UNSUPPORTED` with both lists.
 
-Not run locally: the xUnit projects do not restore on macOS (NuGet signature verification stays on), so `TrustStoreTests`, `ProvisioningTests`, `VerifierTests`, `PipelineTests`, `ArchitectureTests`, `CallerPolicyTests`, `SessionTests`, `ProtocolTests`, `SchemaParityTests`, `TrustActionTests`, the Windows tests (`NativeHostTests`, `FocusSpikeTests`, `TrustRemovalWindowTests`), `negative-controls.sh`, the mutation run and `tests/integration/p2_signing.py` run in CI (Linux and Windows) and are reported in the PR.
+Not run locally: the xUnit projects do not restore on macOS (NuGet signature verification stays on), so the Desktop suites, the Windows tests, `negative-controls.sh`, the mutation run and `tests/integration/p2_signing.py` ran in CI only; their results are in section 8.
 
 **Hardware evidence pending:** the removal window's focus and visibility when a browser starts the host on Windows 11 (plan §6.2 residual, §12). Automated UI Automation evidence is not that.
 
@@ -125,7 +125,23 @@ One focused review by the `security-reviewer` subagent (read only) on `bc1872e`:
 | F6 | low | no test of the protocol choice on the `INTERNAL_ERROR` path; no pin on the store writers; the delay assertion of the window test is vacuous when the window appears late | store writers pinned by an architecture test; the other two stay open (the error path needs an injected failure; the window delay is hardware evidence) |
 | F7 | note | `apps/extension/src/lib/errors.ts` comment on `RATE_LIMITED` is stale; trust actions are composed in every browser launch, also with signing closed (plan §6.3) | extension comment left for D3/D4 (extension not authorized here); the composition needs the maintainer's acknowledgement |
 
-## 8. Left for later stages
+## 8. Closeout validation (18-19/12/2026)
+
+Maintainer decisions: D2-1 to D2-14 approved; the §6.3 exception authorized (a browser-launched host composes `getTrustStatus` and `removeTrust` while `OperationalSigning` is false; caller authorization, native confirmation, exact stored-record re-match, no addition of trust or keys, no disclosure of keys, thumbprints or a list of installations). This enables neither operational signing nor page access to trust operations. D2-12 defines maximum result shapes, not an approved page certificate disclosure policy.
+
+**Inherited P2 mutant (PR #86, main `d1d5835`).** After #84 the "late" server answered at 15 s and the mutant `consume deadline unused` cancels at 5 s + 10 s = 15 s: a tie, so the mutant survived on Linux. The answer now comes at 10 s, between the deadline and the mutant's. A delay longer than 15 s would not have worked (both clients give up first). Test file only; verified by a Linux targeted run (original passes, 59/59 mutants killed).
+
+**Evidence on the final candidate** (run ids in the PR): every required class ran on both runners, named in the verbose test log (`STARTING` = `FINISHED`, 0 failed): `ProtocolTests` 65, `PipelineTests` 52, `ProvisioningTests` 33, `VerifierTests` 30, `TrustStoreTests` 22, `TrustActionTests` 22, `CallerPolicyTests` 22, `SchemaParityTests` 15, `ArchitectureTests` 9, `SessionTests` 5 (Core, Linux and Windows: 437 tests, 1 and 11 skipped for platform reasons outside this stage); Windows only: `NativeHostTests` 6, `FocusSpikeTests` 2, `TrustRemovalWindowTests` 5 (62 tests). Protocol suite 805/805 and `validate-golden.mjs` (17 + 18 responses). `negative-controls.sh`: 3 controls ran on each runner and failed as required. `tests/integration/p2_signing.py run` executed real signing flows (OK, REPLAY, CONSENT_DECLINED events) in the integration job. Extension unit tests 571/571 with the permanent D1-client compatibility check (`apps/extension/tests/unit/dual-host.test.ts`, test files only). Mutation campaign (Linux): **82/82 killed**, including all 23 mutants of this stage; no survivor, no equivalent or redundant mutant left in the list.
+
+**Not run, or pending:**
+- **The mutation campaign runs on Linux only**: the workflow has no Windows mutation step. This record claims no Windows mutation result. A Windows campaign would be a CI change (not made).
+- Physical Windows 11 evidence of the removal window (focus and visibility when a browser starts the host). The automated UI Automation tests (5, on a hosted runner) are not that.
+- The protected `chromium-runtime` job of the Browser campaign was waiting for the maintainer's approval and was not approved by the author of this change. The PR changes only extension unit-test files; the preparation job (build and artifact checks) passed.
+- Package version `0.1.0-draft.3` kept: the change is additive; a bump would regenerate extension validators, which is not authorized here.
+- F6: closed by ProtocolTests (protocol of an unexpected failure, 2 mutants) and by an injectable enable delay in `WpfTrustRemovalPrompt` (default unchanged; the composition line is pinned by `ArchitectureTests`). F7: the stale comment in `apps/extension/src/lib/errors.ts` stays for D3/D4.
+- No delta security review: the changes after the review are tests, documentation and the constructor parameter above, which no product path uses. The one trust assumption touched is none.
+
+## 9. Left for later stages
 
 - **D2b** (design first, maintainer approval): revocation of in-flight operations (§6.4, P3-Q9), its guarantee, linearization point, entry identity or store generation and any store format change. D2's `removeTrust` does not wait for the signing turn and adds no broad lock; a removal committed after the pipeline's second trust read does not stop a signature (unchanged, T-16).
 - **D3**: options-page onboarding and revocation, which origin is passed as issuer, origin entry and P3-Q13 (IP and loopback origins).

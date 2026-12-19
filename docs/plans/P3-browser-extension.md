@@ -4,7 +4,7 @@
 
 **P3-D1 — SYNTHETIC DEVELOPMENT VALIDATION ACCEPTED (16/12/2026).** Record: [P3-D1 synthetic validation](P3-D1-synthetic-validation.md). Development validation and development integration are not formal P3 acceptance, operational acceptance or production authorization; formal acceptance stays blocked until P2 is accepted.
 
-**P3-D2 — IMPLEMENTED on a dedicated branch (17/12/2026), pending CI, review and the maintainer's decision.** Record, decisions D2-1..D2-13, the §6.5 matrix and the §6.1 evaluation: [P3-D2 record](P3-D2-contracts-host-trust.md). Not integrated, not formally accepted; the §6.1 check is evaluated, not implemented.
+**P3-D2 — DEVELOPMENT-VALIDATED (synthetic) and INTEGRATED on 19/12/2026 (PR #85); not formally accepted.** The maintainer approved D2-1..D2-14 and the §6.3 exception on 18/12/2026. Record, decisions D2-1..D2-14, the §6.5 matrix and the §6.1 evaluation: [P3-D2 record](P3-D2-contracts-host-trust.md). Formal P3 acceptance stays blocked by P2 and D7; the §6.1 check is evaluated, not implemented; D2b is not started.
 
 ## 1. Requirements and scope
 
@@ -19,8 +19,8 @@ In scope: the WXT/Manifest V3 extension for Chrome and Edge; its page bridge con
 | Protocol 1 schemas, fixtures, error registry | exist (`0.1.0-draft.3`) |
 | Host `getVersion`, `getCapabilities`, certificate reading | implemented; P2 D1/D2 accepted, P2 D3 not |
 | Host `signHash` | integrated, closed by `StageGates.OperationalSigning = false` |
-| Host trust | operator CLI only (`trust add/add-key/remove/remove-key/list`), no browser-facing action; P3-D2 branch adds protocol 2 `getTrustStatus` and confirmed `removeTrust` |
-| Page bridge envelope, protocol 2 | P3-D2 branch: `schemas/v1/bridge/`, `schemas/v1/native/protocol-2/` |
+| Host trust | operator CLI only (`trust add/add-key/remove/remove-key/list`), no browser-facing action; P3-D2 branch has protocol 2 `getTrustStatus` and confirmed `removeTrust` (P3-D2) |
+| Page bridge envelope, protocol 2 | P3-D2: `schemas/v1/bridge/`, `schemas/v1/native/protocol-2/` |
 | `apps/extension` | scaffold |
 | `tests/SignPort.HardwareExtension` | test driver only |
 
