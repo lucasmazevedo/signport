@@ -96,8 +96,8 @@ carbonphp/carbon-doctrine-types/src/Carbon/Doctrine/DateTimeImmutableType.php	F 
 carbonphp/carbon-doctrine-types/src/Carbon/Doctrine/DateTimeType.php	F - 30e19093fff903cbf357fbc777ee120dcf344d310a486442b3e77700dc478e7f 555
 composer	D
 composer/InstalledVersions.php	F - 1e4525198301d1ed1f87ac3df2a8555a6f139f8df30a703d0b775a61963c96e4 17395
-composer/installed.json	F - 82ebd86997fe5a20edcab96a3b8f4818086067323196c0319053716b9a5f44bd 380026
-composer/installed.php	F - 2a9551ef4afce7adc13e4bd24571cf362441198dc7bbe474be4993c2616c2da5 56299
+composer/installed.json	F - 955ac6493f57bd6df4bb6f54ea493deb69f6ed30bb5749e6be0c5c28ec59f07e 382868
+composer/installed.php	F - a3bf5b6f7f77eaadfa7ca84e0db14949d760cff95a943280130bf9b460e69fce 56687
 dflydev	D
 dflydev/dot-access-data	D
 dflydev/dot-access-data/CHANGELOG.md	F - 403150740c4b8ca02747049f1f56e9405d3e42297a9ddf0f490d7e24e3c369fc 2506
@@ -654,6 +654,78 @@ iamcal/sql-parser/README.md	F - 1160550bcd0cff6f3b212e7b45b05001aa80a9e8b055a998
 iamcal/sql-parser/composer.json	F - bf480dc892d8219ee2c5b65a1b3ee67601ce996b4b096424b2ba10b33bf8e74e 621
 iamcal/sql-parser/src	D
 iamcal/sql-parser/src/SQLParser.php	F - 33b0830ded47ac362d818959bcb3d26b264ac9a8fedb0ede94f613f81e772ef7 27313
+inertiajs	D
+inertiajs/inertia-laravel	D
+inertiajs/inertia-laravel/LICENSE.md	F - 17e3b9936480e5244d88a27da590e87282379e37b8c9e1599f4fe98360a252c2 1090
+inertiajs/inertia-laravel/composer.json	F - 9748a58479b48bf85cce9ac210fd7ec12301aced9b0c370139bbd48d4048b233 1600
+inertiajs/inertia-laravel/config	D
+inertiajs/inertia-laravel/config/inertia.php	F - d025eb629fc077499d1d2de7f7fc01f17046cb7d682f5ea4339d042c68469ee0 3019
+inertiajs/inertia-laravel/helpers.php	F - c8c89ae1924be565d7b42b7416581bd8cd89c523026bdc51da9d5874cd252d20 908
+inertiajs/inertia-laravel/pint.json	F - 6d3f758d0d41ed2bafd0cddb6cf65f6e935544e2f51bcfce8f676078bc77041d 40
+inertiajs/inertia-laravel/resources	D
+inertiajs/inertia-laravel/resources/boost	D
+inertiajs/inertia-laravel/resources/boost/guidelines	D
+inertiajs/inertia-laravel/resources/boost/guidelines/core.blade.php	F - 16d5cebf791168eab14215a7c19c135c8e7e0a375dcc39a2eb159720b7411e06 1303
+inertiajs/inertia-laravel/src	D
+inertiajs/inertia-laravel/src/AlwaysProp.php	F - 0b5c761dc17b99c22d2018acbb2d8855496f06c8e5f42b286b406a5fc52644a1 752
+inertiajs/inertia-laravel/src/Commands	D
+inertiajs/inertia-laravel/src/Commands/CheckSsr.php	F - c0a750c94f32d337f9bd1a79e2b81e10744fa832aeeb5b28aac4882a532f6a1b 1061
+inertiajs/inertia-laravel/src/Commands/CreateMiddleware.php	F - c19d863505d489ba2a7f971495c94c63ad0eae975ea25b7788fa446dea1ee81a 1691
+inertiajs/inertia-laravel/src/Commands/StartSsr.php	F - 7b237d5e9847f6107209b3f1abcffaed093e1c4a6508a284d5e339f6a3bf9236 2708
+inertiajs/inertia-laravel/src/Commands/StopSsr.php	F - 4beaef7f74be239ccd0f8eaff3b3411f9dfea680fe28bc7890337c38e7af9336 1298
+inertiajs/inertia-laravel/src/ComponentNotFoundException.php	F - 0592574fa5efa579f22f2969cf5b544a603a56f185ce5d9b4a3b00a3c7547115 127
+inertiajs/inertia-laravel/src/Controller.php	F - 99f6bfb69a4d696791785959bb1805a9130f7b376516914328872857a1373d41 447
+inertiajs/inertia-laravel/src/DeferProp.php	F - 67ff5bf89793dd57c0b819cb96311b1c89ce69862c0d78a2f02db2a8ad0ed865 1372
+inertiajs/inertia-laravel/src/Deferrable.php	F - 0964999d9eda6472080fb4ebf762c53492571a8fed95cda094134dc83a17e2bf 284
+inertiajs/inertia-laravel/src/DefersProps.php	F - 8861935f9d1ed234f29affea6112de183f385441d3c702c7e74e2d1e7c23be69 950
+inertiajs/inertia-laravel/src/Directive.php	F - 79ee193c807d35ea70baaaa1c3680d7bb7d109cc5f52ed34c7b55d4304a2d7ff 1955
+inertiajs/inertia-laravel/src/EncryptHistoryMiddleware.php	F - 66eddecde4391cb6c7d6313b07716b9c3a366f1d2c05943f6e1115f638b0b3f9 555
+inertiajs/inertia-laravel/src/IgnoreFirstLoad.php	F - 358e1c8d8d4d773a2951e3374fbeed3f3d809087e9dff34dfd755370040a19f1 64
+inertiajs/inertia-laravel/src/Inertia.php	F - 6d4d543e9f95c3f6b674253236bb91243b6adccba1be32ce8aa557ab221929bf 2422
+inertiajs/inertia-laravel/src/LazyProp.php	F - b7d64119b6c60312475c07cb7bb8f3a73c8da250ed23cbd69fe0396ed6b26bfd 627
+inertiajs/inertia-laravel/src/MergeProp.php	F - 959a8c6f61ebe7e900ae6c98b6e61e517c1c2c22d3c611d4bb25f49dbd373a16 835
+inertiajs/inertia-laravel/src/Mergeable.php	F - dcfb4a5edce347217268aad3531c8fb9290d3fa71a8236fdf37e64e4c555f2ba 1178
+inertiajs/inertia-laravel/src/MergesProps.php	F - 1f10a5a35c90c3f4f7873cee4d92758b4a38472f5647abb1600ee49f981107f6 4505
+inertiajs/inertia-laravel/src/Middleware	D
+inertiajs/inertia-laravel/src/Middleware.php	F - dc0e32a66b5862e628481f65a60bb335d9df10cfcb628496980fb5b7596c69f8 5515
+inertiajs/inertia-laravel/src/Middleware/EncryptHistory.php	F - 411c0975051d7d98f3b5d0100061ed0a4dea716748d71f927ecdbd5cc63b3310 142
+inertiajs/inertia-laravel/src/OnceProp.php	F - e2e6fd8616d24c93f2ca4ed54ecc9595a8d2890496a0b007b66b8575e421cfb9 591
+inertiajs/inertia-laravel/src/Onceable.php	F - 6c6553178aab1cd8eb41abebe3b8a148d4c253db271772eba5bc29d803703680 989
+inertiajs/inertia-laravel/src/OptionalProp.php	F - db167b7cb049ea6d9fcf6727cf87c38be8499dd38ad7b72b3596ec3f4c2a2cb2 819
+inertiajs/inertia-laravel/src/PropertyContext.php	F - 63080e6338bb1ad8f0dae430b457885d3de00be37190a16f0028dea3b2ac2285 491
+inertiajs/inertia-laravel/src/ProvidesInertiaProperties.php	F - 32bba290e89d5ac8db2ae6deae33ac1643cd0c9637a4e6483687179f6a51651f 382
+inertiajs/inertia-laravel/src/ProvidesInertiaProperty.php	F - 60134d04d31da04e7571901e864fb1041483ee29e769675ac266c21c42618006 347
+inertiajs/inertia-laravel/src/ProvidesScrollMetadata.php	F - caa65b71e11791c784370004dba0fb8aa9615eddb2fe20a1950413a1c496195a 491
+inertiajs/inertia-laravel/src/RenderContext.php	F - dee7e05d3be418fb2c96baf91926b43e81f9494378fd29acb1fcd36dd54fa02e 414
+inertiajs/inertia-laravel/src/ResolvesCallables.php	F - 91498cbef8d66a0494651fc143ec5aa7f9288149aa138ad9e6cf8a6be16c9c40 533
+inertiajs/inertia-laravel/src/ResolvesOnce.php	F - 6b902ccdeaa62a5c3aeff91a7c844ae59d608dc604bd897cd4c82ef210863cd3 2525
+inertiajs/inertia-laravel/src/Response.php	F - 2ec5b541d54b9f5a2e2884fa196f98aaafca428551f83fe04eff28021781ee8a 23612
+inertiajs/inertia-laravel/src/ResponseFactory.php	F - 409ac3ceeeecb52c007188bc853042e2e483cd3218e74e1e9ff7b3a916fe93b6 9320
+inertiajs/inertia-laravel/src/ScrollMetadata.php	F - c959b7143ec4130a9e3ecf0988169d266765fdfbffe384beddf33c7b075e68d7 2870
+inertiajs/inertia-laravel/src/ScrollProp.php	F - d285f8f8319e094c4d70f3f7fd561f96bdf58fa1a92e121107b57274481b5e81 3486
+inertiajs/inertia-laravel/src/ServiceProvider.php	F - 80a94346d5cfecca6cf19a07f7b38e2997a0f38f398677730fec49e4710e1547 4163
+inertiajs/inertia-laravel/src/SessionKey.php	F - 2ea94bc5bb2f97390e57c31ed0f3a2111ed7f4c310c78a017cf66581afdae425 267
+inertiajs/inertia-laravel/src/Ssr	D
+inertiajs/inertia-laravel/src/Ssr/BundleDetector.php	F - e8183380d8b4b45913d43ce901a04c7cdf13867c87c0c710dd38dbdeec2f42f5 503
+inertiajs/inertia-laravel/src/Ssr/Gateway.php	F - 9aab5b682bc3913db8e23360544c6c661045e5deeedc483f04c8f3378f022fec 225
+inertiajs/inertia-laravel/src/Ssr/HasHealthCheck.php	F - 04696778815b54f1ac8d1ca393c9632c403688afdac216c5226accdf138a31f1 177
+inertiajs/inertia-laravel/src/Ssr/HttpGateway.php	F - f3ff78436de1af293d859cb99fb72ff49d736328c37df0b369bfe1742ec11eab 2424
+inertiajs/inertia-laravel/src/Ssr/Response.php	F - 00d10096db8ee48122e3be5f29a2b11bd55fd9ee8a73a44ce8595159e8aa5ba4 475
+inertiajs/inertia-laravel/src/Ssr/SsrException.php	F - be2ccd50bd7ac857f2e19d8284f88342da105a9f19bc24792d5776483ae0850b 87
+inertiajs/inertia-laravel/src/Support	D
+inertiajs/inertia-laravel/src/Support/Header.php	F - c0142618788918b9e09c910f7768ea45274f72c2acdbfea2d35848116350fc14 1395
+inertiajs/inertia-laravel/src/Testing	D
+inertiajs/inertia-laravel/src/Testing/AssertableInertia.php	F - 1b2dd56f9589bce6fb0c0562d7550f3187de4aed3aed6e118d8f7d5a4262ff74 8774
+inertiajs/inertia-laravel/src/Testing/Concerns	D
+inertiajs/inertia-laravel/src/Testing/Concerns/Debugging.php	F - e6eec02f7e9b10dee74401e3f19e1a14c67a9f454dcb9c76aa8f292a5f68e405 493
+inertiajs/inertia-laravel/src/Testing/Concerns/Has.php	F - f9f12b5bfa45e937e99b8c55ddbe586dc44c77937a4e6ed1ec72ff3032bba180 3216
+inertiajs/inertia-laravel/src/Testing/Concerns/Interaction.php	F - fe006d2e4119f0e015cb055a535cdc6bfe0f147157f40a83f42616714057a8ea 1123
+inertiajs/inertia-laravel/src/Testing/Concerns/Matching.php	F - db24677e193ad2a5212bd9eac898f45732252da599a4e599a06f794fb1450fb5 2129
+inertiajs/inertia-laravel/src/Testing/Concerns/PageObject.php	F - 36765465877067ab4780103b88365989538b799346f52ca20c4ff5428f8becc8 1686
+inertiajs/inertia-laravel/src/Testing/ReloadRequest.php	F - 65dd4c2aed9c44cf80e377492de965128fbce46158b7451dba911cd1e9c7d8e8 1303
+inertiajs/inertia-laravel/src/Testing/TestResponseMacros.php	F - 2f58db89c4ef55df6ff57b9d941727a7290df7bed5ff465a9f5c1f1c41490673 2320
+inertiajs/inertia-laravel/stubs	D
+inertiajs/inertia-laravel/stubs/middleware.stub	F - 97231e56a9005ac1beeb1fef5040c02140560dee4ea0cee4566f802def948738 882
 jean85	D
 jean85/pretty-package-versions	D
 jean85/pretty-package-versions/LICENSE	F - 3a576d6cc1e03c12c5444b79bb3b359694f6fe81d00c74bae788ddf081c16896 1071

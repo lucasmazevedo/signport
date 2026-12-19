@@ -13,6 +13,9 @@ Dentro da imagem, em `apps/hub`: `COMPOSER_PHAR=<phar autenticado> sh tools/inst
 
 Os testes entre linguagens (`tests/CrossLanguage`) exigem o Node 22.19.0 (`SIGNPORT_NODE`) e `pnpm install --frozen-lockfile` em `packages/protocol`; sem eles a suíte falha (não pula). `SIGNPORT_DIFF_SCALE=<n>` amplia os corpora (usar `php -d memory_limit=4G`). Com 10 (perfil de aceite) roda também o corpus JCS registrado (`JcsAcceptanceCorpusTest`) e o cenário de lease com os valores padrão do Engine.
 
+## Desenvolvimento nativo no macOS (MVP-1)
+Sem Docker, com Valet, PostgreSQL 18 isolado e Mailpit: [docs/development-macos.md](../../docs/development-macos.md). Início diário: `tools/dev/dev.sh up`. As superfícies web (App e Console, React + Inertia) vivem em `resources/js`; comandos de frontend: `pnpm run typecheck|lint|test|build|check:artifacts`.
+
 ## Instalação e chaves (A2a)
 Configuração em `.env.example`. `SIGNPORT_AUTHZ_KEYRING_DIR` e `SIGNPORT_RECOVERY_STATE_DIR` são caminhos absolutos, separados, fora do repositório e **fora dos backups do banco**, do usuário do Hub (`0700`/`0600`, sem links; os diretórios acima deles também não devem ser links que mudem de destino com o Hub em execução). Fora de loopback, `DB_SSLMODE=verify-full` é obrigatório.
 

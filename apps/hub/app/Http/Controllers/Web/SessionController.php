@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Web;
 
 use App\Domain\Tenancy\Accounts;
+use App\Http\Controllers\Web\Account\AuthController;
 use App\Http\Middleware\RequireSession;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Contracts\View\View;
@@ -34,14 +35,20 @@ final readonly class SessionController
             throw new TooManyRequestsHttpException($this->limiter->availableIn($key));
         }
         $this->limiter->hit($key);
-        $userId = $this->accounts->authenticate($email, $password);
-        if ($userId === null) {
+        // The same per-address budget as the App's sign-in, so this form is not a second way to guess one password.
+        $address = 'login-address|'.AuthController::addressKey($email);
+        if ($this->limiter->tooManyAttempts($address, config()->integer('signport.login_attempts_per_minute'))) {
+            throw new TooManyRequestsHttpException($this->limiter->availableIn($address));
+        }
+        $this->limiter->hit($address);
+        $user = $this->accounts->authenticate($email, $password);
+        if ($user === null) {
             return view('login', ['token' => $request->session()->token(), 'failed' => true]);
         }
         // A new session id and token: nothing chosen before the login survives it.
         $request->session()->invalidate();
         $request->session()->regenerateToken();
-        $request->session()->put(RequireSession::USER, $userId);
+        $request->session()->put([RequireSession::USER => $user['id'], RequireSession::GENERATION => $user['generation']]);
 
         return view('message', ['title' => 'Sessão iniciada', 'token' => $request->session()->token(), 'logout' => true]);
     }

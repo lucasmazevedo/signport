@@ -135,7 +135,7 @@ it('keeps only the session id, the user and the CSRF token on the server', funct
     $data = unserialize((string) base64_decode($row->payload), ['allowed_classes' => false]);
     expect($row->ip_address)->toBeNull()->and($row->user_agent)->toBeNull()
         // Plan §18.2.1: the user and the CSRF token; `_flash` is the framework's own, empty bookkeeping.
-        ->and(array_values(array_diff(array_keys($data), ['_flash'])))->toEqualCanonicalizing(['_token', 'user_id']);
+        ->and(array_values(array_diff(array_keys($data), ['_flash'])))->toEqualCanonicalizing(['_token', 'session_generation', 'user_id']);
 });
 
 it('sets a secure, http-only, same-site session cookie', function (): void {

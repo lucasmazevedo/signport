@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
-# Quick CI scope classification for a commit range: `classify-diff.sh BASE HEAD` prints exactly three job outputs
-# (desktop, integration, extension), each `true` or `false`.
+# Quick CI scope classification for a commit range: `classify-diff.sh BASE HEAD` prints exactly four job outputs
+# (desktop, integration, extension, hubweb), each `true` or `false`.
 # Fails closed and prints nothing on: an unresolvable ref, a failed diff, a path that is empty or contains a line
-# break (it could not be classified safely), a failed classifier, or output that is not exactly the three expected
-# lines. A valid empty change list is a success with three `false` values; a failure is a non-zero exit.
+# break (it could not be classified safely), a failed classifier, or output that is not exactly the four expected
+# lines. A valid empty change list is a success with four `false` values; a failure is a non-zero exit.
 # Renames are listed as a deletion plus an addition so the old path is classified too, and paths are read
 # NUL-delimited and unquoted, so a non-ASCII or unusual name cannot dodge the anchored expressions.
 set -euo pipefail
@@ -26,12 +26,12 @@ while IFS= read -r -d '' path; do
   paths+="$path"$'\n'
 done <"$list"
 classified=$(printf '%s' "$paths" | bash "$here/classify-changes.sh")
-expected=$'desktop=\nintegration=\nextension='
+expected=$'desktop=\nintegration=\nextension=\nhubweb='
 count=0
 while IFS= read -r line; do
   count=$((count + 1))
   name=$(sed -n "${count}p" <<<"$expected")
   [[ "$line" == "${name}true" || "$line" == "${name}false" ]] || { echo "Unexpected classifier output" >&2; exit 1; }
 done <<<"$classified"
-[[ "$count" -eq 3 ]] || { echo "Unexpected classifier output" >&2; exit 1; }
+[[ "$count" -eq 4 ]] || { echo "Unexpected classifier output" >&2; exit 1; }
 printf '%s\n' "$classified"

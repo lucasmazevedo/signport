@@ -11,6 +11,7 @@
         "ext-pdo": "*",
         "ext-pdo_pgsql": "*",
         "ext-sodium": "*",
+        "inertiajs/inertia-laravel": "~2.0.28",
         "laravel/framework": "^13.46",
         "lcobucci/jwt": "^5.7",
         "opis/json-schema": "^2.6"

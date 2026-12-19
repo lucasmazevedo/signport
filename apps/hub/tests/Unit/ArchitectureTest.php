@@ -52,9 +52,11 @@ it('exposes the identity routes, the three authorization routes and the signer p
 });
 
 // Only the installation domain writes identity and key rows (plan §5.1), and keys are read through SigningKeyring.
-arch('key administration stays out of the HTTP layer')
-    ->expect(['App\Domain\Installation\Keys\KeyAdministration', 'App\Domain\Installation\InitializeInstallation', 'App\Infrastructure\Cryptography\Keyring\Keyring'])
-    ->not->toBeUsedIn('App\Http');
+// An array given to expect() made the rules below pass without checking anything (a probe showed that the same
+// namespace, alone, fails on a real violation), so each subject has its own rule.
+foreach (['App\Domain\Installation\Keys\KeyAdministration', 'App\Domain\Installation\InitializeInstallation', 'App\Infrastructure\Cryptography\Keyring\Keyring'] as $subject) {
+    arch("key administration stays out of the HTTP layer: $subject")->expect($subject)->not->toBeUsedIn('App\Http');
+}
 
 // Plan §5.1: one module writes authorizations, one writes the audit log, and neither is reached over HTTP yet.
 it('has one writer for authorizations and one for the audit log', function (): void {
@@ -78,9 +80,40 @@ it('has one writer for authorizations and one for the audit log', function (): v
     ]);
 });
 
-arch('request creation, Engine work and authorization writes stay out of the HTTP layer')
-    ->expect(['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
-    ->not->toBeUsedIn('App\Http');
+// The status enum is the one read model the signer's status page may show; nothing else of these namespaces.
+foreach (['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'] as $subject) {
+    arch("request creation, Engine work and authorization writes stay out of the HTTP layer: $subject")
+        ->expect($subject)->not->toBeUsedIn('App\Http')->ignoring('App\Domain\Signatures\AttemptStatus');
+}
+// Independent of the arch engine: scans the HTTP sources for imports of the forbidden namespaces.
+function httpImportsOf(string $source, array $namespaces, array $allowed): array
+{
+    preg_match_all('/^use\s+([A-Za-z0-9_\\\\]+)/m', $source, $uses);
+
+    return array_values(array_filter($uses[1], static function (string $import) use ($namespaces, $allowed): bool {
+        foreach ($namespaces as $namespace) {
+            if (($import === $namespace || str_starts_with($import, $namespace.'\\')) && ! in_array($import, $allowed, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }));
+}
+it('has a scan that sees a forbidden import in the HTTP layer', function (): void {
+    expect(httpImportsOf("use App\\Domain\\Signatures\\SigningWorkflow;\nuse App\\Domain\\Tenancy\\Actor;", ['App\\Domain\\Signatures'], []))
+        ->toBe(['App\\Domain\\Signatures\\SigningWorkflow']);
+});
+it('keeps the forbidden namespaces out of the HTTP sources', function (): void {
+    $found = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2).'/app/Http', FilesystemIterator::SKIP_DOTS)) as $file) {
+        $hits = httpImportsOf((string) file_get_contents((string) $file), ['App\\Domain\\Engine', 'App\\Domain\\Reconciliation', 'App\\Domain\\Signatures', 'App\\Domain\\LocalAuthorization\\AuthorizationRevocation'], ['App\\Domain\\Signatures\\AttemptStatus']);
+        if ($hits !== []) {
+            $found[(string) $file] = $hits;
+        }
+    }
+    expect($found)->toBe([]);
+});
 
 // Only the dispatcher and the observation path use the preparation client in the domain.
 arch('only the dispatcher sends Engine creates and deletes')
@@ -109,4 +142,54 @@ it('writes the dispatch tables from the Engine domain only', function (): void {
     }
 
     expect($writers)->toBe(['Domain/Engine/EngineDispatcher.php']);
+});
+
+it('keeps every state-changing web route behind its surface, session and CSRF middleware', function (): void {
+    foreach (['app' => 'routes/app.php', 'console' => 'routes/console-surface.php'] as $surface => $file) {
+        $source = (string) file_get_contents(dirname(__DIR__, 2).'/'.$file);
+        expect($source)->toContain("Route::middleware(['signport.surface:$surface', 'signport.session', 'signport.web', 'signport.csrf'])->group(")
+            // Nothing is registered outside that one group.
+            ->and(preg_match_all('/^Route::/m', $source))->toBe(1);
+    }
+});
+
+it('pins the paths of the web surfaces and keeps the public API empty until it has its own guard', function (): void {
+    $paths = static function (string $file): array {
+        preg_match_all("/Route::(get|post|put|patch|delete)\\('([^']+)'/", (string) file_get_contents(dirname(__DIR__, 2).'/'.$file), $found, PREG_SET_ORDER);
+
+        return array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found);
+    };
+    expect($paths('routes/app.php'))->toBe([
+        'GET /entrar', 'POST /entrar', 'GET /cadastro', 'POST /cadastro', 'GET /verificar-email', 'POST /verificar-email',
+        'GET /reenviar-confirmacao', 'POST /reenviar-confirmacao', 'GET /recuperar-senha', 'POST /recuperar-senha',
+        'GET /redefinir-senha', 'POST /redefinir-senha', 'GET /', 'GET /configuracoes', 'PUT /configuracoes/perfil',
+        'PUT /configuracoes/senha', 'POST /sair', 'POST /sair/todos',
+    ])
+        ->and($paths('routes/console-surface.php'))->toBe(['GET /entrar', 'POST /entrar', 'GET /', 'POST /sair'])
+        ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/public-api.php'))->not->toContain('Route::');
+});
+
+it('lets only the account domain write users, memberships and account tokens', function (): void {
+    $writers = [];
+    $root = dirname(__DIR__, 2).'/app';
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match_all('/(?:INSERT INTO|UPDATE|DELETE FROM)\s+(users|tenants|tenant_memberships|account_tokens|outbox_events)\b/', (string) file_get_contents($file->getPathname()), $found)) {
+            foreach ($found[1] as $table) {
+                $writers[$table][substr($file->getPathname(), strlen($root) + 1)] = true;
+            }
+        }
+    }
+    ksort($writers);
+    expect(array_map(static function (array $files): array {
+        $names = array_keys($files);
+        sort($names);
+
+        return $names;
+    }, $writers))->toBe([
+        'account_tokens' => ['Domain/Accounts/AccountTokens.php', 'Domain/Installation/RestoreRecovery.php'],
+        'outbox_events' => ['Infrastructure/Outbox/Outbox.php'],
+        'tenant_memberships' => ['Domain/Accounts/Workspaces.php'],
+        'tenants' => ['Domain/Accounts/Workspaces.php'],
+        'users' => ['Domain/Accounts/AccountService.php'],
+    ]);
 });

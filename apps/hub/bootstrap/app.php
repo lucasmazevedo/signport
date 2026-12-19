@@ -5,6 +5,8 @@
 
 declare(strict_types=1);
 
+use App\Console\Commands\Accounts\CreateAccount;
+use App\Console\Commands\Accounts\RunOutbox;
 use App\Console\Commands\CheckAuthorizationGate;
 use App\Console\Commands\CheckReadiness;
 use App\Console\Commands\DestroySecret;
@@ -36,6 +38,7 @@ use App\Domain\LocalAuthorization\IssuanceRefused;
 use App\Exceptions\SanitizedExceptionHandler;
 use App\Http\CanonicalErrorRenderer;
 use App\Http\Middleware\CorrelationId;
+use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\LimitRequestBody;
 use App\Http\Middleware\PageSecurity;
 use App\Http\Middleware\RefuseMethodOverride;
@@ -43,8 +46,12 @@ use App\Http\Middleware\RequireAuthorizationAction;
 use App\Http\Middleware\RequireCsrfToken;
 use App\Http\Middleware\RequireIssuerHost;
 use App\Http\Middleware\RequireSession;
+use App\Http\Middleware\RequireWebUser;
+use App\Http\Middleware\SelectSurface;
 use App\Http\Middleware\TrustedProxies;
+use App\Http\Middleware\WebSecurity;
 use App\Http\Session\StartMinimalSession;
+use App\Http\Surfaces;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Providers\SignPortServiceProvider;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -55,9 +62,23 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Middleware\ValidatePostSize;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 
 $app = Application::configure(basePath: dirname(__DIR__))
-    ->withRouting(api: __DIR__.'/../routes/api.php', apiPrefix: '')
+    ->withRouting(api: __DIR__.'/../routes/api.php', apiPrefix: '', then: static function (): void {
+        // The web surfaces. Routes are keyed by domain, so the App and a Console on its own host can both have /entrar;
+        // SelectSurface still checks the Host header, the port included.
+        // Without an issuer origin (a console command, a test that sets it later) nothing can be keyed yet; the
+        // Host check of SelectSurface still applies to every request.
+        $configured = is_string(config('signport.issuer_origin')) && config('signport.issuer_origin') !== '';
+        $surfaces = new Surfaces;
+        $surfaces->apiOrigin();
+        $appRoutes = $configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]);
+        $appRoutes->group(__DIR__.'/../routes/app.php');
+        $consoleRoutes = $configured ? Route::domain($surfaces->consoleHostname())->prefix($surfaces->consolePrefix()) : Route::prefix('/console');
+        $consoleRoutes->group(__DIR__.'/../routes/console-surface.php');
+        Route::group([], __DIR__.'/../routes/public-api.php');
+    })
     ->withProviders([SignPortServiceProvider::class], withBootstrapProviders: false)
     ->withCommands([
         CheckAuthorizationGate::class,
@@ -85,6 +106,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
         ExpireAuthorizationsCommand::class,
         Reconcile::class,
         SuspendAuthority::class,
+        CreateAccount::class,
+        RunOutbox::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         // Explicit global stack. No input trimming or null conversion (signed bytes must not be altered),
@@ -97,11 +120,15 @@ $app = Application::configure(basePath: dirname(__DIR__))
             RefuseMethodOverride::class,
         ]);
         $middleware->group('signport.session', [EncryptCookies::class, AddQueuedCookiesToResponse::class, StartMinimalSession::class]);
+        // The React surfaces: their headers, then the Inertia page protocol. Run after the session has started.
+        $middleware->group('signport.web', [WebSecurity::class, HandleInertiaRequests::class]);
         $middleware->encryptCookies(except: ['XSRF-TOKEN']);
         $middleware->alias([
             'signport.host' => RequireIssuerHost::class, 'signport.gate' => RequireAuthorizationAction::class,
             'signport.user' => RequireSession::class, 'signport.csrf' => RequireCsrfToken::class,
             'signport.page' => PageSecurity::class,
+            'signport.surface' => SelectSurface::class,
+            'signport.web-user' => RequireWebUser::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

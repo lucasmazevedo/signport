@@ -349,7 +349,7 @@ $mutations = [
     [$issuance, "\$this->authorizations->ofAuthorization(\$request->tenantId, \$authorizationId, AuthorizationRevocationReason::Security,\n                \$row->string('instant'));", '', $issuanceTests],
     [$jsonRequest, '{16,128}', '{1,128}', $issuanceHttp],
     [$csrf, '! hash_equals($token, $sent)', 'false', $issuanceHttp],
-    [$session, '|| ! $this->accounts->isActive($userId)', '', $issuanceHttp],
+    [$session, '|| ! $this->accounts->sessionCurrent($userId, $generation)', '', $issuanceHttp],
     [$engineTransport, "// No curl number is no proof of anything: some such failures happen after the request left (A4R-04).\n            return new TransportFailure(TransportFailureKind::Other);", 'return new TransportFailure(TransportFailureKind::RequestTooLarge);'],
     // A5 acceptance: claim integrity failures and the single decision instant.
     [$issuance, "throw new IssuanceIntegrityFailure('consent_inconsistent');", "throw new IssuanceRefused(IssuanceRefusal::Conflict, 'consent_inconsistent');", $issuanceTests],
@@ -471,7 +471,50 @@ array_push($mutations,
 );
 
 // A suite that already fails would report every mutation as killed.
-$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
+// MVP-1: accounts, tokens, per-surface sessions and the personal workspace.
+$accountTokens = 'app/Domain/Accounts/AccountTokens.php';
+$accountService = 'app/Domain/Accounts/AccountService.php';
+$workspaces = 'app/Domain/Accounts/Workspaces.php';
+$credentials = 'app/Domain/Accounts/Credentials.php';
+$surface = 'app/Http/Middleware/SelectSurface.php';
+$webUser = 'app/Http/Middleware/RequireWebUser.php';
+$accountsHttp = ['tests/Integration/AccountsHttpTest.php'];
+$accountsRaces = ['tests/Integration/AccountsConcurrencyTest.php'];
+$outbox = 'app/Infrastructure/Outbox/Outbox.php';
+$tenancyAccounts = 'app/Domain/Tenancy/Accounts.php';
+$restore = 'app/Domain/Installation/RestoreRecovery.php';
+$surfaces = 'app/Http/Surfaces.php';
+$mutations = array_merge($mutations, [
+    [$tenancyAccounts, "AND status = 'active' AND session_generation = ?\"", "AND status = 'active' AND (session_generation = ? OR true)\"", $accountsHttp],
+    [$accountService, 'RETURNING id", [$hash, $name, $email]', 'AND false RETURNING id", [$hash, $name, $email]', $accountsHttp],
+    [$accountService, "if (! \$this->hasher->check(\$password, Row::of(\$found)->string('password'))) {\n                return self::WRONG_PASSWORD;", "if (false) {\n                return self::WRONG_PASSWORD;", $accountsHttp],
+    [$accountService, 'if ($changed !== 1) {', 'if (false) {', $accountsHttp],
+    [$outbox, "locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND attempts = ?", "locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND ? > 0", $accountsHttp],
+    [$outbox, '[$code, $id, $attempts]) === 1;', '[$code, $id, $attempts]) >= 0;', $accountsHttp],
+    [$restore, 'UPDATE account_tokens SET used_at = now() WHERE used_at IS NULL', 'UPDATE account_tokens SET used_at = now() WHERE false', $recoveryTests],
+    [$surfaces, 'return self::origin($value) ?? throw new \\UnexpectedValueException(', 'return self::origin($value) ?: null; throw new \\UnexpectedValueException(', ['tests/Unit/SurfaceRoutingTest.php']],
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND expires_at > now() RETURNING user_id', $accountsHttp],
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND used_at IS NULL RETURNING user_id', $accountsHttp],
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND used_at IS NULL AND expires_at > now() RETURNING user_id', $accountsHttp],
+    [$accountTokens, 'WHERE user_id = ? AND purpose = ? AND used_at IS NULL\', [$userId, $purpose]);', 'WHERE false\', []);', $accountsHttp],
+    // Not listed: `status = 'pending'` in the activation UPDATE (the locked SELECT before it already requires it), the token shape check in AccountTokens::spend (a malformed token cannot match a stored SHA-256 anyway; the
+    // check only avoids a query), the dummy hash for an unknown address in AccountService::login (a timing equaliser that no
+    // test can observe) and `email_verified_at IS NOT NULL` in the login query (an active user always has it: only
+    // verification and the operator command activate an account).
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND (used_at IS NULL OR true) AND expires_at > now() RETURNING user_id', $accountsRaces],
+    [$accountService, "            \$this->workspaces->provisionPersonal(\$userId);\n            \$this->audit->record(AuditEvent::AccountEmailVerified", '            $this->audit->record(AuditEvent::AccountEmailVerified', $accountsHttp],
+    [$accountService, "UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? AND status = 'active'", "UPDATE users SET password = ? WHERE id = ? AND status = 'active'", $accountsHttp],
+    [$accountService, 'UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? RETURNING session_generation', 'UPDATE users SET password = ? WHERE id = ? RETURNING session_generation', $accountsHttp],
+    [$accountService, 'UPDATE users SET session_generation = session_generation + 1 WHERE id = ?\', [$userId]);', 'UPDATE users SET session_generation = session_generation WHERE id = ?\', [$userId]);', $accountsHttp],
+    [$accountService, "AND status = 'active' AND session_generation = ?\"", "AND status = 'active'\"", $accountsHttp],
+    [$workspaces, 'ON CONFLICT (owner_user_id) DO NOTHING RETURNING id', 'RETURNING id', $accountsRaces],
+    [$surface, 'if (strtolower((string) $request->headers->get(\'Host\')) !== $expected) {', 'if (false) {', $accountsHttp],
+    [$surface, "config(['session.cookie' => \$this->surfaces->cookieName(\$surface)]);", '', $accountsHttp],
+    [$webUser, '$session->get(self::SURFACE) === $surface && ', '', $accountsHttp],
+    [$credentials, 'strlen($password) > self::MAX_PASSWORD_BYTES', 'false', ['tests/Unit/CredentialsTest.php']],
+]);
+
+$baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {
