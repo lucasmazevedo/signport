@@ -233,4 +233,65 @@ public sealed class ArchitectureTests
             Assert.DoesNotContain(id, File.ReadAllText(file), StringComparison.Ordinal);
         }
     }
+
+    private static string Slice(string text, string from, string to)
+    {
+        int start = text.IndexOf(from, StringComparison.Ordinal);
+        int end = text.IndexOf(to, start + from.Length, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, $"{from} .. {to}");
+        return text[start..end];
+    }
+
+    /// <summary>
+    /// ADR-0019: the release gate is the last step of the pipeline, after everything that takes time, and only the
+    /// operator command can migrate or recover a store.
+    /// </summary>
+    [Fact]
+    public void The_release_gate_is_the_last_step_and_only_the_operator_command_migrates_or_recovers()
+    {
+        string pipeline = File.ReadAllText(Path.Combine(Desktop, "src", "SignPort.Core", "SigningPipeline.cs")).ReplaceLineEndings("\n");
+        Assert.Equal(1, pipeline.Split("gate.Decide(").Length - 1);
+        int sign = pipeline.IndexOf("key.SignHash(", StringComparison.Ordinal);
+        int verify = pipeline.IndexOf("publicKey.VerifyHash(", StringComparison.Ordinal);
+        int decide = pipeline.IndexOf("gate.Decide(", StringComparison.Ordinal);
+        Assert.True(0 < sign && sign < verify && verify < decide, "the gate follows SignHash and its verification");
+        // After the decision nothing else judges the result: no deadline, no expiry, no second look at the store.
+        string afterGate = pipeline[decide..];
+        foreach (string banned in (string[])["Stop(", "Revoked(", "trust()", "time.GetUtcNow", "Now()"])
+        {
+            Assert.DoesNotContain(banned, Slice(afterGate, "gate.Decide(", "private bool Revoked("), StringComparison.Ordinal);
+        }
+
+        Assert.Contains("new TrustReleaseGate(trust, TrustReleaseGate.Deadline)", File.ReadAllText(Path.Combine(Desktop, "src", "SignPort.Core", "Signing.cs")), StringComparison.Ordinal);
+        Assert.Equal(TimeSpan.FromSeconds(3), TrustReleaseGate.Deadline);
+
+        // Reading and the gate never write; the verbs of the operator are reachable from the command line only.
+        string store = File.ReadAllText(Path.Combine(Desktop, "src", "SignPort.Security", "TrustStore.cs"));
+        foreach (string reading in (string[])[
+            Slice(store, "public bool Authorize(", "public MigrationOutcome Migrate("),
+            Slice(store, "private TrustSnapshot ReadSnapshot(", "private static TrustSnapshot Reconcile("),
+            Slice(store, "public TrustSnapshot Load()", "public void Update(")])
+        {
+            foreach (string write in (string[])["Replace(", "WriteAnchor(", "WriteStore(", "File.Delete(", "File.Move("])
+            {
+                Assert.DoesNotContain(write, reading, StringComparison.Ordinal);
+            }
+        }
+
+        foreach (string file in Sources())
+        {
+            string name = Path.GetFileName(file);
+            string text = File.ReadAllText(file);
+            if (name is not ("TrustStore.cs" or "TrustCommandLine.cs"))
+            {
+                Assert.DoesNotContain(".Migrate(", text, StringComparison.Ordinal);
+                Assert.DoesNotContain(".Recover(", text, StringComparison.Ordinal);
+            }
+
+            if (name is not ("TrustStore.cs" or "ReleaseGate.cs"))
+            {
+                Assert.DoesNotContain(".Authorize(", text, StringComparison.Ordinal);
+            }
+        }
+    }
 }

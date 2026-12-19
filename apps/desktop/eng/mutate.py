@@ -17,6 +17,7 @@ TEXT = "src/SignPort.Cryptography/CertificateText.cs"
 CATALOG = "src/SignPort.Cryptography/CertificateCatalog.cs"
 PKCS11 = "src/SignPort.Cryptography/Pkcs11Keys.cs"
 MODULES = "src/SignPort.Cryptography/Pkcs11Modules.cs"
+COMMAND = "src/SignPort.Core/TrustCommandLine.cs"
 TRUST = "src/SignPort.Core/TrustActions.cs"
 DISPATCHER = "src/SignPort.Core/Dispatcher.cs"
 VALIDATOR1 = "src/SignPort.Contracts/RequestValidator.cs"
@@ -47,7 +48,7 @@ MUTANTS = [
     ("jcs order by culture", "src/SignPort.Security/Jcs.cs", "OrderBy(m => m.Name, StringComparer.Ordinal)", "AsEnumerable()", "CanonicalFormTests"),
     ("thumbprint unchecked on load", STORE, "|| Text(entry, \"thumbprint\") != Es256.Thumbprint(key))", ")", "TrustStoreTests"),
     ("duplicate kid stored", STORE, "|| !kids.Add(key!.Kid)", "|| key is null", "TrustStoreTests"),
-    ("write not revalidated", STORE, "_ = Parse(content);", "", "TrustStoreTests"),
+    ("write not revalidated", STORE, "Serialize(2, storeId, generation, instances), validate: bytes => Parse(bytes));", "Serialize(2, storeId, generation, instances), validate: null);", "TrustStoreTests"),
     ("pin ignores thumbprint", PROVISIONER, "|| Es256.Thumbprint(candidates[0]) != thumbprint)", ")", "ProvisioningTests"),
     ("identity unchecked", PROVISIONER, "instance!.Issuer != issuer || instance.InstanceId != instanceId || ", "instance is null || ", "ProvisioningTests"),
     ("known kid replaced", PROVISIONER, "|| pinned.Any(k => snapshot.Find(k.Kid).Count > 0)", "", "ProvisioningTests"),
@@ -135,6 +136,38 @@ MUTANTS = [
     ("trust issuer unchecked", VALIDATOR2, "Actions.GetTrustStatus => Closed(payload, [\"issuer\"], [])\n            && Matches(",
      "Actions.GetTrustStatus => Closed(payload, [\"issuer\"], [])\n            || Matches(", "ProtocolTests"),
     ("caller policy skipped", SESSION, "if (!callerAllowed)", "if (!callerAllowed && next.Message.Length < 0)", "SessionTests"),
+    # P3-D2b (ADR-0019): release gate, pin identity, format 2, anchor, migration, recovery.
+    ("release refusal ignored", PIPELINE, "ReleaseDecision decision = gate.Decide(binding, cancel);",
+     "ReleaseDecision decision = gate.Decide(binding, cancel) != ReleaseDecision.Cancelled ? ReleaseDecision.Released : ReleaseDecision.Cancelled;", "RevocationTests"),
+    ("gate reads without the lock", STORE, "        using (writer)\n        {\n            return decide(ReadSnapshot(until, cancel));\n        }",
+     "        writer.Dispose();\n        return decide(ReadSnapshot(until, cancel));", "RevocationTests"),
+    ("signing deadline applied at the gate", PIPELINE, "        ReleaseDecision decision = gate.Decide(binding, cancel);",
+     "        if (Stop(approval, claims, answered, cancel) is { } overdue)\n        {\n            return Refuse(requestId, overdue);\n        }\n\n        ReleaseDecision decision = gate.Decide(binding, cancel);", "RevocationTests"),
+    ("second verification pin not compared", PIPELINE, "if (!binding.SameAs(current.Binding))", "if (current.Binding is null)", "RevocationTests"),
+    ("check after consumption omitted", PIPELINE, "        if (Revoked(requestId, binding))\n        {\n            return Refuse(requestId, ErrorCodes.InstanceUntrusted);\n        }\n\n        byte[] digest",
+     "        byte[] digest", "RevocationTests"),
+    ("check before signing omitted", PIPELINE, "            if (Revoked(requestId, binding))\n            {\n                return Refuse(requestId, ErrorCodes.InstanceUntrusted);\n            }\n\n            // Exactly once",
+     "            // Exactly once", "RevocationTests"),
+    ("incomplete binding accepted", PIPELINE, "return !result.Succeeded || result.Binding is { IsComplete: true }", "return !result.Succeeded || result.Binding is not null", "RevocationTests"),
+    ("pin compared by key id only", STORE, "&& i.Keys.Any(k => i.PinIdOf(k.Kid) == binding.PinId));", "&& i.Keys.Any(k => k.Kid is not null));", "RevocationTests"),
+    ("pin regenerated on every write", STORE, "pins[key.Kid] = (unchanged ? before!.PinIdOf(key.Kid) : null) ?? TrustLimits.NewUuid();", "pins[key.Kid] = (unchanged && before is null ? before!.PinIdOf(key.Kid) : null) ?? TrustLimits.NewUuid();", "TrustStoreFormat2Tests"),
+    ("pin kept for other key material", STORE, "bool unchanged = before is not null && before.Keys.Any(k => k == key);", "bool unchanged = before is not null;", "TrustStoreFormat2Tests"),
+    ("reader reads the store before the anchor", STORE,
+     "            TrustAnchor? anchor = ReadAnchor(until, cancel);\n            betweenReads?.Invoke();\n            TrustSnapshot? stored = ReadStore(until, cancel);",
+     "            TrustSnapshot? stored = ReadStore(until, cancel);\n            betweenReads?.Invoke();\n            TrustAnchor? anchor = ReadAnchor(until, cancel);", "TrustStoreFormat2Tests"),
+    ("missing anchor accepted", STORE, "        if (anchor is null)\n        {\n            throw Mismatch(\"A format 2 store has no anchor.\");\n        }",
+     "        if (anchor is null)\n        {\n            return stored;\n        }", "TrustStoreFormat2Tests"),
+    ("generation behind the anchor accepted", STORE, "return anchor.StoreId == stored.StoreId && stored.Generation >= anchor.Generation", "return anchor.StoreId == stored.StoreId", "TrustStoreFormat2Tests"),
+    ("store identity not compared", STORE, "return anchor.StoreId == stored.StoreId && stored.Generation >= anchor.Generation", "return stored.Generation >= anchor.Generation", "TrustStoreFormat2Tests"),
+    ("format 1 beside a plain anchor accepted", STORE, "return anchor is null || anchor.Migrating ? stored : throw Mismatch(\"A format 1 store beside an anchor that is not a migration.\");",
+     "return stored;", "TrustStoreFormat2Tests"),
+    ("migration mark not written", STORE, "WriteAnchor(new TrustAnchor(storeId, 1, Migrating: true));", "WriteAnchor(new TrustAnchor(storeId, 1, Migrating: false));", "TrustStoreFormat2Tests"),
+    ("recovery leaves stray copies", STORE, "        CleanStrayTemporaries();\n        string storeId = TrustLimits.NewUuid();\n        long generation", "        string storeId = TrustLimits.NewUuid();\n        long generation", "TrustStoreFormat2Tests"),
+    ("recovery generation not above the anchor", STORE, "long generation = Math.Min(floor, TrustLimits.MaxGeneration - 1) + 1;", "long generation = Math.Min(floor, TrustLimits.MaxGeneration - 1) + 0;", "TrustStoreFormat2Tests"),
+    ("migration without the signing turn", COMMAND, "using IDisposable? held = turn is null ? new NoTurn() : turn(TimeSpan.FromSeconds(wait), CancellationToken.None);",
+     "using IDisposable? held = new NoTurn();", "TrustMigrationCommandTests"),
+    ("recovery without confirmation", COMMAND, "if (arguments is not [_, _, \"--confirm\"])", "if (arguments.Count < 2)", "TrustMigrationCommandTests"),
+    ("removal ignores the pins of the confirmed record", TRUST, "        && SamePins(current, shown)\n", "", "TrustActionTests"),
 ]
 
 

@@ -82,7 +82,7 @@ public sealed class TrustActionTests : IDisposable
         Assert.Equal([a.Jwk], shown.Keys);
         TrustedInstance left = Assert.Single(Store.Load().Instances);
         Assert.Equal((b.Issuer, InstanceB, b.Jwk), (left.Issuer, left.InstanceId, Assert.Single(left.Keys)));
-        Assert.Equal(["trust.json", "trust.lock"], Directory.GetFiles(directory).Select(Path.GetFileName).Order());
+        Assert.Equal(["trust.anchor", "trust.json", "trust.lock"], Directory.GetFiles(directory).Select(Path.GetFileName).Order());
     }
 
     [Theory]
@@ -196,6 +196,26 @@ public sealed class TrustActionTests : IDisposable
         TrustedInstance[] now = [.. Store.Load().Instances];
         Assert.Contains(now, i => i.InstanceId == InstanceB);
         Assert.Equal(change == "record removed" ? 1 : 2, now.Length);
+    }
+
+    /// <summary>The confirmed record is the one with its pins: a removal and re-enrollment while the window is open is another record.</summary>
+    [Fact]
+    public void A_record_removed_and_enrolled_again_while_the_window_was_open_is_left_alone()
+    {
+        TrustBoth();
+        var prompt = new Prompt(true, _ =>
+        {
+            Store.Update(snapshot => new TrustSnapshot([.. snapshot.Instances.Where(i => i.InstanceId != InstanceA)]));
+            Store.Update(snapshot => new TrustSnapshot([.. snapshot.Instances, a.Record]));
+        });
+        string confirmed = Store.Load().Instances.Single(i => i.InstanceId == InstanceA).PinIdOf(a.Jwk.Kid)!;
+        TrustActions actions = Actions(prompt);
+
+        Assert.Equal(ErrorCodes.InstanceUntrusted, actions.Remove(a.Issuer, InstanceA, CancellationToken.None));
+
+        TrustedInstance kept = Store.Load().Instances.Single(i => i.InstanceId == InstanceA);
+        Assert.NotEqual(confirmed, kept.PinIdOf(a.Jwk.Kid));
+        Assert.Equal(a.Jwk, Assert.Single(kept.Keys));
     }
 
     [Fact]
