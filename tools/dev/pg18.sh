@@ -91,7 +91,41 @@ stop() {
   if running; then "$BIN/pg_ctl" -D "$DATA" -m fast -w stop >/dev/null; fi
 }
 
+# The restore acceptance tests (tests/Integration/RestoreRecoveryTest.php) need what CI gives them: a separate,
+# disposable cluster without any TCP listener, reached through its own socket directory, whose bootstrap role is the
+# recovery owner. It shares only the binaries: nothing in it is the development database, and no role of the
+# development cluster gains any privilege. It is recreated from nothing on every start.
+RECOVERY="$HOME_DIR/pg18-recovery"
+RECOVERY_DATA="$RECOVERY/data"
+RECOVERY_PW="$RECOVERY/pw"
+
+recovery_start() {
+  [[ -x "$BIN/initdb" ]] || die "not set up; run: tools/dev/pg18.sh setup"
+  recovery_stop
+  umask 077
+  rm -rf "$RECOVERY"
+  mkdir -p "$RECOVERY"
+  head -c 24 /dev/urandom | base64 | tr -d '/+=\n' >"$RECOVERY_PW"
+  "$BIN/initdb" -D "$RECOVERY_DATA" -U signport_recovery_owner --pwfile="$RECOVERY_PW" --auth-local=scram-sha-256 --auth-host=scram-sha-256 -E UTF8 --locale=C >/dev/null
+  {
+    echo "listen_addresses = ''"
+    echo "port = 5432"
+    echo "unix_socket_directories = '$RECOVERY'"
+    echo "unix_socket_permissions = 0700"
+  } >>"$RECOVERY_DATA/postgresql.conf"
+  "$BIN/pg_ctl" -D "$RECOVERY_DATA" -l "$RECOVERY/pg.log" -w start >/dev/null
+}
+
+recovery_stop() {
+  if [[ -d "$RECOVERY_DATA" ]] && "$BIN/pg_ctl" -D "$RECOVERY_DATA" status >/dev/null 2>&1; then
+    "$BIN/pg_ctl" -D "$RECOVERY_DATA" -m fast -w stop >/dev/null
+  fi
+}
+
 case "${1:-}" in
+  recovery-start) recovery_start; echo "disposable recovery cluster ready (socket only, $RECOVERY)" ;;
+  recovery-stop) recovery_stop; echo "stopped" ;;
+  recovery-env) printf 'export SIGNPORT_RECOVERY_TEST_SOCKET=%q\nexport SIGNPORT_RECOVERY_TEST_PASSWORD=%q\n' "$RECOVERY" "$(cat "$RECOVERY_PW")" ;;
   setup) setup ;;
   start) start; echo "running on 127.0.0.1:$PORT" ;;
   stop) stop; echo "stopped" ;;
@@ -103,5 +137,5 @@ case "${1:-}" in
     [[ -n "$client" ]] || die "no psql client found (brew install libpq)"
     PGPASSWORD="$(cat "$PW")" exec "$client" -h 127.0.0.1 -p "$PORT" -U "$ROLE" -d "${1:-signport_dev}" ;;
   env) printf 'DB_HOST=127.0.0.1\nDB_PORT=%s\nDB_DATABASE=signport_dev\nDB_USERNAME=%s\nDB_PASSWORD=%s\n' "$PORT" "$ROLE" "$(cat "$PW")" ;;
-  *) die "usage: pg18.sh setup|start|stop|status|psql [database]|env" ;;
+  *) die "usage: pg18.sh setup|start|stop|status|psql [database]|env|recovery-start|recovery-env|recovery-stop" ;;
 esac

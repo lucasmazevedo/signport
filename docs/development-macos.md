@@ -82,7 +82,17 @@ vendor/bin/pest tests/Integration/AccountsHttpTest.php tests/Unit      # direcio
 vendor/bin/pest                                                       # completo
 vendor/bin/pint --test && vendor/bin/phpstan analyse
 ```
-O banco `signport_test` é descartável: os testes o recriam. `RestoreRecoveryTest` precisa de um papel dono separado (`SIGNPORT_RECOVERY_TEST_SOCKET`, `SIGNPORT_RECOVERY_TEST_PASSWORD`) e roda no CI; sem eles falha no Mac. Os testes entre linguagens exigem o Node 22.19.0 exato.
+O banco `signport_test` é descartável: os testes o recriam. Para a suíte completa faltam dois pré-requisitos, os mesmos do CI:
+
+```sh
+(cd ../../packages/protocol && pnpm install --frozen-lockfile)     # testes entre linguagens (CrossLanguage)
+(cd ../engine && uv sync --frozen)
+../../tools/dev/pg18.sh recovery-start                            # RestoreRecoveryTest
+eval "$(../../tools/dev/pg18.sh recovery-env)"
+vendor/bin/pest
+../../tools/dev/pg18.sh recovery-stop
+```
+O cluster de recuperação é separado, descartável (recriado a cada `recovery-start`), sem porta TCP e com o seu próprio papel dono; nenhum papel do banco de desenvolvimento ganha privilégio. O CI usa o Node 22.19.0 exato nos testes entre linguagens.
 
 ## 8. Captura de e-mail
 O Mailpit recebe o SMTP em `127.0.0.1:1025` e mostra a caixa em `http://127.0.0.1:8025`. Os tokens vão só no corpo do e-mail; o outbox guarda apenas o necessário para gerar a mensagem e o token é criado no envio.
