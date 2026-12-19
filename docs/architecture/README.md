@@ -10,3 +10,4 @@ Canonical initial ADRs 0002–0011 are in SPEC.md §26; ADR-0012 in §29. ADR-00
 | [0016](ADR-0016-durable-publication-authorization.md) | Durable publication authorization and crash reconciliation | Accepted |
 | [0017](ADR-0017-engine-continuity-checkpoint.md) | Engine-exported monotonic checkpoint and Hub continuity protocol | **Proposed** (not approved) |
 | [0018](ADR-0018-p3-overlap-with-p2-acceptance.md) | P3 implementation may overlap outstanding P2 physical acceptance | Accepted |
+| [0019](ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md) | P3-D2b: serialized release gate and trust store format 2 | Accepted (19/12/2026, for development implementation) |
