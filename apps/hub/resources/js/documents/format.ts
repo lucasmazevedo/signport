@@ -1,14 +1,13 @@
-/** Sizes as people read them (decimal megabytes, like the 20 MB limit says). */
+/** Sizes in units of 1024, the same base as the upload limit: a file at the limit reads "20 MB", not "21 MB". */
 export function formatBytes(bytes: number): string {
-  if (bytes < 1000) return `${bytes} B`;
-  if (bytes < 1_000_000) return `${(bytes / 1000).toFixed(bytes < 10_000 ? 1 : 0).replace(".", ",")} KB`;
-  return `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0).replace(".", ",")} MB`;
-}
-
-/** The upload limit, in the words the pages use for it: the 20 MiB of the server are the "20 MB" people are told. */
-export function formatLimit(bytes: number): string {
-  const whole = bytes / (1024 * 1024);
-  return Number.isInteger(whole) ? `${whole} MB` : formatBytes(bytes);
+  const kib = 1024;
+  const mib = kib * kib;
+  if (bytes < kib) return `${bytes} B`;
+  const [value, unit] = bytes < mib ? [bytes / kib, "KB"] : [bytes / mib, "MB"];
+  return `${value
+    .toFixed(value < 10 ? 1 : 0)
+    .replace(/[.,]0$/, "")
+    .replace(".", ",")} ${unit}`;
 }
 
 const day = new Intl.DateTimeFormat("pt-BR", {

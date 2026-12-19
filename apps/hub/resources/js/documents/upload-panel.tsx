@@ -5,7 +5,7 @@ import { t } from "@/i18n/pt-BR";
 import { cn } from "@/lib/cn";
 import { Alert } from "@/ui/alert";
 import { Button } from "@/ui/button";
-import { formatBytes, formatLimit } from "./format";
+import { formatBytes } from "./format";
 import { checkFile, type UploadFailure, type UploadResult, uploadPdf } from "./upload";
 
 type Phase = "idle" | "ready" | "uploading" | "saving";
@@ -52,7 +52,7 @@ export function UploadPanel({
     async (picked: File | undefined) => {
       if (!picked || busy.current) return;
       setError(null);
-      const problem = await checkFile(picked, maxBytes, formatLimit);
+      const problem = await checkFile(picked, maxBytes, formatBytes);
       if (problem) {
         setFile(null);
         setPhase("idle");
