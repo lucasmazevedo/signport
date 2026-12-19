@@ -59,10 +59,9 @@ final readonly class AuthenticateApplication
 
     private function limit(string $key, int $perMinute): void
     {
-        if ($this->limiter->tooManyAttempts($key, $perMinute)) {
+        if ($this->limiter->hit($key, 60) > $perMinute) {
             throw new TooManyRequestsHttpException($this->limiter->availableIn($key));
         }
-        $this->limiter->hit($key, 60);
     }
 
     /** An IPv6 client controls at least a /64, so that is what gets one allowance. */

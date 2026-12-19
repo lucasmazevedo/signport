@@ -315,3 +315,39 @@ it('stops authenticating the moment the user, the workspace or the membership is
     };
     expect(Developers::call('GET', '/api/v1/application', $issued->reveal())->getStatusCode())->toBe(401);
 })->with(['user', 'tenant', 'membership']);
+
+it('audits a wrong secret without saying the application acted, and answers it like any other refusal', function (): void {
+    $context = Developers::context();
+    $application = Developers::application($context);
+    $issued = Developers::credential($context, $application);
+    $wrong = substr($issued->reveal(), 0, -43).str_repeat('A', 43);
+    $refused = Developers::call('GET', '/api/v1/application', $wrong);
+    $unknown = Developers::call('GET', '/api/v1/application', 'sp_sandbox_'.str_repeat('z', 16).'_'.str_repeat('A', 43));
+    $refused->assertStatus(401);
+    $unknown->assertStatus(401);
+    expect(array_diff_key(json_decode((string) $refused->getContent(), true), ['correlation_id' => 1]))
+        ->toBe(array_diff_key(json_decode((string) $unknown->getContent(), true), ['correlation_id' => 1]));
+    $rows = DB::table('audit_events')->where('event_type', 'credential.refused')->get();
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0])->toMatchObject(['actor_type' => 'system', 'actor_id' => null, 'target_type' => 'credential', 'target_id' => $issued->credential['id'], 'tenant_id' => $context->tenantId, 'result' => 'refused'])
+        ->and(json_decode($rows[0]->details, true))->toBe(['reason' => 'secret']);
+});
+
+it('answers GET /api/v1/application, success and errors, exactly as the published schemas say', function (): void {
+    $context = Developers::context();
+    $issued = Developers::credential($context, Developers::application($context), [Scope::DocumentsRead], 30);
+    $never = Developers::credential($context, Developers::application($context, 'Sem prazo'));
+    $conforms = function (TestResponse $response, int $status, string $schema): void {
+        $response->assertStatus($status);
+        $result = Schemas::validator()->validate(json_decode((string) $response->getContent(), false, 32, JSON_THROW_ON_ERROR), Schemas::BASE.'v1/'.$schema);
+        expect($result->isValid())->toBeTrue("$status does not match $schema: ".$response->getContent());
+    };
+    foreach ([$issued, $never] as $credential) {
+        $conforms(Developers::call('GET', '/api/v1/application', $credential->reveal()), 200, 'hub/public-api.schema.json#/$defs/CurrentApplication');
+    }
+    $conforms(Developers::call('GET', '/api/v1/application', null), 401, 'errors.schema.json#/$defs/HttpError');
+    $conforms(Developers::call('GET', '/api/v1/application', 'sp_sandbox_x'), 401, 'errors.schema.json#/$defs/HttpError');
+    $conforms(Developers::call('GET', '/api/v1/application', $issued->reveal(), host: 'console.signport.test'), 404, 'errors.schema.json#/$defs/HttpError');
+    config()->set('signport.public_api_requests_per_minute_per_credential', 0);
+    $conforms(Developers::call('GET', '/api/v1/application', $issued->reveal()), 429, 'errors.schema.json#/$defs/HttpError');
+});

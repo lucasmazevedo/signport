@@ -127,7 +127,11 @@ $sanitized = 'app/Exceptions/SanitizedExceptionHandler.php';
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
 $mutations = [
     // MVP-3 Part A hardening: Console throttle, rotation integrity, SQLSTATE of the limit, honest progress, safe example.
-    [$throttle, 'if ($this->limiter->tooManyAttempts($key, $limit[\'attempts\'])) {', 'if (false) {', $consoleHttp],
+    [$throttle, 'if ($this->limiter->hit($key, $limit[\'seconds\']) > $limit[\'attempts\']) {', 'if (false) {', $consoleHttp],
+    [$throttle, 'if ($bucket === self::EMERGENCY) {', 'if (false) {', $consoleHttp],
+    ['app/Domain/Applications/DeveloperAccess.php', 'if ($tenant === null || $user === null || $membership === null) {', 'if (false) {', $developerTests],
+    ['app/Domain/Applications/DeveloperAccess.php', "status = 'active' AND developer_access FOR SHARE\"", "status = 'active' AND developer_access\"", $developerTests],
+    [$credentialsDomain, '$reason === CredentialRefusal::Secret ? null : $found->string(\'application_id\')', '$found->string(\'application_id\')', ['tests/Integration/PublicApiAuthTest.php']],
     [$throttle, '"console|$bucket|".User::profile($request)[\'id\']', '"console|$bucket"', $consoleHttp],
     [$credentialsDomain, 'count(last_used_at) > 0 AS used', 'count(*) > 0 AS used', $consoleHttp],
     [$quickStart, 'read -rs ', 'read -r ', $consoleHttp],

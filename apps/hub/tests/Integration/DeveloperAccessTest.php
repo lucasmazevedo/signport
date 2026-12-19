@@ -409,3 +409,30 @@ it('keeps a rotation inside its own tenant and application, in the database', fu
     app(ApplicationCredentials::class)->revoke($one, $appA, $inA);
     expect(fn () => app(ApplicationCredentials::class)->rotate($one, $appA, $inA, null))->toThrow(DomainRefused::class);
 });
+
+it('reads access again under locks: a suspension, deactivation or removal that lands first refuses every change', function (string $change): void {
+    $context = Developers::context();
+    $application = Developers::application($context);
+    $issued = Developers::credential($context, $application);
+    $sql = match ($change) {
+        'developer access' => "UPDATE tenant_memberships SET developer_access = false WHERE tenant_id = '{$context->tenantId}'",
+        'membership' => "UPDATE tenant_memberships SET status = 'revoked' WHERE tenant_id = '{$context->tenantId}'",
+        'workspace' => "UPDATE tenants SET status = 'suspended' WHERE id = '{$context->tenantId}'",
+        'account' => "UPDATE users SET status = 'suspended' WHERE id = '{$context->userId}'",
+    };
+    // The barrier: the change is made and not yet committed, so each action has to wait for it to decide.
+    $this->other->exec("BEGIN; $sql");
+    $arguments = [$context->tenantId, $context->userId, $application, $issued->credential['id']];
+    $children = [];
+    foreach (['create', 'rotate', 'revoke', 'disable', 'update', 'new-application'] as $action) {
+        $children[$action] = credentialChild($this->hub, $action, ...$arguments);
+    }
+    lockedWaiters(count($children));
+    $this->other->exec('COMMIT');
+    foreach ($children as $action => $child) {
+        expect($child->line())->toBe('ok forbidden', $action);
+    }
+    expect(DB::table('application_credentials')->where('status', 'active')->count())->toBe(1)
+        ->and(DB::table('applications')->count())->toBe(1)
+        ->and(DB::table('applications')->value('status'))->toBe('active');
+})->with(['developer access', 'membership', 'workspace', 'account']);

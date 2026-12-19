@@ -18,11 +18,15 @@ use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 /**
  * Limits what one signed-in person can change in the Console. The allowance belongs to the person and the kind of
  * change (`signport.console-limit:<bucket>`), never to a workspace someone else shares, so one person cannot use up
- * another's. Revocation, and disabling an application (which revokes every credential), share a bucket of their own: an emergency revocation is never refused because credentials were
- * just created or rotated. Every attempt counts, successful or not. Runs after the session and CSRF checks.
+ * another's. Revocation, and disabling an application (which revokes every credential), use an allowance of their own for each
+ * target: neither other changes nor requests aimed at other targets can make an emergency revocation be refused.
+ * Every attempt counts, successful or not. Runs after the session and CSRF checks. The limit is a brake against abuse,
+ * not an authorization barrier; in production it needs a shared cache store with atomic increments (see the README).
  */
 final readonly class ThrottleConsoleMutation
 {
+    private const string EMERGENCY = 'revoke';
+
     public function __construct(private RateLimiter $limiter) {}
 
     /** @param Closure(Request): Response $next */
@@ -33,10 +37,18 @@ final readonly class ThrottleConsoleMutation
             throw new LogicException('unknown console limit');
         }
         $key = "console|$bucket|".User::profile($request)['id'];
-        if ($this->limiter->tooManyAttempts($key, $limit['attempts'])) {
+        // The emergency allowance is per target: whoever uses it up has sent accepted requests for that very target,
+        // and an accepted revocation has already happened. No amount of requests elsewhere can hold it back.
+        if ($bucket === self::EMERGENCY) {
+            foreach (['application', 'credential'] as $parameter) {
+                $value = $request->route($parameter);
+                $key .= '|'.(is_string($value) ? strtolower($value) : '');
+            }
+        }
+        // Count first and compare the returned value: with an atomic store, concurrent requests cannot pass together.
+        if ($this->limiter->hit($key, $limit['seconds']) > $limit['attempts']) {
             throw new TooManyRequestsHttpException($this->limiter->availableIn($key));
         }
-        $this->limiter->hit($key, $limit['seconds']);
 
         return $next($request);
     }

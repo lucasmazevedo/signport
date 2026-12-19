@@ -47,6 +47,30 @@ final readonly class DeveloperAccess
     }
 
     /**
+     * Inside the transaction of a change that was allowed by contextOf(): reads again, under row locks in the order
+     * tenant, user, membership, everything it relied on, so that a suspension, a deactivation or the removal of developer
+     * access either waits for this change or is seen by it. $serializeWorkspace takes the tenant row for update, for a
+     * change that must count the workspace's rows.
+     *
+     * @throws DomainRefused forbidden
+     */
+    public function requireStill(DeveloperContext $context, bool $serializeWorkspace = false): void
+    {
+        $tenant = $this->database->selectOne(
+            "SELECT 1 FROM tenants WHERE id = ? AND owner_user_id = ? AND kind = 'personal' AND status = 'active' ".($serializeWorkspace ? 'FOR NO KEY UPDATE' : 'FOR SHARE'),
+            [$context->tenantId, $context->userId],
+        );
+        $user = $this->database->selectOne("SELECT 1 FROM users WHERE id = ? AND status = 'active' FOR SHARE", [$context->userId]);
+        $membership = $this->database->selectOne(
+            "SELECT 1 FROM tenant_memberships WHERE tenant_id = ? AND user_id = ? AND role = 'admin' AND status = 'active' AND developer_access FOR SHARE",
+            [$context->tenantId, $context->userId],
+        );
+        if ($tenant === null || $user === null || $membership === null) {
+            throw DomainRefused::forbidden();
+        }
+    }
+
+    /**
      * Switches it on, once. True when this call changed it, false when it was already on (no second audit event).
      *
      * @throws DomainRefused forbidden when the user does not administer an active personal workspace
@@ -56,9 +80,11 @@ final readonly class DeveloperAccess
         return $this->database->transaction(function () use ($userId): bool {
             $row = $this->database->selectOne(
                 "SELECT t.id AS tenant_id, m.developer_access FROM tenants t
+                 JOIN users u ON u.id = t.owner_user_id
                  JOIN tenant_memberships m ON m.tenant_id = t.id AND m.user_id = t.owner_user_id
-                 WHERE t.owner_user_id = ? AND t.kind = 'personal' AND t.status = 'active' AND m.role = 'admin' AND m.status = 'active'
-                 FOR NO KEY UPDATE OF m",
+                 WHERE t.owner_user_id = ? AND t.kind = 'personal' AND t.status = 'active' AND u.status = 'active'
+                   AND m.role = 'admin' AND m.status = 'active'
+                 FOR SHARE OF t, u FOR NO KEY UPDATE OF m",
                 [$userId],
             );
             if ($row === null) {

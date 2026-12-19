@@ -25,7 +25,7 @@ final readonly class Applications
 
     private const string TIME = "to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
 
-    public function __construct(private Connection $database, private AuditRecorder $audit) {}
+    public function __construct(private Connection $database, private AuditRecorder $audit, private DeveloperAccess $access) {}
 
     /** @return list<array{id: string, name: string, description: ?string, status: string, environment: string, created_at: string, usable_credentials: int}> */
     public function list(string $tenantId): array
@@ -77,7 +77,7 @@ final readonly class Applications
         try {
             return $this->database->transaction(function () use ($context, $name, $description, $urls): string {
                 // The tenant row serializes creations, so the cap holds under concurrency.
-                $this->database->selectOne('SELECT id FROM tenants WHERE id = ? FOR NO KEY UPDATE', [$context->tenantId]);
+                $this->access->requireStill($context, serializeWorkspace: true);
                 $count = Row::of($this->database->selectOne('SELECT count(*)::int AS n FROM applications WHERE tenant_id = ? AND status = \'active\'', [$context->tenantId]))->int('n');
                 if ($count >= self::MAX_PER_TENANT) {
                     throw new ApplicationInvalid(['name' => 'O limite de '.self::MAX_PER_TENANT.' aplicações do espaço foi atingido.']);
@@ -110,6 +110,7 @@ final readonly class Applications
 
         try {
             $this->database->transaction(function () use ($context, $applicationId, $name, $description, $urls): void {
+                $this->access->requireStill($context);
                 $locked = $this->database->selectOne(
                     'SELECT status FROM applications WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE',
                     [$context->tenantId, $applicationId],
@@ -137,6 +138,7 @@ final readonly class Applications
     public function disable(DeveloperContext $context, string $applicationId): void
     {
         $this->database->transaction(function () use ($context, $applicationId): void {
+            $this->access->requireStill($context);
             $locked = $this->database->selectOne('SELECT status FROM applications WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE', [$context->tenantId, $applicationId]);
             if ($locked === null) {
                 throw DomainRefused::notFound();

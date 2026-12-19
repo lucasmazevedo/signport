@@ -37,7 +37,7 @@ final readonly class ApplicationCredentials
     /** A credential is stamped as used at most this often, so reading does not turn into one write per request. */
     private const int LAST_USE_GRANULARITY_SECONDS = 60;
 
-    public function __construct(private Connection $database, private AuditRecorder $audit, private Cache $cache) {}
+    public function __construct(private Connection $database, private AuditRecorder $audit, private Cache $cache, private DeveloperAccess $access) {}
 
     /** @return list<array<string, mixed>> */
     public function list(string $tenantId, string $applicationId): array
@@ -77,6 +77,7 @@ final readonly class ApplicationCredentials
         self::checkExpiry($expiresInDays);
 
         return $this->database->transaction(function () use ($context, $applicationId, $label, $scopes, $expiresInDays): IssuedCredential {
+            $this->access->requireStill($context);
             $this->lockActiveApplication($context, $applicationId);
 
             return $this->insert($context, $applicationId, $label, $scopes, $expiresInDays, null, AuditEvent::CredentialCreated);
@@ -111,6 +112,7 @@ final readonly class ApplicationCredentials
         self::checkExpiry($expiresInDays);
 
         return $this->database->transaction(function () use ($context, $applicationId, $credentialId, $expiresInDays): IssuedCredential {
+            $this->access->requireStill($context);
             $this->lockActiveApplication($context, $applicationId);
             $old = $this->database->selectOne(
                 "SELECT id, label, array_to_string(scopes, ',') AS scopes, status, (expires_at IS NOT NULL AND expires_at <= now()) AS expired
@@ -134,6 +136,7 @@ final readonly class ApplicationCredentials
     public function revoke(DeveloperContext $context, string $applicationId, string $credentialId): void
     {
         $this->database->transaction(function () use ($context, $applicationId, $credentialId): void {
+            $this->access->requireStill($context);
             $row = $this->database->selectOne(
                 'SELECT status FROM application_credentials WHERE tenant_id = ? AND application_id = ? AND id = ? FOR NO KEY UPDATE',
                 [$context->tenantId, $applicationId, $credentialId],
@@ -224,18 +227,20 @@ final readonly class ApplicationCredentials
     /** @return never */
     private function refused(Row $found, CredentialRefusal $reason): void
     {
-        $this->auditRefusal($found->string('tenant_id'), $found->string('application_id'), $found->string('id'), $reason->value);
+        // A wrong secret proves nothing about who sent it: the refusal names the credential that was aimed at, never the
+        // application as the one who acted.
+        $this->auditRefusal($found->string('tenant_id'), $reason === CredentialRefusal::Secret ? null : $found->string('application_id'), $found->string('id'), $reason->value);
         throw new CredentialRejected($reason);
     }
 
-    private function auditRefusal(string $tenantId, string $applicationId, string $credentialId, string $reason): void
+    private function auditRefusal(string $tenantId, ?string $applicationId, string $credentialId, string $reason): void
     {
         if (! $this->cache->add("credential-refused|$credentialId|$reason", 1, 60)) {
             return;
         }
         $this->database->transaction(function () use ($tenantId, $applicationId, $credentialId, $reason): void {
             $this->audit->record(
-                AuditEvent::CredentialRefused, ActorType::Application, $credentialId, ['reason' => $reason],
+                AuditEvent::CredentialRefused, $applicationId === null ? ActorType::System : ActorType::Application, $credentialId, ['reason' => $reason],
                 actorId: $applicationId, tenantId: $tenantId, result: 'refused', errorCode: $reason === 'scope' ? 'FORBIDDEN' : 'UNAUTHENTICATED',
             );
         });

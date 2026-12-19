@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 use App\Domain\Accounts\AccountService;
 use App\Domain\Accounts\Workspaces;
+use App\Domain\Applications\DeveloperAccess;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Infrastructure\Outbox\Outbox;
 use App\Infrastructure\Outbox\OutboxWorker;
@@ -15,6 +16,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\Developers;
 use Tests\Support\Hub;
@@ -804,6 +806,26 @@ it('limits what one person changes in the Console, per kind of change, and never
     web('POST', '/console/developer-access')->assertRedirect();
     web('POST', '/console/applications', ['name' => 'Outra', 'description' => '', 'return_urls' => ''])->assertRedirect();
     expect(DB::table('applications')->count())->toBe(3);
+});
+
+it('never lets requests aimed elsewhere hold back the revocation of a credential', function (): void {
+    consoleUser();
+    $userId = (string) DB::table('users')->value('id');
+    $context = app(DeveloperAccess::class)->contextOf($userId) ?? throw new LogicException('no developer access');
+    $application = Developers::application($context);
+    $first = Developers::credential($context, $application);
+    $second = Developers::credential($context, $application, label: 'Segunda');
+    config()->set('signport.console_mutation_limits.revoke', ['attempts' => 2, 'seconds' => 3600]);
+    // A hijacked session uses up everything it can: unknown targets and one real credential, over and over.
+    foreach (range(1, 5) as $_) {
+        web('POST', "/console/applications/$application/credentials/".Str::uuid7().'/revoke');
+    }
+    foreach (range(1, 4) as $_) {
+        web('POST', "/console/applications/$application/credentials/{$first->credential['id']}/revoke");
+    }
+    web('POST', "/console/applications/$application/credentials/{$first->credential['id']}/revoke")->assertStatus(429);
+    web('POST', "/console/applications/$application/credentials/{$second->credential['id']}/revoke")->assertRedirect();
+    expect(DB::table('application_credentials')->where('status', 'active')->count())->toBe(0);
 });
 
 it('derives the first steps from what really happened', function (): void {
