@@ -333,6 +333,11 @@ it('lists newest first with a cursor, filters by state and searches the private 
         ->and(docLibrary()->counts($this->a->actor()))->toBe(['open' => 5, 'archived' => 1]); // the fixture's document is open too
 });
 
+it('treats a search that is not valid UTF-8 as an empty search', function (): void {
+    docStore($this->a->actor(), 'Laudo.pdf');
+    expect(docLibrary()->list($this->a->actor(), search: "\xC3")->items)->toHaveCount(count(docLibrary()->list($this->a->actor())->items));
+});
+
 it('archives once, hides the document from the default list and keeps its versions readable', function (): void {
     $stored = docStore($this->a->actor());
     docLibrary()->archive($this->a->actor(), $stored->documentId);

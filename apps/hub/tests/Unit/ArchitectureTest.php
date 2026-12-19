@@ -230,11 +230,12 @@ it('keeps the document routes behind one guard and pins their paths', function (
         ]);
 });
 
-it('keeps the image and the body limits consistent: 20 MiB declared, no PHP file uploads, 64 KiB elsewhere', function (): void {
+it('keeps the image and the body limits consistent: post_max_size stays low, no PHP file uploads, uploads exempt only by route', function (): void {
     $docker = (string) file_get_contents(dirname(__DIR__, 2).'/docker/Dockerfile');
-    preg_match('/post_max_size=(\d+)M/', $docker, $post);
     $config = require dirname(__DIR__, 2).'/config/signport.php';
-    expect((int) $post[1] * 1024 * 1024)->toBe($config['max_document_bytes'])
-        ->and($docker)->toContain('file_uploads=Off')
-        ->and($config['max_body_bytes'])->toBe(65536);
+    $bootstrap = (string) file_get_contents(dirname(__DIR__, 2).'/bootstrap/app.php');
+    expect($docker)->toContain('post_max_size=128K')->toContain('file_uploads=Off')
+        ->and($config['max_body_bytes'])->toBe(65536)
+        ->and($config['max_document_bytes'])->toBe(20 * 1024 * 1024)
+        ->and($bootstrap)->toContain('ValidatePostSizeExceptUploads::class')->not->toContain('ValidatePostSize::class');
 });

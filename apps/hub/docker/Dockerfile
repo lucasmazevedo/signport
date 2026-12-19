@@ -26,4 +26,4 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/
 COPY --from=build /usr/local/etc/php/conf.d/docker-php-ext-pdo_pgsql.ini /usr/local/etc/php/conf.d/docker-php-ext-intl.ini /usr/local/etc/php/conf.d/
-RUN printf 'serialize_precision=-1\nexpose_php=Off\npost_max_size=20M\nfile_uploads=Off\ndisplay_errors=Off\ndisplay_startup_errors=Off\nhtml_errors=Off\nlog_errors=On\n' > /usr/local/etc/php/conf.d/zz-signport.ini
+RUN printf 'serialize_precision=-1\nexpose_php=Off\npost_max_size=128K\nfile_uploads=Off\ndisplay_errors=Off\ndisplay_startup_errors=Off\nhtml_errors=Off\nlog_errors=On\n' > /usr/local/etc/php/conf.d/zz-signport.ini
