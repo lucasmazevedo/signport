@@ -39,6 +39,7 @@ public static class SigningServices
             SigningTurn.Named(turnName),
             TimeProvider.System,
             VerificationPolicy.Default,
-            log);
+            log,
+            new TrustReleaseGate(trust, TrustReleaseGate.Deadline));
     }
 }

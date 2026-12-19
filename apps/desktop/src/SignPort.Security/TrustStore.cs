@@ -8,8 +8,32 @@ namespace SignPort.Security;
 /// <summary>One trusted installation: its identity and the keys the operator pinned for it.</summary>
 public sealed record TrustedInstance(string InstanceId, string Issuer, IReadOnlyList<PublicJwk> Keys)
 {
+    private static readonly IReadOnlyDictionary<string, string> NoPins = new Dictionary<string, string>();
+
+    /// <summary>
+    /// The identity of each pinned key by key id (format 2 only; empty for format 1 and for records built in memory).
+    /// Only the store assigns it, so whatever a change puts here is ignored when the change is written.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> PinIds { get; init; } = NoPins;
+
     /// <summary>The only place an authorization verified by these keys may be consumed.</summary>
     public Uri ConsumeEndpoint => new(Issuer + "/api/v1/local/authorizations/consume");
+
+    public string? PinIdOf(string kid) => PinIds.TryGetValue(kid, out string? id) ? id : null;
+}
+
+/// <summary>
+/// What an operation is bound to: the store, the installation and the identity of the key pin that verified its
+/// authorization. A removal followed by re-enrollment of the same key produces another pin, so it never matches.
+/// </summary>
+public sealed record TrustBinding(string? StoreId, string InstanceId, string Issuer, string? PinId)
+{
+    public bool IsComplete => StoreId is not null && PinId is not null;
+
+    /// <summary>Same store, installation and pin. The generation is not part of it: an unrelated change keeps the binding.</summary>
+    public bool SameAs(TrustBinding? other) =>
+        other is not null && IsComplete && StoreId == other.StoreId && PinId == other.PinId
+        && InstanceId == other.InstanceId && Issuer == other.Issuer;
 }
 
 /// <summary>The trust records as read at one moment.</summary>
@@ -17,9 +41,50 @@ public sealed record TrustSnapshot(IReadOnlyList<TrustedInstance> Instances)
 {
     public static TrustSnapshot Empty { get; } = new([]);
 
+    /// <summary>A format 1 store: it has no pin identity, so nothing can be signed under it.</summary>
+    public bool Legacy { get; init; }
+
+    /// <summary>The identity of the store (format 2); null for a format 1 store, an empty one and records built in memory.</summary>
+    public string? StoreId { get; init; }
+
+    /// <summary>The number of committed writes of the store (format 2); 0 when there is none.</summary>
+    public long Generation { get; init; }
+
     /// <summary>Every pinned key with this id, across all instances. Anything but exactly one is refused.</summary>
     public IReadOnlyList<(TrustedInstance Instance, PublicJwk Key)> Find(string kid) =>
         [.. from instance in Instances from key in instance.Keys where key.Kid == kid select (instance, key)];
+
+    public TrustBinding BindingFor(TrustedInstance instance, PublicJwk key)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        ArgumentNullException.ThrowIfNull(key);
+        return new TrustBinding(StoreId, instance.InstanceId, instance.Issuer, instance.PinIdOf(key.Kid));
+    }
+
+    /// <summary>Whether the pin of this binding is still pinned, for the same installation, in this store.</summary>
+    public bool Holds(TrustBinding binding)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        return binding.IsComplete && StoreId == binding.StoreId
+            && Instances.Any(i => i.InstanceId == binding.InstanceId && i.Issuer == binding.Issuer
+                && i.Keys.Any(k => i.PinIdOf(k.Kid) == binding.PinId));
+    }
+}
+
+/// <summary>Why a store could not be used. Nothing in it is used in any of these states.</summary>
+public enum TrustStoreProblem
+{
+    /// <summary>A file is malformed, or not what a store of its format may contain.</summary>
+    Inconsistent = 0,
+
+    /// <summary>The files cannot be read or written.</summary>
+    Unreadable,
+
+    /// <summary>The store and its anchor do not belong together: a replaced, restored or half-written store.</summary>
+    Rollback,
+
+    /// <summary>The writer lock was not obtained in time.</summary>
+    Busy,
 }
 
 /// <summary>The store is missing its integrity: nothing in it may be used.</summary>
@@ -38,23 +103,56 @@ public sealed class TrustStoreException : Exception
         : base(message, inner)
     {
     }
+
+    public TrustStoreException(TrustStoreProblem problem, string message, Exception? inner = null)
+        : base(message, inner) => Problem = problem;
+
+    public TrustStoreProblem Problem { get; }
+}
+
+/// <summary>How long the store waits for a file that another process holds for a moment.</summary>
+public sealed record TrustStoreTiming(int Attempts, TimeSpan Pause)
+{
+    public static TrustStoreTiming Default { get; } = new(200, TimeSpan.FromMilliseconds(50));
+}
+
+/// <summary>What <see cref="TrustStore.Migrate"/> did.</summary>
+public enum MigrationOutcome
+{
+    /// <summary>There is no store: nothing to migrate.</summary>
+    NothingToMigrate,
+
+    /// <summary>Format 1 became format 2.</summary>
+    Migrated,
+
+    /// <summary>The store was already format 2 and complete.</summary>
+    AlreadyCurrent,
+
+    /// <summary>An interrupted migration was completed.</summary>
+    Completed,
 }
 
 /// <summary>
-/// trust.json in the user's profile. Public keys only; integrity rests on the profile ACL (plan P2 §6.5).
-/// Readers see the previous or the next version, never a partial one: writers are serialized by a lock
-/// file and replace the store by renaming a fully written file over it.
+/// trust.json in the user's profile (format 2, ADR-0019) and its anchor trust.anchor. Public keys only; integrity
+/// rests on the profile ACL (plan P2 §6.5). Readers see the previous or the next version, never a partial one:
+/// writers are serialized by a lock file and replace each file by renaming a fully written one over it. A reader
+/// takes no lock and reads the anchor first, then the store; a writer writes the store first, then the anchor.
+/// A format 1 store (the P2 format) is still read and written as it is, but it has no pin identity: nothing can be
+/// signed under it until the operator migrates it.
 /// </summary>
 public sealed class TrustStore
 {
     private const int MaxBytes = 65_536;
     private const int MaxInstances = 32;
     private const int MaxKeys = 10;
-    private const int Attempts = 200;
-    private static readonly TimeSpan Pause = TimeSpan.FromMilliseconds(50);
     private readonly string directory;
+    private readonly TrustStoreTiming timing;
+    private readonly Action? betweenReads;
 
-    public TrustStore(string directory)
+    /// <param name="directory">The data directory (absolute).</param>
+    /// <param name="timing">How long a busy file is waited for; the product uses the default.</param>
+    /// <param name="betweenReads">A test seam, called after the anchor was read and before the store is. Never set in the product.</param>
+    public TrustStore(string directory, TrustStoreTiming? timing = null, Action? betweenReads = null)
     {
         // A relative directory would follow the working directory, which the caller chooses.
         if (!Path.IsPathFullyQualified(directory))
@@ -63,55 +161,281 @@ public sealed class TrustStore
         }
 
         this.directory = directory;
+        this.timing = timing ?? TrustStoreTiming.Default;
+        this.betweenReads = betweenReads;
     }
 
     private string StorePath => Path.Combine(directory, "trust.json");
 
-    /// <summary>A missing store is empty; anything unreadable or inconsistent throws.</summary>
-    public TrustSnapshot Load()
-    {
-        try
-        {
-            byte[]? content = Retry(() =>
-            {
-                try
-                {
-                    using var file = new FileStream(StorePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    var buffer = new byte[MaxBytes + 1];
-                    int length = file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
-                    return buffer[..length];
-                }
-                catch (FileNotFoundException)
-                {
-                    return null;
-                }
-                catch (DirectoryNotFoundException)
-                {
-                    return null;
-                }
-            });
-            return content is null ? TrustSnapshot.Empty : Parse(content);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new TrustStoreException("The trust store cannot be read.", exception);
-        }
-    }
+    private string AnchorPath => Path.Combine(directory, "trust.anchor");
+
+    private string LockPath => Path.Combine(directory, "trust.lock");
+
+    /// <summary>A missing store is empty; anything unreadable, inconsistent or not matching its anchor throws.</summary>
+    public TrustSnapshot Load() => ReadSnapshot(null, CancellationToken.None);
 
     /// <summary>
     /// Applies one change to the current content under the writer lock. The change throws to abort; an
-    /// unreadable current store is never overwritten.
+    /// unreadable current store is never overwritten. A format 2 store gets the next generation and keeps the pin
+    /// of every key that stays; a key the change adds gets a new pin. A format 1 store stays format 1.
     /// </summary>
     public void Update(Func<TrustSnapshot, TrustSnapshot> change)
     {
         ArgumentNullException.ThrowIfNull(change);
         Directory.CreateDirectory(directory);
-        using FileStream writer = Retry(() => new FileStream(
-            Path.Combine(directory, "trust.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
-        byte[] content = Serialize(change(Load()));
-        _ = Parse(content);
+        using FileStream writer = Retry(() => OpenLock(), null, CancellationToken.None);
+        TrustSnapshot current = ReadSnapshot(null, CancellationToken.None);
+        TrustSnapshot next = change(current);
+        CleanStrayTemporaries();
+        if (current.Legacy)
+        {
+            Replace(StorePath, Serialize(1, null, 0, next.Instances), validate: bytes => Parse(bytes));
+            return;
+        }
 
-        string temporary = StorePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string storeId = current.StoreId ?? TrustLimits.NewUuid();
+        long generation = current.Generation + 1;
+        WriteStore(storeId, generation, WithPins(current, next.Instances));
+        WriteAnchor(new TrustAnchor(storeId, generation, Migrating: false));
+    }
+
+    /// <summary>
+    /// The release decision of ADR-0019: takes the writer lock, reads the store and lets <paramref name="decide"/>
+    /// judge it while the lock is held, so that the decision is ordered against every removal. The whole call, the
+    /// lock wait and the read included, is bounded by <paramref name="deadline"/>; the lock is never held longer.
+    /// Throws <see cref="TrustStoreException"/> when the lock or the store cannot be had in time, or the store is
+    /// inconsistent; the caller then does not release.
+    /// </summary>
+    public bool Authorize(Func<TrustSnapshot, bool> decide, TimeSpan deadline, CancellationToken cancel)
+    {
+        ArgumentNullException.ThrowIfNull(decide);
+        DateTime until = DateTime.UtcNow + deadline;
+        if (!Directory.Exists(directory))
+        {
+            return decide(ReadSnapshot(until, cancel));
+        }
+
+        FileStream writer;
+        try
+        {
+            writer = Retry(() => OpenLock(), until, cancel);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new TrustStoreException(TrustStoreProblem.Busy, "The trust store lock was not obtained in time.", exception);
+        }
+
+        using (writer)
+        {
+            return decide(ReadSnapshot(until, cancel));
+        }
+    }
+
+    /// <summary>
+    /// Turns a format 1 store into format 2 (ADR-0019), or completes an interrupted migration. The caller holds the
+    /// signing turn. <paramref name="checkpoint"/> is a test seam called after each durable step; it never runs in
+    /// the product.
+    /// </summary>
+    public MigrationOutcome Migrate(Action<string>? checkpoint = null)
+    {
+        Directory.CreateDirectory(directory);
+        using FileStream writer = Retry(() => OpenLock(), null, CancellationToken.None);
+        TrustAnchor? anchor = ReadAnchor(null, CancellationToken.None);
+        TrustSnapshot? stored = ReadStore(null, CancellationToken.None);
+        if (stored is null)
+        {
+            return anchor is null ? MigrationOutcome.NothingToMigrate : throw Mismatch("The store is missing but its anchor is not.");
+        }
+
+        if (!stored.Legacy)
+        {
+            _ = Reconcile(anchor, stored);
+            if (anchor!.Migrating)
+            {
+                WriteAnchor(anchor with { Migrating = false });
+                return MigrationOutcome.Completed;
+            }
+
+            return MigrationOutcome.AlreadyCurrent;
+        }
+
+        if (anchor is { Migrating: false })
+        {
+            throw Mismatch("A format 1 store beside an anchor that is not a migration.");
+        }
+
+        CleanStrayTemporaries();
+        string storeId = TrustLimits.NewUuid();
+        IReadOnlyList<TrustedInstance> instances = WithPins(TrustSnapshot.Empty, stored.Instances);
+        byte[] content = Serialize(2, storeId, 1, instances);
+        TrustSnapshot check = Parse(content);
+        if (!SameKeys(stored, check))
+        {
+            throw new TrustStoreException(TrustStoreProblem.Inconsistent, "The migrated store does not hold the same keys.");
+        }
+
+        WriteAnchor(new TrustAnchor(storeId, 1, Migrating: true));
+        checkpoint?.Invoke("anchor-marked");
+        Replace(StorePath, content, validate: null);
+        checkpoint?.Invoke("store-replaced");
+        WriteAnchor(new TrustAnchor(storeId, 1, Migrating: false));
+        checkpoint?.Invoke("anchor-final");
+        return MigrationOutcome.Migrated;
+    }
+
+    /// <summary>
+    /// Replaces an unusable store with an empty one: deletes the store, its anchor and stray temporary files, then
+    /// creates an empty format 2 store with a new identity and a generation above anything found. It never keeps or
+    /// merges content: the operator enrolls again.
+    /// </summary>
+    public void Recover()
+    {
+        Directory.CreateDirectory(directory);
+        using FileStream writer = Retry(() => OpenLock(), null, CancellationToken.None);
+        long floor = 0;
+        try
+        {
+            floor = Math.Max(floor, ReadAnchor(null, CancellationToken.None)?.Generation ?? 0);
+        }
+        catch (TrustStoreException)
+        {
+        }
+
+        try
+        {
+            floor = Math.Max(floor, ReadStore(null, CancellationToken.None)?.Generation ?? 0);
+        }
+        catch (TrustStoreException)
+        {
+        }
+
+        Retry(() => { File.Delete(StorePath); return true; }, null, CancellationToken.None);
+        Retry(() => { File.Delete(AnchorPath); return true; }, null, CancellationToken.None);
+        CleanStrayTemporaries();
+        string storeId = TrustLimits.NewUuid();
+        long generation = Math.Min(floor, TrustLimits.MaxGeneration - 1) + 1;
+        WriteStore(storeId, generation, []);
+        WriteAnchor(new TrustAnchor(storeId, generation, Migrating: false));
+    }
+
+    private static TrustStoreException Mismatch(string message) => new(TrustStoreProblem.Rollback, message);
+
+    private static TrustStoreException Inconsistent() => new(TrustStoreProblem.Inconsistent, "The trust store is inconsistent.");
+
+    private FileStream OpenLock() => new(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    /// <summary>Sharing violations between a reader, a writer and a rename are short; wait them out, up to a deadline or the attempts.</summary>
+    private T Retry<T>(Func<T> action, DateTime? until, CancellationToken cancel)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                return action();
+            }
+            catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException)
+                && (until is null ? attempt < timing.Attempts : DateTime.UtcNow < until))
+            {
+                Thread.Sleep(timing.Pause);
+            }
+        }
+    }
+
+    /// <summary>The anchor is read first, then the store; the pair is reconciled (see <see cref="Reconcile"/>).</summary>
+    private TrustSnapshot ReadSnapshot(DateTime? until, CancellationToken cancel)
+    {
+        try
+        {
+            TrustAnchor? anchor = ReadAnchor(until, cancel);
+            betweenReads?.Invoke();
+            TrustSnapshot? stored = ReadStore(until, cancel);
+            try
+            {
+                return Reconcile(anchor, stored);
+            }
+            catch (TrustStoreException exception) when (exception.Problem == TrustStoreProblem.Rollback
+                && stored is { Legacy: false } && anchor is not null && stored.Generation < anchor.Generation)
+            {
+                // A second guard against a reader that was preempted between the two reads: one more look at the anchor.
+                return Reconcile(ReadAnchor(until, cancel), stored);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new TrustStoreException(TrustStoreProblem.Unreadable, "The trust store cannot be read.", exception);
+        }
+    }
+
+    /// <summary>
+    /// The store and its anchor must belong together. No store and no anchor is an empty store; a format 1 store is
+    /// legacy (alone, or beside the mark of an interrupted migration); a format 2 store needs its anchor, with the same
+    /// identity and a generation that is not behind it. Anything else is refused and nothing is used.
+    /// </summary>
+    private static TrustSnapshot Reconcile(TrustAnchor? anchor, TrustSnapshot? stored)
+    {
+        if (stored is null)
+        {
+            return anchor is null ? TrustSnapshot.Empty : throw Mismatch("The store is missing but its anchor is not.");
+        }
+
+        if (stored.Legacy)
+        {
+            return anchor is null || anchor.Migrating ? stored : throw Mismatch("A format 1 store beside an anchor that is not a migration.");
+        }
+
+        if (anchor is null)
+        {
+            throw Mismatch("A format 2 store has no anchor.");
+        }
+
+        return anchor.StoreId == stored.StoreId && stored.Generation >= anchor.Generation
+            ? stored
+            : throw Mismatch("The store does not match its anchor.");
+    }
+
+    private TrustAnchor? ReadAnchor(DateTime? until, CancellationToken cancel)
+    {
+        byte[]? content = ReadFile(AnchorPath, TrustAnchor.MaxBytes, until, cancel);
+        return content is null ? null : TrustAnchor.Parse(content);
+    }
+
+    private TrustSnapshot? ReadStore(DateTime? until, CancellationToken cancel)
+    {
+        byte[]? content = ReadFile(StorePath, MaxBytes, until, cancel);
+        return content is null ? null : Parse(content);
+    }
+
+    private byte[]? ReadFile(string path, int limit, DateTime? until, CancellationToken cancel) => Retry(() =>
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var buffer = new byte[limit + 1];
+            int length = file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            return buffer[..length];
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }, until, cancel);
+
+    private void WriteStore(string storeId, long generation, IReadOnlyList<TrustedInstance> instances) =>
+        Replace(StorePath, Serialize(2, storeId, generation, instances), validate: bytes => Parse(bytes));
+
+    private void WriteAnchor(TrustAnchor anchor) =>
+        Replace(AnchorPath, TrustAnchor.Serialize(anchor), validate: bytes => TrustAnchor.Parse(bytes));
+
+    /// <summary>A file is replaced by writing a complete temporary file, flushing it and renaming it over the target.</summary>
+    private void Replace(string path, byte[] content, Action<byte[]>? validate)
+    {
+        validate?.Invoke(content);
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -122,9 +446,9 @@ public sealed class TrustStore
 
             _ = Retry(() =>
             {
-                File.Move(temporary, StorePath, overwrite: true);
+                File.Move(temporary, path, overwrite: true);
                 return true;
-            });
+            }, null, CancellationToken.None);
         }
         finally
         {
@@ -132,31 +456,67 @@ public sealed class TrustStore
         }
     }
 
-    /// <summary>Sharing violations between a reader, a writer and a rename are short; wait them out.</summary>
-    private static T Retry<T>(Func<T> action)
+    /// <summary>Temporary files left by a writer that died hold copies of the store; the lock holder removes them.</summary>
+    private void CleanStrayTemporaries()
     {
-        for (int attempt = 1; ; attempt++)
+        foreach (string pattern in (string[])["trust.json.*.tmp", "trust.anchor.*.tmp"])
         {
-            try
+            foreach (string stray in Directory.EnumerateFiles(directory, pattern))
             {
-                return action();
-            }
-            catch (Exception exception) when (attempt < Attempts && exception is IOException or UnauthorizedAccessException)
-            {
-                Thread.Sleep(Pause);
+                try
+                {
+                    File.Delete(stray);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // Best effort: a stray file another program holds does not stop a change, and it is never read.
+                }
             }
         }
     }
 
-    private static byte[] Serialize(TrustSnapshot snapshot)
+    /// <summary>
+    /// The instances as they will be written: every key that was pinned before, with the same id, key material and
+    /// installation keeps its pin; every other key gets a new one.
+    /// </summary>
+    private static IReadOnlyList<TrustedInstance> WithPins(TrustSnapshot current, IReadOnlyList<TrustedInstance> instances) =>
+    [
+        .. instances.Select(instance =>
+        {
+            TrustedInstance? before = current.Instances.FirstOrDefault(i => i.InstanceId == instance.InstanceId && i.Issuer == instance.Issuer);
+            var pins = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (PublicJwk key in instance.Keys)
+            {
+                bool unchanged = before is not null && before.Keys.Any(k => k == key);
+                pins[key.Kid] = (unchanged ? before!.PinIdOf(key.Kid) : null) ?? TrustLimits.NewUuid();
+            }
+
+            return instance with { PinIds = pins };
+        }),
+    ];
+
+    private static bool SameKeys(TrustSnapshot left, TrustSnapshot right)
+    {
+        static HashSet<(string, string, string, string, string)> Set(TrustSnapshot snapshot) =>
+            [.. from i in snapshot.Instances from k in i.Keys select (i.InstanceId, i.Issuer, k.Kid, k.X, k.Y)];
+        return Set(left).SetEquals(Set(right));
+    }
+
+    private static byte[] Serialize(int version, string? storeId, long generation, IReadOnlyList<TrustedInstance> instances)
     {
         var buffer = new ArrayBufferWriter<byte>(1024);
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            writer.WriteNumber("version", 1);
+            writer.WriteNumber("version", version);
+            if (version == 2)
+            {
+                writer.WriteString("store_id", storeId);
+                writer.WriteNumber("generation", generation);
+            }
+
             writer.WriteStartArray("instances");
-            foreach (TrustedInstance instance in snapshot.Instances)
+            foreach (TrustedInstance instance in instances)
             {
                 writer.WriteStartObject();
                 writer.WriteString("instance_id", instance.InstanceId);
@@ -175,6 +535,11 @@ public sealed class TrustStore
                     writer.WriteString("alg", "ES256");
                     writer.WriteEndObject();
                     writer.WriteString("thumbprint", Es256.Thumbprint(key));
+                    if (version == 2)
+                    {
+                        writer.WriteString("pin_id", instance.PinIdOf(key.Kid));
+                    }
+
                     writer.WriteEndObject();
                 }
 
@@ -193,11 +558,34 @@ public sealed class TrustStore
     {
         if (content.Length > MaxBytes
             || !StrictJson.TryParse(content, maxDepth: 8, out JsonElement root)
-            || !IsObject(root, "version", "instances")
-            || root.GetProperty("version") is not { ValueKind: JsonValueKind.Number } version
-            || !version.TryGetInt32(out int number) || number != 1
-            || root.GetProperty("instances") is not { ValueKind: JsonValueKind.Array } instances
-            || instances.GetArrayLength() > MaxInstances)
+            || root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("version", out JsonElement version) || version.ValueKind != JsonValueKind.Number
+            || !version.TryGetInt32(out int number) || number is not (1 or 2))
+        {
+            throw Inconsistent();
+        }
+
+        bool second = number == 2;
+        string? storeId = null;
+        long generation = 0;
+        if (second)
+        {
+            if (!IsObject(root, "version", "store_id", "generation", "instances")
+                || Text(root, "store_id") is not { } id || !Patterns.Uuid().IsMatch(id)
+                || root.GetProperty("generation") is not { ValueKind: JsonValueKind.Number } counter
+                || !counter.TryGetInt64(out generation) || generation is < 1 or > TrustLimits.MaxGeneration)
+            {
+                throw Inconsistent();
+            }
+
+            storeId = id;
+        }
+        else if (!IsObject(root, "version", "instances"))
+        {
+            throw Inconsistent();
+        }
+
+        if (root.GetProperty("instances") is not { ValueKind: JsonValueKind.Array } instances || instances.GetArrayLength() > MaxInstances)
         {
             throw Inconsistent();
         }
@@ -206,6 +594,7 @@ public sealed class TrustStore
         var identities = new HashSet<string>(StringComparer.Ordinal);
         var issuers = new HashSet<string>(StringComparer.Ordinal);
         var kids = new HashSet<string>(StringComparer.Ordinal);
+        var pinIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonElement instance in instances.EnumerateArray())
         {
             if (!IsObject(instance, "instance_id", "issuer", "keys")
@@ -218,9 +607,10 @@ public sealed class TrustStore
             }
 
             var pinned = new List<PublicJwk>();
+            var pins = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (JsonElement entry in keys.EnumerateArray())
             {
-                if (!IsObject(entry, "jwk", "thumbprint")
+                if (!(second ? IsObject(entry, "jwk", "thumbprint", "pin_id") : IsObject(entry, "jwk", "thumbprint"))
                     || !AuthorizationSchemas.TryReadJwk(entry.GetProperty("jwk"), out PublicJwk? key)
                     || !kids.Add(key!.Kid)
                     || !Es256.IsUsable(key)
@@ -229,16 +619,24 @@ public sealed class TrustStore
                     throw Inconsistent();
                 }
 
+                if (second)
+                {
+                    if (Text(entry, "pin_id") is not { } pin || !Patterns.Uuid().IsMatch(pin) || !pinIds.Add(pin))
+                    {
+                        throw Inconsistent();
+                    }
+
+                    pins[key.Kid] = pin;
+                }
+
                 pinned.Add(key);
             }
 
-            read.Add(new TrustedInstance(id, issuer, pinned));
+            read.Add(new TrustedInstance(id, issuer, pinned) { PinIds = second ? pins : new Dictionary<string, string>() });
         }
 
-        return new TrustSnapshot(read);
+        return new TrustSnapshot(read) { Legacy = !second, StoreId = storeId, Generation = generation };
     }
-
-    private static TrustStoreException Inconsistent() => new("The trust store is inconsistent.");
 
     private static bool IsObject(JsonElement value, params string[] members) =>
         value.ValueKind == JsonValueKind.Object

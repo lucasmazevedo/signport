@@ -20,6 +20,8 @@ public enum HostEvent
     Provisioning = 1010,
     TrustStatus = 1011,
     TrustRemoval = 1012,
+    TrustMigration = 1013,
+    TrustRecovery = 1014,
 }
 
 /// <summary>
