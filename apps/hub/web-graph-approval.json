@@ -1,6 +1,6 @@
 {
- "status": "pending-maintainer-approval",
- "note": "Written by `write`. It records the hashes of the graph submitted for review (MD-04); it never grants approval. The maintainer changes `status` after reviewing this exact graph.",
+ "status": "approved-by-maintainer",
+ "note": "Approved by the maintainer on 19/12/2026 (Prompt 41.1) for development of this exact graph only: the hashes below, 275 npm packages, 25 direct dependencies including pdfjs-dist 6.5.438 and its optional @napi-rs/canvas 1.2.1 with the eleven platform packages, plus Composer inertiajs/inertia-laravel 2.0.28 at composer.lock a447037df0a38bccacbba2e377b156f1d4c829fe6d0fb327e00b677cd1863e60. It does not approve later updates, installation scripts that are not approved, new dependencies, distribution of binaries, publication of images or production; it does not establish publisher authenticity or treat listed signatures or attestations as verified. See DEPENDENCIES.md. Written by `write` as pending; any change to the graph resets it.",
  "packages": 275,
  "lockfileSha256": "8bbbea2b67544418cc19a2c905337b23d517ba683eee3a1004dc68345a716311",
  "inventoryFileSha256": "94ced8426667702bd49e2c49a323fcf56d91fae8a2ab59786316e92b356d068d"

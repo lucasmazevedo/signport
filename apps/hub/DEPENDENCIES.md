@@ -7,6 +7,8 @@ Assessed on 19/12/2026. Not a legal review. `web-graph-approval.json` records th
 
 ## Approval (MD-04)
 
+The approval below covers the MVP-1 graph (262 packages). The MVP-2 graph (275 packages, `pdfjs-dist`) was approved separately: see the section "Added by MVP-2".
+
 The maintainer approved this exact graph for **development** on 19/12/2026 (Prompt 40.3):
 
 - 262 npm packages, 24 direct; `pnpm-lock.yaml` `b1b427e417197737459858ce211e4160345c385a8e605d3b7d727c4f97bfcc68`; `web-dependencies.json` `d9b2f423544f5d13ca4e6970374ec1e3df6770b0b3600cef95e403145c44b789`.
@@ -22,9 +24,11 @@ Limits. The approval:
 
 Licence decisions: `MIT-0` is accepted in the frontend policy for two test-only packages, `@csstools/color-helpers` 6.1.3 and `@csstools/css-syntax-patches-for-csstree` 1.1.17. `tools/web-lockfile.mjs` stays AGPL-3.0-or-later: it derives from `apps/extension/scripts/lockfile.mjs`, whose four commits all have one author and no third-party code, and the copyright holder relicenses the derived copy; the original keeps GPL-3.0-or-later. A sign-off alone was not taken as proof of ownership; the history and the absence of outside contributions were.
 
-## Added by MVP-2: `pdfjs-dist` (PENDING maintainer approval)
+## Added by MVP-2: `pdfjs-dist` (approved for development, 19/12/2026)
 
-Assessed on 19/12/2026. **No approval is recorded for this graph**: `web-graph-approval.json` is `pending-maintainer-approval` for the new hashes (275 packages; `pnpm-lock.yaml` `8bbbea2b67544418cc19a2c905337b23d517ba683eee3a1004dc68345a716311`; `web-dependencies.json` `94ced8426667702bd49e2c49a323fcf56d91fae8a2ab59786316e92b356d068d`). The previous approval (262 packages) does not cover it.
+Assessed on 19/12/2026. The maintainer approved this exact graph for **development** the same day (Prompt 41.1), after the hashes were recomputed: 275 npm packages, 25 direct (`pdfjs-dist` 6.5.438 is the new one); `pnpm-lock.yaml` `8bbbea2b67544418cc19a2c905337b23d517ba683eee3a1004dc68345a716311`; `web-dependencies.json` `94ced8426667702bd49e2c49a323fcf56d91fae8a2ab59786316e92b356d068d`. The 262 earlier packages are unchanged in version and integrity (the lockfile diff against `main` only adds lines). The approval covers only these identities. It does not approve later updates, installation scripts, new dependencies, distribution of binaries, publication of images or production, does not establish publisher authenticity and does not treat signatures or attestations as verified.
+
+Still required before any distribution: verification of the available attestations; licence review of the Liberation fonts; review of the other third-party resources; third-party notices in the bundle and in images; assessment of the optional native binaries (not excluded: the lockfile reader is not changed in this round).
 
 - One new direct dependency, exact: `pdfjs-dist` 6.5.438 (Apache-2.0), for the document viewer (canvas rendering). `engines`: Node `>=22.13.0 || >=24`.
 - Thirteen new packages in total: `pdfjs-dist`, its optional dependency `@napi-rs/canvas` 1.2.1 and the eleven platform packages `@napi-rs/canvas-<platform>` 1.2.1 (all MIT, no lifecycle script, no `bundledDependencies`). `@napi-rs/canvas` is a Node.js binding that pdf.js uses only outside the browser; the browser build never loads it. The eleven native binaries are nonetheless installed by the package manager for the current platform only (pnpm filters by `os`/`cpu`) and recorded in the lockfile for every platform.
@@ -35,6 +39,7 @@ Assessed on 19/12/2026. **No approval is recorded for this graph**: `web-graph-a
 - Bundle: a lazy chunk of 444 kB (134 kB gzip) loaded only on the document page; `app` chunk unchanged in kind. Self-hosted files under `public/build/pdfjs/6.5.438/` (copied by `tools/vite-pdfjs-assets.mjs`; checked by `tools/check-web-artifacts.mjs`, which refuses any other file there): worker (1.27 MB, served as `.js`), standard fonts and ICC profile, character maps, and the two no-WebAssembly fallbacks for JBIG2 and JPEG 2000.
 - Licences of the self-hosted data: the Foxit fonts, the Liberation fonts (GPL-2.0 with the font exception: served as data files, not linked; the inference that this is aggregation is not a legal review), the Adobe character maps and the ICC profile ship with their notices (`LICENSE_FOXIT`, `LICENSE_LIBERATION`, `cmaps/LICENSE`, `iccs/LICENSE`); the OpenJPEG and JBIG2 notices are copied next to the fallbacks. A distribution review is still open and is part of "Before any distribution".
 - Provenance: the registry lists a trusted-publisher (GitHub Actions) SLSA attestation for `pdfjs-dist`; the attestation subject, the builder and the mapping of its `gitHead` to a pdf.js tag were not verified.
+- Browser bundle checked on 19/12/2026: no `.node` file or native binary under `public/build`; the lazy `pdf` chunk holds one string reference to `@napi-rs/canvas` inside a Node-only code path (`process.getBuiltinModule`), which a browser never reaches.
 - Open: `pnpm-workspace.yaml` policy allows only `allowBuilds`, so the native platform packages cannot be excluded with `ignoredOptionalDependencies` without a change to `tools/web-lockfile.mjs`. Not done.
 
 ## Web graph (`pnpm-lock.yaml`)
