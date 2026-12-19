@@ -1,4 +1,4 @@
-import { Link, useForm, usePage } from "@inertiajs/react";
+import { useForm, usePage } from "@inertiajs/react";
 import { t } from "@/i18n/pt-BR";
 import { AuthLayout } from "@/layouts/auth-layout";
 import { useBase } from "@/lib/paths";
@@ -6,6 +6,7 @@ import type { SharedProps } from "@/lib/types";
 import { Alert } from "@/ui/alert";
 import { Button } from "@/ui/button";
 import { Field } from "@/ui/field";
+import { SurfaceLink } from "@/ui/surface-link";
 
 type Props = { failed?: boolean; status?: string | null; registration: "closed" | "open" | "invite" };
 
@@ -21,12 +22,13 @@ export default function Login({ failed = false, status = null, registration }: P
         registration === "open" || onConsole ? (
           <p>
             {t.auth.noAccount}{" "}
-            <Link
+            <SurfaceLink
               href={onConsole ? `${urls.app}/cadastro` : "/cadastro"}
+              external={onConsole}
               className="font-medium text-brand underline-offset-2 hover:underline"
             >
               {t.auth.createAccount}
-            </Link>
+            </SurfaceLink>
           </p>
         ) : null
       }
@@ -61,12 +63,13 @@ export default function Login({ failed = false, status = null, registration }: P
           <Button type="submit" disabled={form.processing}>
             {t.auth.loginSubmit}
           </Button>
-          <Link
+          <SurfaceLink
             href={onConsole ? `${urls.app}/recuperar-senha` : "/recuperar-senha"}
+            external={onConsole}
             className="text-sm font-medium text-brand underline-offset-2 hover:underline"
           >
             {t.auth.forgot}
-          </Link>
+          </SurfaceLink>
         </div>
       </form>
     </AuthLayout>
