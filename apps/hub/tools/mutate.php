@@ -471,7 +471,39 @@ array_push($mutations,
 );
 
 // A suite that already fails would report every mutation as killed.
-$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
+// MVP-1: accounts, tokens, per-surface sessions and the personal workspace.
+$accountTokens = 'app/Domain/Accounts/AccountTokens.php';
+$accountService = 'app/Domain/Accounts/AccountService.php';
+$workspaces = 'app/Domain/Accounts/Workspaces.php';
+$credentials = 'app/Domain/Accounts/Credentials.php';
+$surface = 'app/Http/Middleware/SelectSurface.php';
+$webUser = 'app/Http/Middleware/RequireWebUser.php';
+$accountsHttp = ['tests/Integration/AccountsHttpTest.php'];
+$accountsRaces = ['tests/Integration/AccountsConcurrencyTest.php'];
+$mutations = array_merge($mutations, [
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND expires_at > now() RETURNING user_id', $accountsHttp],
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND used_at IS NULL RETURNING user_id', $accountsHttp],
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND used_at IS NULL AND expires_at > now() RETURNING user_id', $accountsHttp],
+    [$accountTokens, 'WHERE user_id = ? AND purpose = ? AND used_at IS NULL\', [$userId, $purpose]);', 'WHERE false\', []);', $accountsHttp],
+    // Not listed: the token shape check in AccountTokens::spend (a malformed token cannot match a stored SHA-256 anyway; the
+    // check only avoids a query), the dummy hash for an unknown address in AccountService::login (a timing equaliser that no
+    // test can observe) and `email_verified_at IS NOT NULL` in the login query (an active user always has it: only
+    // verification and the operator command activate an account).
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND (used_at IS NULL OR true) AND expires_at > now() RETURNING user_id', $accountsRaces],
+    [$accountService, "UPDATE users SET status = 'active', email_verified_at = now() WHERE id = ? AND status = 'pending'", "UPDATE users SET status = 'active', email_verified_at = now() WHERE id = ?", $accountsHttp],
+    [$accountService, "            \$this->workspaces->provisionPersonal(\$userId);\n            \$this->audit->record(AuditEvent::AccountEmailVerified", '            $this->audit->record(AuditEvent::AccountEmailVerified', $accountsHttp],
+    [$accountService, "UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? AND status = 'active'", "UPDATE users SET password = ? WHERE id = ? AND status = 'active'", $accountsHttp],
+    [$accountService, 'UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? RETURNING session_generation', 'UPDATE users SET password = ? WHERE id = ? RETURNING session_generation', $accountsHttp],
+    [$accountService, 'UPDATE users SET session_generation = session_generation + 1 WHERE id = ?\', [$userId]);', 'UPDATE users SET session_generation = session_generation WHERE id = ?\', [$userId]);', $accountsHttp],
+    [$accountService, "AND status = 'active' AND session_generation = ?\"", "AND status = 'active'\"", $accountsHttp],
+    [$workspaces, 'ON CONFLICT (owner_user_id) DO NOTHING RETURNING id', 'RETURNING id', $accountsRaces],
+    [$surface, 'if (strtolower((string) $request->headers->get(\'Host\')) !== $expected) {', 'if (false) {', $accountsHttp],
+    [$surface, "config(['session.cookie' => \$this->surfaces->cookieName(\$surface)]);", '', $accountsHttp],
+    [$webUser, '$session->get(self::SURFACE) === $surface && ', '', $accountsHttp],
+    [$credentials, 'strlen($password) > self::MAX_PASSWORD_BYTES', 'false', ['tests/Unit/CredentialsTest.php']],
+]);
+
+$baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {

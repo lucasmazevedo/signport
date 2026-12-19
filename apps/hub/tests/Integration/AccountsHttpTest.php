@@ -10,6 +10,7 @@ use App\Domain\Accounts\Workspaces;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Infrastructure\Outbox\Outbox;
 use App\Infrastructure\Outbox\OutboxWorker;
+use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -240,6 +241,56 @@ it('never lets a session of one surface act on the other', function (): void {
     $consoleSession = Browser::$cookies['signport_console_session'];
     Browser::$cookies = ['signport_session' => $consoleSession];
     expect(web('GET', '/')->headers->get('Location'))->toBe(Hub::ORIGIN.'/entrar');
+});
+
+it('refuses a session id of the other surface even inside a validly encrypted cookie', function (): void {
+    verifiedUser();
+    signInWeb();
+    $key = app('encrypter')->getKey();
+    $id = CookieValuePrefix::remove(app('encrypter')->decrypt(Browser::$cookies['signport_session'], false));
+    // What a stolen id would look like if its owner could also encrypt: the cookie name is bound into the value.
+    $forged = app('encrypter')->encrypt(CookieValuePrefix::create('signport_console_session', $key).$id, false);
+    Browser::$cookies = ['signport_console_session' => $forged];
+    expect(web('GET', '/console/')->headers->get('Location'))->toBe(Hub::ORIGIN.'/console/entrar');
+});
+
+it('refuses a verification token for an account that is not pending, so a suspended user is not reactivated', function (): void {
+    registerUser();
+    $token = deliveredToken();
+    DB::update("UPDATE users SET status = 'suspended'");
+    open('/verificar-email?token='.$token);
+    expect(page(web('POST', '/verificar-email', ['token' => $token]))['props']['kind'])->toBe('verify-invalid')
+        ->and(DB::selectOne('SELECT status FROM users')->status)->toBe('suspended')
+        ->and(DB::table('tenants')->where('kind', 'personal')->count())->toBe(0);
+});
+
+it('does not sign in a suspended user, even with the right password', function (): void {
+    verifiedUser();
+    DB::update("UPDATE users SET status = 'suspended'");
+    $response = signInWeb();
+    expect(page($response)['props']['failed'] ?? null)->toBeTrue()
+        ->and(web('GET', '/')->getStatusCode())->toBe(303);
+});
+
+it('ends an earlier verification or reset link when a new one is issued', function (): void {
+    registerUser();
+    $first = deliveredToken();
+    DB::table('outbox_events')->delete();
+    registerUser(); // the same pending address again: a new link, and the first one ends
+    $second = deliveredToken();
+    expect($second)->not->toBe($first);
+    open('/verificar-email?token='.$first);
+    expect(page(web('POST', '/verificar-email', ['token' => $first]))['props']['kind'])->toBe('verify-invalid');
+    open('/verificar-email?token='.$second);
+    expect(page(web('POST', '/verificar-email', ['token' => $second]))['props']['kind'])->toBe('verified');
+});
+
+it('refuses a password beyond the byte limit before any hashing', function (): void {
+    open('/cadastro');
+    $long = str_repeat('a', 1025);
+    $page = page(web('POST', '/cadastro', ['name' => 'Ana', 'email' => 'ana@example.test', 'password' => $long, 'password_confirmation' => $long]));
+    expect($page['props']['errors'] ?? [])->toHaveKey('password')
+        ->and(DB::table('users')->count())->toBe(0);
 });
 
 it('shows the Console as not active, because no developer access can be switched on yet', function (): void {
