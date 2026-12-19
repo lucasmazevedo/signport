@@ -464,6 +464,9 @@ D3_AUTO_PER_TARGET = 26
 D3_GRANTED_PER_TARGET = 13
 D3_HUMAN_LISTED = 7
 D3_SUITES = ("permissions", "onboarding", "revocation", "reconciliation")
+# Scenarios per target, by suite and tier: tied to the catalog by a test of the extension (d3-run.test.mjs).
+D3_AUTO_BY_SUITE = {"permissions": 4, "onboarding": 22, "revocation": 0, "reconciliation": 0}
+D3_GRANTED_BY_SUITE = {"permissions": 3, "onboarding": 0, "revocation": 6, "reconciliation": 4}
 
 
 def check_d3(evidence, d1_planned):
@@ -475,7 +478,8 @@ def check_d3(evidence, d1_planned):
     - each target must report what its browser did with the automated access request: granted (then every granted-tier
       scenario ran and passed) or refused (then every one is listed as unavailable and none is counted as passed); any other
       answer (no answer, inconsistent) is not a result;
-    - the scenario list itself is counted here, by suite, apart from the harness's own counters;
+    - the scenario list the harness REPORTED is re-counted here per target, suite and tier against fixed numbers, apart from the
+      harness's own counters (this is a consistency check of a claim, not an independent observation of the browser);
     - the properties only a person can establish are listed and none of them is marked as executed."""
     problems = []
     d3 = evidence.get("d3")
@@ -500,7 +504,7 @@ def check_d3(evidence, d1_planned):
             if not isinstance(unavailable, list) or len(unavailable) != D3_GRANTED_PER_TARGET:
                 problems.append(f"{name}: the access was refused but the granted scenarios are not all listed as unavailable")
             # Not a failure of the product, but the campaign did not produce the evidence: it cannot be approved as complete.
-            problems.append(f"campaign incomplete: {name}: the browser did not grant the automated access request, so {D3_GRANTED_PER_TARGET} D3 scenarios (grant granularity, revocation, reconciliation) did not run; they need the branded-browser procedure")
+            problems.append(f"campaign incomplete: {name}-targeted artifact in Chrome for Testing: the browser did not grant the automated access request, so {D3_GRANTED_PER_TARGET} D3 scenarios (grant granularity, revocation, reconciliation) did not run; they need the branded-browser procedure")
         else:
             problems.append(f"{name}: the browser's answer to the access request is {entry.get('grant')!r}, which is not a result")
     expected_d3 = len(D3_TARGETS) * D3_AUTO_PER_TARGET + granted * D3_GRANTED_PER_TARGET
@@ -512,12 +516,24 @@ def check_d3(evidence, d1_planned):
         problems.append(f"{len(d3_scenarios)} D3 scenarios were recorded, expected {expected_d3}")
     if len(scenarios) - len(d3_scenarios) != d1_planned:
         problems.append(f"{len(scenarios) - len(d3_scenarios)} D1 scenarios were recorded, expected {d1_planned}")
+    ids = [item.get("id") for item in scenarios]
+    if len(set(ids)) != len(ids):
+        problems.append("a scenario id was recorded twice")
     if any(item.get("status") != "passed" for item in scenarios):
         problems.append("a recorded scenario did not pass")
-    seen = {suite: sum(1 for item in d3_scenarios if item.get("group") == f"d3-{suite}") for suite in D3_SUITES}
-    for suite, number in seen.items():
-        if number == 0 and granted == len(D3_TARGETS):
-            problems.append(f"no scenario of the D3 suite {suite} was recorded")
+    # Per target, suite and tier, against the fixed plan: a surplus in one place cannot make up for a gap in another.
+    for name in D3_TARGETS:
+        mine = [item for item in d3_scenarios if item.get("target") == name]
+        for suite in D3_SUITES:
+            for tier, table, enabled in (("auto", D3_AUTO_BY_SUITE, True), ("granted", D3_GRANTED_BY_SUITE, targets[name].get("grant") == "granted")):
+                seen = sum(1 for item in mine if item.get("group") == f"d3-{suite}" and item.get("tier") == tier)
+                want = table[suite] if enabled else 0
+                if seen != want:
+                    problems.append(f"{name}: {seen} {tier} scenarios of the D3 suite {suite} were recorded, expected {want}")
+        # The probe's own observation must be what the target declares: the declared grant is not taken on its own word.
+        probes = [item for item in mine if isinstance(item.get("observations"), dict) and "permissionRequest" in item["observations"]]
+        if len(probes) != 1 or probes[0]["observations"]["permissionRequest"] != targets[name].get("grant"):
+            problems.append(f"{name}: the declared access outcome does not match the probe scenario's observation")
     human = d3.get("humanRequired")
     if not isinstance(human, list) or len(human) != D3_HUMAN_LISTED or not all(isinstance(item, dict) and str(item.get("status", "")).startswith("not executed") for item in human):
         problems.append("the properties that need a person are not all listed as not executed")

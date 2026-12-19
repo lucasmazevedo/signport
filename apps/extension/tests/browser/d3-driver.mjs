@@ -103,6 +103,7 @@ export async function createKit({ context, extensionId }) {
 
   const web = {
     async open(url) {
+      const idsBefore = await inWorker(async () => (await chrome.tabs.query({})).map((tab) => tab.id));
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
       const worlds = [];
@@ -121,27 +122,25 @@ export async function createKit({ context, extensionId }) {
             )
             .map((world) => urlOf(world.auxData.frameId))
             .filter(Boolean);
-          const scriptable = await inWorker(async () => {
-            // The tab of the page just opened: the only tab whose address is hidden from the extension (no access)
-            // or not an extension page. Without access the call throws, and that is the answer.
-            const tabs = (await chrome.tabs.query({})).filter(
-              (tab) => !(tab.url ?? "").startsWith("chrome-extension://"),
-            );
-            const candidates = tabs.length === 1 ? tabs : tabs.filter((tab) => tab.active);
-            if (candidates.length !== 1) return { error: "ambiguous tab" };
+          // The tab is the ONE tab that did not exist before this page was opened: never "the active one".
+          const scriptable = await inWorker(async (before) => {
+            const fresh = (await chrome.tabs.query({})).map((tab) => tab.id).filter((id) => !before.includes(id));
+            if (fresh.length !== 1) return { error: `expected one new tab, found ${fresh.length}` };
             try {
               const results = await chrome.scripting.executeScript({
-                target: { tabId: candidates[0].id, allFrames: true },
+                target: { tabId: fresh[0], allFrames: true },
                 func: () => location.href,
               });
-              return { frames: results.map((result) => result.result) };
+              return { frames: results.map((result) => result.result), tabId: fresh[0] };
             } catch (error) {
-              return { frames: [], refused: String(error?.message ?? error).slice(0, 120) };
+              return { frames: [], tabId: fresh[0], refused: String(error?.message ?? error).slice(0, 160) };
             }
-          });
+          }, idsBefore);
           if (scriptable.error) throw new Error(scriptable.error);
           return {
             scriptable: scriptable.frames,
+            refused: scriptable.refused,
+            tabId: scriptable.tabId,
             injected,
             finalOrigin: new URL(page.url()).origin,
             pageRuntime: await page.evaluate(() => typeof globalThis.chrome?.runtime?.sendMessage),
@@ -174,7 +173,12 @@ export async function createKit({ context, extensionId }) {
       const page = await context.newPage();
       try {
         await page.goto(`${extensionOrigin}/popup.html`);
-        return await page.evaluate((m) => chrome.runtime.sendMessage(m), message).catch((e) => ({ error: String(e) }));
+        const hasRuntime = await page.evaluate(() => typeof chrome?.runtime?.sendMessage === "function");
+        if (!hasRuntime) return { loaded: false };
+        const answer = await page
+          .evaluate((m) => chrome.runtime.sendMessage(m), message)
+          .catch((e) => ({ error: String(e) }));
+        return { loaded: true, answer };
       } finally {
         await page.close();
       }

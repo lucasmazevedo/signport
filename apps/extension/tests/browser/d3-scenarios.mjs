@@ -37,7 +37,8 @@ export const TEXT = Object.freeze({
   hostOld: /versão antiga/,
   hostIncompatible: /incompatíveis/,
   unknown: /ainda não reconhece/,
-  recognised: /reconhece este site/,
+  // Anchored to the title: "ainda não reconhece este site" and "não reconhece este site" must never match.
+  recognised: /^O SignPort Desktop reconhece este site/,
   connected: /Site conectado/,
   refusedByBrowser: /não liberou o acesso/,
   removed: /desconectado e removido do SignPort Desktop/,
@@ -69,7 +70,9 @@ async function allow(k) {
     20_000,
   );
   if (text === null) return { outcome: "none", text: "" };
-  return { outcome: TEXT.connected.test(text) ? "granted" : "refused", text };
+  if (TEXT.connected.test(text)) return { outcome: "granted", text };
+  // The browser may have granted the access and the approval then failed: that is not a refusal by the browser.
+  return { outcome: TEXT.refusedByBrowser.test(text) ? "refused" : "approve-failed", text };
 }
 
 /** Verifies, asks for access and expects the site to be connected. Used by every granted scenario. */
@@ -281,6 +284,9 @@ const ONBOARDING = [
     ...request(diagnostic(), action({ error: "INSTANCE_UNTRUSTED" })),
     async run(k, t) {
       const seen = await verify(k, SITE);
+      t.ok(seen !== null, "the page answered within the wait");
+      t.match(seen, /Não foi possível verificar o site/, "the page says the site could not be verified");
+      t.match(seen, /não reconhece este site/, "the page says the Desktop does not recognise the site");
       t.ok(!TEXT.recognised.test(seen) && !TEXT.connected.test(seen), "the page does not say the site is recognised");
       t.eq(await k.page.visible("#allow"), false, "no access can be requested");
     },
@@ -311,6 +317,7 @@ const ONBOARDING = [
       t.ok(given.outcome !== "none", "the request ended: the page did not hang without an answer");
       const held = await k.worker.contains(SITE);
       const stored = (await k.worker.approvals()).length;
+      t.ok(given.outcome !== "approve-failed", "the approval failed after the request ended");
       if (given.outcome === "granted") {
         t.eq([held, stored], [true, 1], "a connected site holds the access and one approval");
         t.eq((await k.worker.scripts()).length, 1, "one script is registered for it");
@@ -335,6 +342,7 @@ const ONBOARDING_DEDICATED = [
     ...request(diagnostic(), action({ silent: true })),
     async run(k, t) {
       const seen = await verify(k, SITE, 40_000);
+      t.ok(seen !== null, "the page answered within the wait");
       t.match(seen ?? "", TEXT.timedOut, "the page says the Desktop did not answer in time");
       t.eq(await k.page.visible("#allow"), false, "no access can be requested");
     },
@@ -381,6 +389,7 @@ const PERMISSIONS_AUTO = [
       for (const url of [`${SITE}/`, `${SITE_PORT}/`, `${SUBDOMAIN}/`, `${OTHER}/`]) {
         const probe = await reach(k, url);
         t.eq(probe.scriptable, [], `the extension cannot script ${url}`);
+        t.match(probe.refused, /Cannot access|permission/i, `${url}: the refusal is the missing host permission`);
       }
     },
   },
@@ -430,7 +439,12 @@ const matrix = async (k, t, granted) => {
   const seen = {};
   for (const [name, url] of Object.entries(urls)) {
     const probe = await reach(k, url);
-    seen[name] = { scriptable: reachedHosts(probe), injected: probe.injected.map(hostOf).sort() };
+    seen[name] = {
+      scriptable: reachedHosts(probe),
+      injected: probe.injected.map(hostOf).sort(),
+      refused: probe.refused ?? null,
+      tab: probe.tabId,
+    };
   }
   k.observe("grantMatrix", seen);
   const patterns = {};
@@ -452,6 +466,8 @@ const matrix = async (k, t, granted) => {
     const sameOrigin = new URL(urls[name]).origin === new URL(granted).origin;
     t.eq(entry.scriptable, sameOrigin ? [expected] : [], `scripting reach for ${name}`);
     t.eq(entry.injected, sameOrigin ? [expected] : [], `injection for ${name}`);
+    if (!sameOrigin)
+      t.match(entry.refused, /Cannot access|permission/i, `${name}: the refusal is the missing host permission`);
   }
 };
 
@@ -616,7 +632,8 @@ const GRANTED = [
       await connect(k, t, SITE);
       await k.page.click("#remove");
       await k.page.dblclick("#confirm-go");
-      await k.page.waitForText("#confirm-result", TEXT.removed, 30_000);
+      const done = await k.page.waitForText("#confirm-result", TEXT.removed, 30_000);
+      t.match(done ?? "", TEXT.removed, "the page says the site was removed");
       t.eq(
         (await k.host.trace()).filter((line) => line.action === "removeTrust").length,
         1,
@@ -689,12 +706,15 @@ const GRANTED = [
       await k.settle();
       const regranted = await k.grantOutsideManager(SITE);
       k.observe("regrantOutsideManager", regranted);
+      t.eq(regranted, true, "the browser granted the access again (otherwise nothing was exercised)");
+      t.eq(await k.worker.contains(SITE), true, "the browser holds the access again");
       await k.settle();
       t.eq((await k.worker.approvals()).length, 0, "no approval came back with the access");
       t.eq((await k.worker.scripts()).length, 0, "no script came back with the access");
       t.eq((await k.page.sites()).length, 0, "the list does not show the site as connected");
       const seen = await verify(k, SITE);
-      t.ok(!/já está conectado/.test(seen), "the page does not say the site is already connected");
+      t.match(seen, TEXT.recognised, "the page says the site is recognised, not connected");
+      t.ok(!/já está conectado/.test(seen ?? ""), "the page does not say the site is already connected");
     },
   },
 ];

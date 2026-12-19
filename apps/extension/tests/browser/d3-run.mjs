@@ -58,12 +58,39 @@ export async function runD3(ctx) {
   evidence.unavailable = [];
   evidence.grant = "unknown";
 
+  const exhausted = () => now() - began > budgetMs;
+  /** Records a scenario that has no time left as failed (it did not run), without opening a browser for it. */
+  function recordNoTime(scenario) {
+    ctx.record(
+      {
+        id: `${ctx.target}: ${scenario.id}`,
+        group: group(scenario),
+        suite: scenario.suite,
+        tier: scenario.tier,
+        target: ctx.target,
+        label: ctx.label,
+      },
+      ["the time budget of the D3 scenarios of this target is exhausted: the scenario did not run"],
+      {},
+    );
+  }
+  /** Opens a profile for one scenario, or records it as not run when the budget is already spent. */
+  async function profileFor(name, scenario) {
+    if (exhausted()) return null;
+    return ctx.open(name);
+  }
+
   async function runOne(scenario, opened) {
     const t = createChecker();
     const observed = {};
     let kit = null;
     let timer;
     try {
+      // A scenario that hit its deadline left an unfinished body in this browser: the browser is restarted first.
+      if (opened.dead) {
+        await ctx.reopen(opened);
+        opened.dead = false;
+      }
       // Out of time for this target: the scenario is RECORDED as failed (not run), never dropped and never a success.
       if (now() - began > budgetMs) throw new Error("the time budget of the D3 scenarios of this target is exhausted");
       await deps.fs.resetState(opened.space, scenario.processes ?? [], scenario.id, {
@@ -97,6 +124,11 @@ export async function runD3(ctx) {
       ]);
     } catch (error) {
       t.failures.push(`scenario error: ${String(error?.message ?? error).slice(0, 200)}`);
+      if (/exceeded its deadline/.test(String(error?.message))) {
+        // The orphaned body must not touch the next scenario: close this browser now, reopen it before the next one.
+        opened.dead = true;
+        await opened.session.close().catch(() => {});
+      }
     } finally {
       deps.clock.clearTimeout(timer);
       await kit?.page?.close().catch(() => {});
@@ -110,7 +142,7 @@ export async function runD3(ctx) {
         target: ctx.target,
         label: ctx.label,
       },
-      t.failures,
+      [...t.failures],
       { observations: Object.keys(observed).length > 0 ? observed : undefined },
     );
     if (Object.keys(observed).length > 0) evidence.observations[scenario.id] = observed;
@@ -120,18 +152,24 @@ export async function runD3(ctx) {
   // 1. The stateless auto scenarios share one profile: none of them can grant anything.
   const shared = auto.filter((scenario) => !scenario.probe && !scenario.dedicated);
   if (!ctx.stopped()) {
-    const opened = await ctx.open(`${ctx.target} d3 profile`);
-    for (const scenario of shared) {
+    const opened = await profileFor(`${ctx.target} d3 profile`);
+    if (opened === null) for (const scenario of shared) recordNoTime(scenario);
+    for (const scenario of opened === null ? [] : shared) {
       if (ctx.stopped()) break;
       await runOne(scenario, opened);
     }
-    await opened.session.close();
+    await opened?.session.close();
   }
 
   // 2. The probe, alone: if the browser grants access it leaves a grant behind, so no other scenario shares its profile.
   for (const scenario of auto.filter((s) => s.probe)) {
     if (ctx.stopped()) break;
-    const opened = await ctx.open(`${ctx.target} d3 probe profile`);
+    const opened = await profileFor(`${ctx.target} d3 probe profile`);
+    if (opened === null) {
+      recordNoTime(scenario);
+      evidence.grant = "none";
+      continue;
+    }
     const { observed, failures } = await runOne(scenario, opened);
     await opened.session.close();
     evidence.grant = observed.permissionRequest ?? "none";
@@ -145,11 +183,15 @@ export async function runD3(ctx) {
       evidence.unavailable.push({
         id: `${ctx.target}: ${scenario.id}`,
         suite: scenario.suite,
-        reason: `this browser did not grant the optional host permission to the automated request (observed: ${evidence.grant})`,
+        reason: `the granted tier needs the browser to have granted the automated access request (observed: ${evidence.grant})`,
       });
       continue;
     }
-    const opened = await ctx.open(`${ctx.target} d3 ${scenario.suite} profile`);
+    const opened = await profileFor(`${ctx.target} d3 ${scenario.suite} profile`);
+    if (opened === null) {
+      recordNoTime(scenario);
+      continue;
+    }
     await runOne(scenario, opened);
     await opened.session.close();
   }
@@ -157,7 +199,11 @@ export async function runD3(ctx) {
   // 4. The scenarios that leave an unresolved native call run last, each alone.
   for (const scenario of auto.filter((s) => s.dedicated)) {
     if (ctx.stopped()) break;
-    const opened = await ctx.open(`${ctx.target} d3 ${scenario.id} profile`);
+    const opened = await profileFor(`${ctx.target} d3 ${scenario.id} profile`);
+    if (opened === null) {
+      recordNoTime(scenario);
+      continue;
+    }
     await runOne(scenario, opened);
     await opened.session.close();
   }

@@ -17,7 +17,7 @@
 // { "capabilities": [...] } (what getCapabilities of protocol 2 lists). The registry is synthetic data in the state
 // directory (`trust.json`), shared by the processes of one scenario; it is never a real trust store.
 //
-// Every request is appended to the trace (JSONL) named by the third argument: process ordinal, action and
+// Every request is appended to the trace (JSONL) named by the third argument: process ordinal, action, protocol 2 marker, the schema verdict, the issuer of a protocol 2 trust action (synthetic) and
 // request id only. Nothing else is recorded and nothing is ever logged: the only diagnostics are fixed
 // strings on stderr, never any part of what was received.
 import { appendFileSync, closeSync, openSync, readFileSync, writeFileSync } from "node:fs";

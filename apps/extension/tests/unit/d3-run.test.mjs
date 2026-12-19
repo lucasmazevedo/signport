@@ -3,6 +3,7 @@
 // scenario is run or listed as unavailable, nothing that did not run is a success, and a failure is a failure. What the
 // scenarios assert about a real browser is established only by the browser run itself.
 import { describe, expect, it } from "vitest";
+import { approveNotice, checkView, codeText, revokeNotice } from "../../src/lib/options-view";
 import { createChecker, humanRequired, plannedFor, runD3, suiteCounts } from "../browser/d3-run.mjs";
 import { catalogProblems, D3_AUTO, D3_GRANTED, d3Counts, HUMAN, SUITES, TEXT } from "../browser/d3-scenarios.mjs";
 
@@ -189,7 +190,7 @@ describe("running the scenarios of one target", () => {
       expect(w.records.map((entry) => entry.id)).toEqual(["chrome: probe"]);
       expect(w.evidence.grant).toBe(outcome ?? "none");
       expect(w.evidence.unavailable.map((entry) => entry.id)).toEqual(["chrome: g1", "chrome: g2"]);
-      expect(w.evidence.unavailable[0].reason).toMatch(/did not grant/);
+      expect(w.evidence.unavailable[0].reason).toMatch(/needs the browser to have granted/);
       expect(plannedFor(w.evidence.grant)).toMatchObject({ granted: 0 });
     },
   );
@@ -317,6 +318,12 @@ describe("the supervisor and the catalog agree on the plan", () => {
     expect(constant("D3_GRANTED_PER_TARGET")).toBe(D3_GRANTED.length);
     expect(constant("D3_HUMAN_LISTED")).toBe(HUMAN.length);
     expect(constant("PLANNED_SCENARIOS")).toBe(146);
+    const table = (name) => JSON.parse(new RegExp(`^${name} = (\\{.*\\})$`, "m").exec(source)?.[1] ?? "null");
+    const counts = d3Counts();
+    for (const suite of SUITES) {
+      expect(table("D3_AUTO_BY_SUITE")[suite], suite).toBe(counts.bySuite[suite].auto);
+      expect(table("D3_GRANTED_BY_SUITE")[suite], suite).toBe(counts.bySuite[suite].granted);
+    }
   });
 });
 
@@ -345,5 +352,79 @@ describe("the time budget of a target", () => {
       ["chrome: third", "failed"],
     ]);
     expect(w.records[1].failures[0]).toMatch(/budget .* exhausted/);
+  });
+});
+
+describe("the text patterns of the scenarios against the real texts", () => {
+  const joined = (notice) => [notice.title, ...notice.detail].join("");
+  const SITE = "https://a.example.invalid";
+  const texts = {
+    unknown: joined(
+      checkView({ ok: true, trusted: false, approved: false, permission: false, approvalRemoved: false }, SITE),
+    ),
+    recognised: joined(
+      checkView({ ok: true, trusted: true, approved: false, permission: false, approvalRemoved: false }, SITE),
+    ),
+    connectedAlready: joined(
+      checkView({ ok: true, trusted: true, approved: true, permission: true, approvalRemoved: false }, SITE),
+    ),
+    instanceUntrusted: joined(checkView({ ok: false, code: "INSTANCE_UNTRUSTED", source: "host" }, SITE)),
+    connected: joined(approveNotice({ ok: true }, SITE)),
+    removed: joined(revokeNotice({ ok: true, local: "removed", native: "removed" })),
+    declined: joined(revokeNotice({ ok: true, local: "removed", native: "declined" })),
+    changed: joined(revokeNotice({ ok: true, local: "removed", native: "changed" })),
+    unreachable: joined(revokeNotice({ ok: true, local: "removed", native: "unreachable" })),
+  };
+  it("matches the recognition pattern on the recognition notice only", () => {
+    expect(
+      Object.entries(texts)
+        .filter(([, text]) => TEXT.recognised.test(text))
+        .map(([name]) => name),
+    ).toEqual(["recognised"]);
+  });
+  it("matches each outcome pattern on its own notice only", () => {
+    const only = (pattern) =>
+      Object.entries(texts)
+        .filter(([, text]) => pattern.test(text))
+        .map(([name]) => name);
+    expect(only(TEXT.unknown)).toEqual(["unknown"]);
+    expect(only(TEXT.connected)).toEqual(["connected"]);
+    expect(only(TEXT.removed)).toEqual(["removed"]);
+    expect(only(TEXT.declined)).toEqual(["declined"]);
+    expect(only(TEXT.changed)).toEqual(["changed"]);
+    expect(only(TEXT.unreachable)).toEqual(["unreachable"]);
+    expect(texts.instanceUntrusted).toMatch(/Não foi possível verificar o site[\s\S]*não reconhece este site/);
+    expect(codeText("INSTANCE_UNTRUSTED")).toMatch(/não reconhece este site/);
+  });
+});
+
+describe("scenarios that must fail when their precondition did not happen", () => {
+  const find = (id) => [...D3_AUTO, ...D3_GRANTED].find((entry) => entry.id.includes(id));
+  const page = (texts) => ({
+    fill: async () => {},
+    click: async () => {},
+    visible: async () => false,
+    waitForText: async (selector) => texts[selector] ?? null,
+    sites: async () => [],
+  });
+  it("fails the re-grant scenario when the browser did not grant again", async () => {
+    const t = createChecker();
+    const kit = {
+      page: page({ "#check-result": "O SignPort Desktop reconhece este site" }),
+      worker: { contains: async () => false, approvals: async () => [], scripts: async () => [] },
+      host: { trace: async () => [] },
+      observe: () => {},
+      settle: async () => {},
+      removePermissionOutsideManager: async () => true,
+      grantOutsideManager: async () => false,
+    };
+    kit.page.waitForText = async () => "Site conectado";
+    await find("does not revive").run(kit, t);
+    expect(t.failures.join("\n")).toMatch(/granted the access again/);
+  });
+  it("fails the timeout scenario when the page never answered", async () => {
+    const t = createChecker();
+    await find("does not answer in time").run({ page: page({}) }, t);
+    expect(t.failures.join("\n")).toMatch(/answered within the wait/);
   });
 });

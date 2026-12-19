@@ -565,6 +565,24 @@ export async function run(deps) {
     evidence.reasons.push("no scenario ran");
     code = EXIT.FAILED;
   }
+  // A campaign whose planned scenarios did not all run is not PASSED, whatever the counters say (P3-D3): a browser that did
+  // not grant the access request leaves the granted tier unavailable, and that is an incomplete campaign.
+  if (deps.d3 && !interrupted && evidence.executed) {
+    for (const target of deps.targets) {
+      const grant = evidence.d3.targets[target]?.grant;
+      if (grant !== "granted") {
+        evidence.reasons.push(
+          `incomplete: ${target}-targeted artifact: the browser's answer to the access request is ${JSON.stringify(grant ?? null)}, so the granted D3 scenarios did not run`,
+        );
+        code = code || EXIT.FAILED;
+      }
+    }
+    const recorded = evidence.scenarios.length;
+    if (recorded < planned()) {
+      evidence.reasons.push(`incomplete: ${planned() - recorded} planned scenarios were not recorded`);
+      code = code || EXIT.FAILED;
+    }
+  }
   const status = interrupted || code !== EXIT.PASSED ? STATUS.FAILED : STATUS.PASSED;
   return finish(status, code);
 }

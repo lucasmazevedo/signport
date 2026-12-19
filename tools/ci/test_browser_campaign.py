@@ -515,13 +515,32 @@ if sys.argv[2] == "full":
     grant = {"ok": "granted", "refused": "refused", "none": "none"}.get(mode, "granted")
     scenarios = [{"id": "d1 %d" % n, "group": "fixture", "status": "passed"} for n in range(d1)]
     targets = {}
+    auto_by = {"permissions": 4, "onboarding": 22}
+    granted_by = {"permissions": 3, "revocation": 6, "reconciliation": 4}
     for name in ("chrome", "edge"):
-        for n in range(auto):
-            scenarios.append({"id": "%s a%d" % (name, n), "group": "d3-" + suites[n % 4 if n % 4 != 2 and n % 4 != 3 else 0], "status": "passed"})
+        for suite, number in auto_by.items():
+            for n in range(number):
+                entry = {"id": "%s %s a%d" % (name, suite, n), "group": "d3-" + suite, "tier": "auto", "target": name, "status": "passed"}
+                if suite == "onboarding" and n == 0:
+                    entry["observations"] = {"permissionRequest": grant}
+                scenarios.append(entry)
         if grant == "granted":
-            for n in range(granted):
-                scenarios.append({"id": "%s g%d" % (name, n), "group": "d3-" + suites[2 + n % 2], "status": "passed"})
+            for suite, number in granted_by.items():
+                for n in range(number):
+                    scenarios.append({"id": "%s %s g%d" % (name, suite, n), "group": "d3-" + suite, "tier": "granted", "target": name, "status": "passed"})
         targets[name] = {"grant": grant, "unavailable": [] if grant == "granted" else [{"id": "u%d" % n} for n in range(granted)]}
+    if mode == "duplicate":
+        scenarios[-1]["id"] = scenarios[-2]["id"]
+    if mode == "shifted":
+        # one scenario moved from one suite to another keeps the total
+        for item in scenarios:
+            if item.get("group") == "d3-onboarding" and item.get("target") == "edge" and "observations" not in item:
+                item["group"] = "d3-permissions"
+                break
+    if mode == "lying-grant":
+        for item in scenarios:
+            if "observations" in item:
+                item["observations"] = {"permissionRequest": "refused"}
     if mode == "omit":
         scenarios.pop()
     if mode == "failed-d3":
@@ -645,6 +664,9 @@ class BrowserPhase(unittest.TestCase):
             ("executed-human", "need a person"),
             ("shrunk-plan", "not the expected one"),
             ("no-d3", "no D3 section"),
+            ("duplicate", "recorded twice"),
+            ("shifted", "scenarios of the D3 suite"),
+            ("lying-grant", "does not match the probe"),
         ):
             _ops, outcome = self.run_phase("full", mode=mode)
             self.assertFalse(outcome["ok"], mode)

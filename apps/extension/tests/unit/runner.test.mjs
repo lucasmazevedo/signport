@@ -877,13 +877,17 @@ describe("the P3-D3 suites in the campaign accounting", () => {
   it("does not plan, and never counts, the granted scenarios a browser did not grant", async () => {
     const w = world();
     const { exitCode, evidence } = await run({ ...w.deps, d3: d3({ observed: "refused" }) });
-    expect(exitCode).toBe(EXIT.PASSED);
+    // Incomplete, so never PASSED: the harness's own status must not be the claim people quote.
+    expect([exitCode, evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(evidence.reasons.join()).toMatch(/incomplete: chrome-targeted artifact/);
     expect(evidence.counts).toEqual({ passed: D1 + 2 * 3, failed: 0, skipped: 0, blocked: 0 });
     expect(evidence.d3.targets.edge.unavailable).toHaveLength(2);
   });
   it("blocks an auto scenario that was planned and did not run: the campaign is not complete", async () => {
     const w = world();
-    const { evidence } = await run({ ...w.deps, d3: d3({ skip: 1 }) });
+    const { exitCode, evidence } = await run({ ...w.deps, d3: d3({ skip: 1 }) });
+    expect([exitCode, evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(evidence.reasons.join()).toMatch(/2 planned scenarios were not recorded/);
     expect(evidence.counts.blocked).toBe(2);
     expect(evidence.counts.passed).toBe(D1 + 2 * (2 + 2));
   });
