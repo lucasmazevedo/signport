@@ -8,12 +8,10 @@ declare(strict_types=1);
 namespace App\Domain\Documents;
 
 use App\Domain\Accounts\Workspaces;
-use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Tenancy\Actor;
-use App\Domain\Tenancy\TenantContext;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use App\Infrastructure\Storage\IngestedOriginal;
@@ -29,7 +27,8 @@ use Throwable;
  * Intake of documents and versions from a byte stream (MVP-2). The caller passes an actor that it has already
  * authenticated and authorized to act in a tenant: a person in the App, an application in the public API. Nothing here
  * knows a request, a session or a page. The service still checks, under the locks of the decision, that the actor is an
- * active administrator of that tenant, because a refusal of the database must not depend on the caller's care.
+ * active administrator of that tenant (a person) or is allowed by the ApplicationDocumentPolicy (an application, never
+ * a person's identity), because a refusal of the database must not depend on the caller's care.
  *
  * Order: check the actor, store the bytes (bounded memory, nothing visible), then one transaction writes the rows and
  * the audit events. A file whose rows never committed is removed when the rollback is certain, and otherwise left as an
@@ -39,7 +38,7 @@ final readonly class DocumentIntake
 {
     public function __construct(
         private Connection $database,
-        private TenantContext $tenancy,
+        private DocumentAccess $access,
         private OriginalStorage $storage,
         private AuditRecorder $audit,
     ) {}
@@ -55,7 +54,7 @@ final readonly class DocumentIntake
      * @throws DomainRefused not found (tenant, user or label), forbidden (not an administrator)
      * @throws StorageProblem the storage cannot take it
      */
-    public function createDocument(Actor $actor, $stream, #[SensitiveParameter] string $fileName, ?int $declaredBytes = null, ?string $typeLabelId = null): StoredVersion
+    public function createDocument(Actor|ApplicationIdentity $actor, $stream, #[SensitiveParameter] string $fileName, ?int $declaredBytes = null, ?string $typeLabelId = null): StoredVersion
     {
         Locks::decision($this->database, fn (): string => $this->labelFor($actor, $typeLabelId)[0]);
         $versionId = (string) Str::uuid7();
@@ -69,11 +68,12 @@ final readonly class DocumentIntake
                 [$label, $display] = $this->labelFor($actor, $typeLabelId);
                 $documentId = Row::of($this->database->selectOne(
                     'INSERT INTO documents (tenant_id, type_label_id, display_label, file_name, created_by_user_id) VALUES (?, ?, ?, ?, ?) RETURNING id',
-                    [$actor->tenantId, $label, $display, $name, $actor->userId],
+                    [$actor->tenantId, $label, $display, $name, $this->access->creatorUserId($actor)],
                 ))->string('id');
+                $this->access->created($actor, $documentId);
                 $this->insertVersion($actor, $documentId, $versionId, 1, $reference, $stored->sha256, $stored->sizeBytes);
-                $this->audit->record(AuditEvent::DocumentCreated, ActorType::User, $documentId, [], $actor->userId, $actor->tenantId);
-                $this->audit->record(AuditEvent::DocumentVersionAdded, ActorType::User, $versionId, [], $actor->userId, $actor->tenantId);
+                $this->audit->record(AuditEvent::DocumentCreated, $this->access->auditType($actor), $documentId, [], $this->access->auditId($actor), $actor->tenantId);
+                $this->audit->record(AuditEvent::DocumentVersionAdded, $this->access->auditType($actor), $versionId, [], $this->access->auditId($actor), $actor->tenantId);
                 $completed = true;
 
                 return new StoredVersion($documentId, new ImmutableVersion($versionId, $actor->tenantId, 1, $reference, $stored->sha256, $stored->sizeBytes, $display, $documentId));
@@ -96,7 +96,7 @@ final readonly class DocumentIntake
      * @throws DomainRefused not found, forbidden, or conflict when the document is archived
      * @throws StorageProblem
      */
-    public function addVersion(Actor $actor, string $documentId, $stream, ?int $declaredBytes = null): StoredVersion
+    public function addVersion(Actor|ApplicationIdentity $actor, string $documentId, $stream, ?int $declaredBytes = null): StoredVersion
     {
         Locks::decision($this->database, fn (): string => $this->openDocument($actor, $documentId, false));
         $versionId = (string) Str::uuid7();
@@ -113,7 +113,7 @@ final readonly class DocumentIntake
                     [$actor->tenantId, $documentId],
                 ))->int('number');
                 $this->insertVersion($actor, $documentId, $versionId, $number, $reference, $stored->sha256, $stored->sizeBytes);
-                $this->audit->record(AuditEvent::DocumentVersionAdded, ActorType::User, $versionId, [], $actor->userId, $actor->tenantId);
+                $this->audit->record(AuditEvent::DocumentVersionAdded, $this->access->auditType($actor), $versionId, [], $this->access->auditId($actor), $actor->tenantId);
                 $completed = true;
 
                 return new StoredVersion($documentId, new ImmutableVersion($versionId, $actor->tenantId, $number, $reference, $stored->sha256, $stored->sizeBytes, $display, $documentId));
@@ -164,9 +164,9 @@ final readonly class DocumentIntake
     }
 
     /** @return array{string, string} the label id and its text; the actor must be an active administrator */
-    private function labelFor(Actor $actor, ?string $typeLabelId): array
+    private function labelFor(Actor|ApplicationIdentity $actor, ?string $typeLabelId): array
     {
-        $this->tenancy->requireAdministrator($actor);
+        $this->access->authorize($actor, DocumentOperation::Create);
         $row = $typeLabelId === null
             ? $this->database->selectOne(
                 'SELECT id, label FROM document_type_labels WHERE tenant_id = ? ORDER BY (label = ?) DESC, id LIMIT 1',
@@ -179,9 +179,9 @@ final readonly class DocumentIntake
     }
 
     /** The display label of an existing document of the actor's tenant, which must not be archived. */
-    private function openDocument(Actor $actor, string $documentId, bool $forChange): string
+    private function openDocument(Actor|ApplicationIdentity $actor, string $documentId, bool $forChange): string
     {
-        $this->tenancy->requireAdministrator($actor);
+        $this->access->authorize($actor, DocumentOperation::AddVersion, $documentId);
         $row = Row::of($this->database->selectOne(
             'SELECT display_label, archived_at FROM documents WHERE tenant_id = ? AND id = ?'.($forChange ? ' FOR NO KEY UPDATE' : ''),
             [$actor->tenantId, $documentId],
@@ -193,7 +193,7 @@ final readonly class DocumentIntake
         return $row->string('display_label');
     }
 
-    private function insertVersion(Actor $actor, string $documentId, string $versionId, int $number, string $reference, string $sha256, int $size): void
+    private function insertVersion(Actor|ApplicationIdentity $actor, string $documentId, string $versionId, int $number, string $reference, string $sha256, int $size): void
     {
         $this->database->insert(
             'INSERT INTO document_versions (id, tenant_id, document_id, version_number, storage_ref, sha256, size_bytes, immutable_at) '

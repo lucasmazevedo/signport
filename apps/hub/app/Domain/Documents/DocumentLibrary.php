@@ -40,6 +40,7 @@ final readonly class DocumentLibrary
     public function __construct(
         private Connection $database,
         private TenantContext $tenancy,
+        private DocumentAccess $access,
         private OriginalStorage $storage,
         private AuditRecorder $audit,
     ) {}
@@ -102,10 +103,10 @@ final readonly class DocumentLibrary
     }
 
     /** A document with all its versions and the signing requests recorded against them. */
-    public function find(Actor $actor, string $documentId): DocumentDetail
+    public function find(Actor|ApplicationIdentity $actor, string $documentId): DocumentDetail
     {
         return Locks::decision($this->database, function () use ($actor, $documentId): DocumentDetail {
-            $this->tenancy->requireActiveMembership($actor);
+            $this->access->authorize($actor, DocumentOperation::Read, $this->uuid($documentId));
             $row = $this->database->selectOne(self::SUMMARY.'WHERE d.tenant_id = ? AND d.id = ?', [$actor->tenantId, $this->uuid($documentId)]);
             $summary = $this->summary(Row::of($row ?? throw DomainRefused::notFound()));
             $versions = array_values(array_map(static function (mixed $row): VersionInfo {
@@ -141,14 +142,14 @@ final readonly class DocumentLibrary
      * @throws DomainRefused not found
      * @throws StorageProblem the file is missing or does not match its record
      */
-    public function content(Actor $actor, string $documentId, int $versionNumber, string $kind = 'download'): VersionContent
+    public function content(Actor|ApplicationIdentity $actor, string $documentId, int $versionNumber, string $kind = 'download'): VersionContent
     {
         if (! in_array($kind, ['download', 'preview'], true)) {
             throw new \InvalidArgumentException('unknown kind of read');
         }
 
         return Locks::decision($this->database, function () use ($actor, $documentId, $versionNumber, $kind): VersionContent {
-            $this->tenancy->requireActiveMembership($actor);
+            $this->access->authorize($actor, DocumentOperation::Read, $this->uuid($documentId));
             $row = Row::of($this->database->selectOne(
                 'SELECT v.id, v.version_number, v.storage_ref, v.sha256, v.size_bytes, d.file_name '
                 .'FROM document_versions v JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id '
@@ -156,7 +157,7 @@ final readonly class DocumentLibrary
                 [$actor->tenantId, $this->uuid($documentId), $versionNumber],
             ) ?? throw DomainRefused::notFound());
             $bytes = $this->storage->read($row->string('storage_ref'), $row->string('sha256'), $row->int('size_bytes'));
-            $this->audit->record(AuditEvent::DocumentDownloaded, ActorType::User, $row->string('id'), ['kind' => $kind], $actor->userId, $actor->tenantId);
+            $this->audit->record(AuditEvent::DocumentDownloaded, $this->access->auditType($actor), $row->string('id'), ['kind' => $kind], $this->access->auditId($actor), $actor->tenantId);
 
             return new VersionContent($bytes, $row->string('sha256'), $row->int('version_number'), FileName::download($row->string('file_name'), $row->int('version_number')));
         });

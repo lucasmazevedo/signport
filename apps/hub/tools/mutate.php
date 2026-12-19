@@ -101,6 +101,9 @@ $library = 'app/Domain/Documents/DocumentLibrary.php';
 $uploadRoutes = 'app/Http/UploadRoutes.php';
 $uploadController = 'app/Http/Controllers/Web/Documents/DocumentUploadController.php';
 $fileController = 'app/Http/Controllers/Web/Documents/DocumentFileController.php';
+$access = 'app/Domain/Documents/DocumentAccess.php';
+$denyPolicy = 'app/Domain/Documents/DenyApplicationDocuments.php';
+$applicationTests = ['tests/Integration/DocumentApplicationAccessTest.php'];
 $documentMigration = 'database/migrations/2026_12_19_000010_add_document_metadata.php';
 $concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
 $dispatch = ['tests/Integration/EngineDispatchTest.php'];
@@ -377,7 +380,7 @@ $mutations = [
     [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
     // MVP-2 documents: ownership and tenant, authorization, limits, integrity and immutability.
-    [$intake, "\$this->tenancy->requireAdministrator(\$actor);\n        \$row = \$typeLabelId === null", "\$this->tenancy->requireActiveMembership(\$actor);\n        \$row = \$typeLabelId === null", $documentTests],
+    [$intake, '$this->access->authorize($actor, DocumentOperation::Create);', '$this->access->authorize($actor, DocumentOperation::Read);', $documentTests],
     [$intake, "if (\$row->nullableString('archived_at') !== null) {\n            throw DomainRefused::conflict('the document is archived');", "if (false) {\n            throw DomainRefused::conflict('the document is archived');", $documentTests],
     [$intake, 'if ($declaredBytes !== null && $declaredBytes !== $stored->sizeBytes) {', 'if (false) {', $documentTests],
     [$intake, "'SELECT display_label, archived_at FROM documents WHERE tenant_id = ? AND id = ?'", "'SELECT display_label, archived_at FROM documents WHERE ? IS NOT NULL AND id = ?'", $documentTests],
@@ -387,7 +390,7 @@ $mutations = [
     [$library, "'SELECT archived_at FROM documents WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE'", "'SELECT archived_at FROM documents WHERE ? IS NOT NULL AND id = ? FOR NO KEY UPDATE'", $documentTests],
     [$library, "\$this->tenancy->requireAdministrator(\$actor);\n            \$row = Row::of(\$this->database->selectOne(\n                'SELECT archived_at", "\$this->tenancy->requireActiveMembership(\$actor);\n            \$row = Row::of(\$this->database->selectOne(\n                'SELECT archived_at", $documentTests],
     [$library, 'if ($open !== null) {', 'if (false) {', $documentTests],
-    [$library, '$this->audit->record(AuditEvent::DocumentDownloaded, ActorType::User, $row->string(\'id\'), [\'kind\' => $kind]', '$this->audit->record(AuditEvent::DocumentVersionAdded, ActorType::User, $row->string(\'id\'), []', $documentTests],
+    [$library, '$this->audit->record(AuditEvent::DocumentDownloaded, $this->access->auditType($actor), $row->string(\'id\'), [\'kind\' => $kind]', '$this->audit->record(AuditEvent::DocumentVersionAdded, $this->access->auditType($actor), $row->string(\'id\'), []', $documentTests],
     [$library, "\$cursor !== null && preg_match('/\\A[0-9a-f]{8}", "\$cursor !== null && false && preg_match('/\\A[0-9a-f]{8}", $documentTests],
     [$originals, '|| ! hash_equals($sha256, hash(\'sha256\', $bytes))', '', $documentTests],
     [$originals, 'if ($total > $this->maxBytes) {', 'if ($total > $this->maxBytes + 1) {', $documentTests],
@@ -409,6 +412,16 @@ $mutations = [
     [$documentMigration, "'id', 'tenant_id', 'type_label_id', 'display_label', 'file_name', 'created_by_user_id', 'created_at');", "'id', 'tenant_id', 'type_label_id', 'display_label', 'created_by_user_id', 'created_at');", $documentTests],
     [$documentMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('archived_at');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('nothing');", $documentTests],
     [$documentMigration, 'FOR EACH ROW EXECUTE FUNCTION document_versions_archived_guard();', 'FOR EACH ROW WHEN (false) EXECUTE FUNCTION document_versions_archived_guard();', $documentTests],
+    // The identity of the writer: an application is never a person and is refused unless the policy allows it.
+    [$access, '$this->applications->authorize($this->database, $who, $operation, $documentId);', '', $applicationTests],
+    [$access, '$this->applications->created($this->database, $who, $documentId);', '', $applicationTests],
+    [$access, 'ActorType::User : ActorType::Application', 'ActorType::User : ActorType::User', $applicationTests],
+    [$access, '$who instanceof Actor ? $who->userId : $who->applicationId', '$who instanceof Actor ? $who->userId : $who->tenantId', $applicationTests],
+    [$access, '$who instanceof Actor ? $who->userId : null', '$who instanceof Actor ? $who->userId : $who->tenantId', $applicationTests],
+    [$access, '$this->tenancy->requireAdministrator($who)', '$this->tenancy->requireActiveMembership($who)', $documentTests],
+    [$access, 'if ($this->database->transactionLevel() === 0) {', 'if (false) {', $applicationTests],
+    [$denyPolicy, "?string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "?string \$documentId): void\n    {\n        return;", $applicationTests],
+    [$denyPolicy, "ApplicationIdentity \$application, string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "ApplicationIdentity \$application, string \$documentId): void\n    {\n        return;", $applicationTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],

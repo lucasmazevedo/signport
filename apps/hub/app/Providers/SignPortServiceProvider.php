@@ -9,6 +9,8 @@ namespace App\Providers;
 
 use App\Domain\Accounts\AccountTokens;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\Documents\ApplicationDocumentPolicy;
+use App\Domain\Documents\DenyApplicationDocuments;
 use App\Domain\Engine\EngineObservations;
 use App\Domain\Engine\EngineTiming;
 use App\Domain\Installation\IdentityConfiguration;
@@ -82,6 +84,9 @@ final class SignPortServiceProvider extends ServiceProvider
                 fn (): ServiceGate => $this->app->make(ServiceGate::class),
             );
         });
+
+        // No application may use documents until MVP-3 binds its own policy (README, "Documentos").
+        $this->app->bind(ApplicationDocumentPolicy::class, DenyApplicationDocuments::class);
 
         $this->app->bind(OriginalStorage::class, fn (): OriginalStorage => new OriginalStorage(
             $this->path('document_storage_dir'),
