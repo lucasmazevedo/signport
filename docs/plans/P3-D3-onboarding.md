@@ -34,7 +34,7 @@ Preserved: `OperationalSigning` false; PKCS#11 list empty; protocols 1 and 2, th
 
 Node level, with fakes for storage, permissions, scripting and the host, and with the exact bytes of the host's golden file for the trust actions:
 
-- Extension tests **844 passed, 3 skipped** (22 files); typecheck and lint clean; `deps:check` unchanged.
+- Extension tests **843 passed, 3 skipped** (22 files); typecheck and lint clean; `deps:check` unchanged.
 - **Mutation campaign (`pnpm run mutate`): 72/72 killed** (run in CI by the new non-Quick step of the extension job), 1 examined and equivalent and recorded in the tool (the removal asks the host for the instance that storage names, which cannot matter because the approval is deleted first). Targets: origin equality including the port, loopback and address refusals, stored-entry validation, the permission and trust an approval needs, rollback of a failed registration, the order of a revocation, what a revocation says when the host fails, reconciliation, the sender rule and the negotiation of the trust actions.
 - Artifact checks: 4 artifacts, **101/101 negative controls rejected** (81 before; 20 new: options page, inert script, `localhost` policy of both artifacts, optional host permission, file allow-list).
 - Defects found by the tests while writing them and fixed: a trailing-dot host was accepted as an origin; an approval removal also unregistered the script before pending ports were closed; reconciliation compared only ids and not the pattern, file, frame and world of a registration.
