@@ -459,6 +459,71 @@ def _read_line(supervised, end, now):
         supervised.buffer += data
 
 
+D3_TARGETS = ("chrome", "edge")
+D3_AUTO_PER_TARGET = 26
+D3_GRANTED_PER_TARGET = 13
+D3_HUMAN_LISTED = 7
+D3_SUITES = ("permissions", "onboarding", "revocation", "reconciliation")
+
+
+def check_d3(evidence, d1_planned):
+    """The P3-D3 part of the full result. The evidence is a claim of the harness: this only decides whether the claim is
+    COMPLETE and CONSISTENT, never that it is true. Returns the number of scenarios that must have passed, or None when the
+    claim is too broken to say, and the problems.
+
+    - the plan must be the one this supervisor expects (a harness that shrinks its own catalog cannot shrink the count);
+    - each target must report what its browser did with the automated access request: granted (then every granted-tier
+      scenario ran and passed) or refused (then every one is listed as unavailable and none is counted as passed); any other
+      answer (no answer, inconsistent) is not a result;
+    - the scenario list itself is counted here, by suite, apart from the harness's own counters;
+    - the properties only a person can establish are listed and none of them is marked as executed."""
+    problems = []
+    d3 = evidence.get("d3")
+    if not isinstance(d3, dict):
+        return None, ["the harness result has no D3 section"]
+    if d3.get("plan") != {"auto": D3_AUTO_PER_TARGET, "granted": D3_GRANTED_PER_TARGET, "humanRequired": D3_HUMAN_LISTED}:
+        problems.append(f"the D3 plan is {d3.get('plan')!r}, not the expected one")
+    targets = d3.get("targets")
+    granted = 0
+    if not isinstance(targets, dict) or sorted(targets) != sorted(D3_TARGETS):
+        return None, problems + ["the D3 result does not cover exactly the two targets"]
+    for name in D3_TARGETS:
+        entry = targets[name]
+        if not isinstance(entry, dict):
+            return None, problems + [f"the D3 result of {name} is not an object"]
+        unavailable = entry.get("unavailable")
+        if entry.get("grant") == "granted":
+            granted += 1
+            if unavailable != []:
+                problems.append(f"{name}: the access was granted but scenarios are listed unavailable")
+        elif entry.get("grant") == "refused":
+            if not isinstance(unavailable, list) or len(unavailable) != D3_GRANTED_PER_TARGET:
+                problems.append(f"{name}: the access was refused but the granted scenarios are not all listed as unavailable")
+            # Not a failure of the product, but the campaign did not produce the evidence: it cannot be approved as complete.
+            problems.append(f"campaign incomplete: {name}: the browser did not grant the automated access request, so {D3_GRANTED_PER_TARGET} D3 scenarios (grant granularity, revocation, reconciliation) did not run; they need the branded-browser procedure")
+        else:
+            problems.append(f"{name}: the browser's answer to the access request is {entry.get('grant')!r}, which is not a result")
+    expected_d3 = len(D3_TARGETS) * D3_AUTO_PER_TARGET + granted * D3_GRANTED_PER_TARGET
+    scenarios = evidence.get("scenarios")
+    if not isinstance(scenarios, list) or not all(isinstance(item, dict) for item in scenarios):
+        return None, problems + ["the harness result has no scenario list"]
+    d3_scenarios = [item for item in scenarios if str(item.get("group", "")).startswith("d3-")]
+    if len(d3_scenarios) != expected_d3:
+        problems.append(f"{len(d3_scenarios)} D3 scenarios were recorded, expected {expected_d3}")
+    if len(scenarios) - len(d3_scenarios) != d1_planned:
+        problems.append(f"{len(scenarios) - len(d3_scenarios)} D1 scenarios were recorded, expected {d1_planned}")
+    if any(item.get("status") != "passed" for item in scenarios):
+        problems.append("a recorded scenario did not pass")
+    seen = {suite: sum(1 for item in d3_scenarios if item.get("group") == f"d3-{suite}") for suite in D3_SUITES}
+    for suite, number in seen.items():
+        if number == 0 and granted == len(D3_TARGETS):
+            problems.append(f"no scenario of the D3 suite {suite} was recorded")
+    human = d3.get("humanRequired")
+    if not isinstance(human, list) or len(human) != D3_HUMAN_LISTED or not all(isinstance(item, dict) and str(item.get("status", "")).startswith("not executed") for item in human):
+        problems.append("the properties that need a person are not all listed as not executed")
+    return d1_planned + expected_d3, problems
+
+
 def check_result(evidence, scope, planned):
     """The harness evidence is an untrusted claim: it can only FAIL the phase, and a pass needs the exact expected shape."""
     problems = []
@@ -476,8 +541,10 @@ def check_result(evidence, scope, planned):
         if evidence.get("scope") != "smoke" or counts.get("passed") != 3 or counts.get("failed") != 0:
             problems.append(f"smoke counts are {counts}")
     elif scope == "full":
-        if counts.get("passed") != planned or any(counts.get(k) for k in ("failed", "skipped", "blocked")):
-            problems.append(f"full counts are {counts}, expected {planned} passed")
+        expected, d3_problems = check_d3(evidence, planned)
+        problems += d3_problems
+        if expected is not None and (counts.get("passed") != expected or any(counts.get(k) for k in ("failed", "skipped", "blocked"))):
+            problems.append(f"full counts are {counts}, expected {expected} passed")
     if evidence["cleanup"].get("ok") is not True:
         problems.append("the harness cleanup is not ok")
     browser = evidence["browser"]
@@ -556,7 +623,7 @@ def run_browser_phase(scope, ops, planned, now=time.monotonic, sleep=time.sleep)
             problems.append(f"the launcher claim could not be read: {str(error)[:120]}")
         try:
             evidence = ops.read_result()
-            outcome["result"] = {k: evidence.get(k) for k in ("status", "executed", "scope", "counts", "reasons", "isolation", "browser", "launch", "cleanup", "registrationsUnchanged", "artifacts")}
+            outcome["result"] = {k: evidence.get(k) for k in ("status", "executed", "scope", "counts", "reasons", "isolation", "browser", "launch", "cleanup", "registrationsUnchanged", "artifacts", "suites", "d3")}
             outcome["resultScenarios"] = [{"id": s.get("id"), "status": s.get("status"), "failures": (s.get("failures") or [])[:3]} for s in evidence.get("scenarios", []) if s.get("status") != "passed"][:30]
             problems += check_result(evidence, scope, planned)
         except (Refusal, OSError, TypeError, AttributeError) as error:

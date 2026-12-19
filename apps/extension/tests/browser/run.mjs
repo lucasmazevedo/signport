@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url";
 import { BROWSERS } from "../../scripts/artifacts.mjs";
 import { loadEvidence } from "../../scripts/evidence.mjs";
 import { inventory, inventoryDigest, readFiles } from "../../scripts/inventory.mjs";
+import { humanRequired, runD3, suiteCounts } from "./d3-run.mjs";
+import { D3_AUTO, D3_GRANTED, HUMAN } from "./d3-scenarios.mjs";
 import { driver } from "./driver.mjs";
 import { buildScenarios, counts, fixtureDigests } from "./fixtures.mjs";
 import * as identity from "./identity.mjs";
@@ -75,6 +77,14 @@ const { exitCode, evidence } = await run({
   identity,
   driver,
   plan,
+  // P3-D3: counted and reported apart from the D1 scenarios above.
+  d3: {
+    run: runD3,
+    suiteCounts,
+    auto: D3_AUTO.length,
+    granted: D3_GRANTED.length,
+    humanRequired: humanRequired(HUMAN),
+  },
   targets: BROWSERS,
   host: "org.signport.extensiontest",
   otherId: "01936f3c-0000-7000-8000-0000000000dd",

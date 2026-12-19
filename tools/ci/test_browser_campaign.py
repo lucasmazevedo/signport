@@ -508,6 +508,37 @@ for phase in ("browser-up", "host-live"):
 result = {"status": "PASSED", "executed": True, "scope": sys.argv[2], "reasons": [], "counts": json.loads(sys.argv[3]),
           "cleanup": {"ok": True}, "browser": {"treeVerifiedAfterRun": True}, "registrationsUnchanged": True,
           "isolation": {"status": "passed"}, "scenarios": []}
+if sys.argv[2] == "full":
+    spec = json.loads(sys.argv[4])
+    d1, auto, granted, human = spec["d1"], spec["auto"], spec["granted"], spec["human"]
+    suites = ["permissions", "onboarding", "revocation", "reconciliation"]
+    grant = {"ok": "granted", "refused": "refused", "none": "none"}.get(mode, "granted")
+    scenarios = [{"id": "d1 %d" % n, "group": "fixture", "status": "passed"} for n in range(d1)]
+    targets = {}
+    for name in ("chrome", "edge"):
+        for n in range(auto):
+            scenarios.append({"id": "%s a%d" % (name, n), "group": "d3-" + suites[n % 4 if n % 4 != 2 and n % 4 != 3 else 0], "status": "passed"})
+        if grant == "granted":
+            for n in range(granted):
+                scenarios.append({"id": "%s g%d" % (name, n), "group": "d3-" + suites[2 + n % 2], "status": "passed"})
+        targets[name] = {"grant": grant, "unavailable": [] if grant == "granted" else [{"id": "u%d" % n} for n in range(granted)]}
+    if mode == "omit":
+        scenarios.pop()
+    if mode == "failed-d3":
+        scenarios[-1]["status"] = "failed"
+    if mode == "unlisted-human":
+        human = 0
+    result["d3"] = {"plan": {"auto": auto, "granted": granted, "humanRequired": 7}, "targets": targets,
+                    "humanRequired": [{"property": "p%d" % n, "status": "not executed: needs a person"} for n in range(human)]}
+    if mode == "shrunk-plan":
+        result["d3"]["plan"]["auto"] = auto - 1
+    if mode == "executed-human":
+        result["d3"]["humanRequired"][0]["status"] = "passed"
+    if mode == "no-d3":
+        del result["d3"]
+    result["scenarios"] = scenarios
+    n_passed = sum(1 for s in scenarios if s["status"] == "passed")
+    result["counts"] = {"passed": n_passed, "failed": len(scenarios) - n_passed, "skipped": 0, "blocked": 0}
 if mode == "bad-result":
     result["counts"]["failed"] = 1
 fd = os.open(os.path.join(os.environ["RESULT"], "browser-evidence.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -532,7 +563,8 @@ class FakeOps:
     def argv(self, mode, isolated, mounted=True, scope="smoke"):
         self.scope = scope
         counts = self.counts if scope == "smoke" else {"passed": 146, "failed": 0, "skipped": 0, "blocked": 0}
-        return [PY, "-I", self.script, self.mode, scope, json.dumps(counts)]
+        spec = {"d1": 146, "auto": bc.D3_AUTO_PER_TARGET, "granted": bc.D3_GRANTED_PER_TARGET, "human": bc.D3_HUMAN_LISTED}
+        return [PY, "-I", self.script, self.mode, scope, json.dumps(counts), json.dumps(spec)]
 
     def environment(self):
         return {"RESULT": self.results, "PATH": "/usr/bin:/bin"}
@@ -594,7 +626,29 @@ class BrowserPhase(unittest.TestCase):
     def test_a_full_phase_needs_every_planned_scenario(self):
         _ops, outcome = self.run_phase("full")
         self.assertTrue(outcome["ok"], outcome["problems"])
-        self.assertEqual(outcome["result"]["counts"]["passed"], 146)
+        self.assertEqual(outcome["result"]["counts"]["passed"], 146 + 2 * (bc.D3_AUTO_PER_TARGET + bc.D3_GRANTED_PER_TARGET))
+
+    def test_a_refused_access_request_is_an_incomplete_campaign_never_an_approved_one(self):
+        _ops, outcome = self.run_phase("full", mode="refused")
+        self.assertFalse(outcome["ok"])
+        self.assertIn("campaign incomplete", " ".join(outcome["problems"]))
+        # What did run is still reported, and not one unavailable scenario is counted as passed.
+        self.assertEqual(outcome["result"]["counts"]["passed"], 146 + 2 * bc.D3_AUTO_PER_TARGET)
+        self.assertEqual(outcome["result"]["d3"]["targets"]["chrome"]["grant"], "refused")
+
+    def test_an_incomplete_inconsistent_or_unobserved_d3_result_fails_the_phase(self):
+        for mode, message in (
+            ("none", "not a result"),
+            ("omit", "D3 scenarios were recorded"),
+            ("failed-d3", "did not pass"),
+            ("unlisted-human", "need a person"),
+            ("executed-human", "need a person"),
+            ("shrunk-plan", "not the expected one"),
+            ("no-d3", "no D3 section"),
+        ):
+            _ops, outcome = self.run_phase("full", mode=mode)
+            self.assertFalse(outcome["ok"], mode)
+            self.assertIn(message, " ".join(outcome["problems"]), mode)
 
     def test_a_failed_assessment_aborts_the_harness_and_fails_the_phase(self):
         ops, outcome = self.run_phase(observe_ok=False)
@@ -636,7 +690,7 @@ class BrowserPhase(unittest.TestCase):
             self.assertTrue(bc.check_result({**good, key: value}, "smoke", 146), key)
         full = {**good, "scope": None, "counts": {"passed": 145, "failed": 0, "skipped": 0, "blocked": 1}}
         self.assertTrue(bc.check_result(full, "full", 146))
-        self.assertEqual(bc.check_result({**full, "counts": {"passed": 146, "failed": 0, "skipped": 0, "blocked": 0}}, "full", 146), [])
+        self.assertTrue(bc.check_result({**full, "counts": {"passed": 146, "failed": 0, "skipped": 0, "blocked": 0}}, "full", 146))  # no D3 section
         self.assertTrue(bc.check_result("PASSED", "full", 146))
 
 

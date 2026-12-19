@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The accounting of the P3-D3 browser scenarios, with a fake browser. What is proved here is the control flow: every
+// scenario is run or listed as unavailable, nothing that did not run is a success, and a failure is a failure. What the
+// scenarios assert about a real browser is established only by the browser run itself.
+import { describe, expect, it } from "vitest";
+import { createChecker, humanRequired, plannedFor, runD3, suiteCounts } from "../browser/d3-run.mjs";
+import { catalogProblems, D3_AUTO, D3_GRANTED, d3Counts, HUMAN, SUITES, TEXT } from "../browser/d3-scenarios.mjs";
+
+const pass = async () => {};
+const scenario = (id, extra = {}) => ({ id, suite: "onboarding", tier: "auto", run: pass, ...extra });
+
+/** A ctx whose browser is a fake: `kitFor` gives the kit of a profile; every open/close is logged. */
+function setup({ catalog, kit = () => ({}), stopAfter = Number.POSITIVE_INFINITY, deadlineMs } = {}) {
+  const log = [];
+  const records = [];
+  const evidence = {};
+  let opens = 0;
+  const makeSession = (name) => ({
+    kit: async () => ({
+      openOptions: async () => ({ close: async () => log.push(`page-close ${name}`) }),
+      ...kit(name),
+    }),
+    close: async () => log.push(`close ${name}`),
+  });
+  const ctx = {
+    target: "chrome",
+    label: "Chrome label",
+    catalog,
+    deadlineMs,
+    evidence,
+    deps: {
+      clock: { setTimeout, clearTimeout },
+      fs: {
+        resetState: async (_space, _processes, id, world) => log.push(`reset ${id} ${JSON.stringify(world)}`),
+        readTrace: async () => [],
+      },
+    },
+    open: async (name) => {
+      opens += 1;
+      log.push(`open ${name}`);
+      return { space: { name }, session: makeSession(name), name };
+    },
+    reopen: async (opened) => {
+      log.push(`reopen ${opened.name}`);
+      opened.session = makeSession(`${opened.name} again`);
+    },
+    registerHost: async () => log.push("register"),
+    clearHost: async () => log.push("clear"),
+    record: (entry, failures, extra) =>
+      records.push({ ...entry, ...extra, status: failures.length === 0 ? "passed" : "failed", failures }),
+    stopped: () => records.length >= stopAfter,
+  };
+  return { ctx, log, records, evidence, opens: () => opens };
+}
+
+const probeWith = (outcome) =>
+  scenario("probe", {
+    probe: true,
+    async run(k) {
+      k.observe("permissionRequest", outcome);
+    },
+  });
+
+describe("the catalog", () => {
+  it("has no duplicate id, unknown suite or tier, and every scenario can run", () => {
+    expect(catalogProblems()).toEqual([]);
+    expect(catalogProblems([scenario("a"), scenario("a")])).toEqual(["duplicate id a"]);
+    expect(catalogProblems([{ ...scenario("b"), suite: "x" }])).toEqual(["b: unknown suite x"]);
+    expect(catalogProblems([{ ...scenario("c"), run: undefined }])).toEqual(["c: no run"]);
+  });
+  it("counts by suite and tier, and the numbers add up", () => {
+    const counts = d3Counts();
+    expect(counts.auto).toBe(D3_AUTO.length);
+    expect(counts.granted).toBe(D3_GRANTED.length);
+    expect(counts.human).toBe(HUMAN.length);
+    for (const suite of SUITES) {
+      expect(counts.bySuite[suite].auto + counts.bySuite[suite].granted).toBeGreaterThan(0);
+    }
+    expect(SUITES.reduce((n, suite) => n + counts.bySuite[suite].auto + counts.bySuite[suite].granted, 0)).toBe(
+      counts.auto + counts.granted,
+    );
+  });
+  it("covers each required situation of the onboarding, revocation and reconciliation", () => {
+    const ids = [...D3_AUTO, ...D3_GRANTED].map((entry) => entry.id).join("\n");
+    for (const needed of [
+      /desktop available/,
+      /desktop missing/,
+      /old/,
+      /incompatible protocol/,
+      /not an address/,
+      /http refused/,
+      /credentials refused/,
+      /path refused/,
+      /wildcard refused/,
+      /IP address refused/,
+      /loopback refused/,
+      /unknown to the Desktop/,
+      /site recognised/,
+      /editing the address/,
+      /disconnects during the verification/,
+      /malformed answer/,
+      /wrong request id/,
+      /INTERNAL_ERROR/,
+      /INSTANCE_UNTRUSTED/,
+      /does not answer in time/,
+      /cancelling the removal/,
+      /confirmed removal/,
+      /declined in the Desktop/,
+      /registry changed during/,
+      /disconnects during the removal/,
+      /double click/,
+      /browser restart/,
+      /service worker restart/,
+      /removed outside the extension/,
+      /does not revive/,
+      /default port/,
+      /another port/,
+      /subframes and navigation/,
+    ]) {
+      expect(ids, String(needed)).toMatch(needed);
+    }
+  });
+  it("lists what only a person can establish, and never as a scenario", () => {
+    expect(HUMAN.length).toBeGreaterThanOrEqual(6);
+    expect(humanRequired().every((entry) => /not executed/.test(entry.status))).toBe(true);
+    expect([...D3_AUTO, ...D3_GRANTED].some((entry) => HUMAN.includes(entry.id))).toBe(false);
+  });
+  it("uses the exact texts of the options page", () => {
+    expect("O SignPort Desktop ainda não reconhece este site").toMatch(TEXT.unknown);
+  });
+});
+
+describe("the checker", () => {
+  it("collects failures instead of throwing, with bounded values", () => {
+    const t = createChecker();
+    t.eq([1], [2], "eq");
+    t.ok(false, "ok");
+    t.match("x".repeat(500), /y/, "match");
+    t.eq({ a: 1 }, { a: 1 }, "same");
+    expect(t.failures).toHaveLength(3);
+    expect(t.failures.every((failure) => failure.length < 260)).toBe(true);
+  });
+});
+
+describe("running the scenarios of one target", () => {
+  const catalog = {
+    auto: [
+      scenario("a"),
+      scenario("b", { registration: "none" }),
+      probeWith("granted"),
+      scenario("late", { dedicated: true }),
+    ],
+    granted: [
+      scenario("g1", { tier: "granted", suite: "revocation" }),
+      scenario("g2", { tier: "granted", suite: "reconciliation" }),
+    ],
+  };
+  it("runs every scenario when the access was granted, in a fixed order, each profile closed", async () => {
+    const w = setup({ catalog });
+    await runD3(w.ctx);
+    expect(w.records.map((entry) => entry.id)).toEqual([
+      "chrome: a",
+      "chrome: b",
+      "chrome: probe",
+      "chrome: g1",
+      "chrome: g2",
+      "chrome: late",
+    ]);
+    expect(w.records.every((entry) => entry.status === "passed")).toBe(true);
+    expect(w.evidence).toMatchObject({ grant: "granted", unavailable: [] });
+    const opens = w.log.filter((line) => line.startsWith("open "));
+    expect(opens).toEqual([
+      "open chrome d3 profile",
+      "open chrome d3 probe profile",
+      "open chrome d3 revocation profile",
+      "open chrome d3 reconciliation profile",
+      "open chrome d3 late profile",
+    ]);
+    expect(w.log.filter((line) => line.startsWith("close "))).toHaveLength(opens.length);
+    expect(w.log).toContain("clear");
+    expect(w.records[0]).toMatchObject({ group: "d3-onboarding", suite: "onboarding", tier: "auto", target: "chrome" });
+  });
+  it.each(["refused", "none", undefined])(
+    "lists the granted scenarios as unavailable, not as passed, when the browser answered %s",
+    async (outcome) => {
+      const c = { ...catalog, auto: [probeWith(outcome)] };
+      const w = setup({ catalog: c });
+      await runD3(w.ctx);
+      expect(w.records.map((entry) => entry.id)).toEqual(["chrome: probe"]);
+      expect(w.evidence.grant).toBe(outcome ?? "none");
+      expect(w.evidence.unavailable.map((entry) => entry.id)).toEqual(["chrome: g1", "chrome: g2"]);
+      expect(w.evidence.unavailable[0].reason).toMatch(/did not grant/);
+      expect(plannedFor(w.evidence.grant)).toMatchObject({ granted: 0 });
+    },
+  );
+  it("does not trust a grant the probe's own checks contradicted", async () => {
+    const c = {
+      ...catalog,
+      auto: [
+        scenario("probe", {
+          probe: true,
+          async run(k, t) {
+            k.observe("permissionRequest", "granted");
+            t.ok(false, "inconsistent");
+          },
+        }),
+      ],
+    };
+    const w = setup({ catalog: c });
+    await runD3(w.ctx);
+    expect(w.evidence.grant).toBe("inconsistent");
+    expect(w.records[0].status).toBe("failed");
+    expect(w.evidence.unavailable).toHaveLength(2);
+  });
+  it("records an exception and a failed check as failed scenarios and goes on", async () => {
+    const c = {
+      auto: [
+        scenario("boom", {
+          async run() {
+            throw new Error("selector not found: ".concat("x".repeat(400)));
+          },
+        }),
+        scenario("bad", {
+          async run(_k, t) {
+            t.eq(1, 2, "one is two");
+          },
+        }),
+        scenario("fine"),
+      ],
+      granted: [],
+    };
+    const w = setup({ catalog: c });
+    await runD3(w.ctx);
+    expect(w.records.map((entry) => entry.status)).toEqual(["failed", "failed", "passed"]);
+    expect(w.records[0].failures[0]).toMatch(/^scenario error: selector not found/);
+    expect(w.records[0].failures[0].length).toBeLessThan(260);
+  });
+  it("fails a scenario that hangs instead of stalling the campaign", async () => {
+    const c = { auto: [scenario("hang", { run: () => new Promise(() => {}) })], granted: [] };
+    const w = setup({ catalog: c, deadlineMs: 20 });
+    await runD3(w.ctx);
+    expect(w.records[0]).toMatchObject({ status: "failed" });
+    expect(w.records[0].failures[0]).toMatch(/exceeded its deadline/);
+  });
+  it("hands the scenario its synthetic registry and its processes, and keeps what it observed", async () => {
+    const c = {
+      auto: [
+        scenario("s", {
+          world: { dual: true, trust: { "https://a.example.invalid": "i" } },
+          async run(k) {
+            k.observe("x", 1);
+          },
+        }),
+      ],
+      granted: [],
+    };
+    const w = setup({ catalog: c });
+    await runD3(w.ctx);
+    expect(w.log).toContain('reset s {"dual":true,"trust":{"https://a.example.invalid":"i"}}');
+    expect(w.records[0].observations).toEqual({ x: 1 });
+    expect(w.evidence.observations).toEqual({ s: { x: 1 } });
+  });
+  it("restarts the browser on the same profile and gives the scenario a fresh page", async () => {
+    const seen = [];
+    const c = {
+      auto: [
+        scenario("restart", {
+          async run(k) {
+            seen.push(k.page);
+            await k.restartBrowser();
+            seen.push(k.page);
+          },
+        }),
+      ],
+      granted: [],
+    };
+    const w = setup({ catalog: c });
+    await runD3(w.ctx);
+    expect(w.log).toContain("reopen chrome d3 profile");
+    expect(seen[0]).not.toBe(seen[1]);
+    expect(w.records[0].status).toBe("passed");
+  });
+  it("stops at an interruption and neither records nor lists what it did not run", async () => {
+    const w = setup({ catalog, stopAfter: 1 });
+    await runD3(w.ctx);
+    expect(w.records).toHaveLength(1);
+    expect(w.evidence.unavailable).toEqual([]);
+  });
+});
+
+describe("the suites in the report", () => {
+  it("separates D1 from each D3 suite and counts failures apart", () => {
+    const counts = suiteCounts([
+      { group: "fixture", status: "passed" },
+      { group: "basic", status: "failed" },
+      { group: "d3-onboarding", status: "passed" },
+      { group: "d3-onboarding", status: "failed" },
+      { group: "d3-reconciliation", status: "passed" },
+    ]);
+    expect(counts.d1).toEqual({ passed: 1, failed: 1 });
+    expect(counts["d3-onboarding"]).toEqual({ passed: 1, failed: 1 });
+    expect(counts["d3-reconciliation"]).toEqual({ passed: 1, failed: 0 });
+    expect(counts["d3-permissions"]).toEqual({ passed: 0, failed: 0 });
+  });
+});
+
+describe("the supervisor and the catalog agree on the plan", () => {
+  it("expects exactly the number of scenarios the catalog holds, so a shrunk catalog cannot pass", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const source = readFileSync(
+      fileURLToPath(new URL("../../../../tools/ci/browser_campaign.py", import.meta.url)),
+      "utf8",
+    );
+    const constant = (name) => Number(new RegExp(`^${name} = (\\d+)$`, "m").exec(source)?.[1]);
+    expect(constant("D3_AUTO_PER_TARGET")).toBe(D3_AUTO.length);
+    expect(constant("D3_GRANTED_PER_TARGET")).toBe(D3_GRANTED.length);
+    expect(constant("D3_HUMAN_LISTED")).toBe(HUMAN.length);
+    expect(constant("PLANNED_SCENARIOS")).toBe(146);
+  });
+});
+
+describe("the time budget of a target", () => {
+  it("records the scenarios it has no time for as failed, in order, and never as passed", async () => {
+    let clock = 0;
+    const catalog = {
+      auto: [
+        scenario("first", {
+          async run() {
+            clock += 100;
+          },
+        }),
+        scenario("second"),
+        scenario("third"),
+      ],
+      granted: [],
+    };
+    const w = setup({ catalog });
+    w.ctx.budgetMs = 50;
+    w.ctx.now = () => clock;
+    await runD3(w.ctx);
+    expect(w.records.map((entry) => [entry.id, entry.status])).toEqual([
+      ["chrome: first", "passed"],
+      ["chrome: second", "failed"],
+      ["chrome: third", "failed"],
+    ]);
+    expect(w.records[1].failures[0]).toMatch(/budget .* exhausted/);
+  });
+});
