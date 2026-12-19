@@ -161,9 +161,18 @@ public sealed class ConsumeTests : IDisposable
 
     private static readonly TimeSpan LateDeadline = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// When the "late" server answers. It must be after the client's deadline, so the client has given up and
+    /// never reads the answer, and before the deadline that would result if the client ignored the one it was
+    /// given (that deadline plus the default one: the mutant "consume deadline unused"), so that such a client
+    /// does read it and the test fails. The middle of that window leaves the same margin on both sides; an answer
+    /// at or after the end of the window cannot tell the two clients apart.
+    /// </summary>
+    private static readonly TimeSpan LateAnswerAfter = LateDeadline + (HttpConsumeClient.Deadline / 2);
+
     private async Task LateAnswer(Stream stream, Exchange exchange, CancellationToken cancel)
     {
-        await Task.Delay(LateDeadline * 3, cancel);
+        await Task.Delay(LateAnswerAfter, cancel);
         await WireHub.Reply(stream, 200, Consumed(), cancel);
     }
 
