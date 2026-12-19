@@ -38,7 +38,7 @@ final class Domain
         // The one synthetic person publishes documents and requests (administrator) and signs them.
         $membership = self::member($tenant, $user, 'admin');
         $label = self::insert('document_type_labels', ['tenant_id' => $tenant, 'label' => 'Laudo']);
-        $document = self::insert('documents', ['tenant_id' => $tenant, 'type_label_id' => $label, 'display_label' => 'Laudo']);
+        $document = self::insert('documents', ['tenant_id' => $tenant, 'type_label_id' => $label, 'display_label' => 'Laudo', 'file_name' => 'laudo.pdf', 'created_by_user_id' => $user]);
 
         return new self($tenant, $user, $membership, $label, $document);
     }

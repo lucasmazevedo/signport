@@ -17,5 +17,6 @@ final readonly class ImmutableVersion
         public string $sha256,
         public int $sizeBytes,
         public string $displayLabel,
+        public ?string $documentId = null,
     ) {}
 }

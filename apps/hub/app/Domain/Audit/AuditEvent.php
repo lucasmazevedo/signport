@@ -39,6 +39,9 @@ enum AuditEvent: string
     case SecretOpenFailed = 'secret.open_failed';
     case AuthoritySuspended = 'authority.suspended';
     case DocumentVersionAdded = 'document.version_added';
+    case DocumentCreated = 'document.created';
+    case DocumentArchived = 'document.archived';
+    case DocumentDownloaded = 'document.downloaded';
     case SigningRequestCreated = 'signing_request.created';
     case AttemptCancelled = 'attempt.cancelled';
     case AttemptFailed = 'attempt.failed';
@@ -77,7 +80,8 @@ enum AuditEvent: string
             $this === self::AuthorizationIssueRefused, $this === self::AuthorizationIntegrityFailed => 'attempt',
             str_starts_with($this->value, 'authorization.') => 'authorization',
             $this === self::AuditRetentionRun => 'audit',
-            $this === self::DocumentVersionAdded => 'document_version',
+            $this === self::DocumentVersionAdded, $this === self::DocumentDownloaded => 'document_version',
+            $this === self::DocumentCreated, $this === self::DocumentArchived => 'document',
             $this === self::WorkspaceProvisioned => 'workspace',
             $this === self::OutboxEventFailed => 'outbox',
             str_starts_with($this->value, 'account.') => 'user',
