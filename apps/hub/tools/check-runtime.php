@@ -42,8 +42,10 @@ $check('module set', $missing === [] && $extra === [], 'missing=['.implode(',', 
 foreach (['display_errors', 'display_startup_errors', 'html_errors'] as $setting) {
     $check($setting.' off', in_array(strtolower((string) ini_get($setting)), ['', '0', 'off'], true), var_export(ini_get($setting), true));
 }
-// Approved limits of the derived image: the request body bound behind LimitRequestBody, and errors go to the log.
-$check('post_max_size', ini_get('post_max_size') === '128K', var_export(ini_get('post_max_size'), true));
+// Approved limits of the derived image: the declared body size ValidatePostSize accepts (the 20 MiB of the document
+// upload route; LimitRequestBody keeps every other route at 64 KiB), no PHP file uploads, and errors go to the log.
+$check('post_max_size', ini_get('post_max_size') === '20M', var_export(ini_get('post_max_size'), true));
+$check('file_uploads off', in_array(strtolower((string) ini_get('file_uploads')), ['', '0', 'off'], true), var_export(ini_get('file_uploads'), true));
 $check('log_errors on', in_array(strtolower((string) ini_get('log_errors')), ['1', 'on'], true), var_export(ini_get('log_errors'), true));
 $check('serialize_precision', ini_get('serialize_precision') === '-1', (string) ini_get('serialize_precision'));
 $check('json float form', json_encode(0.1 + 0.2) === '0.30000000000000004', (string) json_encode(0.1 + 0.2));

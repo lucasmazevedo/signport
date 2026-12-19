@@ -81,6 +81,44 @@ Decisões do mantenedor ao aceitar o A2b (PR #54). **Aceite condicional, só par
 - **Riscos residuais aceitos nos limites atuais:** original órfão após falha entre arquivo e linha, ausência de RLS (arquitetura aprovada) e a limitação dos testes de perda de energia. D-A15 segue pendente.
 - Seguem valendo os adiamentos de A1, A2a e A3a descritos acima e nas notas abaixo.
 
+## Documentos (MVP-2, parte A)
+Entrada, armazenamento e leitura de documentos do App. Marco de desenvolvimento (ADR-0020), não aceite de fase. Dono: `app/Domain/Documents`, `OriginalStorage`, os limites de corpo e as migrations `000010`–`000019`.
+
+### Serviço de ingestão (contrato para o MVP-3)
+Duas classes em `App\Domain\Documents`, sem dependência de `Request`, sessão, Inertia ou usuário logado. Quem chama já autenticou e autorizou o escritor e entrega um `Actor(tenantId, userId)`; o serviço ainda confere, sob os locks da decisão, que o ator é administrador ativo do tenant (negar por padrão). Uma aplicação do MVP-3 chama o mesmo serviço com o `Actor` do titular da aplicação, sem editar este código.
+
+| Operação | Assinatura | Resultado |
+|---|---|---|
+| criar documento + versão 1 | `DocumentIntake::createDocument(Actor, resource $stream, string $fileName, ?int $declaredBytes = null, ?string $typeLabelId = null): StoredVersion` | `documentId` e `ImmutableVersion` (`id`, `versionNumber`, `sha256`, `sizeBytes`) |
+| nova versão | `DocumentIntake::addVersion(Actor, string $documentId, resource $stream, ?int $declaredBytes = null): StoredVersion` | idem, número = maior + 1 (serializado pela linha do documento) |
+| listar | `DocumentLibrary::list(Actor, bool $archived = false, ?string $search = null, ?string $cursor = null, int $limit = 20): DocumentPage` | itens por `id` decrescente; `nextCursor` nulo na última página; busca por parte do nome, sem diferenciar caixa |
+| contar | `DocumentLibrary::counts(Actor): array{open, archived}` | contagem real |
+| detalhe | `DocumentLibrary::find(Actor, string $documentId): DocumentDetail` | documento, versões (mais nova primeiro) e solicitações registradas |
+| bytes | `DocumentLibrary::content(Actor, string $documentId, int $versionNumber, string $kind = 'download'): VersionContent` | bytes só depois de tamanho e SHA-256 conferirem; `kind` `download` ou `preview` |
+| arquivar | `DocumentLibrary::archive(Actor, string $documentId): void` | uma vez; repetir não muda nada |
+
+`Documents::addVersion(Actor, id, string $pdf)` continua existindo para bytes em memória e usa o mesmo caminho.
+
+**Erros (todos sem conteúdo, nome ou caminho na mensagem).**
+- `IntakeRefused` (`->problem`): `Empty`, `NotPdf` (cabeçalho `%PDF-` ausente no início), `TooLarge` (mais de `max_document_bytes`, 20 MiB), `Incomplete` (o fluxo falhou, parou antes do fim ou o tamanho declarado difere do recebido).
+- `DomainRefused` (`->refusal`): `NotFound` (não existe **ou** é de outro tenant, inclusive identificador malformado), `Forbidden` (papel não administrador), `Conflict` (documento arquivado ou com solicitação aberta; cursor inválido).
+- `StorageProblem`: o armazenamento não pode ser usado, ou o arquivo está ausente, alterado, truncado ou é um link. Nenhuma linha é gravada e nada é entregue.
+
+**Garantias.** Memória limitada (blocos de 64 KiB); SHA-256 e tamanho calculados sobre os bytes lidos, nunca sobre o declarado; nada visível antes de o arquivo estar completo e durável (temporário privado, `fsync`, `link(2)`); as linhas e os eventos de auditoria entram em uma transação; falha antes do commit remove o arquivo, e resultado de commit incerto o mantém sem uso (nenhuma linha o referencia, logo nunca é servido). O serviço **não** afirma que o PDF é válido ou seguro: o Engine decide na preparação. O nome do arquivo é metadado privado (`FileName::clean`: sem diretório, controles, bidi, zero-width, UTF-8 NFC, no máximo 200 caracteres, termina em `.pdf`); não vai a log, auditoria, manifesto, autorização, caminho ou cabeçalho de resposta que não seja o do download do próprio dono.
+
+### HTTP do App (sessão e CSRF; a Parte B acrescenta as páginas)
+- `POST /documentos` e `POST /documentos/{id}/versoes`: o corpo é o PDF (`Content-Type: application/pdf`), o nome vai em `X-Nome-Do-Arquivo` (percent-encoded), resposta JSON `201 {document_id, version, url}` ou `{code}` com `empty` 422, `not_pdf` 422, `unsupported_type` 415, `too_large` 413, `incomplete` 400, `archived` 409, `forbidden` 403, `not_found` 404, `rate_limited` 429 (`signport.uploads_per_minute_per_user`, 30) e `storage_unavailable` 503. `multipart` é recusado (422).
+- `GET /documentos/{id}/versoes/{n}/arquivo` e `/visualizar`: `attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store, private`, `Cross-Origin-Resource-Policy: same-origin`, nome seguro (`<nome>-v<n>.pdf`, com `filename*`). Cada requisição é autorizada e o SHA-256 é relido; não existe URL pública do arquivo. Arquivo ausente ou alterado responde 503 e nada é entregue.
+
+### Limites de corpo
+`LimitRequestBody` mantém 64 KiB em toda rota, exceto nas duas rotas de envio (`App\Http\UploadRoutes`, reconhecidas por método e caminho porque o limite roda antes do roteamento; um teste liga a lista às rotas registradas). Nelas o limite é `max_document_bytes` e o corpo **não** é lido pelo middleware: o serviço o lê em blocos e conta o que chega, então `Content-Length` ausente, menor ou falso não muda o resultado. `ValidatePostSize` segue global e lê `post_max_size`, por isso a imagem passa de `128K` para `20M` (igual a `max_document_bytes`) e ganha `file_uploads=Off`; `tools/check-runtime.php` confere os dois. Em desenvolvimento local o Valet usa `512M` (nginx `client_max_body_size 512M`); uma instalação com proxy reverso precisa permitir pelo menos 20 MiB nessas duas rotas e só nelas.
+
+### Banco
+`000010` acrescenta a `documents`: `file_name` (privado), `created_by_user_id`, `created_at`, `archived_at`. Nome, criador e hora nunca mudam; `archived_at` é definido uma vez (sem desarquivar nesta versão); `documents` não admite `DELETE` nem `TRUNCATE`; uma versão nova em documento arquivado é recusada pelo banco (`restrict_violation`); as regras de imutabilidade de `document_versions` e o rótulo controlado do manifesto de consentimento não mudaram. Não há exclusão física (MD-10).
+
+### Limites conhecidos
+Um arquivo órfão (queda entre o arquivo e a linha, ou commit incerto) fica sem uso e sem limpeza automática; temporários `.tmp` deixados por uma morte do processo também. Não há cota por tenant. Não há validação estrutural do PDF antes do Engine. Falta de espaço em disco é tratada como `StorageProblem` (a falha de `write`), mas não foi provocada em teste com disco cheio real.
+
 ## Núcleo criptográfico (A3a)
 
 - `Json/StrictJson`: única leitura permitida de JSON de autorização (duplicatas após unescape, UTF-8/surrogates, BOM, números, limites). Perfil `authorization` (6144 bytes, profundidade 64, só inteiros literais seguros) ou `generic` com limite explícito. Objetos viram `JsonObject`, que preserva nomes (`"1"`, `""`).

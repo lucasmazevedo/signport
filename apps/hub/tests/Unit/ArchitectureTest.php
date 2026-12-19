@@ -193,3 +193,48 @@ it('lets only the account domain write users, memberships and account tokens', f
         'users' => ['Domain/Accounts/AccountService.php'],
     ]);
 });
+
+// MVP-2: documents and their versions are written by the document domain only (intake and archive), so that every write
+// passes the actor check, the locks and the audit event. Tests insert fixtures directly, which is not application code.
+it('lets only the document domain write documents and versions', function (): void {
+    $writers = [];
+    $root = dirname(__DIR__, 2).'/app';
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match_all('/(?:INSERT INTO|UPDATE|DELETE FROM)\s+(documents|document_versions|document_type_labels)\b/', (string) file_get_contents($file->getPathname()), $found)) {
+            foreach ($found[1] as $table) {
+                $writers[$table][substr($file->getPathname(), strlen($root) + 1)] = true;
+            }
+        }
+    }
+    ksort($writers);
+    expect(array_map(static function (array $files): array {
+        $names = array_keys($files);
+        sort($names);
+
+        return $names;
+    }, $writers))->toBe([
+        'document_type_labels' => ['Domain/Accounts/Workspaces.php'],
+        'document_versions' => ['Domain/Documents/DocumentIntake.php'],
+        'documents' => ['Domain/Documents/DocumentIntake.php', 'Domain/Documents/DocumentLibrary.php'],
+    ]);
+});
+
+it('keeps the document routes behind one guard and pins their paths', function (): void {
+    $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/documents.php');
+    preg_match_all("/Route::(get|post|put|patch|delete)\\('([^']+)'/", $source, $found, PREG_SET_ORDER);
+    expect($source)->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf', 'signport.web-user'])->group(")
+        ->and(preg_match_all('/^Route::/m', $source))->toBe(1)
+        ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
+            'POST /documentos', 'POST /documentos/{document}/versoes',
+            'GET /documentos/{document}/versoes/{number}/arquivo', 'GET /documentos/{document}/versoes/{number}/visualizar',
+        ]);
+});
+
+it('keeps the image and the body limits consistent: 20 MiB declared, no PHP file uploads, 64 KiB elsewhere', function (): void {
+    $docker = (string) file_get_contents(dirname(__DIR__, 2).'/docker/Dockerfile');
+    preg_match('/post_max_size=(\d+)M/', $docker, $post);
+    $config = require dirname(__DIR__, 2).'/config/signport.php';
+    expect((int) $post[1] * 1024 * 1024)->toBe($config['max_document_bytes'])
+        ->and($docker)->toContain('file_uploads=Off')
+        ->and($config['max_body_bytes'])->toBe(65536);
+});

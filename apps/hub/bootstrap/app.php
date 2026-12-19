@@ -75,6 +75,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $surfaces->apiOrigin();
         $appRoutes = $configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]);
         $appRoutes->group(__DIR__.'/../routes/app.php');
+        // The documents of the App (MVP-2): the same origin, in a file of their own.
+        ($configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]))->group(__DIR__.'/../routes/documents.php');
         $consoleRoutes = $configured ? Route::domain($surfaces->consoleHostname())->prefix($surfaces->consolePrefix()) : Route::prefix('/console');
         $consoleRoutes->group(__DIR__.'/../routes/console-surface.php');
         Route::group([], __DIR__.'/../routes/public-api.php');
