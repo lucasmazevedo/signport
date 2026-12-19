@@ -12,8 +12,11 @@ public sealed record VerificationPolicy(long MaxLifetimeSeconds, long ClockSkewS
     public static VerificationPolicy Default { get; } = new(300, 30);
 }
 
-/// <summary>Either a refusal code, or the verified claims and the record whose key verified them.</summary>
-public sealed record Verification(string? Code, string? Detail, AuthorizationClaims? Claims, TrustedInstance? Instance)
+/// <summary>
+/// Either a refusal code, or the verified claims, the record whose key verified them and the binding to the pin of
+/// that key (ADR-0019): the identity a later check and the release decision compare against.
+/// </summary>
+public sealed record Verification(string? Code, string? Detail, AuthorizationClaims? Claims, TrustedInstance? Instance, TrustBinding? Binding = null)
 {
     public bool Succeeded => Code is null;
 }
@@ -134,7 +137,7 @@ public static class AuthorizationVerifier
         }
 
         return ConsentHash(consent.Source) == claims.ConsentManifestSha256
-            ? new Verification(null, null, claims, instance)
+            ? new Verification(null, null, claims, instance, trust.BindingFor(instance, key))
             : Invalid("consent hash");
     }
 

@@ -130,10 +130,18 @@ public sealed class TrustActions(TrustStore store, ITrustRemovalPrompt prompt, H
     /// <summary>The same pinned keys, in any order: key id and both coordinates.</summary>
     private static bool SameKeys(TrustedInstance current, TrustedInstance shown) =>
         current.Keys.Count == shown.Keys.Count
+        && SamePins(current, shown)
         && current.Keys.All(key => shown.Keys.Any(other =>
             string.Equals(key.Kid, other.Kid, StringComparison.Ordinal)
             && string.Equals(key.X, other.X, StringComparison.Ordinal)
             && string.Equals(key.Y, other.Y, StringComparison.Ordinal)));
+
+    /// <summary>
+    /// Format 2: the pins are part of the record the user confirmed. An installation removed and enrolled again while
+    /// the window was open has other pins and is left alone, whatever its keys. Format 1 has none, and they compare equal.
+    /// </summary>
+    private static bool SamePins(TrustedInstance current, TrustedInstance shown) =>
+        current.Keys.All(key => current.PinIdOf(key.Kid) == shown.PinIdOf(key.Kid));
 
     /// <summary>Event and result code only: no issuer, instance id or key reaches the log.</summary>
     private string? Audit(string? code, Exception? exception = null)

@@ -23,6 +23,7 @@
   <ItemGroup>
     <Compile Include="../SignPort.Core.Tests/TestData.cs" Link="TestData.cs" />
     <Compile Include="../SignPort.Core.Tests/Authorizations.cs" Link="Authorizations.cs" />
+    <Compile Include="../SignPort.Core.Tests/TestIdentity.cs" Link="TestIdentity.cs" />
     <Compile Include="../SignPort.Core.Tests/WireHub.cs" Link="WireHub.cs" />
   </ItemGroup>
 </Project>

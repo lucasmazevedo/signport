@@ -121,7 +121,8 @@ internal static class Program
     private static int Provision(string[] arguments, StandardStreams streams, HostLog log)
     {
         using var output = new StreamWriter(streams.Output, leaveOpen: true) { AutoFlush = true };
-        return TrustCommandLine.RunAsync(arguments, new TrustStore(DataDirectory()), TrustProvisioner.CreateHandler, output, log).GetAwaiter().GetResult();
+        return TrustCommandLine.RunAsync(
+            arguments, new TrustStore(DataDirectory()), TrustProvisioner.CreateHandler, output, log, SigningTurn.Named(SigningTurn.SessionName)).GetAwaiter().GetResult();
     }
 
     private static string DataDirectory() => Path.Combine(
