@@ -139,8 +139,13 @@ MUTANTS = [
     # P3-D2b (ADR-0019): release gate, pin identity, format 2, anchor, migration, recovery.
     ("release refusal ignored", PIPELINE, "ReleaseDecision decision = gate.Decide(binding, cancel);",
      "ReleaseDecision decision = gate.Decide(binding, cancel) != ReleaseDecision.Cancelled ? ReleaseDecision.Released : ReleaseDecision.Cancelled;", "RevocationTests"),
-    ("gate reads without the lock", STORE, "        using (writer)\n        {\n            return decide(ReadSnapshot(until, cancel));\n        }",
-     "        writer.Dispose();\n        return decide(ReadSnapshot(until, cancel));", "RevocationTests"),
+    ("gate reads without the lock", STORE, "        using (writer)\n        {\n            return decide(ReadSnapshot(until, holdsLock: true, cancel));\n        }",
+     "        writer.Dispose();\n        return decide(ReadSnapshot(until, holdsLock: true, cancel));", "RevocationTests"),
+    # Reader of a pair that stays apart (the writer between its two renames): the last read is made under the lock.
+    ("reader last read without the lock", STORE, "        using (writer)\n        {\n            return ReadPair(until, cancel);\n        }",
+     "        writer.Dispose();\n        return ReadPair(until, cancel);", "TrustStoreFormat2Tests"),
+    ("update re-enters the lock on a mismatch", STORE, "TrustSnapshot current = ReadSnapshot(null, holdsLock: true, CancellationToken.None);",
+     "TrustSnapshot current = ReadSnapshot(null, holdsLock: false, CancellationToken.None);", "TrustStoreFormat2Tests"),
     ("signing deadline applied at the gate", PIPELINE, "        ReleaseDecision decision = gate.Decide(binding, cancel);",
      "        if (Stop(approval, claims, answered, cancel) is { } overdue)\n        {\n            return Refuse(requestId, overdue);\n        }\n\n        ReleaseDecision decision = gate.Decide(binding, cancel);", "RevocationTests"),
     ("second verification pin not compared", PIPELINE, "if (!binding.SameAs(current.Binding))", "if (current.Binding is null)", "RevocationTests"),
