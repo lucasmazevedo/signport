@@ -37,7 +37,7 @@ const { default: Notice } = await import("@/pages/auth/notice");
 const { default: Resend } = await import("@/pages/auth/resend-verification");
 const { default: Home } = await import("@/pages/app/home");
 const { default: Settings } = await import("@/pages/app/settings");
-const { default: NotActive } = await import("@/pages/console/not-active");
+const { default: Activation } = await import("@/pages/console/activation");
 const { default: ErrorPage } = await import("@/pages/error");
 
 function props(overrides: Partial<SharedProps> = {}): SharedProps {
@@ -243,7 +243,7 @@ describe("app pages", () => {
 describe("console and errors", () => {
   it("the Console shows that access is not active, with a way back to the App", () => {
     shared = { ...signedIn(), surface: "console", basePath: "/console" };
-    render(<NotActive />);
+    render(<Activation mayActivate={false} />);
     expect(screen.getAllByText("Acesso de desenvolvedor não ativado").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: /Ir para o aplicativo/ })).toHaveAttribute(
       "href",

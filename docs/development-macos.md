@@ -42,7 +42,7 @@ Valores de desenvolvimento (sem segredos reais; o `.env` está no `.gitignore`):
 | `SIGNPORT_OPERATING_MODE` | `development` | `production` é recusado pela fase P1.5 |
 | `SIGNPORT_ISSUER_ORIGIN` | `https://app.signport.test` | origem do App e da assinatura |
 | `SIGNPORT_CONSOLE_ORIGIN` | `https://console.signport.test` | vazio = Console em `/console` do mesmo host |
-| `SIGNPORT_API_ORIGIN` | `https://api.signport.test` | sem rotas até o MVP-3 |
+| `SIGNPORT_API_ORIGIN` | `https://api.signport.test` | API pública (`/api/v1`, só bearer); hoje `GET /api/v1/application` |
 | `SIGNPORT_REGISTRATION` | `open` | `closed` (padrão) ou `open` |
 | `SIGNPORT_DEVELOPMENT_NOTICE` | `true` | faixa "Ambiente de desenvolvimento" |
 | `DB_*` | saída de `pg18.sh env` | |
@@ -58,7 +58,7 @@ php artisan migrate && php artisan signport:installation:init
 ```sh
 cd apps/hub && valet link signport && valet isolate php@8.4 --site=signport && valet secure signport
 ```
-O site `signport.test` responde também em `app.signport.test`, `console.signport.test` e `api.signport.test` (subdomínios curinga do Valet). O Hub escolhe a superfície pelo `Host`; o mesmo caminho (por exemplo `/entrar`) existe no App e no Console, cada um no seu domínio. Para um domínio único, deixe `SIGNPORT_CONSOLE_ORIGIN` vazio: o Console passa a viver em `https://app.signport.test/console`. Confiar no certificado local pode pedir a senha de administrador (ação sua).
+O site `signport.test` responde também em `app.signport.test`, `console.signport.test` e `api.signport.test` (subdomínios curinga do Valet). O Hub escolhe a superfície pelo `Host` (a API pública, em `api.signport.test`, só aceita credencial bearer: sem cookie, sem sessão, sem CORS; o nome de host da API precisa diferir dos do App e do Console, salvo no domínio único, em que ela vive no host do App sob `/api/v1`); o mesmo caminho (por exemplo `/entrar`) existe no App e no Console, cada um no seu domínio. Para um domínio único, deixe `SIGNPORT_CONSOLE_ORIGIN` vazio: o Console passa a viver em `https://app.signport.test/console`. Confiar no certificado local pode pedir a senha de administrador (ação sua).
 
 ## 6. Início diário
 ```sh

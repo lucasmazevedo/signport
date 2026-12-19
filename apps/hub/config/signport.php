@@ -72,6 +72,10 @@ return [
     'registrations_per_hour_per_network' => 10,
     'account_requests_per_hour_per_address' => 5,
     'outbox_max_attempts' => 6,
+    // The public REST API (MVP-3): per credential and per tenant, and failed authentications per client network.
+    'public_api_requests_per_minute_per_credential' => 120,
+    'public_api_requests_per_minute_per_tenant' => 600,
+    'public_api_auth_failures_per_minute_per_network' => 60,
     // Shown to every user of an installation that is not in production.
     'development_notice' => env('SIGNPORT_DEVELOPMENT_NOTICE', true),
 ];

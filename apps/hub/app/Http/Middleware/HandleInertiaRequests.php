@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Domain\Accounts\Workspaces;
+use App\Domain\Applications\DeveloperAccess;
 use App\Http\Surfaces;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
@@ -54,6 +55,11 @@ final class HandleInertiaRequests extends Middleware
                 $workspace = $id === null ? null : app(Workspaces::class)->personalOf($id);
 
                 return $workspace === null ? null : ['name' => $workspace['name'], 'kind' => 'personal'];
+            },
+            'developerAccess' => static function () use ($userId, $request): ?bool {
+                $id = $userId();
+
+                return $id !== null && SelectSurface::of($request) === Surfaces::CONSOLE ? app(DeveloperAccess::class)->contextOf($id) !== null : null;
             },
             'flash' => ['status' => $request->hasSession() ? $request->session()->get('status') : null],
         ];

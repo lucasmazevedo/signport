@@ -66,6 +66,14 @@ enum AuditEvent: string
     case AccountProfileUpdated = 'account.profile_updated';
     case AccountCreatedByOperator = 'account.created_by_operator';
     case WorkspaceProvisioned = 'workspace.provisioned';
+    case WorkspaceDeveloperAccessChanged = 'workspace.developer_access_changed';
+    case ApplicationCreated = 'application.created';
+    case ApplicationUpdated = 'application.updated';
+    case ApplicationDisabled = 'application.disabled';
+    case CredentialCreated = 'credential.created';
+    case CredentialRotated = 'credential.rotated';
+    case CredentialRevoked = 'credential.revoked';
+    case CredentialRefused = 'credential.refused';
     case OutboxEventFailed = 'outbox.event_failed';
 
     /** An authority suspension names its own target type when it is recorded. */
@@ -78,7 +86,9 @@ enum AuditEvent: string
             str_starts_with($this->value, 'authorization.') => 'authorization',
             $this === self::AuditRetentionRun => 'audit',
             $this === self::DocumentVersionAdded => 'document_version',
-            $this === self::WorkspaceProvisioned => 'workspace',
+            $this === self::WorkspaceProvisioned, $this === self::WorkspaceDeveloperAccessChanged => 'workspace',
+            str_starts_with($this->value, 'application.') => 'application',
+            str_starts_with($this->value, 'credential.') => 'credential',
             $this === self::OutboxEventFailed => 'outbox',
             str_starts_with($this->value, 'account.') => 'user',
             $this === self::SigningRequestCreated => 'signing_request',

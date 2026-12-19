@@ -1,0 +1,468 @@
+# SPDX-License-Identifier: Apache-2.0
+openapi: 3.1.0
+info:
+  title: SignPort Hub — Public REST API (MVP-3)
+  version: 1.0.0-draft.1
+  summary: Integration API for external systems that request signatures. Sandbox only.
+  description: |
+    The public API of the SignPort Hub (ADR-0020, MD-02, MD-06). It is served from its own origin
+    (`api.<domain>`) under `/api/v1`, or from the issuer origin in the single-domain profile. It is **not** the
+    internal Engine API (`engine.v1.yaml`) and **not** the local authorization API
+    (`hub-authorization.v1.yaml`): nothing here reaches the Engine, the native host or a certificate.
+
+    **Availability.** Every operation carries `x-signport-availability`: `implemented` (served by this release) or
+    `planned-part-b` (specified here so that integrations can be designed; the Hub answers 404 until it ships).
+    Do not call a planned operation in production code.
+
+    **Authentication.** `Authorization: Bearer sp_sandbox_<credential_id>_<secret>`. The secret has 256 random bits,
+    is shown once when the credential is created in the Console and is stored only as a SHA-256. A credential
+    belongs to one application, has explicit scopes, an optional expiry and can be revoked at once. Cookies are never
+    a credential: a request that carries only a cookie is `401 UNAUTHENTICATED`, never a redirect.
+
+    **Rules common to every operation.**
+    - JSON only. Every error body is an `HttpError` of the canonical registry; never a redirect, an HTML page or a
+      framework status such as 419. An unknown route, an unknown host, an unsupported method and an object that is
+      not visible to the credential (other application, other tenant, other environment) all answer
+      404 `NOT_FOUND`: the response never tells them apart.
+    - 401 `UNAUTHENTICATED` for a missing, malformed, unknown, expired or revoked credential, with the same body for
+      each. The response carries `WWW-Authenticate: Bearer`. 403 `FORBIDDEN` means the credential is valid and lacks
+      the scope of the route.
+    - There is no CORS: integrations are server to server. A browser cannot call this API from a page.
+    - `X-Correlation-Id`, when present, must be a canonical UUID; a malformed value is refused with 422
+      `VALIDATION_FAILED`. When absent, the Hub generates one. It is echoed in the response header and in
+      `HttpError.correlation_id`.
+    - Times are RFC 3339 UTC. Identifiers are lowercase UUIDs (UUIDv7). Names of fields are `snake_case`.
+    - Limits. Bodies of JSON operations are at most 64 KiB (413 `PAYLOAD_TOO_LARGE`). A PDF upload is at most
+      20 MiB. Requests are limited per credential and per tenant: 429 `RATE_LIMITED` with `Retry-After` (seconds).
+    - Idempotency. `Idempotency-Key` is **required** on every operation that creates something. The same key and the
+      same content within 24 hours returns the first answer (same status and body); the same key with other content
+      is 409 `IDEMPOTENCY_CONFLICT`. Keys are scoped to the application, so another application or tenant using the
+      same key does not collide. A request that is still running when it is repeated is 409 `CONFLICT`
+      (retryable after a short delay); never assume that a timeout means "not created", repeat with the same key.
+    - Lists: milestone 3 has no list operation, so there is no pagination yet. When lists arrive they will use an
+      opaque cursor and at most 100 items, additively inside `v1`.
+    - Versioning. Additive changes happen inside `v1`; a breaking change needs `v2` and a migration period.
+    - Sandbox is the only environment. A sandbox request is a development artifact: no result of it is a valid
+      ICP-Brasil signature, and no charge exists.
+
+    **What an application can never do.** Consent for a person, start a signing attempt, obtain or consume a local
+    authorization, deliver a signing result, reach the Engine, list certificates, or sign. Those are session
+    operations of the SignPort App, performed by the signer on their own computer.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://api.example.invalid
+    description: Placeholder. The API origin of an installation, `https://api.<domain>`; in the single-domain profile it is the issuer origin.
+tags:
+  - name: application
+    description: The application a credential belongs to.
+  - name: documents
+    description: PDF documents and their immutable versions (through the shared document service).
+  - name: signing-requests
+    description: Requests for one invited signer to sign one document version.
+security:
+  - applicationCredential: []
+paths:
+  /api/v1/application:
+    get:
+      tags: [application]
+      operationId: getCurrentApplication
+      summary: The application and credential behind the bearer token
+      description: |
+        Confirms that a credential works and shows what it may do, without a scope: any valid credential may call it.
+        It is the first call of an integration (see the quick start in the Console). It returns no secret.
+      x-signport-availability: implemented
+      x-signport-scope: null
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The authenticated application.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/CurrentApplication' }
+              example:
+                application_id: 0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c01
+                application_name: Sistema de exemplo
+                environment: sandbox
+                credential_id: abcd1234efgh5678
+                scopes: [documents:read, requests:write]
+                expires_at: null
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/documents:
+    post:
+      tags: [documents]
+      operationId: createDocument
+      summary: Create a document from a PDF
+      description: |
+        The body is the PDF itself (`application/pdf`, at most 20 MiB). The Hub checks size, the `%PDF-` header and
+        the SHA-256; it does not claim that the PDF is safe or well formed (the Engine's isolated worker parses it
+        when a request is prepared, and a refusal there is shown as "document cannot be signed"). The file name is
+        private metadata and is never part of a consent manifest, a webhook or a log.
+        Intake is done by the shared document service of the App; this operation adds no storage of its own.
+      x-signport-availability: planned-part-b
+      x-signport-scope: documents:write
+      security:
+        - applicationCredential: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: type_label
+          in: query
+          required: false
+          description: One of the controlled type labels of the workspace. Default is the workspace default label.
+          schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/TypeLabel' }
+        - name: X-File-Name
+          in: header
+          required: false
+          description: Optional private file name, percent-encoded UTF-8, at most 255 bytes. Never returned by this API.
+          schema: { type: string, maxLength: 765 }
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: { type: string, contentMediaType: application/pdf, format: binary }
+      responses:
+        '201':
+          description: Document created with its first version.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/Document' }
+        '200':
+          description: Replay of an earlier creation with the same Idempotency-Key and content; same body.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/Document' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/IdempotencyConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/documents/{document_id}:
+    parameters:
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags: [documents]
+      operationId: getDocument
+      summary: Read a document created by this application
+      description: An application sees only documents it created. Any other document is 404.
+      x-signport-availability: planned-part-b
+      x-signport-scope: documents:read
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The document with its latest version.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/Document' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/documents/{document_id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/DocumentId'
+    post:
+      tags: [documents]
+      operationId: addDocumentVersion
+      summary: Add an immutable version to a document
+      description: Same body rules as `createDocument`. Earlier versions never change; a request names one version.
+      x-signport-availability: planned-part-b
+      x-signport-scope: documents:write
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: X-File-Name
+          in: header
+          required: false
+          description: Optional private file name, percent-encoded UTF-8, at most 255 bytes. Never returned by this API.
+          schema: { type: string, maxLength: 765 }
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: { type: string, contentMediaType: application/pdf, format: binary }
+      responses:
+        '201':
+          description: Version created.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/DocumentVersion' }
+        '200':
+          description: Replay of an earlier creation with the same Idempotency-Key and content; same body.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/DocumentVersion' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/IdempotencyConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/signing-requests:
+    post:
+      tags: [signing-requests]
+      operationId: createSigningRequest
+      summary: Ask one invited person to sign one document version
+      description: |
+        Creates a request in `awaiting_signer` and returns its signing URL. The invited person opens the URL, signs
+        in or registers **with the intended e-mail address, verified**, and the request is bound to that person
+        exactly once (MD-05). Until then it cannot be signed. Hosted signing arrives with MVP-4: in this release the
+        signing URL leads to a page that says so.
+        An entitlement check runs before creation; an installation that has no usable entitlement provider refuses
+        new requests with 503 `SERVICE_UNAVAILABLE`. Entitlement is never a security check.
+      x-signport-availability: planned-part-b
+      x-signport-scope: requests:write
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/CreateSigningRequest' }
+      responses:
+        '201':
+          description: Request created. `signing_url` is shown only here (and in a replay of this operation).
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestCreated' }
+        '200':
+          description: Replay of an earlier creation with the same Idempotency-Key and content; same body.
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestCreated' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/IdempotencyConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/signing-requests/{request_id}:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [signing-requests]
+      operationId: getSigningRequest
+      summary: Read a signing request created by this application
+      description: Never returns the signing URL, the invitation token or the intended e-mail address.
+      x-signport-availability: planned-part-b
+      x-signport-scope: requests:read
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The request with its public status.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/signing-requests/{request_id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [signing-requests]
+      operationId: cancelSigningRequest
+      summary: Cancel a request that has not been signed
+      description: |
+        Idempotent: cancelling a request that is already `cancelled` answers 200 with the current state. A request
+        in a terminal state other than `cancelled` answers 409 `CONFLICT`. A request that is being signed right now
+        cannot be cancelled by the application (409 `CONFLICT`); it ends by itself.
+      x-signport-availability: planned-part-b
+      x-signport-scope: requests:write
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The request after cancellation.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/signing-requests/{request_id}/signing-url:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [signing-requests]
+      operationId: issueSigningUrl
+      summary: Issue a new signing URL, ending the previous one
+      description: |
+        Only for a request still `awaiting_signer` (the invitation has not been claimed). The previous URL stops
+        working at once. Each call issues a new one, so it is not idempotent; an application that is unsure whether a
+        call succeeded calls it again and uses the last URL.
+      x-signport-availability: planned-part-b
+      x-signport-scope: requests:write
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '201':
+          description: A new URL.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningUrl' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+components:
+  securitySchemes:
+    applicationCredential:
+      type: http
+      scheme: bearer
+      bearerFormat: 'sp_sandbox_<credential_id>_<secret>'
+      description: |
+        Application credential, created in the Console. See `BearerToken` in the schemas for its exact shape. The only
+        accepted authentication; a session cookie is never one. Missing, malformed, unknown, expired and revoked
+        credentials are indistinguishable (401 `UNAUTHENTICATED`).
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Canonical UUID. A malformed value is refused with 422 VALIDATION_FAILED and never replaced; when absent, the Hub generates one.
+      schema:
+        $ref: '../schemas/v1/common.schema.json#/$defs/Uuid'
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 16 to 128 characters of letters, digits, `_` and `-`, chosen by the caller (a random UUID is fine). Scoped to the application and kept for 24 hours.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_-]+$'
+    DocumentId:
+      name: document_id
+      in: path
+      required: true
+      schema:
+        $ref: '../schemas/v1/common.schema.json#/$defs/Uuid'
+    RequestId:
+      name: request_id
+      in: path
+      required: true
+      schema:
+        $ref: '../schemas/v1/common.schema.json#/$defs/Uuid'
+  headers:
+    RetryAfter:
+      description: Seconds to wait before a new request.
+      schema:
+        type: integer
+        minimum: 1
+    NoStore:
+      description: Always `no-store`.
+      schema:
+        type: string
+    WwwAuthenticate:
+      description: Always `Bearer`.
+      schema:
+        type: string
+  responses:
+    Unauthenticated:
+      description: UNAUTHENTICATED. Missing, malformed, unknown, expired or revoked credential, or a cookie instead of a bearer token. Never a redirect.
+      headers:
+        WWW-Authenticate: { $ref: '#/components/headers/WwwAuthenticate' }
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    Forbidden:
+      description: FORBIDDEN. The credential is valid and lacks the scope of the route.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    NotFound:
+      description: NOT_FOUND. Unknown route, host, method or object, and any object outside the credential's application, tenant or environment. 405 is answered as 404.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    Conflict:
+      description: CONFLICT. The state of the resource does not allow the operation.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    IdempotencyConflict:
+      description: IDEMPOTENCY_CONFLICT (same key, other content), or CONFLICT (the first request with this key is still running; retry shortly).
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    PayloadTooLarge:
+      description: PAYLOAD_TOO_LARGE.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    Unprocessable:
+      description: VALIDATION_FAILED (body, parameters, a return URL that is not registered, or a malformed X-Correlation-Id).
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    RateLimited:
+      description: RATE_LIMITED. Per credential, per tenant or per network.
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    InternalError:
+      description: INTERNAL_ERROR.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    ServiceUnavailable:
+      description: SERVICE_UNAVAILABLE (service gate, or no usable entitlement provider).
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }

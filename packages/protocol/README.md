@@ -14,6 +14,7 @@ Canonical SignPort contracts (ADR-0007, ADR-0013, ADR-0014). License: Apache-2.0
 | `schemas/v1/engine/api.schema.json` | Engine internal API bodies |
 | `openapi/engine.v1.yaml` | Engine internal API (12 canonical routes, ADR-0014) |
 | `openapi/hub-authorization.v1.yaml` | Hub Authorization Foundation, P1.5 (ADR-0013) |
+| `openapi/hub-public.v1.yaml`, `schemas/v1/hub/` | Public REST API of the Hub for developers, MVP-3 (ADR-0020): bearer-only; each operation says `x-signport-availability` (`implemented` or `planned-part-b`) |
 | `fixtures/v1/**/*.cases.json` | Synthetic valid cases and negative cases (RFC 6902 patches over a valid case, each with a reason) |
 | `fixtures/v1/crypto/` | Synthetic ES256 authorization vectors (incl. duplicate members, DER-vs-R||S, algorithm confusion), strict-profile and replay-identity vectors (`authorization-jws-strict.vectors.json`, RS-01..RS-05, RS-08), RFC 8785 JCS vectors and an RSA "no double hashing" known-answer vector |
 

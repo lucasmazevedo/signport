@@ -1,0 +1,84 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/Document",
+  "description": "POST /documents and GET /documents/{id} response. The private file name is never returned.",
+  "valid": [
+    {
+      "name": "first version",
+      "data": {
+        "id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c03",
+        "type_label": "Documento",
+        "created_at": "2026-12-19T12:00:00Z",
+        "latest_version": {
+          "id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c04",
+          "document_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c03",
+          "number": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size_bytes": 1024,
+          "created_at": "2026-12-19T12:00:00Z"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "extra /file_name",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/file_name",
+          "value": "a.pdf"
+        }
+      ],
+      "reason": "the private file name never leaves the Hub"
+    },
+    {
+      "name": "uppercase hash",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/latest_version/sha256",
+          "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "reason": "lowercase hexadecimal"
+    },
+    {
+      "name": "over the upload limit",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/latest_version/size_bytes",
+          "value": 20971521
+        }
+      ],
+      "reason": "20 MiB is the limit"
+    },
+    {
+      "name": "empty file",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/latest_version/size_bytes",
+          "value": 0
+        }
+      ],
+      "reason": "a version has at least one byte"
+    },
+    {
+      "name": "version zero",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/latest_version/number",
+          "value": 0
+        }
+      ],
+      "reason": "versions start at 1"
+    }
+  ]
+}

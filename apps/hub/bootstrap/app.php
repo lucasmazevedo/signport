@@ -37,14 +37,18 @@ use App\Domain\LocalAuthorization\ConsumeRefused;
 use App\Domain\LocalAuthorization\IssuanceRefused;
 use App\Exceptions\SanitizedExceptionHandler;
 use App\Http\CanonicalErrorRenderer;
+use App\Http\Middleware\AuthenticateApplication;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\LimitRequestBody;
 use App\Http\Middleware\PageSecurity;
 use App\Http\Middleware\RefuseMethodOverride;
+use App\Http\Middleware\RequireApiHost;
 use App\Http\Middleware\RequireAuthorizationAction;
 use App\Http\Middleware\RequireCsrfToken;
+use App\Http\Middleware\RequireDeveloperAccess;
 use App\Http\Middleware\RequireIssuerHost;
+use App\Http\Middleware\RequireScope;
 use App\Http\Middleware\RequireSession;
 use App\Http\Middleware\RequireWebUser;
 use App\Http\Middleware\SelectSurface;
@@ -77,7 +81,9 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $appRoutes->group(__DIR__.'/../routes/app.php');
         $consoleRoutes = $configured ? Route::domain($surfaces->consoleHostname())->prefix($surfaces->consolePrefix()) : Route::prefix('/console');
         $consoleRoutes->group(__DIR__.'/../routes/console-surface.php');
-        Route::group([], __DIR__.'/../routes/public-api.php');
+        // The public API has its own host (or the issuer's), and its own guard on top of the route's domain.
+        $apiRoutes = $configured ? Route::domain($surfaces->apiHostname()) : Route::middleware([]);
+        $apiRoutes->group(__DIR__.'/../routes/public-api.php');
     })
     ->withProviders([SignPortServiceProvider::class], withBootstrapProviders: false)
     ->withCommands([
@@ -129,6 +135,10 @@ $app = Application::configure(basePath: dirname(__DIR__))
             'signport.page' => PageSecurity::class,
             'signport.surface' => SelectSurface::class,
             'signport.web-user' => RequireWebUser::class,
+            'signport.developer' => RequireDeveloperAccess::class,
+            'signport.api' => RequireApiHost::class,
+            'signport.application' => AuthenticateApplication::class,
+            'signport.scope' => RequireScope::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

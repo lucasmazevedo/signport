@@ -1,0 +1,150 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/CurrentApplication",
+  "description": "GET /application response.",
+  "valid": [
+    {
+      "name": "no expiry",
+      "data": {
+        "application_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c01",
+        "application_name": "Sistema de exemplo",
+        "environment": "sandbox",
+        "credential_id": "abcd1234efgh5678",
+        "scopes": [
+          "documents:read",
+          "requests:write"
+        ],
+        "expires_at": null
+      }
+    },
+    {
+      "name": "with expiry",
+      "data": {
+        "application_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c01",
+        "application_name": "Sistema de exemplo",
+        "environment": "sandbox",
+        "credential_id": "abcd1234efgh5678",
+        "scopes": [
+          "documents:read",
+          "requests:write"
+        ],
+        "expires_at": "2027-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "sandbox is the only environment",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/environment",
+          "value": "live"
+        }
+      ],
+      "reason": "sandbox is the only environment"
+    },
+    {
+      "name": "at least one scope",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/scopes",
+          "value": []
+        }
+      ],
+      "reason": "at least one scope"
+    },
+    {
+      "name": "scopes are unique",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/scopes",
+          "value": [
+            "documents:read",
+            "documents:read"
+          ]
+        }
+      ],
+      "reason": "scopes are unique"
+    },
+    {
+      "name": "no scope allows consent or signing",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/scopes",
+          "value": [
+            "consent:write"
+          ]
+        }
+      ],
+      "reason": "no scope allows consent or signing"
+    },
+    {
+      "name": "artifacts:read is added by a later milestone",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/scopes",
+          "value": [
+            "artifacts:read"
+          ]
+        }
+      ],
+      "reason": "artifacts:read is added by a later milestone"
+    },
+    {
+      "name": "extra /secret",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/secret",
+          "value": "x"
+        }
+      ],
+      "reason": "no secret ever appears in a response"
+    },
+    {
+      "name": "extra /token",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/token",
+          "value": "x"
+        }
+      ],
+      "reason": "no token ever appears in a response"
+    },
+    {
+      "name": "missing /expires_at",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/expires_at"
+        }
+      ],
+      "reason": "expires_at is always present, null when the credential does not expire"
+    },
+    {
+      "name": "credential ids are lowercase",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/credential_id",
+          "value": "ABCD1234EFGH5678"
+        }
+      ],
+      "reason": "credential ids are lowercase"
+    }
+  ]
+}
