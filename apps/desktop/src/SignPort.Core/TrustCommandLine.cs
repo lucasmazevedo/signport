@@ -169,10 +169,18 @@ public static class TrustCommandLine
             });
             return Ok;
         }
-        catch (Exception exception) when (exception is TrustStoreException or IOException or UnauthorizedAccessException)
+        catch (TrustStoreException exception)
         {
+            // Every check that throws this one runs before the first write.
             log.Write(HostEvent.TrustMigration, "STORE_REJECTED", exception: exception);
             output.WriteLine("The trust store could not be migrated and was not changed. " + StoreHint(exception));
+            return Failed;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A file may have been written before the failure: say so, and say what finishes the job.
+            log.Write(HostEvent.TrustMigration, "INTERRUPTED", exception: exception);
+            output.WriteLine("The migration did not complete and the trust store may be partly migrated. Run trust migrate again.");
             return Failed;
         }
     }

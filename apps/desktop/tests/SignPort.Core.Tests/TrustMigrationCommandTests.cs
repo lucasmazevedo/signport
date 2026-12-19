@@ -162,6 +162,22 @@ public sealed class TrustMigrationCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task A_migration_that_fails_while_writing_says_the_store_may_be_partly_migrated()
+    {
+        MakeFormat1();
+        var impatient = new TrustStore(directory, new TrustStoreTiming(3, TimeSpan.FromMilliseconds(5)));
+        using var held = new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var output = new StringWriter();
+
+        int exit = await TrustCommandLine.RunAsync(
+            ["trust", "migrate"], impatient, () => throw new InvalidOperationException("no network"), output, new HostLog(log), (wait, cancel) => new Held());
+
+        Assert.Equal(TrustCommandLine.Failed, exit);
+        Assert.Contains("Run trust migrate again", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("was not changed", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Recovery_needs_the_explicit_confirmation()
     {
         string[] before = Snapshot();

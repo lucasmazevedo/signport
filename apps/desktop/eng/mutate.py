@@ -153,8 +153,8 @@ MUTANTS = [
     ("pin regenerated on every write", STORE, "pins[key.Kid] = (unchanged ? before!.PinIdOf(key.Kid) : null) ?? TrustLimits.NewUuid();", "pins[key.Kid] = (unchanged && before is null ? before!.PinIdOf(key.Kid) : null) ?? TrustLimits.NewUuid();", "TrustStoreFormat2Tests"),
     ("pin kept for other key material", STORE, "bool unchanged = before is not null && before.Keys.Any(k => k == key);", "bool unchanged = before is not null;", "TrustStoreFormat2Tests"),
     ("reader reads the store before the anchor", STORE,
-     "            TrustAnchor? anchor = ReadAnchor(until, cancel);\n            betweenReads?.Invoke();\n            TrustSnapshot? stored = ReadStore(until, cancel);",
-     "            TrustSnapshot? stored = ReadStore(until, cancel);\n            betweenReads?.Invoke();\n            TrustAnchor? anchor = ReadAnchor(until, cancel);", "TrustStoreFormat2Tests"),
+     "        TrustAnchor? anchor = ReadAnchor(until, cancel);\n        betweenReads?.Invoke();\n        TrustSnapshot? stored = ReadStore(until, cancel);",
+     "        TrustSnapshot? stored = ReadStore(until, cancel);\n        betweenReads?.Invoke();\n        TrustAnchor? anchor = ReadAnchor(until, cancel);", "TrustStoreFormat2Tests"),
     ("missing anchor accepted", STORE, "        if (anchor is null)\n        {\n            throw Mismatch(\"A format 2 store has no anchor.\");\n        }",
      "        if (anchor is null)\n        {\n            return stored;\n        }", "TrustStoreFormat2Tests"),
     ("generation behind the anchor accepted", STORE, "return anchor.StoreId == stored.StoreId && stored.Generation >= anchor.Generation", "return anchor.StoreId == stored.StoreId", "TrustStoreFormat2Tests"),
@@ -168,6 +168,10 @@ MUTANTS = [
      "using IDisposable? held = new NoTurn();", "TrustMigrationCommandTests"),
     ("recovery without confirmation", COMMAND, "if (arguments is not [_, _, \"--confirm\"])", "if (arguments.Count < 2)", "TrustMigrationCommandTests"),
     ("removal ignores the pins of the confirmed record", TRUST, "        && SamePins(current, shown)\n", "", "TrustActionTests"),
+    ("a mismatch refused without a second look", STORE, "when (exception.Problem == TrustStoreProblem.Rollback)\n            {\n                return ReadPair(until, cancel);", "when (exception.Problem == TrustStoreProblem.Busy)\n            {\n                return ReadPair(until, cancel);", "TrustStoreFormat2Tests"),
+    ("duplicate pin id accepted", STORE, "|| !Patterns.Uuid().IsMatch(pin) || !pinIds.Add(pin))", "|| !Patterns.Uuid().IsMatch(pin))", "TrustStoreFormat2Tests"),
+    ("generation zero accepted", STORE, "|| !counter.TryGetInt64(out generation) || generation is < 1 or > TrustLimits.MaxGeneration)", "|| !counter.TryGetInt64(out generation) || generation is < 0 or > TrustLimits.MaxGeneration)", "TrustStoreFormat2Tests"),
+    ("gate failure not logged", PIPELINE, "if (decision == ReleaseDecision.Failed)", "if (decision == ReleaseDecision.Cancelled && decision == ReleaseDecision.Failed)", "RevocationTests"),
 ]
 
 

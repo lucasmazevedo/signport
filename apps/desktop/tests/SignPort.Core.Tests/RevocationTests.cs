@@ -94,6 +94,8 @@ public sealed class RevocationTests : IDisposable
         _ => (1, 1, 1, 1),
     };
 
+    private string LogText() => Encoding.UTF8.GetString(log.ToArray());
+
     private (int, int, int, int) Counts() => (world.Consents, world.Consumes, world.Opens, world.Signs);
 
     public static TheoryData<string, string> Revocations()
@@ -138,6 +140,7 @@ public sealed class RevocationTests : IDisposable
         Assert.Equal(Reached(stage), Counts());
         Assert.True(world.Consumes <= 1, "an authorization is consumed at most once");
         Assert.Equal(world.Opens, world.Closed);
+        Assert.DoesNotContain("ev=1008", LogText(), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -290,6 +293,7 @@ public sealed class RevocationTests : IDisposable
         Assert.Equal(ErrorCodes.InstanceUntrusted, result.Code);
         Assert.Null(result.Signature);
         Assert.Equal(1, world.Signs);
+        Assert.Contains("ev=1008", LogText(), StringComparison.Ordinal);
     }
 
     [Theory]

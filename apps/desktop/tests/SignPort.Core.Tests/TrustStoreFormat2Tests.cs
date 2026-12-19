@@ -333,6 +333,106 @@ public sealed class TrustStoreFormat2Tests : IDisposable
         Assert.Equal(2L, read.Generation);
     }
 
+    /// <summary>A migration, a recovery or a write may change both files between a reader's two reads: the pair is read once more.</summary>
+    [Fact]
+    public void A_migration_between_the_two_reads_of_a_reader_is_not_taken_for_a_rollback()
+    {
+        using var a = new Installation("a", "kid-a", InstanceA);
+        Store().Update(_ => a.Trust);
+        File.WriteAllBytes(StorePath, FormatOne(File.ReadAllBytes(StorePath)));
+        File.Delete(AnchorPath);
+        int passes = 0;
+        TrustStore reader = Store(() =>
+        {
+            if (passes++ == 0)
+            {
+                Store().Migrate();
+            }
+        });
+
+        TrustSnapshot read = reader.Load();
+
+        Assert.Equal(2, passes);
+        Assert.False(read.Legacy);
+    }
+
+    public static TheoryData<string> Format2Corruptions() =>
+    [
+        "duplicate pin id", "pin id not a uuid", "pin id missing", "generation zero", "generation too large", "generation fractional",
+        "store id malformed", "extra root member", "extra key member",
+    ];
+
+    [Theory]
+    [MemberData(nameof(Format2Corruptions))]
+    public void A_format_2_store_that_breaks_its_own_rules_is_neither_used_nor_overwritten(string corruption)
+    {
+        using var a = new Installation("a", "kid-a", InstanceA);
+        using var b = new Installation("b", "kid-b", InstanceB);
+        TrustStore store = Store();
+        store.Update(_ => new TrustSnapshot([a.Record, b.Record]));
+        JsonNode root = JsonNode.Parse(File.ReadAllBytes(StorePath))!;
+        JsonNode first = root["instances"]![0]!["keys"]![0]!;
+        JsonNode second = root["instances"]![1]!["keys"]![0]!;
+        switch (corruption)
+        {
+            case "duplicate pin id": second["pin_id"] = (string)first["pin_id"]!; break;
+            case "pin id not a uuid": second["pin_id"] = "not-a-uuid"; break;
+            case "pin id missing": second.AsObject().Remove("pin_id"); break;
+            case "generation zero": root["generation"] = 0; break;
+            case "generation too large": root["generation"] = 9_007_199_254_740_992L; break;
+            case "generation fractional": root["generation"] = 1.5; break;
+            case "store id malformed": root["store_id"] = "xyz"; break;
+            case "extra root member": root["note"] = 1; break;
+            default: second["note"] = 1; break;
+        }
+
+        byte[] bad = Encoding.UTF8.GetBytes(root.ToJsonString());
+        File.WriteAllBytes(StorePath, bad);
+
+        Assert.Throws<TrustStoreException>(() => store.Load());
+        Assert.Throws<TrustStoreException>(() => store.Update(_ => a.Trust));
+        Assert.Equal(bad, File.ReadAllBytes(StorePath));
+    }
+
+    [Fact]
+    public void Without_a_data_directory_the_gate_sees_an_empty_store_and_creates_nothing()
+    {
+        int seen = -1;
+
+        bool released = Store().Authorize(snapshot =>
+        {
+            seen = snapshot.Instances.Count;
+            return false;
+        }, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.False(released);
+        Assert.Equal(0, seen);
+        Assert.False(Directory.Exists(directory));
+    }
+
+    /// <summary>The store is committed once it is renamed; an anchor that cannot be written after that is not a failed write.</summary>
+    [Fact]
+    public void A_committed_write_is_not_reported_as_failed_when_only_the_anchor_cannot_be_written()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("An open handle blocks the replacement of a file only on Windows");
+        }
+
+        using var a = new Installation("a", "kid-a", InstanceA);
+        TrustStore store = Store();
+        store.Update(_ => a.Trust);
+        using (new FileStream(AnchorPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            store.Update(_ => TrustSnapshot.Empty);
+        }
+
+        TrustSnapshot read = store.Load();
+        Assert.Empty(read.Instances);
+        Assert.Equal(2L, read.Generation);
+        Assert.Equal(1L, (long)JsonNode.Parse(File.ReadAllBytes(AnchorPath))!["generation"]!);
+    }
+
     [Fact]
     public void Migration_turns_format_1_into_format_2_with_the_same_keys_and_new_pins()
     {

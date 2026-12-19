@@ -196,20 +196,29 @@ public sealed class TrustStore
         string storeId = current.StoreId ?? TrustLimits.NewUuid();
         long generation = current.Generation + 1;
         WriteStore(storeId, generation, WithPins(current, next.Instances));
-        WriteAnchor(new TrustAnchor(storeId, generation, Migrating: false));
+        try
+        {
+            WriteAnchor(new TrustAnchor(storeId, generation, Migrating: false));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The store is committed, and a caller must not be told otherwise: a removal that took effect is not a failure.
+            // The anchor stays one generation behind, which a reader accepts and which is the residual of an ordinary write
+            // that dies between its two files (ADR-0019). The next writer brings it up to date.
+        }
     }
 
     /// <summary>
     /// The release decision of ADR-0019: takes the writer lock, reads the store and lets <paramref name="decide"/>
     /// judge it while the lock is held, so that the decision is ordered against every removal. The whole call, the
-    /// lock wait and the read included, is bounded by <paramref name="deadline"/>; the lock is never held longer.
+    /// lock wait and the read included, is bounded by <paramref name="deadline"/> on a monotonic clock (it can overshoot by one pause and one attempt); the lock is held for the read only.
     /// Throws <see cref="TrustStoreException"/> when the lock or the store cannot be had in time, or the store is
     /// inconsistent; the caller then does not release.
     /// </summary>
     public bool Authorize(Func<TrustSnapshot, bool> decide, TimeSpan deadline, CancellationToken cancel)
     {
         ArgumentNullException.ThrowIfNull(decide);
-        DateTime until = DateTime.UtcNow + deadline;
+        long until = Environment.TickCount64 + (long)deadline.TotalMilliseconds;
         if (!Directory.Exists(directory))
         {
             return decide(ReadSnapshot(until, cancel));
@@ -325,7 +334,7 @@ public sealed class TrustStore
     private FileStream OpenLock() => new(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
     /// <summary>Sharing violations between a reader, a writer and a rename are short; wait them out, up to a deadline or the attempts.</summary>
-    private T Retry<T>(Func<T> action, DateTime? until, CancellationToken cancel)
+    private T Retry<T>(Func<T> action, long? until, CancellationToken cancel)
     {
         for (int attempt = 1; ; attempt++)
         {
@@ -335,36 +344,43 @@ public sealed class TrustStore
                 return action();
             }
             catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException)
-                && (until is null ? attempt < timing.Attempts : DateTime.UtcNow < until))
+                && (until is null ? attempt < timing.Attempts : Environment.TickCount64 < until))
             {
                 Thread.Sleep(timing.Pause);
             }
         }
     }
 
-    /// <summary>The anchor is read first, then the store; the pair is reconciled (see <see cref="Reconcile"/>).</summary>
-    private TrustSnapshot ReadSnapshot(DateTime? until, CancellationToken cancel)
+    /// <summary>
+    /// The anchor is read first, then the store; the pair is reconciled (see <see cref="Reconcile"/>). A pair that does
+    /// not match is read once more before it is refused: a writer (a write, a migration, a recovery) may have changed
+    /// both files between the two reads, and a real mismatch is still there the second time.
+    /// </summary>
+    private TrustSnapshot ReadSnapshot(long? until, CancellationToken cancel)
     {
         try
         {
-            TrustAnchor? anchor = ReadAnchor(until, cancel);
-            betweenReads?.Invoke();
-            TrustSnapshot? stored = ReadStore(until, cancel);
             try
             {
-                return Reconcile(anchor, stored);
+                return ReadPair(until, cancel);
             }
-            catch (TrustStoreException exception) when (exception.Problem == TrustStoreProblem.Rollback
-                && stored is { Legacy: false } && anchor is not null && stored.Generation < anchor.Generation)
+            catch (TrustStoreException exception) when (exception.Problem == TrustStoreProblem.Rollback)
             {
-                // A second guard against a reader that was preempted between the two reads: one more look at the anchor.
-                return Reconcile(ReadAnchor(until, cancel), stored);
+                return ReadPair(until, cancel);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             throw new TrustStoreException(TrustStoreProblem.Unreadable, "The trust store cannot be read.", exception);
         }
+    }
+
+    private TrustSnapshot ReadPair(long? until, CancellationToken cancel)
+    {
+        TrustAnchor? anchor = ReadAnchor(until, cancel);
+        betweenReads?.Invoke();
+        TrustSnapshot? stored = ReadStore(until, cancel);
+        return Reconcile(anchor, stored);
     }
 
     /// <summary>
@@ -394,19 +410,19 @@ public sealed class TrustStore
             : throw Mismatch("The store does not match its anchor.");
     }
 
-    private TrustAnchor? ReadAnchor(DateTime? until, CancellationToken cancel)
+    private TrustAnchor? ReadAnchor(long? until, CancellationToken cancel)
     {
         byte[]? content = ReadFile(AnchorPath, TrustAnchor.MaxBytes, until, cancel);
         return content is null ? null : TrustAnchor.Parse(content);
     }
 
-    private TrustSnapshot? ReadStore(DateTime? until, CancellationToken cancel)
+    private TrustSnapshot? ReadStore(long? until, CancellationToken cancel)
     {
         byte[]? content = ReadFile(StorePath, MaxBytes, until, cancel);
         return content is null ? null : Parse(content);
     }
 
-    private byte[]? ReadFile(string path, int limit, DateTime? until, CancellationToken cancel) => Retry(() =>
+    private byte[]? ReadFile(string path, int limit, long? until, CancellationToken cancel) => Retry(() =>
     {
         try
         {

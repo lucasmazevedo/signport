@@ -222,6 +222,12 @@ public sealed class SigningPipeline(
         ReleaseDecision decision = gate.Decide(binding, cancel);
         if (decision != ReleaseDecision.Released)
         {
+            if (decision == ReleaseDecision.Failed)
+            {
+                // The store or its lock could not be had: not a revocation. The code to the browser stays the same.
+                log.Write(HostEvent.TrustStoreRejected, ErrorCodes.InstanceUntrusted, requestId);
+            }
+
             return Refuse(requestId, decision == ReleaseDecision.Cancelled ? Abandoned(cancel) : ErrorCodes.InstanceUntrusted);
         }
 
