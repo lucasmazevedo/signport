@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: 2026 Lucas Azevedo
 
 declare(strict_types=1);
+use App\Domain\Documents\ApplicationIdentity;
+use App\Domain\Tenancy\Actor;
 
 arch('domain code does not depend on HTTP or the console')
     ->expect('App\Domain')
@@ -239,4 +241,22 @@ it('keeps the image and the body limits consistent: post_max_size stays low, no 
         ->and($config['max_body_bytes'])->toBe(65536)
         ->and($config['max_document_bytes'])->toBe(20 * 1024 * 1024)
         ->and($bootstrap)->toContain('ValidatePostSizeExceptUploads::class')->not->toContain('ValidatePostSize::class');
+});
+
+it('keeps an application apart from a person in the document services and refuses applications by default', function (): void {
+    $properties = array_map(fn (ReflectionProperty $property): string => $property->getName(), (new ReflectionClass(ApplicationIdentity::class))->getProperties());
+    $provider = (string) file_get_contents(dirname(__DIR__, 2).'/app/Providers/SignPortServiceProvider.php');
+    expect($properties)->toBe(['tenantId', 'applicationId', 'credentialId'])
+        ->and((new ReflectionClass(ApplicationIdentity::class))->isFinal())->toBeTrue()
+        ->and(is_subclass_of(ApplicationIdentity::class, Actor::class))->toBeFalse()
+        ->and($provider)->toContain('ApplicationDocumentPolicy::class, DenyApplicationDocuments::class');
+    // Only DocumentAccess picks the audit actor type of a read or a write; the one fixed use left is the archive, which
+    // only a person can do.
+    $root = dirname(__DIR__, 2).'/app/Domain/Documents';
+    // MVP-2 must compile and pass without MVP-3: nothing in Documents names the Applications namespace.
+    foreach (glob("$root/*.php") ?: [] as $file) {
+        expect((string) file_get_contents($file))->not->toContain('App\\Domain\\Applications');
+    }
+    expect((string) file_get_contents("$root/DocumentIntake.php"))->not->toContain('ActorType::')
+        ->and(substr_count((string) file_get_contents("$root/DocumentLibrary.php"), 'ActorType::'))->toBe(1);
 });
