@@ -67,14 +67,14 @@ public sealed class TrustStoreFormat2Tests : IDisposable
         Assert.Equal(2, (int)store["version"]!);
         Assert.Equal(1L, (long)store["generation"]!);
         string storeId = (string)store["store_id"]!;
-        Assert.True(Patterns.Uuid().IsMatch(storeId));
+        Assert.Matches(Patterns.Uuid(), storeId);
         JsonNode anchor = JsonNode.Parse(File.ReadAllBytes(AnchorPath))!;
         Assert.Equal((storeId, 1L, false), ((string)anchor["store_id"]!, (long)anchor["generation"]!, (bool)anchor["migrating"]!));
         TrustSnapshot read = Store().Load();
         Assert.False(read.Legacy);
         Assert.Equal((storeId, 1L), (read.StoreId, read.Generation));
         string pin = Assert.IsType<string>(Assert.Single(read.Instances).PinIdOf("kid-a"));
-        Assert.True(Patterns.Uuid().IsMatch(pin));
+        Assert.Matches(Patterns.Uuid(), pin);
         Assert.DoesNotContain("\"d\"", File.ReadAllText(StorePath), StringComparison.Ordinal);
     }
 
