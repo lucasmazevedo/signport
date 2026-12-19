@@ -30,6 +30,8 @@ export function PdfViewer({
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [zoom, setZoom] = useState<number | "fit">("fit");
+  // The scale that "fit to width" resolved to for the page on screen: shown to the reader and where zooming starts.
+  const [fitted, setFitted] = useState<number | null>(null);
   const [width, setWidth] = useState(0);
   const [drawing, setDrawing] = useState(false);
 
@@ -40,6 +42,7 @@ export function PdfViewer({
     setPage(1);
     setPageInput("1");
     setZoom("fit");
+    setFitted(null);
     openDocument(previewHref, abort.signal)
       .then((document) => {
         if (abort.signal.aborted) return void document.loadingTask.destroy();
@@ -85,6 +88,7 @@ export function PdfViewer({
         if (cancelled) return;
         const base = current.getViewport({ scale: 1 });
         const wanted = zoom === "fit" ? Math.min(MAX_ZOOM, Math.max(0.25, (width - 2) / base.width)) : zoom;
+        if (zoom === "fit") setFitted(wanted);
         const scale = boundedScale(wanted, base.width, base.height, window.devicePixelRatio || 1);
         const viewport = current.getViewport({ scale });
         element.width = Math.floor(viewport.width);
@@ -118,10 +122,11 @@ export function PdfViewer({
     setPageInput(String(bounded));
   };
   const zoomBy = (delta: number) => {
-    const current = zoom === "fit" ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, (width - 2) / 612)) : zoom;
+    const current = zoom === "fit" ? (fitted ?? 1) : zoom;
     setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((current + delta) * 100) / 100)));
   };
-  const percent = typeof zoom === "number" ? Math.round(zoom * 100) : null;
+  const shown = zoom === "fit" ? fitted : zoom;
+  const percent = shown === null ? null : Math.round(shown * 100);
 
   if (state.status === "failed") {
     const message =
