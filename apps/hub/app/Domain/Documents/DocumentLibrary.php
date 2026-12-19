@@ -57,7 +57,8 @@ final readonly class DocumentLibrary
         if ($cursor !== null && preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/', $cursor) !== 1) {
             throw DomainRefused::conflict('the cursor is not valid');
         }
-        $search = $search === null ? '' : trim(mb_substr($search, 0, self::MAX_QUERY));
+        // Text that is not valid UTF-8 matches nothing the database could hold: it is an empty search, not a database error.
+        $search = $search === null || ! mb_check_encoding($search, 'UTF-8') ? '' : trim(mb_substr($search, 0, self::MAX_QUERY));
         $rows = Locks::decision($this->database, function () use ($actor, $archived, $search, $cursor, $limit): array {
             $this->tenancy->requireActiveMembership($actor);
             $conditions = ['d.tenant_id = ?', $archived ? 'd.archived_at IS NOT NULL' : 'd.archived_at IS NULL'];
