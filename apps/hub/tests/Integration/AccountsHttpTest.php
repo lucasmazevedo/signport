@@ -686,7 +686,12 @@ it('creates an application and shows the secret of a credential once, in a JSON 
     expect($example)->toContain('read -rs SIGNPORT_API_TOKEN')->toContain('-H @-')->not->toContain("='")->not->toContain('history')
         ->not->toContain('export')->not->toContain('-H "Authorization');
     foreach (['bash', 'zsh'] as $shell) {
-        $process = proc_open([$shell, '-n', '-c', $example], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        // Only the shells this machine has (the CI image has no zsh).
+        $binary = collect(['/bin', '/usr/bin', '/usr/local/bin', '/opt/homebrew/bin'])->map(fn (string $dir): string => "$dir/$shell")->first(is_executable(...));
+        if ($binary === null) {
+            continue;
+        }
+        $process = proc_open([$binary, '-n', '-c', $example], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         if (is_resource($process)) {
             stream_get_contents($pipes[1]);
             $error = stream_get_contents($pipes[2]);
