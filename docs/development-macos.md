@@ -65,7 +65,7 @@ O site `signport.test` responde também em `app.signport.test`, `console.signpor
 tools/dev/dev.sh up          # PostgreSQL, Mailpit, migrações, build contínuo dos assets e o worker do outbox
 tools/dev/dev.sh up --hmr    # idem, com o servidor do Vite (recarga a quente) no lugar do build contínuo
 tools/dev/dev.sh status      # o que está no ar e o código HTTP de cada host
-tools/dev/dev.sh down        # para PostgreSQL e Mailpit iniciados por este script
+tools/dev/dev.sh down        # encerra o `up` em execução (assets e worker), depois PostgreSQL e Mailpit iniciados por este script
 ```
 Ctrl-C encerra só o que a execução iniciou (assets e worker). App: `https://app.signport.test`; Console: `https://console.signport.test`; e-mails: `http://127.0.0.1:8025`.
 
