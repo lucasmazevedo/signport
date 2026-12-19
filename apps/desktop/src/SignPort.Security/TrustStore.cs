@@ -172,7 +172,7 @@ public sealed class TrustStore
     private string LockPath => Path.Combine(directory, "trust.lock");
 
     /// <summary>A missing store is empty; anything unreadable, inconsistent or not matching its anchor throws.</summary>
-    public TrustSnapshot Load() => ReadSnapshot(null, CancellationToken.None, holdsLock: false);
+    public TrustSnapshot Load() => ReadSnapshot(null, holdsLock: false, CancellationToken.None);
 
     /// <summary>
     /// Applies one change to the current content under the writer lock. The change throws to abort; an
@@ -184,7 +184,7 @@ public sealed class TrustStore
         ArgumentNullException.ThrowIfNull(change);
         Directory.CreateDirectory(directory);
         using FileStream writer = Retry(() => OpenLock(), null, CancellationToken.None);
-        TrustSnapshot current = ReadSnapshot(null, CancellationToken.None, holdsLock: true);
+        TrustSnapshot current = ReadSnapshot(null, holdsLock: true, CancellationToken.None);
         TrustSnapshot next = change(current);
         CleanStrayTemporaries();
         if (current.Legacy)
@@ -221,7 +221,7 @@ public sealed class TrustStore
         long until = Environment.TickCount64 + (long)deadline.TotalMilliseconds;
         if (!Directory.Exists(directory))
         {
-            return decide(ReadSnapshot(until, cancel, holdsLock: false));
+            return decide(ReadSnapshot(until, holdsLock: false, cancel));
         }
 
         FileStream writer;
@@ -236,7 +236,7 @@ public sealed class TrustStore
 
         using (writer)
         {
-            return decide(ReadSnapshot(until, cancel, holdsLock: true));
+            return decide(ReadSnapshot(until, holdsLock: true, cancel));
         }
     }
 
@@ -359,7 +359,7 @@ public sealed class TrustStore
     /// therefore takes it for one last read: every writer holds it for the whole pair, so under it the pair is whole, and a
     /// mismatch seen there is real. A caller that holds the lock already reads a whole pair and never re-enters it.
     /// </summary>
-    private TrustSnapshot ReadSnapshot(long? until, CancellationToken cancel, bool holdsLock)
+    private TrustSnapshot ReadSnapshot(long? until, bool holdsLock, CancellationToken cancel)
     {
         try
         {
