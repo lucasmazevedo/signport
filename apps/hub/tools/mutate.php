@@ -149,7 +149,7 @@ $mutations = [
     [$applicationsDomain, "AND status = 'active'\",\n                [\$context->userId, \$context->tenantId, \$applicationId],", "\",\n                [\$context->userId, \$context->tenantId, \$applicationId],", $developerTests],
     [$developerAccess, "AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "AND m.status = 'active' AND m.developer_access\",", $developerTests],
     [$developerAccess, "AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "AND m.role = 'admin' AND m.status = 'active'\",", $developerTests],
-    [$applicationAuth, '$this->limiter->hit($failures, 60);', '', $developerTests],
+    [$applicationAuth, '$this->limiter->hit($failures, 60) >', '0 >', $developerTests],
     [$applicationAuth, "\$this->limit('api-credential|'.\$principal->credentialId, config()->integer('signport.public_api_requests_per_minute_per_credential'));", '', $developerTests],
     [$applicationAuth, "\$this->limit('api-tenant|'.\$principal->tenantId, config()->integer('signport.public_api_requests_per_minute_per_tenant'));", '', $developerTests],
     [$apiHost, '!== ', '=== ', $developerTests],
