@@ -7,7 +7,7 @@ import { type NavItem, Shell } from "./shell";
 const nav: NavItem[] = [
   { label: t.nav.home, href: "/", icon: House },
   { label: t.nav.documents, href: "/documents", icon: FileText, soon: true },
-  { label: t.nav.settings, href: "/settings", icon: Settings },
+  { label: t.nav.settings, href: "/configuracoes", icon: Settings },
 ];
 
 export function AppLayout({ title, children }: { title: string; children: ReactNode }) {

@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 import { brand } from "@/brand";
 import { t } from "@/i18n/pt-BR";
 import { cn } from "@/lib/cn";
+import { useBase } from "@/lib/paths";
 import type { SharedProps } from "@/lib/types";
 import { DevBanner } from "@/ui/dev-banner";
 import { Logo } from "@/ui/logo";
@@ -12,14 +13,16 @@ import { Logo } from "@/ui/logo";
 export type NavItem = { label: string; href: string; icon: LucideIcon; soon?: boolean };
 
 function Navigation({ items, current, onNavigate }: { items: NavItem[]; current: string; onNavigate?: () => void }) {
+  const base = useBase();
   return (
     <nav aria-label="Principal" className="space-y-0.5">
-      {items.map(({ label, href, icon: Icon, soon }) => {
-        const active = current === href || (href !== "/" && current.startsWith(`${href}/`));
-        const base = "flex h-10 items-center gap-3 rounded-control px-3 text-sm font-medium";
+      {items.map(({ label, href: path, icon: Icon, soon }) => {
+        const href = path === "/" ? `${base}/` : `${base}${path}`;
+        const active = current === href || (path !== "/" && current.startsWith(`${href}/`));
+        const row = "flex h-10 items-center gap-3 rounded-control px-3 text-sm font-medium";
         if (soon) {
           return (
-            <span key={label} aria-disabled="true" className={cn(base, "cursor-not-allowed text-ink-faint")}>
+            <span key={label} aria-disabled="true" className={cn(row, "cursor-not-allowed text-ink-faint")}>
               <Icon aria-hidden className="size-4" />
               {label}
               <span className="ml-auto rounded-full bg-canvas px-2 py-0.5 text-[0.7rem] font-medium">
@@ -50,6 +53,7 @@ function Navigation({ items, current, onNavigate }: { items: NavItem[]; current:
 
 function UserMenu() {
   const { auth } = usePage<SharedProps>().props;
+  const base = useBase();
   if (!auth.user) return null;
   const initial = auth.user.name.trim().charAt(0).toUpperCase() || "?";
   return (
@@ -79,7 +83,7 @@ function UserMenu() {
           </div>
           <Menu.Separator className="my-1 h-px bg-line" />
           <Menu.Item
-            onSelect={() => router.post("/logout")}
+            onSelect={() => router.post(`${base}/sair`)}
             className="flex h-9 cursor-pointer items-center gap-2 rounded-control px-2.5 text-sm text-ink-muted outline-none data-[highlighted]:bg-canvas data-[highlighted]:text-ink"
           >
             <LogOut aria-hidden className="size-4" />

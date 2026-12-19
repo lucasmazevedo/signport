@@ -14,12 +14,15 @@ use App\Domain\LocalAuthorization\ConsumeRefused;
 use App\Domain\LocalAuthorization\IssuanceRefused;
 use App\Domain\Refusal;
 use App\Http\Middleware\CorrelationId;
+use App\Http\Middleware\SelectSurface;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Inertia\Inertia;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
@@ -29,7 +32,7 @@ use Throwable;
  */
 final class CanonicalErrorRenderer
 {
-    public static function render(Throwable $e, Request $request): JsonResponse
+    public static function render(Throwable $e, Request $request): Response
     {
         $code = self::code($e);
         $correlationId = CorrelationId::of($request);
@@ -38,6 +41,17 @@ final class CanonicalErrorRenderer
         if ($code === ErrorCode::RateLimited) {
             $retryAfter = $e instanceof HttpExceptionInterface ? ($e->getHeaders()['Retry-After'] ?? null) : null;
             $headers['Retry-After'] = (string) max(1, is_numeric($retryAfter) ? (int) $retryAfter : 1);
+        }
+
+        // The web surfaces answer a person with a page; every other route answers with the canonical error.
+        if (SelectSurface::of($request) !== null) {
+            $page = Inertia::render('error', ['status' => $code->status()])->toResponse($request);
+            if ($page instanceof Response) {
+                $page->setStatusCode($code->status());
+                $page->headers->add($headers);
+
+                return $page;
+            }
         }
 
         return new JsonResponse([

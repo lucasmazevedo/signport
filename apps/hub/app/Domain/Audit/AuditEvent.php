@@ -54,6 +54,19 @@ enum AuditEvent: string
     case ConsentRecorded = 'consent.recorded';
     case ConsentWithdrawn = 'consent.withdrawn';
     case AuditRetentionRun = 'audit.retention_run';
+    case AccountRegistered = 'account.registered';
+    case AccountEmailVerified = 'account.email_verified';
+    case AccountLoginSucceeded = 'account.login_succeeded';
+    case AccountLoginRefused = 'account.login_refused';
+    case AccountLogout = 'account.logout';
+    case AccountSessionsRevoked = 'account.sessions_revoked';
+    case AccountPasswordResetRequested = 'account.password_reset_requested';
+    case AccountPasswordReset = 'account.password_reset';
+    case AccountPasswordChanged = 'account.password_changed';
+    case AccountProfileUpdated = 'account.profile_updated';
+    case AccountCreatedByOperator = 'account.created_by_operator';
+    case WorkspaceProvisioned = 'workspace.provisioned';
+    case OutboxEventFailed = 'outbox.event_failed';
 
     /** An authority suspension names its own target type when it is recorded. */
     public function target(): string
@@ -65,6 +78,9 @@ enum AuditEvent: string
             str_starts_with($this->value, 'authorization.') => 'authorization',
             $this === self::AuditRetentionRun => 'audit',
             $this === self::DocumentVersionAdded => 'document_version',
+            $this === self::WorkspaceProvisioned => 'workspace',
+            $this === self::OutboxEventFailed => 'outbox',
+            str_starts_with($this->value, 'account.') => 'user',
             $this === self::SigningRequestCreated => 'signing_request',
             str_starts_with($this->value, 'engine.incident_') => 'incident',
             str_starts_with($this->value, 'key.'), str_starts_with($this->value, 'secret.') => 'key',

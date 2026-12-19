@@ -32,7 +32,7 @@ export default function Settings({ errors = {} }: Props) {
             className="max-w-md space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
-              profile.put("/settings/profile");
+              profile.put("/configuracoes/perfil");
             }}
           >
             <Field
@@ -61,7 +61,7 @@ export default function Settings({ errors = {} }: Props) {
               className="space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                password.put("/settings/password", { onSuccess: () => password.reset() });
+                password.put("/configuracoes/senha", { onSuccess: () => password.reset() });
               }}
             >
               <Field
@@ -99,7 +99,7 @@ export default function Settings({ errors = {} }: Props) {
             <div className="border-t border-line pt-8">
               <h3 className="text-sm font-semibold">{t.settings.signOutEverywhere}</h3>
               <p className="mb-4 mt-1 text-sm text-ink-muted">{t.settings.signOutEverywhereBody}</p>
-              <Button variant="danger" onClick={() => router.post("/logout/everywhere")}>
+              <Button variant="danger" onClick={() => router.post("/sair/todos")}>
                 {t.settings.signOutEverywhere}
               </Button>
             </div>

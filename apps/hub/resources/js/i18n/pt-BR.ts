@@ -33,6 +33,8 @@ export const t = {
     verifyTitle: "Confirme seu e-mail",
     verifyBody: "Enviamos um link de confirmação. Ele vale por tempo limitado e só pode ser usado uma vez.",
     verifyResend: "Enviar novamente",
+    verifyConfirm: "Confirmar e-mail",
+    verifyConfirmBody: "Confirme que este endereço é seu para ativar a conta.",
     verifyDone: "E-mail confirmado. Você já pode entrar.",
     verifyInvalid: "Este link não é mais válido. Peça um novo.",
     recoverTitle: "Recuperar senha",

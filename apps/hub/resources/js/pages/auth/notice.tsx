@@ -27,7 +27,7 @@ export default function Notice({ kind }: Props) {
     <AuthLayout title={title}>
       <Alert tone={tone}>{body}</Alert>
       <p className="mt-6 text-sm">
-        <Link href="/login" className="font-medium text-brand underline-offset-2 hover:underline">
+        <Link href="/entrar" className="font-medium text-brand underline-offset-2 hover:underline">
           {t.auth.backToLogin}
         </Link>
       </p>

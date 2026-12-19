@@ -1,6 +1,8 @@
-import { Link, useForm } from "@inertiajs/react";
+import { Link, useForm, usePage } from "@inertiajs/react";
 import { t } from "@/i18n/pt-BR";
 import { AuthLayout } from "@/layouts/auth-layout";
+import { useBase } from "@/lib/paths";
+import type { SharedProps } from "@/lib/types";
 import { Alert } from "@/ui/alert";
 import { Button } from "@/ui/button";
 import { Field } from "@/ui/field";
@@ -8,15 +10,17 @@ import { Field } from "@/ui/field";
 type Props = { failed?: boolean; status?: string | null; registration: "closed" | "open" | "invite" };
 
 export default function Login({ failed = false, status = null, registration }: Props) {
+  const base = useBase();
+  const { surface } = usePage<SharedProps>().props;
   const form = useForm({ email: "", password: "" });
   return (
     <AuthLayout
-      title={t.auth.loginTitle}
+      title={surface === "console" ? t.console.loginTitle : t.auth.loginTitle}
       footer={
         registration === "open" ? (
           <p>
             {t.auth.noAccount}{" "}
-            <Link href="/register" className="font-medium text-brand underline-offset-2 hover:underline">
+            <Link href="/cadastro" className="font-medium text-brand underline-offset-2 hover:underline">
               {t.auth.createAccount}
             </Link>
           </p>
@@ -27,7 +31,7 @@ export default function Login({ failed = false, status = null, registration }: P
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
-          form.post("/login");
+          form.post(`${base}/entrar`);
         }}
       >
         {status ? <Alert tone="success">{status}</Alert> : null}
@@ -53,7 +57,7 @@ export default function Login({ failed = false, status = null, registration }: P
           <Button type="submit" disabled={form.processing}>
             {t.auth.loginSubmit}
           </Button>
-          <Link href="/forgot-password" className="text-sm font-medium text-brand underline-offset-2 hover:underline">
+          <Link href="/recuperar-senha" className="text-sm font-medium text-brand underline-offset-2 hover:underline">
             {t.auth.forgot}
           </Link>
         </div>

@@ -52,9 +52,11 @@ it('exposes the identity routes, the three authorization routes and the signer p
 });
 
 // Only the installation domain writes identity and key rows (plan §5.1), and keys are read through SigningKeyring.
-arch('key administration stays out of the HTTP layer')
-    ->expect(['App\Domain\Installation\Keys\KeyAdministration', 'App\Domain\Installation\InitializeInstallation', 'App\Infrastructure\Cryptography\Keyring\Keyring'])
-    ->not->toBeUsedIn('App\Http');
+// An array given to expect() made the rules below pass without checking anything (a probe showed that the same
+// namespace, alone, fails on a real violation), so each subject has its own rule.
+foreach (['App\Domain\Installation\Keys\KeyAdministration', 'App\Domain\Installation\InitializeInstallation', 'App\Infrastructure\Cryptography\Keyring\Keyring'] as $subject) {
+    arch("key administration stays out of the HTTP layer: $subject")->expect($subject)->not->toBeUsedIn('App\Http');
+}
 
 // Plan §5.1: one module writes authorizations, one writes the audit log, and neither is reached over HTTP yet.
 it('has one writer for authorizations and one for the audit log', function (): void {
@@ -78,9 +80,40 @@ it('has one writer for authorizations and one for the audit log', function (): v
     ]);
 });
 
-arch('request creation, Engine work and authorization writes stay out of the HTTP layer')
-    ->expect(['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'])
-    ->not->toBeUsedIn('App\Http');
+// The status enum is the one read model the signer's status page may show; nothing else of these namespaces.
+foreach (['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'] as $subject) {
+    arch("request creation, Engine work and authorization writes stay out of the HTTP layer: $subject")
+        ->expect($subject)->not->toBeUsedIn('App\Http')->ignoring('App\Domain\Signatures\AttemptStatus');
+}
+// Independent of the arch engine: scans the HTTP sources for imports of the forbidden namespaces.
+function httpImportsOf(string $source, array $namespaces, array $allowed): array
+{
+    preg_match_all('/^use\s+([A-Za-z0-9_\\\\]+)/m', $source, $uses);
+
+    return array_values(array_filter($uses[1], static function (string $import) use ($namespaces, $allowed): bool {
+        foreach ($namespaces as $namespace) {
+            if (($import === $namespace || str_starts_with($import, $namespace.'\\')) && ! in_array($import, $allowed, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }));
+}
+it('has a scan that sees a forbidden import in the HTTP layer', function (): void {
+    expect(httpImportsOf("use App\\Domain\\Signatures\\SigningWorkflow;\nuse App\\Domain\\Tenancy\\Actor;", ['App\\Domain\\Signatures'], []))
+        ->toBe(['App\\Domain\\Signatures\\SigningWorkflow']);
+});
+it('keeps the forbidden namespaces out of the HTTP sources', function (): void {
+    $found = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2).'/app/Http', FilesystemIterator::SKIP_DOTS)) as $file) {
+        $hits = httpImportsOf((string) file_get_contents((string) $file), ['App\\Domain\\Engine', 'App\\Domain\\Reconciliation', 'App\\Domain\\Signatures', 'App\\Domain\\LocalAuthorization\\AuthorizationRevocation'], ['App\\Domain\\Signatures\\AttemptStatus']);
+        if ($hits !== []) {
+            $found[(string) $file] = $hits;
+        }
+    }
+    expect($found)->toBe([]);
+});
 
 // Only the dispatcher and the observation path use the preparation client in the domain.
 arch('only the dispatcher sends Engine creates and deletes')

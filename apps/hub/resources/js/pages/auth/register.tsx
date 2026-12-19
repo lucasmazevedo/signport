@@ -16,7 +16,7 @@ export default function Register({ errors = {} }: Props) {
       footer={
         <p>
           {t.auth.haveAccount}{" "}
-          <Link href="/login" className="font-medium text-brand underline-offset-2 hover:underline">
+          <Link href="/entrar" className="font-medium text-brand underline-offset-2 hover:underline">
             {t.auth.loginSubmit}
           </Link>
         </p>
@@ -26,7 +26,7 @@ export default function Register({ errors = {} }: Props) {
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
-          form.post("/register");
+          form.post("/cadastro");
         }}
       >
         <Field

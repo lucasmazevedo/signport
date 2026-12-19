@@ -14,4 +14,6 @@ enum ActorType: string
     case User = 'user';
     /** The holder of a single-use token: no session, no account. */
     case Capability = 'capability';
+    /** An integration credential acting for its application (MVP-3). */
+    case Application = 'application';
 }

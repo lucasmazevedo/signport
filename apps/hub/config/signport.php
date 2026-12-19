@@ -59,4 +59,19 @@ return [
     // Addresses of reverse proxies whose X-Forwarded-For is believed, for the client address only.
     'trusted_proxies' => env('SIGNPORT_TRUSTED_PROXIES', ''),
     'public_requests_per_minute' => 120,
+
+    // Web surfaces (ADR-0020, MD-02). The App is the issuer origin. An empty Console origin means the Console is served
+    // from the issuer origin under /console (single-domain profile); an empty API origin means the issuer origin.
+    'console_origin' => env('SIGNPORT_CONSOLE_ORIGIN'),
+    'api_origin' => env('SIGNPORT_API_ORIGIN'),
+    // closed (default) | open. Invitations arrive with a later milestone, so 'invite' behaves as closed.
+    'registration' => env('SIGNPORT_REGISTRATION', 'closed'),
+    // Seconds a verification link and a reset link stay valid.
+    'email_verification_ttl_seconds' => 86400,
+    'password_reset_ttl_seconds' => 3600,
+    'registrations_per_hour_per_network' => 10,
+    'account_requests_per_hour_per_address' => 5,
+    'outbox_max_attempts' => 6,
+    // Shown to every user of an installation that is not in production.
+    'development_notice' => env('SIGNPORT_DEVELOPMENT_NOTICE', true),
 ];

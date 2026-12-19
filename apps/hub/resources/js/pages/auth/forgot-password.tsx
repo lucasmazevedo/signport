@@ -10,7 +10,7 @@ export default function ForgotPassword() {
     <AuthLayout
       title={t.auth.recoverTitle}
       footer={
-        <Link href="/login" className="font-medium text-brand underline-offset-2 hover:underline">
+        <Link href="/entrar" className="font-medium text-brand underline-offset-2 hover:underline">
           {t.auth.backToLogin}
         </Link>
       }
@@ -20,7 +20,7 @@ export default function ForgotPassword() {
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
-          form.post("/forgot-password");
+          form.post("/recuperar-senha");
         }}
       >
         <Field

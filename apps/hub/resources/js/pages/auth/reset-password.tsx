@@ -15,7 +15,7 @@ export default function ResetPassword({ token, invalid = false, errors = {} }: P
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
-          form.post("/reset-password");
+          form.post("/redefinir-senha");
         }}
       >
         {invalid ? <Alert tone="danger">{t.auth.resetInvalid}</Alert> : null}
