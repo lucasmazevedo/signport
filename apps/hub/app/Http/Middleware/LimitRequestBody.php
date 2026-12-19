@@ -7,18 +7,24 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Http\UploadRoutes;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
-/** Bodies above the configured limit answer 413 PAYLOAD_TOO_LARGE, whatever Content-Length claims. */
+/**
+ * Bodies above the configured limit answer 413 PAYLOAD_TOO_LARGE, whatever Content-Length claims. Every route has
+ * max_body_bytes, except the document upload routes (one raw PDF, max_document_bytes), whose body is never buffered
+ * here: the intake reads it in chunks and counts the bytes it really receives.
+ */
 final class LimitRequestBody
 {
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next): Response
     {
-        $limit = config()->integer('signport.max_body_bytes');
+        $upload = UploadRoutes::matches($request);
+        $limit = config()->integer($upload ? 'signport.max_document_bytes' : 'signport.max_body_bytes');
         $declared = $request->headers->get('Content-Length');
 
         if ($declared !== null && (int) $declared > $limit) {
@@ -29,6 +35,10 @@ final class LimitRequestBody
         // measured here. No operation accepts multipart, so it is refused.
         if (str_starts_with(strtolower((string) $request->headers->get('Content-Type')), 'multipart/')) {
             throw new HttpException(422);
+        }
+
+        if ($upload) {
+            return $next($request);
         }
 
         // Read at most one byte past the limit, so an oversized body is never buffered whole.

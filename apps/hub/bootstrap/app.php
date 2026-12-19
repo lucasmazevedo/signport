@@ -49,6 +49,7 @@ use App\Http\Middleware\RequireSession;
 use App\Http\Middleware\RequireWebUser;
 use App\Http\Middleware\SelectSurface;
 use App\Http\Middleware\TrustedProxies;
+use App\Http\Middleware\ValidatePostSizeExceptUploads;
 use App\Http\Middleware\WebSecurity;
 use App\Http\Session\StartMinimalSession;
 use App\Http\Surfaces;
@@ -60,7 +61,6 @@ use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
-use Illuminate\Http\Middleware\ValidatePostSize;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -75,6 +75,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $surfaces->apiOrigin();
         $appRoutes = $configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]);
         $appRoutes->group(__DIR__.'/../routes/app.php');
+        // The documents of the App (MVP-2): the same origin, in a file of their own.
+        ($configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]))->group(__DIR__.'/../routes/documents.php');
         $consoleRoutes = $configured ? Route::domain($surfaces->consoleHostname())->prefix($surfaces->consolePrefix()) : Route::prefix('/console');
         $consoleRoutes->group(__DIR__.'/../routes/console-surface.php');
         Route::group([], __DIR__.'/../routes/public-api.php');
@@ -115,7 +117,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $middleware->use([
             TrustedProxies::class,
             CorrelationId::class,
-            ValidatePostSize::class,
+            ValidatePostSizeExceptUploads::class,
             LimitRequestBody::class,
             RefuseMethodOverride::class,
         ]);
