@@ -517,6 +517,8 @@ jobs:
           test "$(node --version)" = 'v22.19.0'
           test "$(pnpm --version)" = '12.4.2'
       - run: pnpm install --frozen-lockfile
+      - name: Dependency and licence consistency (does not grant any approval)
+        run: pnpm run deps:check
       - run: pnpm run typecheck
       - run: pnpm run lint
       - run: pnpm test

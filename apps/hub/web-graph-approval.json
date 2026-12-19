@@ -1,0 +1,7 @@
+{
+ "status": "pending-maintainer-approval",
+ "note": "Written by `write`. It records the hashes of the graph submitted for review (MD-04); it never grants approval. The maintainer changes `status` after reviewing this exact graph.",
+ "packages": 253,
+ "lockfileSha256": "ff2fb74d9dc1079932ec4cdd77e1b8ea18888ee2c4f1f799efa8e49ad843cb7e",
+ "inventoryFileSha256": "306fa967268550103cc67cebd52de4e3257ea048108f18639299465c709f6f4c"
+}

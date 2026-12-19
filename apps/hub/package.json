@@ -11,10 +11,12 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check resources/js resources/css tests/web tools/check-web-artifacts.mjs vite.config.ts vitest.config.ts",
+    "lint": "biome check resources/js resources/css tests/web tools/check-web-artifacts.mjs tools/web-dependencies.mjs vite.config.ts vitest.config.ts",
     "test": "vitest run",
     "build": "vite build",
-    "check:artifacts": "node tools/check-web-artifacts.mjs"
+    "check:artifacts": "node tools/check-web-artifacts.mjs",
+    "deps:check": "node tools/web-dependencies.mjs check",
+    "deps:write": "node tools/web-dependencies.mjs write"
   },
   "dependencies": {
     "@inertiajs/react": "2.3.29",
