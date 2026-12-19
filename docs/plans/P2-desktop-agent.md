@@ -268,6 +268,7 @@ One operation at a time per process. A per-session named mutex serializes signin
 - **Rotation continuity:** a new key is added only to the same `instance_id` and issuer, again with an operator-supplied thumbprint (`trust add-key`); the published `pending` key can be pinned before activation. A known `kid` with a different thumbprint is refused. A `kid` already pinned for another instance is refused. A changed issuer or `instance_id` is a new instance, never a silent update. No signed rollover statement exists in the contracts.
 - The host never fetches keys during `signHash`.
 - Revocation: `trust remove` / `trust remove-key` locally; a key revoked at the Hub is refused by consume in any case.
+- **P3-D2b amendment (19/12/2026, [ADR-0019](../architecture/ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md)):** a later stage introduces store format 2 (pin identity, generation, store identity, `trust.anchor`), explicit `trust migrate` and `trust recover`, and a release gate before a result leaves the host. It is implemented and validated by that stage, not by P2; the format, the acceptance criteria and the evidence of this section and of P2 D2 describe format 1 and are unchanged until that stage records otherwise. Old hosts fail closed on format 2.
 
 ### 6.6 Binding implementation constraints
 
