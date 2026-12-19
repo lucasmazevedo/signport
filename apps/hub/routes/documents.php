@@ -6,6 +6,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Web\Documents\DocumentFileController;
+use App\Http\Controllers\Web\Documents\DocumentsController;
 use App\Http\Controllers\Web\Documents\DocumentUploadController;
 use Illuminate\Support\Facades\Route;
 
@@ -13,8 +14,11 @@ use Illuminate\Support\Facades\Route;
 // (one raw PDF, see App\Http\UploadRoutes) and the bytes of a version share one guard: surface, session, CSRF for every
 // state change, then the user. Identifiers in the path are UUIDs and version numbers; anything else is a 404.
 Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf', 'signport.web-user'])->group(function (): void {
+    Route::get('/documentos', [DocumentsController::class, 'index']);
     Route::post('/documentos', [DocumentUploadController::class, 'store']);
     Route::whereUuid('document')->group(function (): void {
+        Route::get('/documentos/{document}', [DocumentsController::class, 'show']);
+        Route::post('/documentos/{document}/arquivar', [DocumentsController::class, 'archive']);
         Route::post('/documentos/{document}/versoes', [DocumentUploadController::class, 'version']);
         Route::get('/documentos/{document}/versoes/{number}/arquivo', [DocumentFileController::class, 'download'])->whereNumber('number');
         Route::get('/documentos/{document}/versoes/{number}/visualizar', [DocumentFileController::class, 'preview'])->whereNumber('number');

@@ -192,31 +192,30 @@ describe("auth pages", () => {
 describe("app pages", () => {
   it("home greets the user, names the workspace and shows an honest empty state", () => {
     shared = signedIn();
-    render(<Home />);
+    render(<Home recent={[]} counts={{ open: 0, archived: 0 }} limits={{ maxBytes: 1 }} />);
     expect(screen.getByRole("heading", { level: 1, name: /Ana Sintética/ })).toBeInTheDocument();
     expect(screen.getAllByText("Espaço pessoal").length).toBeGreaterThan(0);
     expect(screen.getByText("Nenhum documento ainda")).toBeInTheDocument();
-    expect(screen.getByText("Recurso ainda não disponível")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Enviar documento" })).toBeInTheDocument();
   });
 
-  it("home invents no documents, counts or activity", () => {
+  it("home with no documents invents no documents, counts or activity", () => {
     shared = signedIn();
-    const { container } = render(<Home />);
+    const { container } = render(<Home recent={[]} counts={{ open: 0, archived: 0 }} limits={{ maxBytes: 1 }} />);
     expect(container.textContent).not.toMatch(/\d+ (documentos|assinaturas|pendentes)/i);
   });
 
-  it("the navigation marks the future documents area as unavailable and not as a link", () => {
+  it("the navigation links to the documents area", () => {
     shared = signedIn();
-    render(<Home />);
+    render(<Home recent={[]} counts={{ open: 0, archived: 0 }} limits={{ maxBytes: 1 }} />);
     const nav = screen.getAllByRole("navigation")[0];
     expect(nav).toBeDefined();
-    expect(within(nav as HTMLElement).queryByRole("link", { name: /Documentos/ })).toBeNull();
-    expect(within(nav as HTMLElement).getByText("Documentos")).toHaveAttribute("aria-disabled", "true");
+    expect(within(nav as HTMLElement).getByRole("link", { name: "Documentos" })).toHaveAttribute("href", "/documentos");
   });
 
   it("the development banner appears only in development", () => {
     shared = { ...signedIn(), development: false };
-    render(<Home />);
+    render(<Home recent={[]} counts={{ open: 0, archived: 0 }} limits={{ maxBytes: 1 }} />);
     expect(screen.queryByText(/Dados sintéticos/)).toBeNull();
   });
 

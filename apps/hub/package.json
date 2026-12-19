@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check resources/js resources/css tests/web tools/check-web-artifacts.mjs tools/web-dependencies.mjs vite.config.ts vitest.config.ts",
+    "lint": "biome check resources/js resources/css tests/web tools/check-web-artifacts.mjs tools/web-dependencies.mjs tools/vite-pdfjs-assets.mjs vite.config.ts vitest.config.ts",
     "test": "vitest run",
     "build": "vite build",
     "check:artifacts": "node tools/check-web-artifacts.mjs",
@@ -26,6 +26,7 @@
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "lucide-react": "1.94.0",
+    "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwind-merge": "3.7.3"

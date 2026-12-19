@@ -225,7 +225,8 @@ it('keeps the document routes behind one guard and pins their paths', function (
     expect($source)->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf', 'signport.web-user'])->group(")
         ->and(preg_match_all('/^Route::/m', $source))->toBe(1)
         ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
-            'POST /documentos', 'POST /documentos/{document}/versoes',
+            'GET /documentos', 'POST /documentos', 'GET /documentos/{document}', 'POST /documentos/{document}/arquivar',
+            'POST /documentos/{document}/versoes',
             'GET /documentos/{document}/versoes/{number}/arquivo', 'GET /documentos/{document}/versoes/{number}/visualizar',
         ]);
 });

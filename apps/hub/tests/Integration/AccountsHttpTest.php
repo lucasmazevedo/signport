@@ -206,6 +206,8 @@ it('signs in with a new session and keeps the old one useless', function (): voi
 });
 
 it('serves the home page to a signed-in user and sends a visitor to the sign-in page', function (): void {
+    // The start page lists documents, which exist only in an initialized installation (it fails closed otherwise).
+    Hub::must('signport:installation:init');
     verifiedUser();
     expect(web('GET', '/')->headers->get('Location'))->toBe(Hub::ORIGIN.'/entrar');
     signInWeb();
@@ -437,6 +439,8 @@ it('shows the Console as not active, because no developer access can be switched
 });
 
 it('ends every session of the user with sign out everywhere', function (): void {
+    // The start page lists documents, which exist only in an initialized installation (it fails closed otherwise).
+    Hub::must('signport:installation:init');
     verifiedUser();
     signInWeb();
     $first = Browser::$cookies;

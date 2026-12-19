@@ -119,6 +119,14 @@ Duas classes em `App\Domain\Documents`, sem dependência de `Request`, sessão, 
 ### Limites conhecidos
 Um arquivo órfão (queda entre o arquivo e a linha, ou commit incerto) fica sem uso e sem limpeza automática; temporários `.tmp` deixados por uma morte do processo também. Não há cota por tenant. Não há validação estrutural do PDF antes do Engine. Falta de espaço em disco é tratada como `StorageProblem` (a falha de `write`), mas não foi provocada em teste com disco cheio real.
 
+## Documentos (MVP-2, parte B)
+Páginas do App sobre o serviço da parte A: início com documentos recentes e contagens reais, `Documentos` (lista, busca por nome, ativos e arquivados, paginação por cursor, envio com progresso real, cancelamento e bloqueio de envio duplicado), detalhe (visualizador, informações, histórico de versões, solicitações registradas, nova versão, baixar, arquivar com confirmação) e o botão "Assinar", que está desativado e diz que a assinatura ainda não existe (nenhuma solicitação é criada).
+
+- Rotas: `GET /documentos`, `GET /documentos/{id}` (`?versao=n`), `POST /documentos/{id}/arquivar` (mesmo grupo de middleware da parte A; fixadas por teste de arquitetura).
+- Visualizador (`resources/js/documents/pdf-engine.ts`): `pdfjs-dist` 6.5.438, carregado só na página do documento; worker e dados próprios em `/build/pdfjs/<versão>/` (sem CDN); desenho em canvas, uma página por vez, sem camada de texto nem de anotações (um link do PDF nunca é um link), sem script de documento, sem XFA, sem WebAssembly, sem `eval`; limites de tamanho do arquivo e de pixels por canvas; documento e canvas liberados ao sair; falha ou PDF protegido por senha mostram o download autorizado. A CSP não mudou. O PDF nunca é alterado.
+- Envio: `XMLHttpRequest` com o corpo bruto, cabeçalho `X-XSRF-TOKEN` e progresso real; resposta que não é JSON é tratada como sessão expirada.
+- Desenvolvimento: `vite build --watch` (o `dev.sh up` usa) copia os arquivos do visualizador a cada build. Dependência nova pendente de aprovação: `DEPENDENCIES.md`.
+
 ## Núcleo criptográfico (A3a)
 
 - `Json/StrictJson`: única leitura permitida de JSON de autorização (duplicatas após unescape, UTF-8/surrogates, BOM, números, limites). Perfil `authorization` (6144 bytes, profundidade 64, só inteiros literais seguros) ou `generic` com limite explícito. Objetos viram `JsonObject`, que preserva nomes (`"1"`, `""`).

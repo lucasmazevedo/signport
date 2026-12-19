@@ -22,6 +22,20 @@ Limits. The approval:
 
 Licence decisions: `MIT-0` is accepted in the frontend policy for two test-only packages, `@csstools/color-helpers` 6.1.3 and `@csstools/css-syntax-patches-for-csstree` 1.1.17. `tools/web-lockfile.mjs` stays AGPL-3.0-or-later: it derives from `apps/extension/scripts/lockfile.mjs`, whose four commits all have one author and no third-party code, and the copyright holder relicenses the derived copy; the original keeps GPL-3.0-or-later. A sign-off alone was not taken as proof of ownership; the history and the absence of outside contributions were.
 
+## Added by MVP-2: `pdfjs-dist` (PENDING maintainer approval)
+
+Assessed on 19/12/2026. **No approval is recorded for this graph**: `web-graph-approval.json` is `pending-maintainer-approval` for the new hashes (275 packages; `pnpm-lock.yaml` `8bbbea2b67544418cc19a2c905337b23d517ba683eee3a1004dc68345a716311`; `web-dependencies.json` `94ced8426667702bd49e2c49a323fcf56d91fae8a2ab59786316e92b356d068d`). The previous approval (262 packages) does not cover it.
+
+- One new direct dependency, exact: `pdfjs-dist` 6.5.438 (Apache-2.0), for the document viewer (canvas rendering). `engines`: Node `>=22.13.0 || >=24`.
+- Thirteen new packages in total: `pdfjs-dist`, its optional dependency `@napi-rs/canvas` 1.2.1 and the eleven platform packages `@napi-rs/canvas-<platform>` 1.2.1 (all MIT, no lifecycle script, no `bundledDependencies`). `@napi-rs/canvas` is a Node.js binding that pdf.js uses only outside the browser; the browser build never loads it. The eleven native binaries are nonetheless installed by the package manager for the current platform only (pnpm filters by `os`/`cpu`) and recorded in the lockfile for every platform.
+- Integrity matched the registry for 13 of 13; a signature and an attestation are listed for 13 of 13. **Listed is not verified.**
+- `pnpm audit` on 19/12/2026: no known vulnerabilities.
+- No lifecycle script in any of the 13 (`allowBuilds` stays all false).
+- Not used from the package: the QuickJS scripting sandbox (`pdf.sandbox*`, `quickjs-eval.wasm`), the WebAssembly decoders (`jbig2`, `openjpeg`, `qcms`), the legacy build, the web viewer and the image decoders. WebAssembly would need `'wasm-unsafe-eval'` in the CSP, which stays unchanged.
+- Bundle: a lazy chunk of 444 kB (134 kB gzip) loaded only on the document page; `app` chunk unchanged in kind. Self-hosted files under `public/build/pdfjs/6.5.438/` (copied by `tools/vite-pdfjs-assets.mjs`; checked by `tools/check-web-artifacts.mjs`, which refuses any other file there): worker (1.27 MB, served as `.js`), standard fonts and ICC profile, character maps, and the two no-WebAssembly fallbacks for JBIG2 and JPEG 2000.
+- Licences of the self-hosted data (Foxit and Liberation fonts, character maps from Adobe) ship with the package (`LICENSE_FOXIT`, `LICENSE_LIBERATION`); a distribution review is still open and is part of "Before any distribution".
+- Open: `pnpm-workspace.yaml` policy allows only `allowBuilds`, so the native platform packages cannot be excluded with `ignoredOptionalDependencies` without a change to `tools/web-lockfile.mjs`. Not done.
+
 ## Web graph (`pnpm-lock.yaml`)
 
 - 262 packages (pnpm itself and the project). Direct: 10 runtime and 14 development, all at exact versions (`package.json`).
