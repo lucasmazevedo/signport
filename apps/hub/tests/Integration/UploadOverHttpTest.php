@@ -110,6 +110,17 @@ function ovUpload(int $port, array $cookies, string $body, ?int $declared = null
     return ovWire($port, ovRequest('POST', '/documentos', $cookies, ["Content-Type: $type", 'X-Nome-Do-Arquivo: Teste.pdf'], $framing, $body));
 }
 
+/** @return list<string> every stored or temporary file */
+function ovFiles(Hub $hub): array
+{
+    $found = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($hub->path('documents'), FilesystemIterator::SKIP_DOTS)) as $file) {
+        $found[] = (string) $file;
+    }
+
+    return $found;
+}
+
 function ovHashes(): array
 {
     return DB::table('document_versions')->orderBy('size_bytes')->pluck('sha256')->all();
@@ -132,7 +143,7 @@ it('refuses 20 MiB and one byte, with and without a declared length, and stores 
     $over = Streams::pdf(UPLOAD_MAX + 1, 'over');
     [$declared] = ovUpload($this->port, $cookies, $over);
     [$chunked] = ovUpload($this->port, $cookies, $over, chunked: true);
-    expect([$declared, $chunked])->toBe([413, 413])->and(ovHashes())->toBe([]);
+    expect([$declared, $chunked])->toBe([413, 413])->and(ovHashes())->toBe([])->and(ovFiles($this->hub))->toBe([]);
 });
 
 it('takes a body without Content-Length and never more than a declared length', function (): void {
@@ -140,7 +151,8 @@ it('takes a body without Content-Length and never more than a declared length', 
     $pdf = Streams::pdf(200_000, 'chunked');
     [$chunked] = ovUpload($this->port, $cookies, $pdf, chunked: true);
     // More bytes than declared: the server hands over the declared ones, never the rest.
-    [$longer] = ovUpload($this->port, $cookies, Streams::pdf(3_000, 'longer'), declared: 2_500);
+    $surplus = Streams::pdf(3_000, 'longer');
+    [$longer] = ovUpload($this->port, $cookies, $surplus, declared: 2_500);
     // Fewer bytes than declared: the upload is incomplete and nothing is stored.
     [$shorter] = ovUpload($this->port, $cookies, Streams::pdf(1_000, 'shorter'), declared: 5_000);
     $sizes = DB::table('document_versions')->orderBy('size_bytes')->pluck('size_bytes')->map(fn ($size): int => (int) $size)->all();
@@ -148,6 +160,12 @@ it('takes a body without Content-Length and never more than a declared length', 
     // neither ever stores the surplus.
     expect($chunked)->toBe(201)->and($longer)->toBeIn([201, 0])->and($shorter)->not->toBe(201)
         ->and(array_values(array_diff($sizes, [2_500])))->toBe([200_000]);
+    // Whatever was stored for the longer body is exactly its declared prefix, and an answer of 201 means it was stored.
+    $prefix = DB::table('document_versions')->where('size_bytes', 2_500)->pluck('sha256')->all();
+    expect($prefix)->toBeIn([[], [hash('sha256', substr($surplus, 0, 2_500))]]);
+    if ($longer === 201) {
+        expect($prefix)->not->toBe([]);
+    }
 });
 
 it('refuses another content type and multipart on the upload route', function (): void {
@@ -168,4 +186,15 @@ it('keeps every other route at 64 KiB, form, multipart or raw', function (string
     'form above post_max_size' => ['application/x-www-form-urlencoded', 1_000_000],
     'multipart' => ['multipart/form-data; boundary=x', 1_000_000],
     'raw pdf on another route' => ['application/pdf', 1_000_000],
+]);
+
+it('keeps 64 KiB on paths that only look like an upload route', function (string $path): void {
+    $cookies = ovSignIn($this->port);
+    [$status] = ovWire($this->port, ovRequest('POST', $path, $cookies, ['Content-Type: application/pdf'], 'Content-Length: 70000', Streams::pdf(70_000, 'near')));
+    expect($status)->toBe(413)->and(ovHashes())->toBe([]);
+})->with([
+    'trailing slash' => ['/documentos/'],
+    'upper-case id' => ['/documentos/0190A000-0000-7000-8000-000000000001/versoes'],
+    'archive' => ['/documentos/0190a000-0000-7000-8000-000000000001/arquivar'],
+    'percent-encoded' => ['/%64ocumentos'],
 ]);

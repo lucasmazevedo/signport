@@ -409,10 +409,13 @@ it('serves the viewer worker with its own policy, on the App origin, and nothing
     mkdir("$public/build/pdfjs/6.5.438", 0700, true);
     file_put_contents("$public/build/pdfjs/6.5.438/pdf.worker.min.js", 'self.synthetic = true;');
     app()->usePublicPath($public);
+    $data = Hub::ORIGIN.'/build/pdfjs/6.5.438/';
     $response = test()->get(Hub::ORIGIN.'/pdfjs-worker/6.5.438.js');
     expect($response->getStatusCode())->toBe(200)
         ->and($response->getContent())->toBe('self.synthetic = true;')
-        ->and($response->headers->get('Content-Security-Policy'))->toBe("default-src 'none'; script-src 'self'; connect-src 'self'")
+        ->and($response->headers->get('Content-Security-Policy'))->toBe("default-src 'none'; script-src $data; connect-src $data")
+        ->and($response->headers->get('Cross-Origin-Resource-Policy'))->toBe('same-origin')
+        ->and($response->headers->get('Cache-Control'))->toContain('private')->toContain('immutable')->not->toContain('public')
         ->and($response->headers->get('Content-Type'))->toStartWith('text/javascript')
         ->and($response->headers->get('X-Content-Type-Options'))->toBe('nosniff')
         ->and($response->headers->getCookies())->toBe([]);
@@ -420,6 +423,10 @@ it('serves the viewer worker with its own policy, on the App origin, and nothing
         expect(test()->get(Hub::ORIGIN.$path)->getStatusCode())->toBe(404);
     }
     expect(test()->get('https://other.example.test/pdfjs-worker/6.5.438.js')->getStatusCode())->toBe(404);
+    // An empty file (a build in progress) is not a worker to keep for a year.
+    file_put_contents("$public/build/pdfjs/6.5.438/pdf.worker.min.js", '');
+    $empty = test()->get(Hub::ORIGIN.'/pdfjs-worker/6.5.438.js');
+    expect($empty->getStatusCode())->toBe(503)->and($empty->headers->get('Cache-Control'))->toContain('no-store')->not->toContain('immutable');
 });
 
 it('treats a search that is not valid UTF-8 as an empty search, not as an error', function (): void {

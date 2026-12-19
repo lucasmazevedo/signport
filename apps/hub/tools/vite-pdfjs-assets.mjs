@@ -10,6 +10,8 @@ export function pdfjsAssets() {
   let outDir = new URL("../public/build/", import.meta.url).pathname;
   const copy = async () => {
     const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+    // The version names a folder that is removed and written: only the form the Hub serves, never a path.
+    if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("unexpected pdfjs-dist version");
     const target = join(outDir, "pdfjs", version);
     await rm(target, { recursive: true, force: true });
     await mkdir(target, { recursive: true });

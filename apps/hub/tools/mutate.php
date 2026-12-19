@@ -435,7 +435,10 @@ $mutations = [
     [$denyPolicy, "?string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "?string \$documentId): void\n    {\n        return;", $applicationTests],
     [$denyPolicy, "ApplicationIdentity \$application, string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "ApplicationIdentity \$application, string \$documentId): void\n    {\n        return;", $applicationTests],
     [$intake, "\$documentId) !== 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", "\$documentId) === 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", $applicationTests],
-    [$workerController, "'Content-Security-Policy' => self::POLICY,", '', $documentTests],
+    [$workerController, 'script-src $data; connect-src $data', "script-src 'self'; connect-src 'self'", $documentTests],
+    [$workerController, "'Cross-Origin-Resource-Policy' => 'same-origin',", '', $documentTests],
+    [$workerController, "'private, max-age=31536000, immutable'", "'public, max-age=31536000, immutable'", $documentTests],
+    [$workerController, "\$code === false || \$code === ''", '$code === false', $documentTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],

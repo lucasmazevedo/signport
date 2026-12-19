@@ -127,10 +127,10 @@ Uma aplicação autenticada por credencial tem identidade própria e age como ap
 client_max_body_size 64k;
 location = /documentos { client_max_body_size 20m; include signport-php.conf; }
 location ~ "^/documentos/[0-9a-f-]{36}/versoes$" { client_max_body_size 20m; include signport-php.conf; }
-location /pdfjs-worker/ { include signport-php.conf; }   # nunca uma regra estática: a CSP vem do Hub
+location ^~ /pdfjs-worker/ { include signport-php.conf; }   # ^~: nenhuma regra por extensão vence; a CSP vem do Hub
 ```
 
-**Gate de infraestrutura antes de qualquer implantação** (nada disto existe neste repositório nem foi medido em um proxy de produção): aplicar os limites, encaminhar `/pdfjs-worker/` ao Hub sem substituir cabeçalhos e conferir `curl -sSI https://<app>/pdfjs-worker/<versão>.js | grep -i content-security-policy` (espera `default-src 'none'; script-src 'self'; connect-src 'self'`).
+**Gate de infraestrutura antes de qualquer implantação** (nada disto existe neste repositório nem foi medido em um proxy de produção): aplicar os limites, encaminhar `/pdfjs-worker/` ao Hub sem substituir cabeçalhos e conferir `curl -sSI https://<app>/pdfjs-worker/<versão>.js | grep -i content-security-policy` (espera um único cabeçalho `default-src 'none'; script-src <origem>/build/pdfjs/<versão>/; connect-src <origem>/build/pdfjs/<versão>/`, `Content-Type: text/javascript` e `X-Content-Type-Options: nosniff`; um CDN ou cache precisa preservá-los e convém limitar a taxa dessa rota pública). `signport-php.conf` é o bloco da instalação que entrega a requisição ao `public/index.php`; ele não faz parte deste repositório.
 
 Em desenvolvimento local o Valet usa `512M` (nginx `client_max_body_size 512M`); uma instalação com proxy reverso precisa permitir pelo menos 20 MiB nessas duas rotas e só nelas.
 
