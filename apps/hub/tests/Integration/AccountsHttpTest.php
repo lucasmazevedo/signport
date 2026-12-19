@@ -376,6 +376,15 @@ it('counts every spelling of an address against one sign-in budget', function ()
     signInWeb('a@example.test ', 'wrong password!!')->assertStatus(429);
 });
 
+it('refuses an expired reset link', function (): void {
+    verifiedUser();
+    open('/recuperar-senha');
+    web('POST', '/recuperar-senha', ['email' => 'ana@example.test'])->assertOk();
+    $token = deliveredToken();
+    DB::update("UPDATE account_tokens SET expires_at = created_at + interval '1 microsecond' WHERE used_at IS NULL");
+    expect(app(AccountService::class)->resetPassword($token, 'another synthetic password!'))->toBeFalse();
+});
+
 it('reports no reset for an account that is no longer active, and records none', function (): void {
     verifiedUser();
     open('/recuperar-senha');
@@ -570,7 +579,7 @@ it('lets only the current claim record the outcome of a delivery', function (): 
     DB::update("UPDATE outbox_events SET locked_until = now() - interval '1 second'");
     $current = $outbox->claim(1, 60)[0];
     $outbox->markSent($stale['id'], $stale['attempts']);
-    $outbox->markFailure($stale['id'], 'E_STALE', $stale['attempts'], 1);
+    expect($outbox->markFailure($stale['id'], 'E_STALE', $stale['attempts'], 1))->toBeFalse();
     expect(DB::table('outbox_events')->value('status'))->toBe('pending')
         ->and(DB::table('outbox_events')->value('locked_until'))->not->toBeNull();
     $outbox->markSent($current['id'], $current['attempts']);

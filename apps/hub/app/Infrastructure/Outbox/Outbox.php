@@ -65,9 +65,8 @@ final readonly class Outbox
     public function markFailure(string $id, string $code, int $attempts, int $maxAttempts): bool
     {
         if ($attempts >= $maxAttempts) {
-            $this->database->update("UPDATE outbox_events SET status = 'failed', locked_until = NULL, last_error = ? WHERE id = ? AND status = 'pending' AND attempts = ?", [$code, $id, $attempts]);
-
-            return true;
+            // True only when this claim recorded the failure, so the audit never reports one that did not happen.
+            return $this->database->update("UPDATE outbox_events SET status = 'failed', locked_until = NULL, last_error = ? WHERE id = ? AND status = 'pending' AND attempts = ?", [$code, $id, $attempts]) === 1;
         }
         $delay = min(3600, 30 * (2 ** ($attempts - 1)));
         $this->database->update(

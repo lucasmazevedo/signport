@@ -232,9 +232,10 @@ final readonly class RestoreRecovery
              UNION ALL SELECT 1 FROM engine_dispatches d JOIN engine_preparations p ON p.tenant_id = d.tenant_id AND p.attempt_id = d.attempt_id
                  WHERE d.outcome = 'pending' AND p.restore_epoch < ?
              UNION ALL SELECT 1 FROM account_tokens WHERE used_at IS NULL
+                 AND created_at < (SELECT completed_at FROM recovery_steps WHERE recovery_id = ? AND step = 3)
              UNION ALL SELECT 1 FROM sessions UNION ALL SELECT 1 FROM cache
              UNION ALL SELECT 1 FROM cache_locks UNION ALL SELECT 1 FROM idempotency_records LIMIT 1",
-            [$epoch, $epoch, $epoch],
+            [$epoch, $epoch, $epoch, $id],
         ) !== null) {
             throw new RecoveryRefused('restored signing or session state still needs reconciliation');
         }
