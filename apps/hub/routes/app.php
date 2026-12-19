@@ -18,6 +18,8 @@ Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', '
     Route::post('/cadastro', [AuthController::class, 'register']);
     Route::get('/verificar-email', [AuthController::class, 'showVerify']);
     Route::post('/verificar-email', [AuthController::class, 'verify']);
+    Route::get('/reenviar-confirmacao', [AuthController::class, 'showResend']);
+    Route::post('/reenviar-confirmacao', [AuthController::class, 'resend']);
     Route::get('/recuperar-senha', [AuthController::class, 'showForgot']);
     Route::post('/recuperar-senha', [AuthController::class, 'forgot']);
     Route::get('/redefinir-senha', [AuthController::class, 'showReset']);

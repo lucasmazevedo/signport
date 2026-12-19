@@ -80,6 +80,8 @@ final readonly class AuthController
         }
         $this->limit('register|'.$this->network($request), config()->integer('signport.registrations_per_hour_per_network'), 3600);
         $password = $this->text($request, 'password', 1024);
+        // Registering a pending address again sends its link again, so the same limit per address applies here.
+        $this->limit('verify-address|'.hash('sha256', strtolower($this->text($request, 'email', 254))), config()->integer('signport.account_requests_per_hour_per_address'), 3600);
         if ($password !== $this->text($request, 'password_confirmation', 1024)) {
             return Inertia::render('auth/register', ['errors' => ['password' => 'As senhas não são iguais.']]);
         }
@@ -107,6 +109,22 @@ final readonly class AuthController
         $ok = $this->accounts->verifyEmail($this->text($request, 'token', 64));
 
         return Inertia::render('auth/notice', ['kind' => $ok ? 'verified' : 'verify-invalid']);
+    }
+
+    public function showResend(): Response
+    {
+        return Inertia::render('auth/resend-verification');
+    }
+
+    public function resend(Request $request): Response
+    {
+        $email = $this->text($request, 'email', 254);
+        $this->limit('verify-resend-network|'.$this->network($request), 20, 3600);
+        $this->limit('verify-address|'.hash('sha256', strtolower($email)), config()->integer('signport.account_requests_per_hour_per_address'), 3600);
+        $this->accounts->resendVerification($email);
+
+        // The same page whatever the address is.
+        return Inertia::render('auth/notice', ['kind' => 'resend-sent']);
     }
 
     public function showForgot(): Response

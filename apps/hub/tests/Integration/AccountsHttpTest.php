@@ -275,7 +275,7 @@ it('does not sign in a suspended user, even with the right password', function (
 it('ends an earlier verification or reset link when a new one is issued', function (): void {
     registerUser();
     $first = deliveredToken();
-    DB::table('outbox_events')->delete();
+    DB::table('outbox_events')->delete(); // stands for the minute that separates two requests
     registerUser(); // the same pending address again: a new link, and the first one ends
     $second = deliveredToken();
     expect($second)->not->toBe($first);
@@ -283,6 +283,35 @@ it('ends an earlier verification or reset link when a new one is issued', functi
     expect(page(web('POST', '/verificar-email', ['token' => $first]))['props']['kind'])->toBe('verify-invalid');
     open('/verificar-email?token='.$second);
     expect(page(web('POST', '/verificar-email', ['token' => $second]))['props']['kind'])->toBe('verified');
+});
+
+it('sends the confirmation again to a pending address only, with the same answer for every address', function (): void {
+    registerUser('pending@example.test', 'Pendente');
+    verifiedUser('done@example.test');
+    DB::table('outbox_events')->delete();
+    $answer = static function (string $email): array {
+        open('/reenviar-confirmacao');
+        $page = page(web('POST', '/reenviar-confirmacao', ['email' => $email]));
+
+        return [$page['component'], $page['props']['kind']];
+    };
+    $pending = $answer('pending@example.test');
+    expect($pending)->toBe(['auth/notice', 'resend-sent'])
+        ->and($answer('done@example.test'))->toBe($pending)
+        ->and($answer('nobody@example.test'))->toBe($pending)
+        ->and($answer("bad\0address"))->toBe($pending)
+        ->and(DB::table('outbox_events')->count())->toBe(1);
+    $token = deliveredToken();
+    open('/verificar-email?token='.$token);
+    expect(page(web('POST', '/verificar-email', ['token' => $token]))['props']['kind'])->toBe('verified');
+});
+
+it('limits how often one address can be asked for another confirmation', function (): void {
+    config()->set('signport.account_requests_per_hour_per_address', 2);
+    open('/reenviar-confirmacao');
+    web('POST', '/reenviar-confirmacao', ['email' => 'x@example.test'])->assertOk();
+    web('POST', '/reenviar-confirmacao', ['email' => 'x@example.test'])->assertOk();
+    web('POST', '/reenviar-confirmacao', ['email' => 'x@example.test'])->assertStatus(429);
 });
 
 it('refuses a password beyond the byte limit before any hashing', function (): void {

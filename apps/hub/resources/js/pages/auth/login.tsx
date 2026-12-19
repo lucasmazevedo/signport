@@ -19,7 +19,7 @@ export default function Login({ failed = false, status = null, registration }: P
     <AuthLayout
       title={surface === "console" ? t.console.loginTitle : t.auth.loginTitle}
       footer={
-        registration === "open" || onConsole ? (
+        registration === "open" ? (
           <p>
             {t.auth.noAccount}{" "}
             <SurfaceLink
@@ -41,7 +41,18 @@ export default function Login({ failed = false, status = null, registration }: P
         }}
       >
         {status ? <Alert tone="success">{status}</Alert> : null}
-        {failed ? <Alert tone="danger">{t.auth.loginFailed}</Alert> : null}
+        {failed ? (
+          <Alert tone="danger">
+            {t.auth.loginFailed}{" "}
+            <SurfaceLink
+              href={onConsole ? `${urls.app}/reenviar-confirmacao` : "/reenviar-confirmacao"}
+              external={onConsole}
+              className="font-medium underline underline-offset-2"
+            >
+              {t.auth.verifyResend}
+            </SurfaceLink>
+          </Alert>
+        ) : null}
         <Field
           label={t.common.email}
           type="email"

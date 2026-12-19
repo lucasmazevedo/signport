@@ -52,7 +52,7 @@ final readonly class AccountService
             if ($created !== null) {
                 $userId = Row::of($created)->string('id');
                 $this->audit->record(AuditEvent::AccountRegistered, ActorType::User, $userId, actorId: $userId);
-                $this->outbox->enqueue(self::MAIL_VERIFY, "verify:$userId:".intdiv(time(), 3600), ['user_id' => $userId]);
+                $this->outbox->enqueue(self::MAIL_VERIFY, $this->mailKey('verify', $userId), ['user_id' => $userId]);
 
                 return;
             }
@@ -60,7 +60,7 @@ final readonly class AccountService
             $known = $this->database->selectOne("SELECT id FROM users WHERE email = ? AND status = 'pending'", [$email]);
             if ($known !== null) {
                 $userId = Row::of($known)->string('id');
-                $this->outbox->enqueue(self::MAIL_VERIFY, "verify:$userId:".intdiv(time(), 3600), ['user_id' => $userId]);
+                $this->outbox->enqueue(self::MAIL_VERIFY, $this->mailKey('verify', $userId), ['user_id' => $userId]);
             }
         });
     }
@@ -68,12 +68,14 @@ final readonly class AccountService
     /** Asks for another verification e-mail; answers nothing about the address. */
     public function resendVerification(string $email): void
     {
-        $known = $this->database->selectOne("SELECT id FROM users WHERE email = ? AND status = 'pending'", [trim($email)]);
+        $known = preg_match('//u', $email) === 1 && ! str_contains($email, "\0")
+            ? $this->database->selectOne("SELECT id FROM users WHERE email = ? AND status = 'pending'", [trim($email)])
+            : null;
         if ($known === null) {
             return;
         }
         $userId = Row::of($known)->string('id');
-        $this->database->transaction(fn () => $this->outbox->enqueue(self::MAIL_VERIFY, "verify:$userId:".intdiv(time(), 3600), ['user_id' => $userId]));
+        $this->database->transaction(fn () => $this->outbox->enqueue(self::MAIL_VERIFY, $this->mailKey('verify', $userId), ['user_id' => $userId]));
     }
 
     /** Spends a verification token; activates the user and provisions the workspace in one transaction. */
@@ -147,7 +149,7 @@ final readonly class AccountService
         $userId = Row::of($known)->string('id');
         $this->database->transaction(function () use ($userId): void {
             $this->audit->record(AuditEvent::AccountPasswordResetRequested, ActorType::User, $userId, actorId: $userId);
-            $this->outbox->enqueue(self::MAIL_RESET, "reset:$userId:".intdiv(time(), 600), ['user_id' => $userId]);
+            $this->outbox->enqueue(self::MAIL_RESET, $this->mailKey('reset', $userId), ['user_id' => $userId]);
         });
     }
 
@@ -234,6 +236,15 @@ final readonly class AccountService
 
             return $userId;
         });
+    }
+
+    /**
+     * One pending message per account, kind and minute: a double click sends one e-mail, while a person who asks again
+     * later gets another. The per-address rate limits bound how often that can happen.
+     */
+    private function mailKey(string $kind, string $userId): string
+    {
+        return "$kind:$userId:".intdiv(time(), 60);
     }
 
     private function refused(): void

@@ -34,6 +34,7 @@ const { default: Verify } = await import("@/pages/auth/verify");
 const { default: Forgot } = await import("@/pages/auth/forgot-password");
 const { default: Reset } = await import("@/pages/auth/reset-password");
 const { default: Notice } = await import("@/pages/auth/notice");
+const { default: Resend } = await import("@/pages/auth/resend-verification");
 const { default: Home } = await import("@/pages/app/home");
 const { default: Settings } = await import("@/pages/app/settings");
 const { default: NotActive } = await import("@/pages/console/not-active");
@@ -86,7 +87,7 @@ describe("auth pages", () => {
 
   it("the Console login sends sign-up and recovery to the App origin as plain links", () => {
     shared = props({ surface: "console" });
-    render(<Login registration="closed" />);
+    render(<Login registration="open" />);
     expect(screen.getByRole("link", { name: "Criar conta" })).toHaveAttribute(
       "href",
       "https://app.example.test/cadastro",
@@ -146,6 +147,13 @@ describe("auth pages", () => {
     expect(posted).toEqual([{ url: "/recuperar-senha", data: { email: "ana@example.test" } }]);
   });
 
+  it("resend-confirmation posts the e-mail", async () => {
+    render(<Resend />);
+    await userEvent.type(screen.getByLabelText("E-mail"), "ana@example.test");
+    await userEvent.click(screen.getByRole("button", { name: "Reenviar" }));
+    expect(posted).toEqual([{ url: "/reenviar-confirmacao", data: { email: "ana@example.test" } }]);
+  });
+
   it("reset-password carries the token and does not render it", async () => {
     const { container } = render(<Reset token="tok-123" />);
     expect(container.textContent).not.toContain("tok-123");
@@ -160,6 +168,7 @@ describe("auth pages", () => {
     "verified",
     "verify-invalid",
     "recover-sent",
+    "resend-sent",
     "reset-done",
     "closed",
     "invite-only",
