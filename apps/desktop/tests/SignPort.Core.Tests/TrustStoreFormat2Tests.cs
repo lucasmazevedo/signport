@@ -183,17 +183,59 @@ public sealed class TrustStoreFormat2Tests : IDisposable
         Assert.True(store.Load().Legacy);
     }
 
-    /// <summary>The rules a format 1 reader applied: exactly two members and version 1. They are why old hosts fail closed.</summary>
+    /// <summary>
+    /// A frozen copy of the format 1 reader of the build before ADR-0019 (TrustStore.Parse at `ea417f4`), as far as acceptance
+    /// goes: the closed shape, the version and the per-key checks. It is why an old host or an old operator command fails
+    /// closed on a format 2 file, and why <c>Update</c> of an old build (it loads before it writes) cannot overwrite one.
+    /// </summary>
+    private static bool FormatOneReaderAccepts(byte[] content)
+    {
+        static bool IsObject(JsonNode? value, params string[] members) =>
+            value is JsonObject obj && obj.Count == members.Length && members.All(m => obj.ContainsKey(m));
+
+        if (content.Length > 65_536 || !StrictJson.TryParse(content, maxDepth: 8, out _))
+        {
+            return false;
+        }
+
+        JsonNode root = JsonNode.Parse(content)!;
+        if (!IsObject(root, "version", "instances") || (int?)root["version"] != 1 || root["instances"] is not JsonArray instances || instances.Count > 32)
+        {
+            return false;
+        }
+
+        foreach (JsonNode? instance in instances)
+        {
+            if (!IsObject(instance, "instance_id", "issuer", "keys") || instance!["keys"] is not JsonArray keys || keys.Count is < 1 or > 10)
+            {
+                return false;
+            }
+
+            foreach (JsonNode? key in keys)
+            {
+                if (!IsObject(key, "jwk", "thumbprint"))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     [Fact]
-    public void A_format_2_store_is_not_readable_by_the_rules_of_a_format_1_reader_and_its_lock_is_the_same()
+    public void An_old_host_reads_format_1_and_refuses_format_2_and_its_lock_is_the_same_file()
     {
         using var a = new Installation("a", "kid-a", InstanceA);
-        Store().Update(_ => a.Trust);
-        JsonNode root = JsonNode.Parse(File.ReadAllBytes(StorePath))!;
+        TrustStore store = Store();
+        store.Update(_ => a.Trust);
+        byte[] second = File.ReadAllBytes(StorePath);
 
-        bool readableByFormat1 = root.AsObject().Count == 2 && (int)root["version"]! == 1;
-
-        Assert.False(readableByFormat1);
+        Assert.False(FormatOneReaderAccepts(second));
+        Assert.True(FormatOneReaderAccepts(FormatOne(second)));
+        // Every writer, old or new, serializes on the same lock file, and the migration keeps it.
+        Assert.True(File.Exists(LockPath));
+        Assert.Equal(MigrationOutcome.AlreadyCurrent, store.Migrate());
         Assert.True(File.Exists(LockPath));
     }
 
