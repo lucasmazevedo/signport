@@ -26,6 +26,23 @@ internal static class TestIdentity
     public static Dictionary<string, string> Pins(string instanceId, IEnumerable<PublicJwk> keys) =>
         keys.ToDictionary(k => k.Kid, k => Uuid(instanceId + "/" + k.Kid), StringComparer.Ordinal);
 
+    /// <summary>Rewrites the store of this directory as format 1 (no identity, no anchor), as a P2 host left it.</summary>
+    public static void MakeFormatOne(string directory)
+    {
+        string path = Path.Combine(directory, "trust.json");
+        System.Text.Json.Nodes.JsonNode root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(path))!;
+        root["version"] = 1;
+        root.AsObject().Remove("store_id");
+        root.AsObject().Remove("generation");
+        foreach (System.Text.Json.Nodes.JsonNode? key in root["instances"]!.AsArray().SelectMany(i => i!["keys"]!.AsArray()))
+        {
+            key!.AsObject().Remove("pin_id");
+        }
+
+        File.WriteAllBytes(path, Encoding.UTF8.GetBytes(root.ToJsonString()));
+        File.Delete(Path.Combine(directory, "trust.anchor"));
+    }
+
     /// <summary>The snapshot as a format 2 store would return it: one store, a generation, and a pin for every key.</summary>
     public static TrustSnapshot Identified(this TrustSnapshot snapshot)
     {
