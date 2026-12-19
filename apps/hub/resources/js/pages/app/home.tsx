@@ -11,11 +11,7 @@ export default function Home() {
     <AppLayout title={t.home.title}>
       <header className="mb-8">
         <h1 className="text-2xl font-semibold tracking-tight">{t.home.welcome(auth.user?.name ?? "")}</h1>
-        {workspace ? (
-          <p className="mt-1 text-ink-muted">
-            {t.home.personalWorkspace}: {workspace.name}
-          </p>
-        ) : null}
+        {workspace ? <p className="mt-1 text-ink-muted">{workspace.name}</p> : null}
       </header>
       <EmptyState icon={FileText} title={t.home.emptyTitle} body={t.home.emptyBody} status={t.home.emptyStatus} />
     </AppLayout>

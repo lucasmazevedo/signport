@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check resources/js resources/css tests/web vite.config.ts vitest.config.ts",
+    "lint": "biome check resources/js resources/css tests/web tools/check-web-artifacts.mjs vite.config.ts vitest.config.ts",
     "test": "vitest run",
     "build": "vite build",
     "check:artifacts": "node tools/check-web-artifacts.mjs"

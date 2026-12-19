@@ -19,7 +19,7 @@ def classify(*paths):
         ["bash", str(CLASSIFY)], input="".join(f"{p}\n" for p in paths), capture_output=True, text=True, check=True
     )
     lines = run.stdout.splitlines()
-    assert [line.split("=")[0] for line in lines] == ["desktop", "integration", "extension"], lines
+    assert [line.split("=")[0] for line in lines] == ["desktop", "integration", "extension", "hubweb"], lines
     assert all(line.split("=")[1] in ("true", "false") for line in lines), lines
     return {line.split("=")[0] for line in lines if line.endswith("=true")}
 
@@ -31,12 +31,18 @@ class Classification(unittest.TestCase):
     def test_inputs_of_the_extension(self):
         self.assertEqual(classify("packages/protocol/schemas/v1/common.schema.json"), {"desktop", "integration", "extension"})
         self.assertEqual(classify("apps/desktop/tests/golden/responses.jsonl"), {"desktop", "integration", "extension"})
-        self.assertEqual(classify("tools/ci/install-node.sh"), {"desktop", "integration", "extension"})
-        self.assertEqual(classify(".github/workflows/scaffold.yml"), {"desktop", "integration", "extension"})
+        self.assertEqual(classify("tools/ci/install-node.sh"), {"desktop", "integration", "extension", "hubweb"})
+        self.assertEqual(classify(".github/workflows/scaffold.yml"), {"desktop", "integration", "extension", "hubweb"})
+
+    def test_hub_web(self):
+        self.assertEqual(classify("apps/hub/resources/js/app.tsx"), {"integration", "hubweb"})
+        self.assertEqual(classify("apps/hub/pnpm-lock.yaml"), {"integration", "hubweb"})
+        self.assertEqual(classify("apps/hub-old/x.ts", "docs/apps/hub/x.md"), set())
 
     def test_other_components_do_not_run_the_extension(self):
         self.assertEqual(classify("apps/desktop/src/x.cs"), {"desktop", "integration"})
-        self.assertEqual(classify("apps/hub/app/x.php", "apps/engine/x.py"), {"integration"})
+        self.assertEqual(classify("apps/hub/app/x.php", "apps/engine/x.py"), {"integration", "hubweb"})
+        self.assertEqual(classify("apps/engine/x.py"), {"integration"})
         self.assertEqual(classify("docs/release-gates.md", "README.md"), set())
 
     def test_no_prefix_confusion(self):
@@ -57,7 +63,7 @@ def git(cwd, *args):
 
 
 def FALSE_EXCEPT(*true):
-    return "".join(f"{name}={'true' if name in true else 'false'}\n" for name in ("desktop", "integration", "extension"))
+    return "".join(f"{name}={'true' if name in true else 'false'}\n" for name in ("desktop", "integration", "extension", "hubweb"))
 
 
 class DiffClassification(unittest.TestCase):
@@ -97,6 +103,11 @@ class DiffClassification(unittest.TestCase):
         head = self.commit("apps/extension/src/x.ts")
         run = self.run_diff(self.base, head)
         self.assertEqual((run.returncode, run.stdout), (0, FALSE_EXCEPT("extension")))
+
+    def test_hub_web_change(self):
+        head = self.commit("apps/hub/resources/js/app.tsx")
+        run = self.run_diff(self.base, head)
+        self.assertEqual((run.returncode, run.stdout), (0, FALSE_EXCEPT("integration", "hubweb")))
 
     def test_empty_valid_change_list_succeeds_with_explicit_false(self):
         run = self.run_diff(self.base, self.base)
@@ -148,10 +159,12 @@ class DiffClassification(unittest.TestCase):
             "echo 'extension=true x'\n",
             "",  # nothing at all
             "echo desktop=false\necho integration=false\n",  # partial
-            "echo desktop=false\necho integration=false\necho extension=false\necho extension=true\n",  # duplicate
-            "echo desktop=false\necho integration=false\necho extension=false\necho other=true\n",  # extra key
-            "echo integration=false\necho desktop=false\necho extension=false\n",  # wrong order
+            "echo desktop=false\necho integration=false\necho extension=false\necho hubweb=false\necho extension=true\n",  # duplicate
+            "echo desktop=false\necho integration=false\necho extension=false\necho hubweb=false\necho other=true\n",  # extra key
+            "echo integration=false\necho desktop=false\necho extension=false\necho hubweb=false\n",  # wrong order
+            "echo desktop=false\necho integration=false\necho extension=false\n",  # the old three-line output
             "echo desktop=true\necho integration=true\n",  # partial, old style
+            "echo desktop=false\necho integration=false\necho hubweb=false\necho extension=false\n",  # hubweb out of order
         ):
             with self.subTest(body=body):
                 self.stub_classifier(body)
@@ -301,6 +314,24 @@ class Wiring(unittest.TestCase):
         self.assertIn("needs.scope.outputs.extension == 'true'", job)
         self.assertIn("inputs.scope == 'extension'", job)
         self.assertNotIn("full", job)
+
+    def test_hub_web_job_is_wired_and_runs_every_gate(self):
+        self.assertIn("hubweb: ${{ steps.changes.outputs.hubweb }}", self.scaffold)
+        job = self.scaffold.split("\n  hub-web:\n", 1)[1].split("\n  # P3 Phase A", 1)[0]
+        self.assertIn("needs.scope.outputs.hubweb == 'true'", job)
+        self.assertIn("inputs.scope == 'hub'", job)
+        for command in ("pnpm install --frozen-lockfile", "pnpm run typecheck", "pnpm run lint", "pnpm test",
+                        "pnpm run build", "pnpm run check:artifacts"):
+            with self.subTest(command=command):
+                self.assertIn(command, job)
+        # No browser binary is required or started by this job.
+        for word in ("playwright", "chromium", "chrome-for-testing"):
+            self.assertNotIn(word, job.lower())
+
+    def test_hub_web_expression_is_anchored(self):
+        text = CLASSIFY.read_text(encoding="utf-8")
+        self.assertIn("output hubweb '^(apps/hub/|tools/ci/|\\.github/workflows/)'", text)
+
 
 class RequireCompletion(unittest.TestCase):
     """require-completion.sh: exit status AND the expected whole line; a silent exit 0 is a failure."""

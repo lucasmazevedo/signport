@@ -11,16 +11,20 @@ type Props = { failed?: boolean; status?: string | null; registration: "closed" 
 
 export default function Login({ failed = false, status = null, registration }: Props) {
   const base = useBase();
-  const { surface } = usePage<SharedProps>().props;
+  const { surface, urls } = usePage<SharedProps>().props;
+  const onConsole = surface === "console";
   const form = useForm({ email: "", password: "" });
   return (
     <AuthLayout
       title={surface === "console" ? t.console.loginTitle : t.auth.loginTitle}
       footer={
-        registration === "open" ? (
+        registration === "open" || onConsole ? (
           <p>
             {t.auth.noAccount}{" "}
-            <Link href="/cadastro" className="font-medium text-brand underline-offset-2 hover:underline">
+            <Link
+              href={onConsole ? `${urls.app}/cadastro` : "/cadastro"}
+              className="font-medium text-brand underline-offset-2 hover:underline"
+            >
               {t.auth.createAccount}
             </Link>
           </p>
@@ -57,7 +61,10 @@ export default function Login({ failed = false, status = null, registration }: P
           <Button type="submit" disabled={form.processing}>
             {t.auth.loginSubmit}
           </Button>
-          <Link href="/recuperar-senha" className="text-sm font-medium text-brand underline-offset-2 hover:underline">
+          <Link
+            href={onConsole ? `${urls.app}/recuperar-senha` : "/recuperar-senha"}
+            className="text-sm font-medium text-brand underline-offset-2 hover:underline"
+          >
             {t.auth.forgot}
           </Link>
         </div>

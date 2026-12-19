@@ -38,7 +38,7 @@ function Navigation({ items, current, onNavigate }: { items: NavItem[]; current:
             onClick={onNavigate}
             aria-current={active ? "page" : undefined}
             className={cn(
-              base,
+              row,
               active ? "bg-brand-soft text-brand-strong" : "text-ink-muted hover:bg-canvas hover:text-ink",
             )}
           >

@@ -27,6 +27,7 @@ jobs:
       desktop: ${{ steps.changes.outputs.desktop }}
       integration: ${{ steps.changes.outputs.integration }}
       extension: ${{ steps.changes.outputs.extension }}
+      hubweb: ${{ steps.changes.outputs.hubweb }}
     steps:
       - name: Validate invocation
         env:
@@ -484,6 +485,44 @@ jobs:
           message="Real-browser execution is NOT RUN: the browser artifact needs maintainer approval (plan P3, P3-Q10). D1 is not fully validated."
           echo "::warning title=Browser execution NOT RUN::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
+  # The Hub web surfaces (React, Inertia, Tailwind): frozen install, types, lint, unit tests, build and artifact checks.
+  # No browser is started here; Chromium is not required for this job.
+  hub-web:
+    needs: scope
+    if: >-
+      (inputs.mode == 'quick' && needs.scope.outputs.hubweb == 'true') || inputs.mode == 'full' ||
+      (inputs.mode == 'targeted' && (inputs.scope == 'hub' || inputs.scope == 'host-core'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/hub
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Node.js from the official distribution (verified)
+        working-directory: .
+        run: bash tools/ci/install-node.sh "$RUNNER_TEMP/node-v22.19.0"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/hub/package.json
+      - name: Toolchain versions (fail unless the verified runtime is the one in use)
+        run: |
+          expected=$(readlink -f "$RUNNER_TEMP/node-v22.19.0/bin/node")
+          test "$(readlink -f "$(command -v node)")" = "$expected"
+          test "$(node --version)" = 'v22.19.0'
+          test "$(pnpm --version)" = '12.4.2'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm test
+      - run: pnpm run build
+      - name: Artifact checks and negative controls
+        run: pnpm run check:artifacts
   # P3 Phase A, ACQUISITION ONLY (plan P3, P3-Q10): a clean GitHub-hosted x86_64 runner downloads the exact Chrome for
   # Testing archive generation itself and checks it against apps/extension/tests/browser/acquisition-identity.json
   # with tools/ci/browser_acquire.py (stdlib only). No browser file is executed, nothing is installed and the

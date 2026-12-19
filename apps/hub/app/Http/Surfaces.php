@@ -38,6 +38,17 @@ final readonly class Surfaces
         return self::host($this->appOrigin());
     }
 
+    /** The host name without the port, as the router matches domains. */
+    public function appHostname(): string
+    {
+        return explode(':', $this->appHost())[0];
+    }
+
+    public function consoleHostname(): string
+    {
+        return explode(':', $this->consoleHost())[0];
+    }
+
     /** '' when the Console has its own host, '/console' when it shares the App's. */
     public function consolePrefix(): string
     {

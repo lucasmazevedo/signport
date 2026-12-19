@@ -51,6 +51,7 @@ use App\Http\Middleware\SelectSurface;
 use App\Http\Middleware\TrustedProxies;
 use App\Http\Middleware\WebSecurity;
 use App\Http\Session\StartMinimalSession;
+use App\Http\Surfaces;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Providers\SignPortServiceProvider;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -65,11 +66,16 @@ use Illuminate\Support\Facades\Route;
 
 $app = Application::configure(basePath: dirname(__DIR__))
     ->withRouting(api: __DIR__.'/../routes/api.php', apiPrefix: '', then: static function (): void {
-        // The web surfaces. Each surface's routes answer only on its own host (SelectSurface), so the order is free.
-        Route::group([], __DIR__.'/../routes/app.php');
-        $origin = config('signport.console_origin');
-        $prefix = is_string($origin) && $origin !== '' ? '' : '/console';
-        Route::prefix($prefix)->group(__DIR__.'/../routes/console-surface.php');
+        // The web surfaces. Routes are keyed by domain, so the App and a Console on its own host can both have /entrar;
+        // SelectSurface still checks the Host header, the port included.
+        // Without an issuer origin (a console command, a test that sets it later) nothing can be keyed yet; the
+        // Host check of SelectSurface still applies to every request.
+        $configured = is_string(config('signport.issuer_origin')) && config('signport.issuer_origin') !== '';
+        $surfaces = new Surfaces;
+        $appRoutes = $configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]);
+        $appRoutes->group(__DIR__.'/../routes/app.php');
+        $consoleRoutes = $configured ? Route::domain($surfaces->consoleHostname())->prefix($surfaces->consolePrefix()) : Route::prefix('/console');
+        $consoleRoutes->group(__DIR__.'/../routes/console-surface.php');
         Route::group([], __DIR__.'/../routes/public-api.php');
     })
     ->withProviders([SignPortServiceProvider::class], withBootstrapProviders: false)

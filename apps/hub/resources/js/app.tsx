@@ -14,5 +14,6 @@ createInertiaApp({
   setup({ el, App, props }) {
     createRoot(el).render(<App {...props} />);
   },
-  progress: { color: "oklch(0.51 0.2 268)" },
+  // The progress bar injects an inline <style>, which the CSP refuses.
+  progress: false,
 });
