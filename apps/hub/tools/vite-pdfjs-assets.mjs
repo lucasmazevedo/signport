@@ -25,14 +25,21 @@ export function pdfjsAssets() {
       await cp(join(root, "wasm", file), join(target, "wasm", file));
     }
   };
+  // One copy at a time: a rebuild of the watcher must not remove the folder while the previous copy still writes to it.
+  let running = Promise.resolve();
+  const copyInTurn = () => {
+    running = running.catch(() => {}).then(copy);
+    return running;
+  };
   return {
     name: "signport-pdfjs-assets",
     // The build's own output directory; the development server uses the default one, where the Hub looks.
     configResolved(config) {
       if (config.command === "build") outDir = resolve(config.root, config.build.outDir);
     },
-    configureServer: copy,
-    closeBundle: copy,
+    configureServer: copyInTurn,
+    // Part of the build itself (awaited before the next rebuild can empty the output folder), unlike closeBundle.
+    writeBundle: copyInTurn,
   };
 }
 
