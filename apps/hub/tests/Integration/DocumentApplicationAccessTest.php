@@ -15,6 +15,7 @@ use App\Domain\Documents\DocumentOperation;
 use App\Domain\DomainRefused;
 use App\Domain\Refusal;
 use App\Domain\Tenancy\Actor;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\Support\Domain;
@@ -30,8 +31,8 @@ beforeEach(function (): void {
     $this->hub = Hub::initialized();
     $this->a = Domain::tenant('a');
     $this->b = Domain::tenant('b');
-    $this->app1 = new ApplicationIdentity($this->a->tenant, (string) Str::uuid7());
-    $this->app2 = new ApplicationIdentity($this->a->tenant, (string) Str::uuid7());
+    $this->app1 = new ApplicationIdentity($this->a->tenant, (string) Str::uuid7(), (string) Str::uuid7());
+    $this->app2 = new ApplicationIdentity($this->a->tenant, (string) Str::uuid7(), (string) Str::uuid7());
 });
 
 afterEach(function (): void {
@@ -48,9 +49,9 @@ function appLibrary(): DocumentLibrary
     return app(DocumentLibrary::class);
 }
 
-function appPolicy(bool $ownership = true, bool $failOnCreated = false): FakeApplicationDocumentPolicy
+function appPolicy(bool $ownership = true, bool $failOnCreated = false, ?string $linkTable = null): FakeApplicationDocumentPolicy
 {
-    $policy = new FakeApplicationDocumentPolicy($ownership, $failOnCreated);
+    $policy = new FakeApplicationDocumentPolicy($ownership, $failOnCreated, $linkTable);
     app()->instance(ApplicationDocumentPolicy::class, $policy);
     // The services are rebuilt from the container with this policy.
     app()->forgetInstance(DocumentIntake::class);
@@ -167,7 +168,7 @@ it('does not let one application read or change what another application created
 
 it('keeps the tenant of the caller even when the policy allows everything', function (): void {
     appPolicy(ownership: false);
-    $foreign = new ApplicationIdentity($this->b->tenant, (string) Str::uuid7());
+    $foreign = new ApplicationIdentity($this->b->tenant, (string) Str::uuid7(), (string) Str::uuid7());
     $files = appFiles($this->hub);
     $refusals = [
         appRefusal(fn () => appIntake()->addVersion($foreign, $this->a->document, Streams::of(appPdf()))),
@@ -195,7 +196,7 @@ it('rolls back the document, its audit and the file when the policy cannot write
 it('does not turn the identity of an application into a person, even when it carries the id of an administrator', function (): void {
     appPolicy();
     // An application whose id is the administrator's user id is still audited as an application, with no user rights.
-    $lookalike = new ApplicationIdentity($this->a->tenant, $this->a->user);
+    $lookalike = new ApplicationIdentity($this->a->tenant, $this->a->user, (string) Str::uuid7());
     $stored = appIntake()->createDocument($lookalike, Streams::of(appPdf()), 'a.pdf');
     expect(DB::table('documents')->where('id', $stored->documentId)->value('created_by_user_id'))->toBeNull()
         ->and(DB::table('audit_events')->where('target_id', $stored->documentId)->value('actor_type'))->toBe('application');
@@ -223,4 +224,52 @@ it('refuses by itself, in both of its methods, so a policy called out of order s
     } finally {
         $db->rollBack();
     }
+});
+
+it('undoes a link that the policy already wrote when a later step of the same operation fails', function (): void {
+    DB::unprepared('CREATE TABLE fake_application_links (document_id uuid NOT NULL, application_id uuid NOT NULL)');
+    DB::unprepared("CREATE FUNCTION fake_fail_version() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE EXCEPTION 'synthetic failure after the link'; END \$\$");
+    DB::unprepared('CREATE TRIGGER fake_fail_version BEFORE INSERT ON document_versions FOR EACH ROW EXECUTE FUNCTION fake_fail_version()');
+    try {
+        appPolicy(linkTable: 'fake_application_links');
+        $files = appFiles($this->hub);
+        $documents = DB::table('documents')->count();
+        $audits = DB::table('audit_events')->count();
+        expect(fn () => appIntake()->createDocument($this->app1, Streams::of(appPdf()), 'a.pdf'))->toThrow(QueryException::class)
+            ->and(DB::table('fake_application_links')->count())->toBe(0)
+            ->and(DB::table('documents')->count())->toBe($documents)
+            ->and(DB::table('audit_events')->count())->toBe($audits)
+            ->and(appFiles($this->hub))->toBe($files);
+    } finally {
+        DB::unprepared('DROP TRIGGER fake_fail_version ON document_versions');
+        DB::unprepared('DROP FUNCTION fake_fail_version()');
+        DB::unprepared('DROP TABLE fake_application_links');
+    }
+});
+
+it('hands the policy only a canonical document id and refuses anything else as not found', function (): void {
+    $policy = appPolicy();
+    $stored = appIntake()->createDocument($this->app1, Streams::of(appPdf()), 'a.pdf');
+    $calls = count($policy->calls);
+    $refusals = [
+        appRefusal(fn () => appIntake()->addVersion($this->app1, 'not-a-uuid', Streams::of(appPdf('x')))),
+        appRefusal(fn () => appIntake()->addVersion($this->app1, strtoupper($stored->documentId), Streams::of(appPdf('x')))),
+    ];
+    expect($refusals)->each->toBe(Refusal::NotFound)
+        ->and(count($policy->calls))->toBe($calls)
+        ->and(DB::table('document_versions')->where('document_id', $stored->documentId)->count())->toBe(1);
+});
+
+it('carries the credential to the policy, so that it can check the scope of that credential and not another one', function (): void {
+    $policy = appPolicy();
+    appIntake()->createDocument($this->app1, Streams::of(appPdf()), 'a.pdf');
+    expect($policy->calls[0][4])->toBe($this->app1->credentialId);
+});
+
+it('lets the people of the tenant see and archive what an application created, as the README states', function (): void {
+    appPolicy();
+    $stored = appIntake()->createDocument($this->app1, Streams::of(appPdf()), 'a.pdf');
+    expect(array_map(fn ($item): string => $item->id, appLibrary()->list($this->a->actor())->items))->toContain($stored->documentId);
+    appLibrary()->archive($this->a->actor(), $stored->documentId);
+    expect(appRefusal(fn () => appIntake()->addVersion($this->app1, $stored->documentId, Streams::of(appPdf('late')))))->toBe(Refusal::Conflict);
 });

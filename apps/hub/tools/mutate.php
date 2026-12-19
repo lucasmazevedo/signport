@@ -422,6 +422,7 @@ $mutations = [
     [$access, 'if ($this->database->transactionLevel() === 0) {', 'if (false) {', $applicationTests],
     [$denyPolicy, "?string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "?string \$documentId): void\n    {\n        return;", $applicationTests],
     [$denyPolicy, "ApplicationIdentity \$application, string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "ApplicationIdentity \$application, string \$documentId): void\n    {\n        return;", $applicationTests],
+    [$intake, "\$documentId) !== 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", "\$documentId) === 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", $applicationTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],

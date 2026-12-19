@@ -19,17 +19,17 @@ use Illuminate\Database\Connection;
  */
 final class FakeApplicationDocumentPolicy implements ApplicationDocumentPolicy
 {
-    /** @var list<array{string, string, ?string, int}> */
+    /** @var list<array{string, string, ?string, int, string}> */
     public array $calls = [];
 
     /** @var array<string, string> document id => application id */
     public array $owned = [];
 
-    public function __construct(public bool $ownership = true, public bool $failOnCreated = false) {}
+    public function __construct(public bool $ownership = true, public bool $failOnCreated = false, public ?string $linkTable = null) {}
 
     public function authorize(Connection $database, ApplicationIdentity $application, DocumentOperation $operation, ?string $documentId): void
     {
-        $this->calls[] = [$operation->value, $application->applicationId, $documentId, $database->transactionLevel()];
+        $this->calls[] = [$operation->value, $application->applicationId, $documentId, $database->transactionLevel(), $application->credentialId];
         if ($this->ownership && $operation !== DocumentOperation::Create && ($this->owned[(string) $documentId] ?? null) !== $application->applicationId) {
             throw DomainRefused::notFound();
         }
@@ -41,5 +41,8 @@ final class FakeApplicationDocumentPolicy implements ApplicationDocumentPolicy
             throw DomainRefused::conflict('the link could not be written');
         }
         $this->owned[$documentId] = $application->applicationId;
+        if ($this->linkTable !== null) {
+            $database->insert("INSERT INTO {$this->linkTable} (document_id, application_id) VALUES (?, ?)", [$documentId, $application->applicationId]);
+        }
     }
 }
