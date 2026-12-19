@@ -4,6 +4,13 @@
 // scenarios assert about a real browser is established only by the browser run itself.
 import { describe, expect, it } from "vitest";
 import { approveNotice, checkView, codeText, revokeNotice } from "../../src/lib/options-view";
+import {
+  deferredEntry,
+  deferredScenarios,
+  executedScenarios,
+  GRANT_MODE,
+  STATUS_HUMAN,
+} from "../browser/d3-deferred.mjs";
 import { createChecker, humanRequired, plannedFor, runD3, suiteCounts } from "../browser/d3-run.mjs";
 import { catalogProblems, D3_AUTO, D3_GRANTED, d3Counts, HUMAN, SUITES, TEXT } from "../browser/d3-scenarios.mjs";
 
@@ -11,7 +18,7 @@ const pass = async () => {};
 const scenario = (id, extra = {}) => ({ id, suite: "onboarding", tier: "auto", run: pass, ...extra });
 
 /** A ctx whose browser is a fake: `kitFor` gives the kit of a profile; every open/close is logged. */
-function setup({ catalog, kit = () => ({}), stopAfter = Number.POSITIVE_INFINITY, deadlineMs } = {}) {
+function setup({ catalog, kit = () => ({}), stopAfter = Number.POSITIVE_INFINITY, deadlineMs, mode = "native" } = {}) {
   const log = [];
   const records = [];
   const evidence = {};
@@ -26,6 +33,7 @@ function setup({ catalog, kit = () => ({}), stopAfter = Number.POSITIVE_INFINITY
   const ctx = {
     target: "chrome",
     label: "Chrome label",
+    mode,
     catalog,
     deadlineMs,
     evidence,
@@ -318,6 +326,18 @@ describe("the supervisor and the catalog agree on the plan", () => {
     expect(constant("D3_GRANTED_PER_TARGET")).toBe(D3_GRANTED.length);
     expect(constant("D3_HUMAN_LISTED")).toBe(HUMAN.length);
     expect(constant("PLANNED_SCENARIOS")).toBe(146);
+    // The limited mode (level A): the supervisor's own numbers must equal what the harness executes and defers.
+    expect(/^D3_MODE = "(\w+)"$/m.exec(source)?.[1]).toBe(GRANT_MODE);
+    expect(constant("D3_LIMITED_EXECUTED_PER_TARGET")).toBe(executedScenarios(D3_AUTO).length);
+    expect(constant("D3_LIMITED_DEFERRED_PER_TARGET")).toBe(deferredScenarios(D3_AUTO, D3_GRANTED).length);
+    const bySuite = (list) => {
+      const out = Object.fromEntries(SUITES.map((suite) => [suite, 0]));
+      for (const item of list) out[item.suite] += 1;
+      return out;
+    };
+    const parse = (name) => JSON.parse(new RegExp(`^${name} = (\\{.*\\})$`, "m").exec(source)?.[1] ?? "null");
+    expect(parse("D3_LIMITED_EXECUTED_BY_SUITE")).toEqual(bySuite(executedScenarios(D3_AUTO)));
+    expect(parse("D3_LIMITED_DEFERRED_BY_SUITE")).toEqual(bySuite(deferredScenarios(D3_AUTO, D3_GRANTED)));
     const table = (name) => JSON.parse(new RegExp(`^${name} = (\\{.*\\})$`, "m").exec(source)?.[1] ?? "null");
     const counts = d3Counts();
     for (const suite of SUITES) {
@@ -426,5 +446,59 @@ describe("scenarios that must fail when their precondition did not happen", () =
     const t = createChecker();
     await find("does not answer in time").run({ page: page({}) }, t);
     expect(t.failures.join("\n")).toMatch(/answered within the wait/);
+  });
+});
+
+describe("the limited mode: level A (Linux) and level B (Windows) are separated by the plan", () => {
+  it("is the mode fixed in the plan, and the executor defaults to it", () => {
+    expect(GRANT_MODE).toBe("limited");
+  });
+  it("executes the auto scenarios except the probe, and lists the probe and the whole granted tier as HUMAN_REQUIRED", async () => {
+    const w = setup({
+      mode: "limited",
+      catalog: {
+        auto: [scenario("a"), scenario("b"), { ...probeWith("none"), id: "probe" }],
+        granted: [scenario("g1", { tier: "granted", suite: "revocation" }), scenario("g2", { tier: "granted" })],
+      },
+    });
+    await runD3(w.ctx);
+    expect(w.records.map((r) => r.id)).toEqual(["chrome: a", "chrome: b"]);
+    expect(w.evidence.grant).toBe("not-attempted");
+    expect(w.evidence.unavailable).toEqual([]);
+    expect(w.evidence.deferred.map((d) => [d.id, d.status, d.situation])).toEqual([
+      ["chrome: probe", STATUS_HUMAN, "not executed"],
+      ["chrome: g1", STATUS_HUMAN, "not executed"],
+      ["chrome: g2", STATUS_HUMAN, "not executed"],
+    ]);
+  });
+  it("lists every deferred scenario with its reason, missing precondition, procedure, evidence and criterion", () => {
+    const list = deferredScenarios(D3_AUTO, D3_GRANTED);
+    expect(list).toHaveLength(14);
+    for (const entry of list.map((item) => deferredEntry("edge", item))) {
+      for (const key of ["reason", "missing", "windows", "evidence", "criterion"]) {
+        expect(typeof entry[key], key).toBe("string");
+        expect(entry[key].length, key).toBeGreaterThan(10);
+      }
+      expect(entry.id.startsWith("edge: ")).toBe(true);
+    }
+  });
+  it("executes 25 and defers 14 of the real catalog: nothing is lost between the two levels", () => {
+    expect(executedScenarios(D3_AUTO)).toHaveLength(25);
+    const ids = [...executedScenarios(D3_AUTO), ...deferredScenarios(D3_AUTO, D3_GRANTED)].map((s) => s.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.length).toBe(D3_AUTO.length + D3_GRANTED.length);
+  });
+  it("does not open a browser, click or wait for a scenario of level B", async () => {
+    const w = setup({
+      mode: "limited",
+      catalog: { auto: [{ ...probeWith("none"), id: "probe" }], granted: [scenario("g", { tier: "granted" })] },
+    });
+    await runD3(w.ctx);
+    expect(w.opens()).toBe(0);
+  });
+  it("lists every deferred id in the Windows procedure, so none can be forgotten", async () => {
+    const { readFileSync } = await import("node:fs");
+    const doc = readFileSync(new URL("../../../../docs/plans/P3-D3-windows-procedure.md", import.meta.url), "utf8");
+    for (const item of deferredScenarios(D3_AUTO, D3_GRANTED)) expect(doc.includes(item.id), item.id).toBe(true);
   });
 });

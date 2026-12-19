@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { BROWSERS } from "../../scripts/artifacts.mjs";
 import { loadEvidence } from "../../scripts/evidence.mjs";
 import { inventory, inventoryDigest, readFiles } from "../../scripts/inventory.mjs";
+import { deferredScenarios, executedScenarios, GRANT_MODE } from "./d3-deferred.mjs";
 import { humanRequired, runD3, suiteCounts } from "./d3-run.mjs";
 import { D3_AUTO, D3_GRANTED, HUMAN } from "./d3-scenarios.mjs";
 import { driver } from "./driver.mjs";
@@ -81,8 +82,11 @@ const { exitCode, evidence } = await run({
   d3: {
     run: runD3,
     suiteCounts,
+    mode: GRANT_MODE,
     auto: D3_AUTO.length,
     granted: D3_GRANTED.length,
+    executed: executedScenarios(D3_AUTO).length,
+    deferred: deferredScenarios(D3_AUTO, D3_GRANTED).length,
     humanRequired: humanRequired(HUMAN),
   },
   targets: BROWSERS,

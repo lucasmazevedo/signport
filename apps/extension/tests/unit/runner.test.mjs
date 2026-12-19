@@ -874,6 +874,26 @@ describe("the P3-D3 suites in the campaign accounting", () => {
     expect(evidence.d3.humanRequired[0].status).toMatch(/^not executed/);
     expect(evidence.suites).toEqual({ seen: D1 + 10 });
   });
+  it("in the limited mode plans only the executed scenarios, needs no grant, and still fails when one is missing", async () => {
+    const limited = (n) => ({
+      ...d3({ auto: 3, granted: 0, observed: "not-attempted", skip: n }),
+      mode: "limited",
+      executed: 3,
+      deferred: 2,
+    });
+    const w = world();
+    const ok = await run({ ...w.deps, d3: limited(0) });
+    expect(ok.evidence.reasons).toEqual([]);
+    expect([ok.exitCode, ok.evidence.d3.mode, ok.evidence.d3.readiness]).toEqual([
+      EXIT.PASSED,
+      "limited",
+      "PENDING_HUMAN",
+    ]);
+    expect(ok.evidence.d3.plan).toEqual({ mode: "limited", executed: 3, deferred: 2, humanRequired: 1 });
+    const short = await run({ ...world().deps, d3: limited(1) });
+    expect([short.exitCode, short.evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(short.evidence.reasons.join()).toMatch(/incomplete: 2 planned scenarios were not recorded/);
+  });
   it("the smoke scope (isolation only) is not an incomplete D3 campaign and runs no D3 suite", async () => {
     const w = world();
     const { exitCode, evidence } = await run({ ...w.deps, scope: "smoke", d3: d3({ observed: "refused" }) });

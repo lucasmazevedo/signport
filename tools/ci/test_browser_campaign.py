@@ -508,7 +508,60 @@ for phase in ("browser-up", "host-live"):
 result = {"status": "PASSED", "executed": True, "scope": sys.argv[2], "reasons": [], "counts": json.loads(sys.argv[3]),
           "cleanup": {"ok": True}, "browser": {"treeVerifiedAfterRun": True}, "registrationsUnchanged": True,
           "isolation": {"status": "passed"}, "scenarios": []}
-if sys.argv[2] == "full":
+if sys.argv[2] == "full" and json.loads(sys.argv[4]).get("d3mode") == "limited":
+    spec = json.loads(sys.argv[4])
+    suites = {"permissions": 4, "onboarding": 21}
+    deferred_by = {"onboarding": 1, "permissions": 3, "revocation": 6, "reconciliation": 4}
+    scenarios = [{"id": "d1 %d" % n, "group": "fixture", "status": "passed"} for n in range(spec["d1"])]
+    targets = {}
+    for name in ("chrome", "edge"):
+        for suite, number in suites.items():
+            for n in range(number):
+                scenarios.append({"id": "%s %s a%d" % (name, suite, n), "group": "d3-" + suite, "tier": "auto", "target": name, "status": "passed"})
+        deferred = []
+        for suite, number in deferred_by.items():
+            for n in range(number):
+                deferred.append({"id": "%s %s h%d" % (name, suite, n), "suite": suite, "tier": "granted", "target": name, "status": "HUMAN_REQUIRED",
+                                 "situation": "not executed", "reason": "no native prompt in headless", "missing": "a visible native prompt",
+                                 "windows": "the Windows matrix row", "evidence": "the properties of the matrix", "criterion": "the assertions hold"})
+        targets[name] = {"grant": "not-attempted", "unavailable": [], "deferred": deferred}
+    plan = {"mode": "limited", "executed": 25, "deferred": 14, "humanRequired": 7}
+    d3 = {"mode": "limited", "plan": plan, "targets": targets, "readiness": "PENDING_HUMAN",
+          "humanRequired": [{"property": "p%d" % n, "status": "not executed: needs a person"} for n in range(7)]}
+    if mode == "l-mode":
+        d3["mode"] = "native"
+    if mode == "l-plan":
+        plan["executed"] = 24
+    if mode == "l-omit":
+        scenarios.pop()
+    if mode == "l-duplicate":
+        scenarios[-1]["id"] = scenarios[-2]["id"]
+    if mode == "l-fail":
+        scenarios[-1]["status"] = "failed"
+    if mode == "l-defer-short":
+        targets["edge"]["deferred"].pop()
+    if mode == "l-defer-status":
+        targets["chrome"]["deferred"][0]["status"] = "PASSED"
+    if mode == "l-defer-passed-too":
+        scenarios.append({"id": targets["chrome"]["deferred"][0]["id"], "group": "d3-revocation", "tier": "granted", "target": "chrome", "status": "passed"})
+    if mode == "l-defer-reason":
+        targets["chrome"]["deferred"][3]["reason"] = ""
+    if mode == "l-defer-suite":
+        targets["chrome"]["deferred"][1]["suite"] = "revocation"
+    if mode == "l-attempted":
+        scenarios[-1]["observations"] = {"permissionRequest": "none"}
+    if mode == "l-grant-claim":
+        targets["chrome"]["grant"] = "granted"
+    if mode == "l-human-missing":
+        d3["humanRequired"].pop()
+    if mode == "l-no-d3":
+        d3 = None
+    if d3 is not None:
+        result["d3"] = d3
+    result["scenarios"] = scenarios
+    n_passed = sum(1 for s in scenarios if s["status"] == "passed")
+    result["counts"] = {"passed": n_passed, "failed": len(scenarios) - n_passed, "skipped": 0, "blocked": 0}
+elif sys.argv[2] == "full":
     spec = json.loads(sys.argv[4])
     d1, auto, granted, human = spec["d1"], spec["auto"], spec["granted"], spec["human"]
     suites = ["permissions", "onboarding", "revocation", "reconciliation"]
@@ -582,7 +635,7 @@ class FakeOps:
     def argv(self, mode, isolated, mounted=True, scope="smoke"):
         self.scope = scope
         counts = self.counts if scope == "smoke" else {"passed": 146, "failed": 0, "skipped": 0, "blocked": 0}
-        spec = {"d1": 146, "auto": bc.D3_AUTO_PER_TARGET, "granted": bc.D3_GRANTED_PER_TARGET, "human": bc.D3_HUMAN_LISTED}
+        spec = {"d1": 146, "auto": bc.D3_AUTO_PER_TARGET, "granted": bc.D3_GRANTED_PER_TARGET, "human": bc.D3_HUMAN_LISTED, "d3mode": bc.D3_MODE}
         return [PY, "-I", self.script, self.mode, scope, json.dumps(counts), json.dumps(spec)]
 
     def environment(self):
@@ -621,18 +674,102 @@ class FakeOps:
         return [child.pid] if child is not None and child.poll() is None else []
 
 
-class BrowserPhase(unittest.TestCase):
+class PhaseBase(unittest.TestCase):
+    D3_MODE = "native"
+
     def setUp(self):
         self.tmp = tmpdir(self)
         self.saved = bc.sc.READY_DEADLINE
+        self.saved_mode = bc.D3_MODE
         bc.sc.READY_DEADLINE = 5.0
+        bc.D3_MODE = self.D3_MODE
 
     def tearDown(self):
         bc.sc.READY_DEADLINE = self.saved
+        bc.D3_MODE = self.saved_mode
 
     def run_phase(self, scope="smoke", planned=146, **kwargs):
         ops = FakeOps(self.tmp, **kwargs)
         return ops, bc.run_browser_phase(scope, ops, planned)
+
+
+class LimitedPhase(PhaseBase):
+    """Level A of the two-level model: the plan the supervisor holds fixes the limited mode."""
+    D3_MODE = "limited"
+
+    def test_the_plan_fixes_the_limited_mode_and_the_numbers_add_up(self):
+        self.assertEqual(self.saved_mode, "limited")  # the shipped constant, not a test value
+        self.assertEqual(sum(bc.D3_LIMITED_EXECUTED_BY_SUITE.values()), bc.D3_LIMITED_EXECUTED_PER_TARGET)
+        self.assertEqual(sum(bc.D3_LIMITED_DEFERRED_BY_SUITE.values()), bc.D3_LIMITED_DEFERRED_PER_TARGET)
+        self.assertEqual(bc.D3_LIMITED_EXECUTED_PER_TARGET + bc.D3_LIMITED_DEFERRED_PER_TARGET, bc.D3_AUTO_PER_TARGET + bc.D3_GRANTED_PER_TARGET)
+
+    def test_a_complete_level_a_campaign_passes_and_lists_level_b_as_human_required(self):
+        _ops, outcome = self.run_phase("full")
+        self.assertTrue(outcome["ok"], outcome["problems"])
+        self.assertEqual(outcome["result"]["counts"]["passed"], 146 + 2 * bc.D3_LIMITED_EXECUTED_PER_TARGET)
+        for name in ("chrome", "edge"):
+            deferred = outcome["result"]["d3"]["targets"][name]["deferred"]
+            self.assertEqual({item["status"] for item in deferred}, {"HUMAN_REQUIRED"})
+
+    def test_every_path_that_would_hide_a_material_failure_fails_the_phase(self):
+        for mode, message in (
+            ("l-mode", "plan fixes 'limited'"),
+            ("l-plan", "not the expected one"),
+            ("l-omit", "D3 scenarios were recorded"),
+            ("l-duplicate", "recorded twice"),
+            ("l-fail", "did not pass"),
+            ("l-defer-short", "deferred scenarios are not exactly"),
+            ("l-defer-status", "not listed as HUMAN_REQUIRED"),
+            ("l-defer-passed-too", "both recorded and deferred"),
+            ("l-defer-reason", "lacks its reason"),
+            ("l-defer-suite", "deferred scenarios by suite"),
+            ("l-attempted", "attempted although the plan defers"),
+            ("l-grant-claim", "not reported as not attempted"),
+            ("l-human-missing", "need a person"),
+            ("l-no-d3", "no D3 section"),
+        ):
+            _ops, outcome = self.run_phase("full", mode=mode)
+            self.assertFalse(outcome["ok"], mode)
+            self.assertIn(message, " ".join(outcome["problems"]), mode)
+
+    def test_the_catalog_the_harness_reports_cannot_change_the_plan_the_supervisor_holds(self):
+        # A harness that reports fewer scenarios in every place (recorded, executed and deferred) still disagrees with the constants.
+        evidence = {"d3": {"mode": "limited", "plan": {"mode": "limited", "executed": 1, "deferred": 1, "humanRequired": 7},
+                           "targets": {"chrome": {}, "edge": {}}, "humanRequired": []}, "scenarios": []}
+        expected, problems = bc.check_d3(evidence, 146)
+        self.assertTrue(problems)
+        self.assertIn("not the expected one", " ".join(problems))
+
+    def test_the_harness_cannot_pick_the_mode_through_its_own_claim(self):
+        evidence = {"d3": {"mode": "native"}, "scenarios": [], "counts": {}}
+        _expected, problems = bc.check_d3(evidence, 146)
+        self.assertIn("plan fixes 'limited'", " ".join(problems))
+
+    def test_a_missing_or_unreadable_result_is_never_a_success(self):
+        _ops, outcome = self.run_phase("full", mode="bad-result")
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(bc.check_d3({}, 146)[0], None)
+
+    def test_the_levels_report_is_computed_by_the_supervisor_and_never_ready(self):
+        ok = {"ok": True}
+        report = {"preflight": [ok, ok, ok], "phases": {"smoke": ok, "full": ok}, "mode": "full", "setup": {}, "cleanup": ok}
+        levels = bc.d3_levels(report)
+        self.assertEqual((levels["linuxAutomation"], levels["isolationControls"], levels["readiness"]), ("PASS", "PASS", "PENDING_HUMAN"))
+        self.assertEqual(levels["grantDependentScenarios"], {"NOT_RUN": 0, "HUMAN_REQUIRED": 28})
+        self.assertEqual(levels["humanEvidencePending"], 7)
+        failed = {**report, "phases": {"smoke": ok, "full": {"ok": False}}}
+        levels = bc.d3_levels(failed)
+        self.assertEqual((levels["linuxAutomation"], levels["readiness"]), ("FAIL", "NOT_READY"))
+        self.assertEqual(levels["grantDependentScenarios"], {"NOT_RUN": 28, "HUMAN_REQUIRED": 0})
+        broken = {**report, "preflight": [ok, {"ok": False}, ok]}
+        self.assertEqual((bc.d3_levels(broken)["isolationControls"], bc.d3_levels(broken)["readiness"]), ("FAIL", "NOT_READY"))
+        absent = {**report, "phases": {"smoke": ok}}
+        self.assertEqual((bc.d3_levels(absent)["linuxAutomation"], bc.d3_levels(absent)["readiness"]), ("NOT_RUN", "NOT_READY"))
+        for variant in (report, failed, broken, absent):
+            self.assertNotEqual(bc.d3_levels(variant)["readiness"], "ACCEPTED")
+
+
+class BrowserPhase(PhaseBase):
 
     def test_a_smoke_phase_observes_twice_and_passes(self):
         ops, outcome = self.run_phase()

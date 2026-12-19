@@ -180,16 +180,29 @@ export async function run(deps) {
   // to grant the access. A granted scenario that could not run is listed as unavailable, never counted as planned.
   if (deps.d3) {
     evidence.d3 = {
-      plan: { auto: deps.d3.auto, granted: deps.d3.granted, humanRequired: deps.d3.humanRequired.length },
+      mode: deps.d3.mode ?? "native",
+      plan:
+        deps.d3.mode === "limited"
+          ? {
+              mode: "limited",
+              executed: deps.d3.executed,
+              deferred: deps.d3.deferred,
+              humanRequired: deps.d3.humanRequired.length,
+            }
+          : { auto: deps.d3.auto, granted: deps.d3.granted, humanRequired: deps.d3.humanRequired.length },
+      // What this harness claims about the D3 readiness; the supervisor computes its own and never takes this one.
+      readiness: "PENDING_HUMAN",
       targets: {},
       humanRequired: deps.d3.humanRequired,
     };
   }
   const d3Planned = () =>
-    deps.d3
-      ? deps.targets.length * deps.d3.auto +
-        deps.targets.filter((target) => evidence.d3.targets[target]?.grant === "granted").length * deps.d3.granted
-      : 0;
+    deps.d3?.mode === "limited"
+      ? deps.targets.length * deps.d3.executed
+      : deps.d3
+        ? deps.targets.length * deps.d3.auto +
+          deps.targets.filter((target) => evidence.d3.targets[target]?.grant === "granted").length * deps.d3.granted
+        : 0;
   const planned = () =>
     deps.targets.length * (BASIC("").length + DEDICATED.length + deps.plan.scenarios.length) + d3Planned();
   const finish = (status, exitCode) => {
@@ -494,6 +507,7 @@ export async function run(deps) {
           record,
           stopped: () => Boolean(interrupted),
           evidence: evidence.d3.targets[target],
+          mode: deps.d3.mode,
         });
       }
     }
@@ -568,7 +582,7 @@ export async function run(deps) {
   // A campaign whose planned scenarios did not all run is not PASSED, whatever the counters say (P3-D3): a browser that did
   // not grant the access request leaves the granted tier unavailable, and that is an incomplete campaign.
   if (deps.d3 && deps.scope !== "smoke" && !interrupted && evidence.executed) {
-    for (const target of deps.targets) {
+    for (const target of deps.d3.mode === "limited" ? [] : deps.targets) {
       const grant = evidence.d3.targets[target]?.grant;
       if (grant !== "granted") {
         evidence.reasons.push(

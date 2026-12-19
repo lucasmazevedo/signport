@@ -9,6 +9,7 @@
 //     scenario is listed as unavailable (with the reason) and is NOT in the passed count;
 //   - an exception inside a scenario is a failed scenario, with a bounded message;
 //   - the human tier is listed, never executed.
+import { deferredEntry, deferredScenarios, executedScenarios, GRANT_MODE } from "./d3-deferred.mjs";
 import { D3_AUTO, D3_GRANTED, HUMAN, SUITES } from "./d3-scenarios.mjs";
 
 const SCENARIO_DEADLINE_MS = 90_000;
@@ -48,8 +49,11 @@ export function plannedFor(grant) {
  */
 export async function runD3(ctx) {
   const { deps, evidence } = ctx;
-  const auto = ctx.catalog?.auto ?? D3_AUTO;
+  const mode = ctx.mode ?? GRANT_MODE;
+  const fullAuto = ctx.catalog?.auto ?? D3_AUTO;
   const granted = ctx.catalog?.granted ?? D3_GRANTED;
+  // The limited mode never attempts level B: those scenarios are listed up front (see d3-deferred.mjs), not executed.
+  const auto = mode === "limited" ? executedScenarios(fullAuto) : fullAuto;
   const deadlineMs = ctx.deadlineMs ?? SCENARIO_DEADLINE_MS;
   const budgetMs = ctx.budgetMs ?? TARGET_BUDGET_MS;
   const now = ctx.now ?? Date.now;
@@ -57,6 +61,10 @@ export async function runD3(ctx) {
   evidence.observations = {};
   evidence.unavailable = [];
   evidence.grant = "unknown";
+  if (mode === "limited") {
+    evidence.grant = "not-attempted";
+    evidence.deferred = deferredScenarios(fullAuto, granted).map((scenario) => deferredEntry(ctx.target, scenario));
+  }
 
   const exhausted = () => now() - began > budgetMs;
   /** Records a scenario that has no time left as failed (it did not run), without opening a browser for it. */
@@ -151,7 +159,7 @@ export async function runD3(ctx) {
 
   // 1. The stateless auto scenarios share one profile: none of them can grant anything.
   const shared = auto.filter((scenario) => !scenario.probe && !scenario.dedicated);
-  if (!ctx.stopped()) {
+  if (!ctx.stopped() && shared.length > 0) {
     const opened = await profileFor(`${ctx.target} d3 profile`);
     if (opened === null) for (const scenario of shared) recordNoTime(scenario);
     for (const scenario of opened === null ? [] : shared) {
@@ -162,7 +170,7 @@ export async function runD3(ctx) {
   }
 
   // 2. The probe, alone: if the browser grants access it leaves a grant behind, so no other scenario shares its profile.
-  for (const scenario of auto.filter((s) => s.probe)) {
+  for (const scenario of mode === "limited" ? [] : auto.filter((s) => s.probe)) {
     if (ctx.stopped()) break;
     const opened = await profileFor(`${ctx.target} d3 probe profile`);
     if (opened === null) {
@@ -177,7 +185,7 @@ export async function runD3(ctx) {
   }
 
   // 3. The granted tier: one fresh profile each, only when the access was really granted.
-  for (const scenario of granted) {
+  for (const scenario of mode === "limited" ? [] : granted) {
     if (ctx.stopped()) break;
     if (evidence.grant !== "granted") {
       evidence.unavailable.push({
