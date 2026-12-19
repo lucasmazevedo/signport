@@ -312,7 +312,7 @@ public sealed class TrustStoreFormat2Tests : IDisposable
         Assert.True(store.Load().Legacy);
     }
 
-    /// <summary>A reader takes no lock; the anchor is read first, so a write between its two reads never looks like a rollback.</summary>
+    /// <summary>A reader takes no lock unless the pair stays apart; the anchor is read first, so a write between its two reads never looks like a rollback.</summary>
     [Fact]
     public void A_write_between_the_two_reads_of_a_reader_is_not_taken_for_a_rollback()
     {
@@ -331,6 +331,62 @@ public sealed class TrustStoreFormat2Tests : IDisposable
 
         Assert.Equal(1, writes);
         Assert.Equal(2L, read.Generation);
+    }
+
+    /// <summary>
+    /// A writer renames the store and then the anchor. A reader that meets the pair apart on both of its reads cannot tell that
+    /// from a rollback, so it waits for the writer lock, which the writer holds for the whole pair, and reads again. The writer
+    /// here finishes right after the reader's second read (no sleep: the test seam of the reader finishes it).
+    /// </summary>
+    [Fact]
+    public void A_reader_that_meets_a_writer_between_its_two_renames_waits_for_the_writer_instead_of_refusing()
+    {
+        using var a = new Installation("a", "kid-a", InstanceA);
+        Store().Update(_ => a.Trust);
+        byte[] anchor = File.ReadAllBytes(AnchorPath);
+        File.Delete(AnchorPath);
+        var writer = new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        int passes = 0;
+        TrustStore reader = Store(() =>
+        {
+            if (++passes == 2)
+            {
+                File.WriteAllBytes(AnchorPath, anchor);
+                writer.Dispose();
+            }
+        });
+
+        TrustSnapshot read = reader.Load();
+
+        Assert.Equal(3, passes);
+        Assert.Equal(1L, read.Generation);
+    }
+
+    /// <summary>The lock changes nothing for a store that really is apart: it is still refused, and nothing is used.</summary>
+    [Fact]
+    public void A_real_mismatch_is_still_refused_after_the_wait_for_the_writer()
+    {
+        using var a = new Installation("a", "kid-a", InstanceA);
+        Store().Update(_ => a.Trust);
+        File.Delete(AnchorPath);
+
+        TrustStoreException thrown = Assert.Throws<TrustStoreException>(() => Store().Load());
+
+        Assert.Equal(TrustStoreProblem.Rollback, thrown.Problem);
+    }
+
+    /// <summary>A writer that never lets go does not hang the reader: the wait is bounded by the store's own timing.</summary>
+    [Fact]
+    public void A_reader_does_not_wait_for_ever_for_a_writer_that_never_finishes()
+    {
+        using var a = new Installation("a", "kid-a", InstanceA);
+        Store().Update(_ => a.Trust);
+        File.Delete(AnchorPath);
+        using var held = new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        TrustStoreException thrown = Assert.Throws<TrustStoreException>(() => Store().Load());
+
+        Assert.Equal(TrustStoreProblem.Busy, thrown.Problem);
     }
 
     /// <summary>A migration, a recovery or a write may change both files between a reader's two reads: the pair is read once more.</summary>
