@@ -389,7 +389,9 @@ public sealed class TrustStoreFormat2Tests : IDisposable
         byte[] bad = Encoding.UTF8.GetBytes(root.ToJsonString());
         File.WriteAllBytes(StorePath, bad);
 
-        Assert.Throws<TrustStoreException>(() => store.Load());
+        // The file itself breaks the rules of the format, so it is refused as inconsistent, before it is compared with its anchor
+        // (a generation of zero would also be behind the anchor: only the kind of refusal tells the two apart).
+        Assert.Equal(TrustStoreProblem.Inconsistent, Assert.Throws<TrustStoreException>(() => store.Load()).Problem);
         Assert.Throws<TrustStoreException>(() => store.Update(_ => a.Trust));
         Assert.Equal(bad, File.ReadAllBytes(StorePath));
     }
