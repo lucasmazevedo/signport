@@ -35,6 +35,10 @@ describe('JSON Schema files', () => {
     const allowed = [
       'schemas/v1/native/request.schema.json/properties/payload',
       'schemas/v1/native/response.schema.json/properties/result',
+      'schemas/v1/native/protocol-2/request.schema.json/properties/payload',
+      'schemas/v1/native/protocol-2/response.schema.json/properties/result',
+      'schemas/v1/bridge/request.schema.json/properties/payload',
+      'schemas/v1/bridge/response.schema.json/properties/result',
     ];
     expect(open.filter((p) => !allowed.includes(p))).toEqual([]);
   });

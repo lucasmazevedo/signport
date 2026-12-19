@@ -13,3 +13,5 @@ Estado: P0 em revisão. Comandos (Node.js >= 22.12, pnpm):
 - `pnpm run fixtures:crypto` — regenera vetores sintéticos (chaves efêmeras, nunca gravadas)
 
 Regras: schemas fechados (`additionalProperties: false`); todo caso negativo tem `reason`; nenhum dado real; não renomear campos de digest; mudanças incompatíveis exigem nova versão (ver README).
+
+Protocolo 2 e ponte de página (P3-D2): arquivos novos em `schemas/v1/native/protocol-2/` e `schemas/v1/bridge/`; os arquivos do protocolo 1 não mudam (`tests/protocol-2.test.mjs` fixa o hash normalizado de cada um). `getVersion` existe só no protocolo 1; o protocolo 2 não cria código de erro. Operações de confiança nunca entram no envelope da página.

@@ -7,7 +7,9 @@ Canonical SignPort contracts (ADR-0007, ADR-0013, ADR-0014). License: Apache-2.0
 |---|---|
 | `schemas/v1/common.schema.json` | Shared primitives and encodings |
 | `schemas/v1/errors.schema.json`, `errors/registry.json` | Error taxonomy (native, Hub, Engine) |
-| `schemas/v1/native/` | Native Messaging protocol 1: request, response, per-action results |
+| `schemas/v1/native/` | Native Messaging protocol 1: request, response, per-action results (unchanged by protocol 2) |
+| `schemas/v1/native/protocol-2/` | Native Messaging protocol 2: protocol 1 plus `getTrustStatus` and `removeTrust`, extensible capability model (plan P3 §6.5) |
+| `schemas/v1/bridge/` | Page bridge envelope version 1 between a web page and the extension (plan P3 §5); SDKs use it without importing extension code |
 | `schemas/v1/authorization/` | Local authorization JWS header and claims, consent manifest, JWKS, P1.5 API bodies |
 | `schemas/v1/engine/api.schema.json` | Engine internal API bodies |
 | `openapi/engine.v1.yaml` | Engine internal API (12 canonical routes, ADR-0014) |
@@ -36,6 +38,8 @@ ES256 only (other algorithms rejected), `typ` `signport-local-authz+jwt`, `aud` 
 | Individual schema | own field when needed (e.g. `manifest_version`) |
 
 - Negotiation: the extension first sends `getVersion` with protocol 1 (frozen shape) and receives `applicationVersion`, `supportedProtocolVersions` and `capabilities`; it uses the highest common protocol, otherwise reports `VERSION_UNSUPPORTED` with both lists. Hosts answer unsupported protocol numbers with a protocol-1 `VERSION_UNSUPPORTED` error carrying `supportedProtocolVersions`. Never fail silently.
+- Protocol 2 (P3-D2): negotiated with the frozen protocol-1 `getVersion` (a dual host answers `supportedProtocolVersions: [1, 2]` and keeps listing protocol 1 actions there); a client that selects 2 pins it for the connection and reads the protocol 2 action list with a protocol 2 `getCapabilities`. `getVersion` is not a protocol 2 action. Protocol 2 adds no error code; `VERSION_UNSUPPORTED` is only ever a protocol 1 envelope. Unknown protocol 2 capability names are valid and enable nothing. `tests/protocol-2.test.mjs` pins the protocol 1 files and runs the compatibility matrix with a test-only reference client (`tests/support/reference-negotiation.mjs`).
+- Page bridge: envelope `version` 1, independent of every other version. `RATE_LIMITED` (registry surface `bridge`) is the immediate refusal of a request bound; an envelope over 262144 bytes is `INVALID_MESSAGE`.
 - Native Messaging: integer `protocol` (currently 1). Messages are closed in both directions; any field change requires a new protocol number. One dated exception, while the contracts were draft and no host, extension or SDK existed: package `0.1.0-draft.3` (CA-1, 13/12/2026) added the required `origin` to the `signHash` payload of protocol 1. A payload without it is now invalid. The rule applies without exception once an implementation is released. Hosts advertise supported protocols in `getVersion.supportedProtocolVersions` (N/N-1).
 - HTTP APIs: path version `/v1`. Request bodies are closed (servers reject unknown fields). Response schemas are closed for producer conformance; consumers must ignore unknown response fields, and adding optional response fields is a minor change. Removing or changing fields requires `/v2` and a migration period.
 - JWS: `typ` `signport-local-authz+jwt` and fixed `ES256`; incompatible claim changes require a new `typ`.

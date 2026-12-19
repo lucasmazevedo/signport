@@ -6,9 +6,9 @@ import { ROOT, applyPatch, readJson, rel, validatorFor, walk } from './support/s
 const caseFiles = walk(join(ROOT, 'fixtures'), (f) => f.endsWith('.cases.json'));
 
 describe('fixture case files', () => {
-  it('cover native, authorization, engine and common contracts', () => {
+  it('cover native, bridge, authorization, engine and common contracts', () => {
     const areas = new Set(caseFiles.map((f) => rel(f).split('/')[2]));
-    expect([...areas].sort()).toEqual(['authorization', 'common', 'engine', 'native']);
+    expect([...areas].sort()).toEqual(['authorization', 'bridge', 'common', 'engine', 'native']);
   });
 
   for (const file of caseFiles) {

@@ -17,6 +17,7 @@ namespace SignPort.Windows.Tests;
 /// The real certificate store, CNG and CAPI software keys, the real consent window and the real consume
 /// client against a loopback Hub. Evidence about software keys only (D3 and D4 are not formally accepted).
 /// </summary>
+[Collection(NativeWindows.Name)]
 public sealed class SigningTests
 {
     private static readonly byte[] Digest = SHA256.HashData("SignPort synthetic digest"u8);

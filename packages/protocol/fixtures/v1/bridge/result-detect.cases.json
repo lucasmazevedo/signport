@@ -1,0 +1,113 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/bridge/results.schema.json#/$defs/DetectResult",
+  "description": "detect: presence and versions only.",
+  "valid": [
+    {
+      "name": "host available",
+      "data": {
+        "extensionVersion": "0.1.0",
+        "host": {
+          "available": true,
+          "applicationVersion": "0.1.0",
+          "protocolVersion": 2
+        }
+      }
+    },
+    {
+      "name": "host unavailable",
+      "data": {
+        "extensionVersion": "0.1.0",
+        "host": {
+          "available": false
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "available without versions",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/host/applicationVersion"
+        }
+      ],
+      "reason": "versions required when available"
+    },
+    {
+      "name": "unavailable with a version",
+      "base": 1,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/host/applicationVersion",
+          "value": "0.1.0"
+        }
+      ],
+      "reason": "no version when unavailable"
+    },
+    {
+      "name": "certificate data",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificates",
+          "value": []
+        }
+      ],
+      "reason": "no certificate data"
+    },
+    {
+      "name": "trust data",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/host/trusted",
+          "value": true
+        }
+      ],
+      "reason": "no trust data"
+    },
+    {
+      "name": "capability list",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/host/capabilities",
+          "value": [
+            "signHash"
+          ]
+        }
+      ],
+      "reason": "no host capability list"
+    },
+    {
+      "name": "platform",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/host/platform",
+          "value": "windows-x64"
+        }
+      ],
+      "reason": "closed"
+    },
+    {
+      "name": "protocol zero",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/host/protocolVersion",
+          "value": 0
+        }
+      ],
+      "reason": "protocol numbers start at 1"
+    }
+  ]
+}

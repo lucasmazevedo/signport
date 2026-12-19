@@ -1,0 +1,166 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/native/protocol-2/response.schema.json",
+  "description": "Protocol 2 response envelope.",
+  "valid": [
+    {
+      "name": "success",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "success": true,
+        "result": {
+          "removed": true
+        }
+      }
+    },
+    {
+      "name": "consent declined",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "success": false,
+        "error": {
+          "code": "CONSENT_DECLINED",
+          "message": "The removal was not approved.",
+          "retryable": false
+        }
+      }
+    },
+    {
+      "name": "store unreadable",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "success": false,
+        "error": {
+          "code": "INTERNAL_ERROR",
+          "message": "The host failed unexpectedly.",
+          "retryable": false
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "protocol 1",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/protocol",
+          "value": 1
+        }
+      ],
+      "reason": "a protocol 2 answer carries protocol 2"
+    },
+    {
+      "name": "VERSION_UNSUPPORTED in protocol 2",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/error",
+          "value": {
+            "code": "VERSION_UNSUPPORTED",
+            "message": "x",
+            "retryable": false,
+            "supportedProtocolVersions": [
+              1
+            ]
+          }
+        }
+      ],
+      "reason": "only the protocol 1 failure envelope carries VERSION_UNSUPPORTED"
+    },
+    {
+      "name": "null requestId",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/requestId",
+          "value": null
+        }
+      ],
+      "reason": "an unparsable request is answered in protocol 1"
+    },
+    {
+      "name": "result and error",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/error",
+          "value": {
+            "code": "INTERNAL_ERROR",
+            "message": "x",
+            "retryable": false
+          }
+        }
+      ],
+      "reason": "exactly one"
+    },
+    {
+      "name": "failure without error",
+      "base": 1,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/error"
+        }
+      ],
+      "reason": "error required"
+    },
+    {
+      "name": "versions on another code",
+      "base": 1,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/error/supportedProtocolVersions",
+          "value": [
+            1,
+            2
+          ]
+        }
+      ],
+      "reason": "supportedProtocolVersions only with VERSION_UNSUPPORTED"
+    },
+    {
+      "name": "unknown code",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/error/code",
+          "value": "TRUST_STORE_LOCKED"
+        }
+      ],
+      "reason": "protocol 2 adds no error code"
+    },
+    {
+      "name": "RATE_LIMITED",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/error/code",
+          "value": "RATE_LIMITED"
+        }
+      ],
+      "reason": "not a native code"
+    },
+    {
+      "name": "extra member",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/capabilities",
+          "value": []
+        }
+      ],
+      "reason": "closed envelope"
+    }
+  ]
+}

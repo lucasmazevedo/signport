@@ -1,0 +1,61 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/native/protocol-2/results.schema.json#/$defs/RemoveTrustResult",
+  "description": "Successful confirmed removal of one whole record.",
+  "valid": [
+    {
+      "name": "removed",
+      "data": {
+        "removed": true
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "removed false",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/removed",
+          "value": false
+        }
+      ],
+      "reason": "every non-removal is a failure envelope"
+    },
+    {
+      "name": "echoes the record",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/instanceId",
+          "value": "01936f3c-0000-7000-8000-000000000008"
+        }
+      ],
+      "reason": "closed result"
+    },
+    {
+      "name": "reports keys",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/keys",
+          "value": 1
+        }
+      ],
+      "reason": "no key data"
+    },
+    {
+      "name": "empty",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/removed"
+        }
+      ],
+      "reason": "removed required"
+    }
+  ]
+}

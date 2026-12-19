@@ -151,6 +151,74 @@ public sealed class ArchitectureTests
         }
     }
 
+    /// <summary>
+    /// Plan P3 §6.2 code boundary: the browser trust path (dispatcher, trust actions, removal window) reaches no
+    /// provisioning verb, no key registration and no HTTP client, and can only read or shrink the store.
+    /// </summary>
+    [Fact]
+    public void The_browser_trust_path_cannot_add_trust_or_reach_the_network()
+    {
+        foreach (string file in (string[])[
+            Path.Combine("SignPort.Core", "TrustActions.cs"),
+            Path.Combine("SignPort.Core", "Dispatcher.cs"),
+            Path.Combine("SignPort.Consent", "WpfTrustRemovalPrompt.cs")])
+        {
+            string text = File.ReadAllText(Path.Combine(Desktop, "src", file));
+            foreach (string banned in (string[])[
+                "TrustProvisioner", "TrustCommandLine", "AddAsync", "AddKeysAsync", "PinAsync", "Http", "Socket", "WebRequest",
+                "Thumbprint", "Process.Start"])
+            {
+                Assert.False(text.Contains(banned, StringComparison.Ordinal), $"{file} names {banned}");
+            }
+        }
+
+        // One write, and what it writes is the stored list filtered: nothing is ever added.
+        string actions = File.ReadAllText(Path.Combine(Desktop, "src", "SignPort.Core", "TrustActions.cs"));
+        Assert.Equal(1, actions.Split("store.Update(").Length - 1);
+        Assert.Equal(1, actions.Split("new TrustSnapshot(").Length - 1);
+        Assert.Contains("return new TrustSnapshot([.. snapshot.Instances.Where(i => !ReferenceEquals(i, current[0]))]);", actions, StringComparison.Ordinal);
+        Assert.Equal(
+            [typeof(Security.TrustStore), typeof(ITrustRemovalPrompt), typeof(HostLog)],
+            typeof(TrustActions).GetConstructors().Single().GetParameters().Select(p => p.ParameterType));
+        Assert.DoesNotContain(
+            typeof(Dispatcher).GetConstructors().Single().GetParameters(),
+            p => p.ParameterType == typeof(Func<HttpMessageHandler>) || p.ParameterType == typeof(Security.TrustProvisioner));
+    }
+
+    /// <summary>The trust command stays reachable only when no browser started the process (P2-D6 for everything but removal).</summary>
+    [Fact]
+    public void A_browser_launch_never_reaches_the_trust_command()
+    {
+        string program = File.ReadAllText(Path.Combine(Desktop, "src", "SignPort.NativeHost", "Program.cs")).ReplaceLineEndings("\n");
+        int gate = program.IndexOf("if (!CallerPolicy.IsBrowserLaunch(arguments))", StringComparison.Ordinal);
+        int provision = program.IndexOf("return Provision(arguments, streams, log);", StringComparison.Ordinal);
+        int browser = program.IndexOf("if (CrashReporting.RuntimeDumpConfigured())", StringComparison.Ordinal);
+        Assert.True(gate > 0 && gate < provision && provision < browser, "the trust command must sit inside the non-browser branch");
+        Assert.Equal(1, program.Split("Provision(arguments").Length - 1);
+        Assert.Equal(1, program.Split("TrustCommandLine.RunAsync(").Length - 1);
+        Assert.Contains(
+            "return new TrustActions(new TrustStore(DataDirectory()), new WpfTrustRemovalPrompt(ParentWindow(arguments)), log);",
+            program, StringComparison.Ordinal);
+        // The only product code that names the provisioner outside its own file: the trust command and the transport factory.
+        foreach (string file in Sources())
+        {
+            string name = Path.GetFileName(file);
+            if (name is not ("TrustProvisioner.cs" or "TrustCommandLine.cs" or "Program.cs" or "Signing.cs"))
+            {
+                Assert.DoesNotContain("TrustProvisioner", File.ReadAllText(file), StringComparison.Ordinal);
+            }
+
+            // The trust store has two writers: the operator's provisioner and the browser's removal filter.
+            if (name is not ("TrustProvisioner.cs" or "TrustActions.cs" or "TrustStore.cs"))
+            {
+                Assert.DoesNotContain(".Update(", File.ReadAllText(file), StringComparison.Ordinal);
+            }
+        }
+
+        Assert.Contains("TrustProvisioner.CreateHandler)", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("new TrustProvisioner(", program, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void The_development_extension_id_is_derived_from_the_committed_key_and_absent_from_the_product()
     {

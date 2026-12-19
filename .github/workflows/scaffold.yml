@@ -383,7 +383,8 @@ jobs:
         working-directory: .
         run: bash tools/ci/install-softhsm.sh
       - name: Core tests
-        run: . eng/env.sh && dotnet run --project tests/SignPort.Core.Tests -c Release --no-build
+        # Verbose reporter: every passed test is named in the log, so the execution of a required class is evidence.
+        run: . eng/env.sh && dotnet run --project tests/SignPort.Core.Tests -c Release --no-build -- -reporter verbose
       - name: Native test library (MSVC, from committed source)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -398,7 +399,7 @@ jobs:
         run: |
           . eng/env.sh
           export SIGNPORT_NATIVE_TEST_DIR="$(cygpath -m "$RUNNER_TEMP")/native"
-          dotnet run --project tests/SignPort.Windows.Tests -c Release --no-build -- -showLiveOutput
+          dotnet run --project tests/SignPort.Windows.Tests -c Release --no-build -- -showLiveOutput -reporter verbose
       - name: Dependency negative controls
         run: . eng/env.sh && bash eng/negative-controls.sh
       # The golden responses that the Core tests compare byte for byte are validated against the schemas.

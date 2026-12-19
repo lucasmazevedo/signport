@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/native/protocol-2/request.schema.json",
+  "title": "Native Messaging request, protocol 2",
+  "description": "Protocol 2 is protocol 1 plus two trust actions (plan P3 §6.2, §6.5). Protocol 1 and its schemas are unchanged; a host that implements protocol 2 keeps answering protocol 1 exactly as before. Same framing, size limit (262144 bytes) and host validation order as protocol 1 (SPEC §8.4). Negotiation never happens in protocol 2: the client first sends the frozen protocol-1 getVersion, selects 2 only if both sides list it in supportedProtocolVersions, then pins 2 for every later request on that connection. getVersion is therefore NOT a protocol 2 action. A protocol-2 action sent in a protocol-1 request is invalid in protocol 1 (INVALID_MESSAGE). getTrustStatus and removeTrust are sent only by the extension's own pages, never on behalf of a web page (plan P3 §5). Their 'issuer' is asserted by the extension and is not authenticated by the host: it only selects a stored trust record, it never proves anything. Neither action can add trust, register or replace a key, or edit any other record.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "requestId",
+    "action",
+    "payload"
+  ],
+  "properties": {
+    "protocol": {
+      "const": 2
+    },
+    "requestId": {
+      "$ref": "../../common.schema.json#/$defs/Uuid"
+    },
+    "action": {
+      "$ref": "#/$defs/Action"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "getCapabilities"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "../request.schema.json#/$defs/EmptyPayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "listCertificates"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "../request.schema.json#/$defs/ListCertificatesPayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "readCertificate"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "../request.schema.json#/$defs/ReadCertificatePayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "signHash"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "../request.schema.json#/$defs/SignHashPayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "getTrustStatus"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/GetTrustStatusPayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "removeTrust"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/RemoveTrustPayload"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Action": {
+      "description": "The closed action list of protocol 2: the protocol 1 actions except getVersion (negotiation stays in protocol 1), plus getTrustStatus and removeTrust. 'signBatch' stays reserved and outside protocol 2.",
+      "type": "string",
+      "enum": [
+        "getCapabilities",
+        "listCertificates",
+        "readCertificate",
+        "signHash",
+        "getTrustStatus",
+        "removeTrust"
+      ]
+    },
+    "GetTrustStatusPayload": {
+      "description": "Whether one issuer is trusted. The issuer only selects a stored record by exact (ordinal) equality; it is never fetched, normalized or authenticated. The answer discloses no list, key or thumbprint.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issuer"
+      ],
+      "properties": {
+        "issuer": {
+          "$ref": "../../common.schema.json#/$defs/HttpsOrigin"
+        }
+      }
+    },
+    "RemoveTrustPayload": {
+      "description": "Remove one whole trusted installation, identified by both its stored issuer AND its stored instance id, after an explicit confirmation in a native window whose text is taken from the stored record. Never a key, never more than one record, never by page origin. A repeat on an absent record changes nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issuer",
+        "instanceId"
+      ],
+      "properties": {
+        "issuer": {
+          "$ref": "../../common.schema.json#/$defs/HttpsOrigin"
+        },
+        "instanceId": {
+          "$ref": "../../common.schema.json#/$defs/Uuid"
+        }
+      }
+    }
+  }
+}

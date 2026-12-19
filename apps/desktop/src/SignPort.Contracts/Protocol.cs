@@ -6,6 +6,12 @@ public static class Protocol
 {
     public const int Version = 1;
 
+    /// <summary>
+    /// Protocol 2 (packages/protocol/schemas/v1/native/protocol-2): protocol 1 plus the two trust actions. Same
+    /// framing, limits and errors; negotiation stays in protocol 1.
+    /// </summary>
+    public const int TrustVersion = 2;
+
     /// <summary>Largest request or response of protocol 1, checked before any allocation.</summary>
     public const int MaxMessageBytes = 262_144;
 
@@ -19,6 +25,12 @@ public static class Actions
     public const string ListCertificates = "listCertificates";
     public const string ReadCertificate = "readCertificate";
     public const string SignHash = "signHash";
+
+    /// <summary>Protocol 2 only.</summary>
+    public const string GetTrustStatus = "getTrustStatus";
+
+    /// <summary>Protocol 2 only.</summary>
+    public const string RemoveTrust = "removeTrust";
 }
 
 /// <summary>The codes of errors.schema.json that this host can emit so far.</summary>

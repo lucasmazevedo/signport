@@ -18,6 +18,8 @@ public enum HostEvent
     TrustStoreRejected = 1008,
     Authorization = 1009,
     Provisioning = 1010,
+    TrustStatus = 1011,
+    TrustRemoval = 1012,
 }
 
 /// <summary>

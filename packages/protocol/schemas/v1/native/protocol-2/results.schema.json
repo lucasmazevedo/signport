@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/native/protocol-2/results.schema.json",
+  "title": "Native Messaging results, protocol 2",
+  "description": "Result objects per protocol 2 action, selected by the action of the correlated request. listCertificates, readCertificate and signHash keep their protocol 1 result shapes. Nothing returned here is trusted by Hub or Engine without server-side verification.",
+  "$defs": {
+    "Capability": {
+      "description": "Extensible capability model of protocol 2 (plan P3 §6.5). A capability is a name; the list says which actions the host accepts in protocol 2 on this connection. A client enables an action only when it implements that action itself AND the host lists it; a name the client does not know is valid here and is ignored, so it never enables anything, and a listed name never enables an operation by itself (the host still validates and refuses each request). Duplicates are invalid. A known action that is not listed is reported as unavailable and never emulated. Unlike protocol 1, whose getVersion.capabilities stays closed to the protocol 1 action list, new names need no new protocol number.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][A-Za-z0-9]{0,63}$"
+    },
+    "CapabilityList": {
+      "type": "array",
+      "uniqueItems": true,
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/Capability"
+      }
+    },
+    "GetCapabilitiesResult": {
+      "description": "The protocol 1 cryptographic capabilities plus 'capabilities', the actions the host accepts in protocol 2. This is how a client that negotiated protocol 2 learns the protocol 2 action set, with a protocol 2 request; the frozen protocol-1 getVersion keeps listing protocol 1 actions only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "digestAlgorithms",
+        "signatureAlgorithms",
+        "keyProviders",
+        "maxMessageBytes",
+        "capabilities"
+      ],
+      "properties": {
+        "digestAlgorithms": {
+          "$ref": "../results.schema.json#/$defs/GetCapabilitiesResult/properties/digestAlgorithms"
+        },
+        "signatureAlgorithms": {
+          "$ref": "../results.schema.json#/$defs/GetCapabilitiesResult/properties/signatureAlgorithms"
+        },
+        "keyProviders": {
+          "$ref": "../results.schema.json#/$defs/GetCapabilitiesResult/properties/keyProviders"
+        },
+        "maxMessageBytes": {
+          "$ref": "../results.schema.json#/$defs/GetCapabilitiesResult/properties/maxMessageBytes"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/CapabilityList"
+        }
+      }
+    },
+    "GetTrustStatusResult": {
+      "description": "Whether the issuer is trusted on this computer and, only when it is, the instance id of the stored record. No list, key, key id or thumbprint is ever returned. A store that cannot be read or is inconsistent is a failure (INTERNAL_ERROR), never trusted=false.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trusted"
+      ],
+      "properties": {
+        "trusted": {
+          "type": "boolean"
+        },
+        "instanceId": {
+          "$ref": "../../common.schema.json#/$defs/Uuid"
+        }
+      },
+      "if": {
+        "properties": {
+          "trusted": {
+            "const": true
+          }
+        },
+        "required": [
+          "trusted"
+        ]
+      },
+      "then": {
+        "required": [
+          "instanceId"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "instanceId"
+          ]
+        }
+      }
+    },
+    "RemoveTrustResult": {
+      "description": "The confirmed record was removed: the new store is the old one minus exactly that record. Every failure changed nothing: CONSENT_DECLINED (cancel, close or expiry of the window), NATIVE_DISCONNECTED (the connection ended first), INSTANCE_UNTRUSTED (no record matches both issuer and instance id, or the record changed between the window and the write), INTERNAL_ERROR (store unreadable, inconsistent or not writable).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "removed"
+      ],
+      "properties": {
+        "removed": {
+          "const": true
+        }
+      }
+    },
+    "ListCertificatesResult": {
+      "$ref": "../results.schema.json#/$defs/ListCertificatesResult"
+    },
+    "ReadCertificateResult": {
+      "$ref": "../results.schema.json#/$defs/ReadCertificateResult"
+    },
+    "SignHashResult": {
+      "$ref": "../results.schema.json#/$defs/SignHashResult"
+    }
+  }
+}

@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/bridge/response.schema.json",
+  "title": "Page bridge response, envelope version 1",
+  "description": "Message the content script posts back to the page that asked, with the exact targetOrigin (plan P3 §5). It repeats the request's requestId and, when the request named a page operation of its envelope version, that operation. A refusal of an invalid request (INVALID_MESSAGE) or of an unsupported envelope version (VERSION_UNSUPPORTED) omits 'operation' unless the request's operation is a page operation of version 1: an unknown, trust or other-version operation is never echoed. Exactly one of 'result' (success) or 'error'; the result shape depends on the operation (results.schema.json of this directory). Error messages are fixed texts chosen by the extension: host or browser text never reaches a page.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "channel",
+    "version",
+    "direction",
+    "requestId",
+    "success"
+  ],
+  "properties": {
+    "channel": {
+      "const": "signport"
+    },
+    "version": {
+      "const": 1
+    },
+    "direction": {
+      "const": "response"
+    },
+    "requestId": {
+      "$ref": "../common.schema.json#/$defs/Uuid"
+    },
+    "operation": {
+      "$ref": "request.schema.json#/$defs/Operation"
+    },
+    "success": {
+      "type": "boolean"
+    },
+    "result": {
+      "type": "object"
+    },
+    "error": {
+      "$ref": "#/$defs/BridgeError"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "success": {
+          "const": true
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "not": {
+        "required": [
+          "error"
+        ]
+      }
+    },
+    {
+      "properties": {
+        "success": {
+          "const": false
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "not": {
+        "required": [
+          "result"
+        ]
+      }
+    }
+  ],
+  "allOf": [
+    {
+      "description": "Every answer except a refusal of an invalid request or of an envelope version repeats the operation.",
+      "if": {
+        "not": {
+          "properties": {
+            "success": {
+              "const": false
+            },
+            "error": {
+              "properties": {
+                "code": {
+                  "enum": [
+                    "INVALID_MESSAGE",
+                    "VERSION_UNSUPPORTED"
+                  ]
+                }
+              },
+              "required": [
+                "code"
+              ]
+            }
+          },
+          "required": [
+            "success",
+            "error"
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "operation"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "BridgeError": {
+      "description": "A failure as a page sees it. 'retryable' is the registry default or false, never true where the registry says false. RATE_LIMITED: a request bound of the extension refused the request at once, before anything reached the host; nothing was queued and nothing happened, so the identical request may be sent again later (retryable), but neither the extension nor an SDK retries automatically. NATIVE_DISCONNECTED and TIMEOUT for signHash leave the result unknown: reconcile at the Hub, never resend. VERSION_UNSUPPORTED: only the page's envelope version, always with supportedVersions (the envelope versions this extension implements). A native host without a protocol in common with the extension is reported to the page exactly as a missing host (HOST_MISSING, or host.available=false for detect): the page cannot tell an incompatible host from an absent one, and no host version list reaches it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/BridgeErrorCode"
+        },
+        "message": {
+          "$ref": "../common.schema.json#/$defs/DisplayText"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "supportedVersions": {
+          "description": "Exactly with VERSION_UNSUPPORTED: the envelope versions this extension implements.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "code": {
+            "const": "VERSION_UNSUPPORTED"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "required": [
+          "supportedVersions"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "supportedVersions"
+          ]
+        }
+      }
+    },
+    "BridgeErrorCode": {
+      "description": "Codes a page may receive: those of errors/registry.json whose surfaces include 'bridge' (enforced by contract tests). EXTENSION_MISSING is not among them: an SDK reports it when no extension answers, so no envelope carries it.",
+      "type": "string",
+      "enum": [
+        "HOST_MISSING",
+        "VERSION_UNSUPPORTED",
+        "ORIGIN_DENIED",
+        "INSTANCE_UNTRUSTED",
+        "INVALID_MESSAGE",
+        "AUTHORIZATION_INVALID",
+        "AUTHORIZATION_EXPIRED",
+        "AUTHORIZATION_REVOKED",
+        "REPLAY",
+        "AUTHORIZATION_CONSUME_FAILED",
+        "CONSENT_DECLINED",
+        "CERT_NOT_FOUND",
+        "TOKEN_REMOVED",
+        "PIN_CANCELLED",
+        "PIN_BLOCKED",
+        "DRIVER_UNAVAILABLE",
+        "UNSUPPORTED_ALGORITHM",
+        "NATIVE_DISCONNECTED",
+        "TIMEOUT",
+        "RATE_LIMITED",
+        "INTERNAL_ERROR"
+      ]
+    }
+  }
+}

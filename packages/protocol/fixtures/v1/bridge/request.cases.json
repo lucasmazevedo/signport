@@ -1,0 +1,278 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/bridge/request.schema.json",
+  "description": "Page bridge requests (envelope version 1). Well-formedness only: approval, permission and stage exposure are decided by the extension.",
+  "valid": [
+    {
+      "name": "detect",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "request",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "detect",
+        "payload": {}
+      }
+    },
+    {
+      "name": "listCertificates",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "request",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "listCertificates",
+        "payload": {}
+      }
+    },
+    {
+      "name": "readCertificate",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "request",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "readCertificate",
+        "payload": {
+          "certificateSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "signHash without origin",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "request",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "signHash",
+        "payload": {
+          "attemptId": "01936f3c-0000-7000-8000-000000000004",
+          "signedAttributesDigestB64": "//0rVG4gB7nrYwgVR0XZn5PfJlNXUS9vUn5kzLY9NAc=",
+          "digestAlgorithm": "SHA-256",
+          "signatureAlgorithm": "RSA_PKCS1_V1_5",
+          "certificateSha256": "0d3c61a18544a97916ff01682072bba0f6ca447cd04e4b64c67075795529a35c",
+          "authorization": "eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZQ"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "other channel",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/channel",
+          "value": "other"
+        }
+      ],
+      "reason": "only the signport channel"
+    },
+    {
+      "name": "envelope version 2",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/version",
+          "value": 2
+        }
+      ],
+      "reason": "envelope version 1 only"
+    },
+    {
+      "name": "response direction",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/direction",
+          "value": "response"
+        }
+      ],
+      "reason": "requests only"
+    },
+    {
+      "name": "page supplies origin",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/origin",
+          "value": "https://hub.example.invalid"
+        }
+      ],
+      "reason": "the page never supplies the origin"
+    },
+    {
+      "name": "origin in envelope",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/origin",
+          "value": "https://hub.example.invalid"
+        }
+      ],
+      "reason": "closed envelope; the origin comes from the browser"
+    },
+    {
+      "name": "getTrustStatus from a page",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "getTrustStatus"
+        },
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "issuer": "https://hub.example.invalid"
+          }
+        }
+      ],
+      "reason": "trust operations are never page operations"
+    },
+    {
+      "name": "removeTrust from a page",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "removeTrust"
+        },
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "issuer": "https://hub.example.invalid",
+            "instanceId": "01936f3c-0000-7000-8000-000000000008"
+          }
+        }
+      ],
+      "reason": "trust operations are never page operations"
+    },
+    {
+      "name": "getVersion from a page",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "getVersion"
+        }
+      ],
+      "reason": "native negotiation is the worker's"
+    },
+    {
+      "name": "getCapabilities from a page",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "getCapabilities"
+        }
+      ],
+      "reason": "no host capability listing to pages"
+    },
+    {
+      "name": "signBatch",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "signBatch"
+        }
+      ],
+      "reason": "reserved"
+    },
+    {
+      "name": "native envelope fields",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/protocol",
+          "value": 1
+        }
+      ],
+      "reason": "no native envelope member"
+    },
+    {
+      "name": "action instead of operation",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/action",
+          "value": "detect"
+        }
+      ],
+      "reason": "closed envelope"
+    },
+    {
+      "name": "uppercase requestId",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/requestId",
+          "value": "01936F3C-0000-7000-8000-00000000000B"
+        }
+      ],
+      "reason": "canonical UUID"
+    },
+    {
+      "name": "missing payload",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload"
+        }
+      ],
+      "reason": "payload required"
+    },
+    {
+      "name": "detect with payload",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/x",
+          "value": 1
+        }
+      ],
+      "reason": "empty payload only"
+    },
+    {
+      "name": "signHash with an extra field",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/prototype",
+          "value": {}
+        }
+      ],
+      "reason": "closed payload"
+    },
+    {
+      "name": "signHash missing authorization",
+      "base": 3,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/authorization"
+        }
+      ],
+      "reason": "authorization required"
+    }
+  ]
+}
