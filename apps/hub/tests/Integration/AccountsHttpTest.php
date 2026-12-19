@@ -687,7 +687,7 @@ it('creates an application and shows the secret of a credential once, in a JSON 
         ->not->toContain('export')->not->toContain('-H "Authorization');
     foreach (['bash', 'zsh'] as $shell) {
         // Only the shells this machine has (the CI image has no zsh).
-        $binary = collect(['/bin', '/usr/bin', '/usr/local/bin', '/opt/homebrew/bin'])->map(fn (string $dir): string => "$dir/$shell")->first(is_executable(...));
+        $binary = collect(['/bin', '/usr/bin', '/usr/local/bin', '/opt/homebrew/bin'])->map(fn (string $dir): string => "$dir/$shell")->first(fn (string $path): bool => is_executable($path));
         if ($binary === null) {
             continue;
         }
