@@ -15,6 +15,8 @@
 # community release). The SHA-256 below is pinned from the file whose Maven-published SHA-1 matched on 2026-12-19.
 set -euo pipefail
 
+# shellcheck source=profile.sh
+. "$(dirname "${BASH_SOURCE[0]}")/profile.sh"
 HOME_DIR="${SIGNPORT_DEV_HOME:-$HOME/.local/share/signport-dev}"
 PORT="${SIGNPORT_DEV_PG_PORT:-5418}"
 VERSION=18.7.0

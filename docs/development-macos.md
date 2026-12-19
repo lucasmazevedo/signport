@@ -116,3 +116,25 @@ valet unlink signport && valet unsecure signport       # remove só este site do
 rm -rf ~/.local/share/signport-dev                     # APAGA bancos, chaves e e-mails de desenvolvimento
 ```
 Nunca use `FLUSHALL`, `docker system prune` ou comandos que alcancem outros projetos. Nada aqui apaga o repositório, o DBngin ou outros sites do Valet.
+
+## 11. Vários worktrees lado a lado (MVP-2, MVP-3 e o seguinte)
+Cada worktree tem o seu próprio ambiente: um arquivo `.signport-dev.env` na raiz (fora do Git; modelo abaixo) dá a ele site do Valet, PostgreSQL, Mailpit e porta do Vite próprios. Sem o arquivo valem os padrões deste guia (site `signport`, porta 5418, Mailpit 1025/8025). Um worktree nunca compartilha sessão com outro: os cookies são do host (`app.<site>.test`).
+
+```sh
+# .signport-dev.env (só estas chaves são lidas; sem segredos)
+SIGNPORT_DEV_SITE=signport-mvp2
+SIGNPORT_DEV_HOME=/Users/VOCE/.local/share/signport-dev-mvp2
+SIGNPORT_DEV_PG_PORT=5428
+SIGNPORT_DEV_MAIL_SMTP_PORT=1125
+SIGNPORT_DEV_MAIL_UI_PORT=8125
+SIGNPORT_VITE_PORT=5273
+```
+Primeira vez em um worktree novo (instale antes as dependências, passo 3):
+```sh
+tools/dev/dev.sh init        # PostgreSQL 18 próprio, diretórios de chaves, apps/hub/.env, migrações; nunca sobrescreve um .env
+cd apps/hub && valet link signport-mvp2 && valet isolate php@8.4 --site=signport-mvp2 && valet secure signport-mvp2
+cd ../.. && tools/dev/dev.sh up      # https://app.signport-mvp2.test, https://console.signport-mvp2.test, http://127.0.0.1:8125
+```
+O que fica separado: banco de desenvolvimento e `signport_test` (cluster próprio, porta própria), cluster descartável de recuperação, diretórios de chaves e documentos, `storage/` (cache, logs, temporários), Mailpit, porta do Vite, sessões e filas (o outbox está no banco). O Hub ainda não usa Redis; quando usar, o prefixo deve derivar do site. Testes: use `DB_PORT`, `DB_PASSWORD` e `recovery-*` do **seu** `SIGNPORT_DEV_HOME`.
+
+**Valet e o site `signport`.** Um link do Valet aponta para um único caminho. O link `signport` serve o ambiente de demonstração (o worktree escolhido); para apontá-lo para outro worktree: `cd <worktree>/apps/hub && valet link signport` (o mesmo nome troca o destino; o `.env` desse worktree deve usar os domínios `signport`). Não relinke o site de outro worktree enquanto ele estiver em uso. Reserve nomes distintos para os worktrees paralelos e deixe `signport` para a demonstração da `main`.
