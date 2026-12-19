@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Lucas Azevedo
-// Copied from apps/extension/scripts/lockfile.mjs (same author, relicensed for the Hub).
+// Derived from apps/extension/scripts/lockfile.mjs (GPL-3.0-or-later, unchanged there). Every commit that ever touched the
+// original has the same single author, who holds the copyright; no third-party code or outside contribution is in it.
+// The copyright holder licenses this derived copy under the Hub's licence (maintainer decision, Prompt 40.3, 19/12/2026).
 // Strict reader for the pnpm lockfile, without a YAML dependency (plan P3 §11).
 //
 // It accepts only the subset of YAML that pnpm 12 writes for lockfileVersion 9.0: block mappings with

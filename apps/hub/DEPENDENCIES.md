@@ -3,7 +3,24 @@
 
 # Hub dependencies added by MVP-1
 
-Assessed on 19/12/2026. Not a legal review and not an approval: the exact web graph awaits the maintainer (MD-04). `web-graph-approval.json` records its hashes and is the only place where approval is recorded.
+Assessed on 19/12/2026. Not a legal review. `web-graph-approval.json` records the hashes of the graph and the maintainer's approval (MD-04), and is the only place where approval is recorded.
+
+## Approval (MD-04)
+
+The maintainer approved this exact graph for **development** on 19/12/2026 (Prompt 40.3):
+
+- 262 npm packages, 24 direct; `pnpm-lock.yaml` `b1b427e417197737459858ce211e4160345c385a8e605d3b7d727c4f97bfcc68`; `web-dependencies.json` `d9b2f423544f5d13ca4e6970374ec1e3df6770b0b3600cef95e403145c44b789`.
+- Composer: `inertiajs/inertia-laravel` 2.0.28; `composer.lock` `a447037df0a38bccacbba2e377b156f1d4c829fe6d0fb327e00b677cd1863e60`.
+
+Limits. The approval:
+
+- covers only these identities; a later update needs its own approval (the check fails when the lockfile or the inventory changes);
+- does not establish the authenticity of the publishers;
+- does not treat the listed signatures or attestations as verified;
+- does not authorise distribution, production or publication;
+- leaves the Extension's own approvals and the integrity and audit controls as they are.
+
+Licence decisions: `MIT-0` is accepted in the frontend policy for two test-only packages, `@csstools/color-helpers` 6.1.3 and `@csstools/css-syntax-patches-for-csstree` 1.1.17. `tools/web-lockfile.mjs` stays AGPL-3.0-or-later: it derives from `apps/extension/scripts/lockfile.mjs`, whose four commits all have one author and no third-party code, and the copyright holder relicenses the derived copy; the original keeps GPL-3.0-or-later. A sign-off alone was not taken as proof of ownership; the history and the absence of outside contributions were.
 
 ## Web graph (`pnpm-lock.yaml`)
 
@@ -15,7 +32,7 @@ Assessed on 19/12/2026. Not a legal review and not an approval: the exact web gr
 - `pnpm audit` on 19/12/2026: no known vulnerabilities.
 - `jsdom` is 29.1.1 because 30.x and 31.x do not support the verified CI runtime, Node.js 22.19.0.
 
-`pnpm run deps:check` is an offline consistency check of the manifest, lockfile, workspace policy, inventory and record. It passes while approval is pending, and says so; it does not block a merge by itself.
+`pnpm run deps:check` is an offline consistency check of the manifest, lockfile, workspace policy, inventory and record. It reports the recorded approval status, and fails when the record no longer matches the lockfile or the inventory.
 
 ## Composer
 
@@ -26,3 +43,15 @@ The vendor manifests are generated from a copy of `apps/hub` outside any Git rep
 ## Before any distribution
 
 The built bundle carries no third-party notices. Add them, review the MPL-2.0 build tooling and verify attestation identities before distributing a build or an image.
+
+## Hardening still open (not resolved)
+
+Accepted for development only, to be closed before production:
+
+- A third party can lock sign-in for an address through the attempt limit.
+- A third party can delay the confirmation of a pending registration.
+- Review cookies and sessions before persistent workers (the surface selector rewrites the session cookie name per request).
+- Third-party notices in the bundle, before any distribution.
+- Licence review of the build tools (MPL-2.0 `lightningcss`).
+- Identity and provenance verification where available (signatures, attestations).
+- Commercial requirements review before Cloud activation.
