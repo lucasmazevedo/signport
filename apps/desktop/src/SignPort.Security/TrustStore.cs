@@ -172,7 +172,7 @@ public sealed class TrustStore
     private string LockPath => Path.Combine(directory, "trust.lock");
 
     /// <summary>A missing store is empty; anything unreadable, inconsistent or not matching its anchor throws.</summary>
-    public TrustSnapshot Load() => ReadSnapshot(null, CancellationToken.None);
+    public TrustSnapshot Load() => ReadSnapshot(null, CancellationToken.None, holdsLock: false);
 
     /// <summary>
     /// Applies one change to the current content under the writer lock. The change throws to abort; an
@@ -184,7 +184,7 @@ public sealed class TrustStore
         ArgumentNullException.ThrowIfNull(change);
         Directory.CreateDirectory(directory);
         using FileStream writer = Retry(() => OpenLock(), null, CancellationToken.None);
-        TrustSnapshot current = ReadSnapshot(null, CancellationToken.None);
+        TrustSnapshot current = ReadSnapshot(null, CancellationToken.None, holdsLock: true);
         TrustSnapshot next = change(current);
         CleanStrayTemporaries();
         if (current.Legacy)
@@ -221,7 +221,7 @@ public sealed class TrustStore
         long until = Environment.TickCount64 + (long)deadline.TotalMilliseconds;
         if (!Directory.Exists(directory))
         {
-            return decide(ReadSnapshot(until, cancel));
+            return decide(ReadSnapshot(until, cancel, holdsLock: false));
         }
 
         FileStream writer;
@@ -236,7 +236,7 @@ public sealed class TrustStore
 
         using (writer)
         {
-            return decide(ReadSnapshot(until, cancel));
+            return decide(ReadSnapshot(until, cancel, holdsLock: true));
         }
     }
 
@@ -353,10 +353,13 @@ public sealed class TrustStore
 
     /// <summary>
     /// The anchor is read first, then the store; the pair is reconciled (see <see cref="Reconcile"/>). A pair that does
-    /// not match is read once more before it is refused: a writer (a write, a migration, a recovery) may have changed
-    /// both files between the two reads, and a real mismatch is still there the second time.
+    /// not match is read once more before it is refused: a writer may have changed both files between the two reads.
+    /// A writer renames the store and then the anchor, so a pair that is still apart a moment later can be a writer between
+    /// its two renames, which no immediate re-read can tell from a real rollback. A caller that does not hold the writer lock
+    /// therefore takes it for one last read: every writer holds it for the whole pair, so under it the pair is whole, and a
+    /// mismatch seen there is real. A caller that holds the lock already reads a whole pair and never re-enters it.
     /// </summary>
-    private TrustSnapshot ReadSnapshot(long? until, CancellationToken cancel)
+    private TrustSnapshot ReadSnapshot(long? until, CancellationToken cancel, bool holdsLock)
     {
         try
         {
@@ -366,12 +369,37 @@ public sealed class TrustStore
             }
             catch (TrustStoreException exception) when (exception.Problem == TrustStoreProblem.Rollback)
             {
-                return ReadPair(until, cancel);
+                try
+                {
+                    return ReadPair(until, cancel);
+                }
+                catch (TrustStoreException second) when (second.Problem == TrustStoreProblem.Rollback && !holdsLock && Directory.Exists(directory))
+                {
+                    return ReadPairUnderLock(until, cancel);
+                }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             throw new TrustStoreException(TrustStoreProblem.Unreadable, "The trust store cannot be read.", exception);
+        }
+    }
+
+    private TrustSnapshot ReadPairUnderLock(long? until, CancellationToken cancel)
+    {
+        FileStream writer;
+        try
+        {
+            writer = Retry(() => OpenLock(), until, cancel);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new TrustStoreException(TrustStoreProblem.Busy, "The trust store lock was not obtained in time.", exception);
+        }
+
+        using (writer)
+        {
+            return ReadPair(until, cancel);
         }
     }
 
