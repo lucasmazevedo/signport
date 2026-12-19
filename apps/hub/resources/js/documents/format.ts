@@ -5,6 +5,12 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0).replace(".", ",")} MB`;
 }
 
+/** The upload limit, in the words the pages use for it: the 20 MiB of the server are the "20 MB" people are told. */
+export function formatLimit(bytes: number): string {
+  const whole = bytes / (1024 * 1024);
+  return Number.isInteger(whole) ? `${whole} MB` : formatBytes(bytes);
+}
+
 const day = new Intl.DateTimeFormat("pt-BR", {
   day: "2-digit",
   month: "short",

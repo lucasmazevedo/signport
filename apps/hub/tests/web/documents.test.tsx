@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatLimit } from "@/documents/format";
 import { boundedScale, MAX_CANVAS_PIXELS } from "@/documents/pdf-engine";
 import type { DocumentDetail, DocumentSummary } from "@/documents/types";
 import { checkFile, uploadPdf } from "@/documents/upload";
@@ -132,6 +133,7 @@ describe("checkFile", () => {
     expect(await checkFile(pdf(), LIMIT, String)).toBeNull();
     expect(await checkFile(pdf("a.pdf", ""), LIMIT, String)).toMatch(/vazio/);
     expect(await checkFile(pdf("a.pdf", "x".repeat(100)), 50, () => "50 B")).toMatch(/maior que 50 B/);
+    expect(formatLimit(20 * 1024 * 1024)).toBe("20 MB");
     expect(await checkFile(pdf("a.pdf", "GIF89a....."), LIMIT, String)).toMatch(/não é um PDF/);
   });
 });
