@@ -23,7 +23,7 @@ const ALLOWED_URLS = [
 ];
 
 // The viewer's own files (see vite.config.ts): the worker, the data files it reads by name, and nothing executable else.
-const PDFJS_FILE = /^pdfjs\/[0-9.]+\/(?:pdf\.worker\.min\.js|wasm\/(?:jbig2|openjpeg)_nowasm_fallback\.js|(?:cmaps|standard_fonts|iccs)\/[A-Za-z0-9._-]+)$/;
+const PDFJS_FILE = /^pdfjs\/[0-9.]+\/(?:pdf\.worker\.min\.js|wasm\/(?:(?:jbig2|openjpeg)_nowasm_fallback\.js|LICENSE_[A-Z_0-9]+)|(?:cmaps|standard_fonts|iccs)\/[A-Za-z0-9._-]+)$/;
 const PDFJS_TEXT = /\.(?:mjs|js)$/;
 
 /** Every file of the build, recursively, as paths relative to the directory. */

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 <!-- SPDX-FileCopyrightText: 2026 Lucas Azevedo -->
 
-# Hub dependencies added by MVP-1
+# Hub dependencies added by MVP-1 and MVP-2
 
 Assessed on 19/12/2026. Not a legal review. `web-graph-approval.json` records the hashes of the graph and the maintainer's approval (MD-04), and is the only place where approval is recorded.
 
@@ -33,7 +33,8 @@ Assessed on 19/12/2026. **No approval is recorded for this graph**: `web-graph-a
 - No lifecycle script in any of the 13 (`allowBuilds` stays all false).
 - Not used from the package: the QuickJS scripting sandbox (`pdf.sandbox*`, `quickjs-eval.wasm`), the WebAssembly decoders (`jbig2`, `openjpeg`, `qcms`), the legacy build, the web viewer and the image decoders. WebAssembly would need `'wasm-unsafe-eval'` in the CSP, which stays unchanged.
 - Bundle: a lazy chunk of 444 kB (134 kB gzip) loaded only on the document page; `app` chunk unchanged in kind. Self-hosted files under `public/build/pdfjs/6.5.438/` (copied by `tools/vite-pdfjs-assets.mjs`; checked by `tools/check-web-artifacts.mjs`, which refuses any other file there): worker (1.27 MB, served as `.js`), standard fonts and ICC profile, character maps, and the two no-WebAssembly fallbacks for JBIG2 and JPEG 2000.
-- Licences of the self-hosted data (Foxit and Liberation fonts, character maps from Adobe) ship with the package (`LICENSE_FOXIT`, `LICENSE_LIBERATION`); a distribution review is still open and is part of "Before any distribution".
+- Licences of the self-hosted data: the Foxit fonts, the Liberation fonts (GPL-2.0 with the font exception: served as data files, not linked; the inference that this is aggregation is not a legal review), the Adobe character maps and the ICC profile ship with their notices (`LICENSE_FOXIT`, `LICENSE_LIBERATION`, `cmaps/LICENSE`, `iccs/LICENSE`); the OpenJPEG and JBIG2 notices are copied next to the fallbacks. A distribution review is still open and is part of "Before any distribution".
+- Provenance: the registry lists a trusted-publisher (GitHub Actions) SLSA attestation for `pdfjs-dist`; the attestation subject, the builder and the mapping of its `gitHead` to a pdf.js tag were not verified.
 - Open: `pnpm-workspace.yaml` policy allows only `allowBuilds`, so the native platform packages cannot be excluded with `ignoredOptionalDependencies` without a change to `tools/web-lockfile.mjs`. Not done.
 
 ## Web graph (`pnpm-lock.yaml`)

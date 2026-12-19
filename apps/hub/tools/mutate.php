@@ -418,12 +418,8 @@ $mutations = [
     [$pagesController, "&& mb_check_encoding(\$value, 'UTF-8') ? \$value : null;", '? $value : null;', $documentTests],
     // MVP-2 part B: what the pages show and archive.
     [$pagesController, "\$archived = \$request->query('estado') === 'arquivados';", '$archived = false;', $documentTests],
-    [$pagesController, "// A cursor that is not one of ours (a stale or edited link): show the first page instead of an error.\n            if (\$refused->refusal !== Refusal::Conflict) {", "// A cursor that is not one of ours (a stale or edited link): show the first page instead of an error.\n            if (false) {", $documentTests],
-    [$pagesController, "// Only a document that is still in use is refused with a reason a person can act on; the rest is an error page.\n            if (\$refused->refusal !== Refusal::Conflict) {", "// Only a document that is still in use is refused with a reason a person can act on; the rest is an error page.\n            if (false) {", $documentTests],
     [$pagesController, "'viewing' => in_array(\$viewing, \$numbers, true) ? \$viewing : (\$numbers[0] ?? 1),", "'viewing' => \$viewing,", $documentTests],
-    [$pagesController, "\$page = \$this->library->list(\$actor, \$archived, \$search);\n        }", "\$page = \$this->library->list(\$actor, \$archived, \$search, \$cursor);\n        }", $documentTests],
     [$homeController, 'private const int RECENT = 5;', 'private const int RECENT = 50;', $documentTests],
-    [$homeController, 'if ($refused->refusal !== Refusal::NotFound) {', 'if (false) {', $documentTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],

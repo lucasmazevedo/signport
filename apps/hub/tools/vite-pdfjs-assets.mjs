@@ -16,8 +16,12 @@ export function pdfjsAssets() {
     // Served as .js: web servers know that type, not .mjs, and a module worker needs a JavaScript media type.
     await cp(join(root, "build/pdf.worker.min.mjs"), join(target, "pdf.worker.min.js"));
     for (const dir of ["cmaps", "standard_fonts", "iccs"]) await cp(join(root, dir), join(target, dir), { recursive: true });
+    // The two no-WebAssembly fallbacks and the licence notices of what they contain (not the .wasm files).
+    await mkdir(join(target, "wasm"), { recursive: true });
     for (const file of ["jbig2_nowasm_fallback.js", "openjpeg_nowasm_fallback.js"]) {
-      await mkdir(join(target, "wasm"), { recursive: true });
+      await cp(join(root, "wasm", file), join(target, "wasm", file));
+    }
+    for (const file of ["LICENSE_JBIG2", "LICENSE_OPENJPEG", "LICENSE_PDFJS_JBIG2", "LICENSE_PDFJS_OPENJPEG"]) {
       await cp(join(root, "wasm", file), join(target, "wasm", file));
     }
   };
