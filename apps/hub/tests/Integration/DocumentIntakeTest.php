@@ -347,8 +347,11 @@ it('archives once, hides the document from the default list and keeps its versio
     foreach (["UPDATE documents SET archived_at = NULL WHERE id = '{$stored->documentId}'", "UPDATE documents SET archived_at = now() WHERE id = '{$stored->documentId}'"] as $statement) {
         expect(fn () => DB::unprepared($statement))->toThrow(Throwable::class);
     }
-    expect(fn () => DB::unprepared("INSERT INTO document_versions (tenant_id, document_id, version_number, storage_ref, sha256, size_bytes)
-        VALUES ('{$this->a->tenant}', '{$stored->documentId}', 2, 'originals/{$this->a->tenant}/00000000-0000-7000-8000-000000000001.pdf', repeat('a', 64), 10)"))->toThrow(Throwable::class);
+    // The database itself refuses a version of an archived document (a writer that forgot the check), by that rule.
+    $versionId = '00000000-0000-7000-8000-000000000001';
+    expect(fn () => DB::unprepared("INSERT INTO document_versions (id, tenant_id, document_id, version_number, storage_ref, sha256, size_bytes)
+        VALUES ('{$versionId}', '{$this->a->tenant}', '{$stored->documentId}', 2, 'originals/{$this->a->tenant}/{$versionId}.pdf', repeat('a', 64), 10)"))
+        ->toThrow(Throwable::class, 'an archived document takes no new version');
 });
 
 it('does not archive a document with a signing request that is still open', function (): void {

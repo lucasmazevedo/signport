@@ -8,7 +8,9 @@ declare(strict_types=1);
 use App\Domain\Accounts\AccountService;
 use App\Domain\Documents\DocumentLibrary;
 use App\Domain\Tenancy\Actor;
+use App\Http\Controllers\Web\Documents\DocumentFileController;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\RequireWebUser;
 use App\Http\UploadRoutes;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -147,6 +149,18 @@ it('delivers the exact bytes as an attachment, with the headers that keep them f
             ->and($response->headers->get('Content-Disposition'))->not->toContain('originals');
     }
     expect(DB::table('audit_events')->where('event_type', 'document.downloaded')->count())->toBe(2);
+});
+
+it('sets the safe download headers itself, not only through the web middleware', function (): void {
+    dwSignIn('ana@example.test');
+    $id = dw('POST', '/documentos', dwPdf(), Streams::pdf(1_000, 'direct'))->json('document_id');
+    $request = Request::create("/documentos/$id/versoes/1/arquivo");
+    $request->attributes->set(RequireWebUser::PROFILE, ['id' => $this->ana, 'name' => 'Ana', 'email' => 'ana@example.test']);
+    $headers = app(DocumentFileController::class)->download($request, $id, 1)->headers;
+    expect($headers->get('X-Content-Type-Options'))->toBe('nosniff')
+        ->and($headers->get('Cache-Control'))->toBe('no-store, private')
+        ->and($headers->get('Cross-Origin-Resource-Policy'))->toBe('same-origin')
+        ->and($headers->get('Referrer-Policy'))->toBe('no-referrer');
 });
 
 it('answers not found, not a file, for another person, another version or a malformed identifier', function (): void {

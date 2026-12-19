@@ -133,10 +133,11 @@ it('gives concurrent versions of one document different numbers and leaves no ga
     $document = $this->a->document;
     $this->other->exec('BEGIN; LOCK TABLE audit_events IN EXCLUSIVE MODE');
     $children = [];
+    // All six start together: the lock timeout (2 s) runs from the first one's wait, so they must not start one by one.
     foreach (range(1, 6) as $i) {
         $children[] = competitor($this->hub, $this->a, 'intake-version', $document);
-        waiting($i);
     }
+    waiting(6);
     $this->other->exec('COMMIT');
     $numbers = array_map(fn (Child $child): string => $child->line(), $children);
     sort($numbers);
