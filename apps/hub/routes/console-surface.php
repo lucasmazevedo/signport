@@ -19,19 +19,19 @@ Route::middleware(['signport.surface:console', 'signport.session', 'signport.web
     Route::middleware('signport.web-user')->group(function (): void {
         Route::get('/', ConsoleController::class);
         Route::post('/sair', [AuthController::class, 'logout']);
-        Route::post('/developer-access', DeveloperAccessController::class);
+        Route::post('/developer-access', DeveloperAccessController::class)->middleware('signport.console-limit:activate');
         // Restricted: the workspace's developer access must be on. The identifiers are UUIDs or the route does not exist.
         Route::middleware('signport.developer')->group(function (): void {
             Route::get('/applications', [ApplicationsController::class, 'index']);
             Route::get('/applications/new', [ApplicationsController::class, 'create']);
-            Route::post('/applications', [ApplicationsController::class, 'store']);
+            Route::post('/applications', [ApplicationsController::class, 'store'])->middleware('signport.console-limit:application');
             Route::whereUuid(['application', 'credential'])->group(function (): void {
                 Route::get('/applications/{application}', [ApplicationsController::class, 'show']);
-                Route::put('/applications/{application}', [ApplicationsController::class, 'update']);
-                Route::post('/applications/{application}/disable', [ApplicationsController::class, 'disable']);
-                Route::post('/applications/{application}/credentials', [CredentialsController::class, 'store']);
-                Route::post('/applications/{application}/credentials/{credential}/rotate', [CredentialsController::class, 'rotate']);
-                Route::post('/applications/{application}/credentials/{credential}/revoke', [CredentialsController::class, 'revoke']);
+                Route::put('/applications/{application}', [ApplicationsController::class, 'update'])->middleware('signport.console-limit:edit');
+                Route::post('/applications/{application}/disable', [ApplicationsController::class, 'disable'])->middleware('signport.console-limit:revoke');
+                Route::post('/applications/{application}/credentials', [CredentialsController::class, 'store'])->middleware('signport.console-limit:credential');
+                Route::post('/applications/{application}/credentials/{credential}/rotate', [CredentialsController::class, 'rotate'])->middleware('signport.console-limit:credential');
+                Route::post('/applications/{application}/credentials/{credential}/revoke', [CredentialsController::class, 'revoke'])->middleware('signport.console-limit:revoke');
             });
         });
     });

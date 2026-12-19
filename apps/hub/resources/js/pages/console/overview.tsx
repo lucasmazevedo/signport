@@ -1,5 +1,5 @@
 import { Link, usePage } from "@inertiajs/react";
-import { Boxes, Plus, Send } from "lucide-react";
+import { Boxes, Check, Plus, Send } from "lucide-react";
 import { t } from "@/i18n/pt-BR";
 import { ConsoleLayout } from "@/layouts/console-layout";
 import { useBase } from "@/lib/paths";
@@ -9,14 +9,43 @@ import { Button } from "@/ui/button";
 import { EmptyState } from "@/ui/empty-state";
 
 type Props = {
+  progress: { access: boolean; application: boolean; credential: boolean; firstCall: boolean };
   totals: { applications: number; credentials: number };
   recent: { id: string; name: string; status: string; usable_credentials: number }[];
 };
 
-export default function Overview({ totals, recent }: Props) {
+export default function Overview({ progress, totals, recent }: Props) {
   const base = useBase();
   const { flash } = usePage<SharedProps>().props;
   const o = t.console.overview;
+  const firstApplication = recent[0]?.id;
+  const steps = [
+    { key: "access", done: progress.access, title: o.steps.access.title, body: o.steps.access.body },
+    {
+      key: "application",
+      done: progress.application,
+      title: o.steps.application.title,
+      body: o.steps.application.body,
+      action: o.steps.application.action,
+      href: `${base}/applications/new`,
+    },
+    {
+      key: "credential",
+      done: progress.credential,
+      title: o.steps.credential.title,
+      body: o.steps.credential.body,
+      action: o.steps.credential.action,
+      href: firstApplication ? `${base}/applications/${firstApplication}` : `${base}/applications/new`,
+    },
+    {
+      key: "call",
+      done: progress.firstCall,
+      title: o.steps.call.title,
+      body: o.steps.call.body,
+      action: o.steps.call.action,
+      href: firstApplication ? `${base}/applications/${firstApplication}` : undefined,
+    },
+  ];
   return (
     <ConsoleLayout title={t.nav.consoleOverview}>
       <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
@@ -94,13 +123,33 @@ export default function Overview({ totals, recent }: Props) {
         </div>
       </section>
       <section aria-labelledby="comecar" className="mt-10">
-        <h2 id="comecar" className="mb-3 text-base font-semibold">
+        <h2 id="comecar" className="mb-1 text-base font-semibold">
           {o.steps.title}
         </h2>
-        <ol className="list-decimal space-y-1.5 pl-5 text-ink-muted">
-          <li>{o.steps.one}</li>
-          <li>{o.steps.two}</li>
-          <li>{o.steps.three}</li>
+        <p className="mb-4 text-sm text-ink-muted">{o.steps.note}</p>
+        <ol className="divide-y divide-line rounded-panel border border-line bg-surface">
+          {steps.map((step, index) => (
+            <li key={step.key} className="flex items-start gap-3 px-4 py-3.5">
+              <span
+                aria-hidden
+                className={`mt-0.5 grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold ${step.done ? "bg-success-soft text-success" : "bg-canvas text-ink-muted"}`}
+              >
+                {step.done ? <Check className="size-3.5" /> : index + 1}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">
+                  {step.title}
+                  <span className="sr-only">: {step.done ? o.steps.done : o.steps.pending}</span>
+                </p>
+                <p className="text-sm text-ink-muted">{step.body}</p>
+              </div>
+              {!step.done && step.href ? (
+                <Link href={step.href} className="shrink-0 text-sm font-medium text-brand hover:underline">
+                  {step.action}
+                </Link>
+              ) : null}
+            </li>
+          ))}
         </ol>
       </section>
     </ConsoleLayout>

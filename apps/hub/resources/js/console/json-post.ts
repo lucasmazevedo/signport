@@ -5,6 +5,7 @@ export type JsonResult<T> =
   | { status: "ok"; data: T }
   | { status: "invalid"; errors: Record<string, string> }
   | { status: "expired" }
+  | { status: "limited" }
   | { status: "failed" };
 
 function csrfToken(): string {
@@ -39,6 +40,7 @@ export async function postJson<T>(url: string, body: Record<string, unknown>): P
   }
   if (response.ok) return { status: "ok", data: payload as T };
   if (response.status === 401 || response.status === 419) return { status: "expired" };
+  if (response.status === 429) return { status: "limited" };
   const errors = (payload as { errors?: Record<string, string> } | null)?.errors;
   if ((response.status === 422 || response.status === 409) && errors) return { status: "invalid", errors };
   return { status: "failed" };

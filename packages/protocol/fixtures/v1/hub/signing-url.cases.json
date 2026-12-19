@@ -6,7 +6,8 @@
       "name": "fragment token",
       "data": {
         "signing_url": "https://app.example.test/sign/0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02#t=PLACEHOLDER",
-        "expires_at": "2026-12-26T12:00:00Z"
+        "expires_at": "2026-12-26T12:00:00Z",
+        "issued_at": "2026-12-19T12:00:00Z"
       }
     }
   ],

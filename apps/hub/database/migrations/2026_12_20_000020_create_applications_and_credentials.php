@@ -91,7 +91,9 @@ return new class extends Migration
                 revoked_by_user_id uuid REFERENCES users (id),
                 FOREIGN KEY (tenant_id, application_id) REFERENCES applications (tenant_id, id),
                 UNIQUE (tenant_id, id),
-                FOREIGN KEY (tenant_id, rotated_from_id) REFERENCES application_credentials (tenant_id, id),
+                -- The credential that a rotation replaced belongs to the same tenant and the same application.
+                UNIQUE (tenant_id, application_id, id),
+                FOREIGN KEY (tenant_id, application_id, rotated_from_id) REFERENCES application_credentials (tenant_id, application_id, id),
                 CHECK ((status = 'revoked') = (revoked_at IS NOT NULL)),
                 CHECK (expires_at IS NULL OR expires_at > created_at)
             );
@@ -112,7 +114,8 @@ return new class extends Migration
                 SELECT count(*) INTO usable FROM public.application_credentials
                     WHERE application_id = NEW.application_id AND status = 'active' AND (expires_at IS NULL OR expires_at > now());
                 IF usable >= 2 THEN
-                    RAISE EXCEPTION 'an application has at most two usable credentials' USING ERRCODE = 'check_violation';
+                    -- SP001 is this limit and nothing else: the Hub tells it from every other refusal by this code, never by the text.
+                    RAISE EXCEPTION 'an application has at most two usable credentials' USING ERRCODE = 'SP001';
                 END IF;
                 IF NEW.status <> 'active' OR NEW.revoked_at IS NOT NULL OR NEW.last_used_at IS NOT NULL THEN
                     RAISE EXCEPTION 'a credential starts active and unused' USING ERRCODE = 'check_violation';

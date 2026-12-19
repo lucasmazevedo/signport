@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Web\Account;
 
+use App\Domain\Applications\ApplicationCredentials;
 use App\Domain\Applications\Applications;
 use App\Domain\Applications\DeveloperAccess;
 use App\Http\Middleware\RequireWebUser;
@@ -17,7 +18,7 @@ use Inertia\Response;
 /** The Console's start page: the activation of developer access, or the overview once it is on. */
 final readonly class ConsoleController
 {
-    public function __construct(private DeveloperAccess $access, private Applications $applications) {}
+    public function __construct(private DeveloperAccess $access, private Applications $applications, private ApplicationCredentials $credentials) {}
 
     public function __invoke(Request $request): Response
     {
@@ -28,7 +29,10 @@ final readonly class ConsoleController
         }
         $applications = $this->applications->list($context->tenantId);
 
+        $done = $this->credentials->progress($context->tenantId);
+
         return Inertia::render('console/overview', [
+            'progress' => ['access' => true, 'application' => $applications !== [], 'credential' => $done['credential'], 'firstCall' => $done['first_call']],
             'totals' => [
                 'applications' => count(array_filter($applications, static fn (array $a): bool => $a['status'] === 'active')),
                 'credentials' => array_sum(array_map(static fn (array $a): int => $a['usable_credentials'], $applications)),

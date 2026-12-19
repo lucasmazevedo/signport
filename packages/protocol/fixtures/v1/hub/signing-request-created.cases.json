@@ -1,0 +1,85 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestCreated",
+  "description": "201 answer to the first successful POST /signing-requests: the only answer that carries the signing URL.",
+  "valid": [
+    {
+      "name": "created",
+      "data": {
+        "id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "document_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c03",
+        "document_version_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c04",
+        "purpose_code": "treatment_record",
+        "policy": "icpbr-pades-rb",
+        "environment": "sandbox",
+        "external_reference": "pedido-1234",
+        "return_url": "https://erp.example.test/retorno",
+        "created_at": "2026-12-19T12:00:00Z",
+        "status": "awaiting_signer",
+        "expires_at": "2026-12-26T12:00:00Z",
+        "cancelled_at": null,
+        "signing_url": "https://app.example.test/sign/0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02#t=PLACEHOLDER"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "signing url is required",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/signing_url"
+        }
+      ],
+      "reason": "the creation is where the one-time URL is shown"
+    },
+    {
+      "name": "http signing url",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/signing_url",
+          "value": "http://app.example.test/sign/x"
+        }
+      ],
+      "reason": "https only"
+    },
+    {
+      "name": "no replayed flag",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/replayed",
+          "value": true
+        }
+      ],
+      "reason": "only a replay says it is one"
+    },
+    {
+      "name": "no signer e-mail",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/signer_email",
+          "value": "paciente@example.test"
+        }
+      ],
+      "reason": "the intended e-mail is never returned"
+    },
+    {
+      "name": "no token field",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/invitation_token",
+          "value": "PLACEHOLDER"
+        }
+      ],
+      "reason": "the token is only inside the URL fragment"
+    }
+  ]
+}

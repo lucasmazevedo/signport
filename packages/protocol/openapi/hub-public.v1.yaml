@@ -34,11 +34,18 @@ info:
     - Times are RFC 3339 UTC. Identifiers are lowercase UUIDs (UUIDv7). Names of fields are `snake_case`.
     - Limits. Bodies of JSON operations are at most 64 KiB (413 `PAYLOAD_TOO_LARGE`). A PDF upload is at most
       20 MiB. Requests are limited per credential and per tenant: 429 `RATE_LIMITED` with `Retry-After` (seconds).
-    - Idempotency. `Idempotency-Key` is **required** on every operation that creates something. The same key and the
-      same content within 24 hours returns the first answer (same status and body); the same key with other content
-      is 409 `IDEMPOTENCY_CONFLICT`. Keys are scoped to the application, so another application or tenant using the
-      same key does not collide. A request that is still running when it is repeated is 409 `CONFLICT`
+    - Idempotency. `Idempotency-Key` is **required** on every operation that creates something, except `POST /signing-requests/{request_id}/signing-url`, which issues a link and is deliberately not idempotent (see its description). The first success is
+      `201 Created`. The same key and the same content within 24 hours is recognized as a repeat: `200 OK` with
+      `Idempotent-Replay: true`, never a second resource, a second execution or a second charge. The 200 body is
+      the stable result of the creation: for documents and versions the stored body of the 201 (which holds no secret, so it can be kept: it shows the first version for a document even if later versions exist); for a signing request
+      only the fields fixed at creation, and never the `signing_url` (see `SigningRequestReplay`). The same key with
+      other content
+      is 409 `IDEMPOTENCY_CONFLICT`. Keys are scoped to the tenant, the application and the operation, so another application or tenant using the
+      same key does not collide. A repeat is still authenticated and authorized: an expired or revoked credential, or one
+      without the scope, gets 401 or 403, never the stored answer. A request that is still running when it is repeated is 409 `CONFLICT`
       (retryable after a short delay); never assume that a timeout means "not created", repeat with the same key.
+      If the first answer to a signing request was lost, the repeat returns the request's identity; call
+      `POST /signing-requests/{request_id}/signing-url` to get a link, which ends any earlier one.
     - Lists: milestone 3 has no list operation, so there is no pagination yet. When lists arrive they will use an
       opaque cursor and at most 100 items, additively inside `v1`.
     - Versioning. Additive changes happen inside `v1`; a breaking change needs `v2` and a migration period.
@@ -139,7 +146,10 @@ paths:
             application/json:
               schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/Document' }
         '200':
-          description: Replay of an earlier creation with the same Idempotency-Key and content; same body.
+          description: Repeat of an earlier creation (same Idempotency-Key and content); the stored body of the 201.
+          headers:
+            Idempotent-Replay: { $ref: '#/components/headers/IdempotentReplay' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
           content:
             application/json:
               schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/Document' }
@@ -211,7 +221,10 @@ paths:
             application/json:
               schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/DocumentVersion' }
         '200':
-          description: Replay of an earlier creation with the same Idempotency-Key and content; same body.
+          description: Repeat of an earlier creation (same Idempotency-Key and content); the stored body of the 201.
+          headers:
+            Idempotent-Replay: { $ref: '#/components/headers/IdempotentReplay' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
           content:
             application/json:
               schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/DocumentVersion' }
@@ -248,17 +261,25 @@ paths:
             schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/CreateSigningRequest' }
       responses:
         '201':
-          description: Request created. `signing_url` is shown only here (and in a replay of this operation).
+          description: Request created. `signing_url` is shown only here and in the answer of `POST /signing-requests/{request_id}/signing-url`; never in a replay or a GET.
           headers:
             Cache-Control: { $ref: '#/components/headers/NoStore' }
           content:
             application/json:
               schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestCreated' }
         '200':
-          description: Replay of an earlier creation with the same Idempotency-Key and content; same body.
+          description: |
+            Repeat of an earlier creation (same Idempotency-Key and content). The body is `SigningRequestReplay`: the
+            identity and the fields fixed at creation, with `replayed: true`, and **no `signing_url`**, no token and
+            no state (`status`, `expires_at`, `cancelled_at`): the first answer is not stored, and a repeat never ends
+            a link the signer already has. Read the state with `GET /signing-requests/{request_id}`; ask for a working
+            link with `POST /signing-requests/{request_id}/signing-url`.
+          headers:
+            Idempotent-Replay: { $ref: '#/components/headers/IdempotentReplay' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
           content:
             application/json:
-              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestCreated' }
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestReplay' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -334,9 +355,12 @@ paths:
       operationId: issueSigningUrl
       summary: Issue a new signing URL, ending the previous one
       description: |
-        Only for a request still `awaiting_signer` (the invitation has not been claimed). The previous URL stops
-        working at once. Each call issues a new one, so it is not idempotent; an application that is unsure whether a
-        call succeeded calls it again and uses the last URL.
+        Only for a request still `awaiting_signer` (the invitation has not been claimed, used, expired or cancelled; any
+        other state is 409 `CONFLICT`). The previous URL stops working at once. It creates no request, starts no
+        attempt and is not a new unit of use. Each call issues a new URL, so it is not idempotent: an application that
+        is unsure whether a call succeeded calls it again and uses the URL with the greatest `issued_at` (the Hub
+        serializes the calls on the request, so `issued_at` orders them; a slow earlier call can never end a later one). It needs the `requests:write` scope and
+        a request of the credential's own application. A replay of the creation never calls it for you.
       x-signport-availability: planned-part-b
       x-signport-scope: requests:write
       parameters:
@@ -379,7 +403,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: 16 to 128 characters of letters, digits, `_` and `-`, chosen by the caller (a random UUID is fine). Scoped to the application and kept for 24 hours.
+      description: 16 to 128 characters of letters, digits, `_` and `-`, chosen by the caller (a random UUID is fine). Scoped to the tenant, the application and the operation, and kept for 24 hours.
       schema:
         type: string
         minLength: 16
@@ -403,6 +427,11 @@ components:
       schema:
         type: integer
         minimum: 1
+    IdempotentReplay:
+      description: Always `true`, and only on the 200 answer to a repeated creation.
+      schema:
+        type: string
+        enum: ['true']
     NoStore:
       description: Always `no-store`.
       schema:

@@ -106,12 +106,23 @@ $applicationsDomain = 'app/Domain/Applications/Applications.php';
 $developerAccess = 'app/Domain/Applications/DeveloperAccess.php';
 $applicationAuth = 'app/Http/Middleware/AuthenticateApplication.php';
 $apiHost = 'app/Http/Middleware/RequireApiHost.php';
+$consoleHttp = ['tests/Integration/AccountsHttpTest.php'];
+$applicationsMigration = 'database/migrations/2026_12_20_000020_create_applications_and_credentials.php';
+$throttle = 'app/Http/Middleware/ThrottleConsoleMutation.php';
+$quickStart = 'app/Http/Controllers/Web/Console/QuickStart.php';
 $developerTests = ['tests/Integration/DeveloperAccessTest.php', 'tests/Integration/PublicApiAuthTest.php'];
 
 $sanitized = 'app/Exceptions/SanitizedExceptionHandler.php';
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
 $mutations = [
+    // MVP-3 Part A hardening: Console throttle, rotation integrity, SQLSTATE of the limit, honest progress, safe example.
+    [$throttle, 'if ($this->limiter->tooManyAttempts($key, $limit[\'attempts\'])) {', 'if (false) {', $consoleHttp],
+    [$throttle, '"console|$bucket|".User::profile($request)[\'id\']', '"console|$bucket"', $consoleHttp],
+    [$credentialsDomain, 'count(last_used_at) > 0 AS used', 'count(*) > 0 AS used', $consoleHttp],
+    [$quickStart, 'read -rs ', 'read -r ', $consoleHttp],
+    [$applicationsMigration, 'FOREIGN KEY (tenant_id, application_id, rotated_from_id) REFERENCES application_credentials (tenant_id, application_id, id)', 'FOREIGN KEY (tenant_id, rotated_from_id) REFERENCES application_credentials (tenant_id, id)', $developerTests],
+    [$applicationsMigration, "USING ERRCODE = 'SP001'", "USING ERRCODE = 'check_violation'", $developerTests],
     // MVP-3 Part A: developer access, application credentials and the public API guard.
     [$credentialsDomain, "if (! hash_equals(\$found->string('secret_hex'), \$computed)) {", 'if (false) {', $developerTests],
     [$credentialsDomain, "\$found->string('status') !== 'active' => CredentialRefusal::Revoked,", '', $developerTests],

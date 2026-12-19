@@ -66,6 +66,8 @@ export function CredentialsPanel({
       setErrors(result.errors);
     } else if (result.status === "expired") {
       window.location.assign(`${base}/entrar`);
+    } else if (result.status === "limited") {
+      setMessage(t.errors.tooMany);
     } else {
       setMessage(t.console.creds.error);
     }

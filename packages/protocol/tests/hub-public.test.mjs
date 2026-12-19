@@ -185,4 +185,83 @@ describe('Hub public API contract (MVP-3)', () => {
     const text = readFileSync(join(ROOT, 'openapi', 'hub-public.v1.yaml'), 'utf8');
     expect(text).not.toMatch(/sp_sandbox_[a-z0-9]{16}_[A-Za-z0-9_-]{43}/);
   });
+
+  describe('idempotency policy and one-time signing URL (maintainer decision of 2026-12-19)', () => {
+    const schema = readJson(join(ROOT, 'schemas/v1/hub/public-api.schema.json'));
+    const creations = ['POST /api/v1/documents', 'POST /api/v1/documents/{document_id}/versions', 'POST /api/v1/signing-requests'];
+
+    it('answers 201 to the first creation and 200 with Idempotent-Replay to a repeat, never another status for it', () => {
+      for (const k of creations) {
+        const r = find(k).op.responses;
+        expect(Object.keys(r), k).toEqual(expect.arrayContaining(['200', '201']));
+        expect(r['200'].headers['Idempotent-Replay'], k).toEqual({ $ref: '#/components/headers/IdempotentReplay' });
+        expect(r['201'].headers['Idempotent-Replay'], k).toBeUndefined();
+        expect(r['200'].headers['Cache-Control'], k).toEqual({ $ref: '#/components/headers/NoStore' });
+      }
+      expect(pub.components.headers.IdempotentReplay.schema).toEqual({ type: 'string', enum: ['true'] });
+      expect(pub.info.description).not.toMatch(/same status and body/);
+      expect(pub.info.description).toMatch(/201 Created/);
+    });
+
+    it('never shows the signing URL again: the replay and the GET have no such field, only the creation and the explicit issue do', () => {
+      const names = (name) => {
+        const out = [];
+        const visit = (node) => {
+          if (node && typeof node === 'object') {
+            if (node.properties) out.push(...Object.keys(node.properties));
+            Object.values(node).forEach(visit);
+          }
+        };
+        visit(schema.$defs[name]);
+        return out;
+      };
+      expect(names('SigningRequestCreated')).toContain('signing_url');
+      expect(names('SigningUrl')).toContain('signing_url');
+      for (const name of ['SigningRequestReplay', 'SigningRequest']) expect(names(name), name).not.toContain('signing_url');
+      const replay = find('POST /api/v1/signing-requests').op.responses['200'].content['application/json'].schema;
+      expect(replay).toEqual({ $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestReplay' });
+      const created = find('POST /api/v1/signing-requests').op.responses['201'].content['application/json'].schema;
+      expect(created).toEqual({ $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestCreated' });
+    });
+
+    it('keeps the state out of the replay, because only the GET knows the current one', () => {
+      const replay = schema.$defs.SigningRequestReplay;
+      expect(replay.additionalProperties).toBe(false);
+      for (const field of ['status', 'expires_at', 'cancelled_at', 'signing_url']) {
+        expect(Object.keys(replay.properties), field).not.toContain(field);
+      }
+      expect(replay.properties.replayed).toEqual(expect.objectContaining({ const: true }));
+      expect(replay.required).toContain('replayed');
+    });
+
+    it('issues a new URL only by an explicit, scoped call that ends the previous one and creates nothing', () => {
+      const op = find('POST /api/v1/signing-requests/{request_id}/signing-url').op;
+      expect(op['x-signport-scope']).toBe('requests:write');
+      expect(op.description).toMatch(/previous URL stops/);
+      expect(op.description).toMatch(/creates no request/);
+      expect(op.responses['201'].headers['Cache-Control']).toEqual({ $ref: '#/components/headers/NoStore' });
+      expect(op.responses['409']).toBeDefined();
+      expect(Object.keys(op.responses)).not.toContain('200');
+    });
+
+    it('requires Idempotency-Key on every operation that answers 201, except the explicit link issue', () => {
+      const exceptions = ['POST /api/v1/signing-requests/{request_id}/signing-url'];
+      for (const o of ops) {
+        if (!o.op.responses['201']) continue;
+        const has = paramNames(o).includes('Idempotency-Key');
+        expect(has, o.key).toBe(!exceptions.includes(o.key));
+      }
+      expect(pub.info.description).toMatch(/except `POST \/signing-requests\/\{request_id\}\/signing-url`/);
+    });
+
+    it('orders issued links by issued_at, so a slow earlier call cannot end a later one', () => {
+      expect(schema.$defs.SigningUrl.required).toEqual(expect.arrayContaining(['signing_url', 'issued_at', 'expires_at']));
+      expect(find('POST /api/v1/signing-requests/{request_id}/signing-url').op.description).toMatch(/greatest `issued_at`/);
+    });
+
+    it('says that the replay does not end a link already delivered', () => {
+      const text = JSON.stringify(schema.$defs.SigningRequestReplay.description) + find('POST /api/v1/signing-requests').op.responses['200'].description;
+      expect(text).toMatch(/never invalidates a link|never ends/);
+    });
+  });
 });

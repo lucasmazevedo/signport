@@ -47,6 +47,7 @@ use App\Http\Middleware\RequireApiHost;
 use App\Http\Middleware\RequireAuthorizationAction;
 use App\Http\Middleware\RequireCsrfToken;
 use App\Http\Middleware\RequireDeveloperAccess;
+use App\Http\Middleware\ThrottleConsoleMutation;
 use App\Http\Middleware\RequireIssuerHost;
 use App\Http\Middleware\RequireScope;
 use App\Http\Middleware\RequireSession;
@@ -136,6 +137,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
             'signport.surface' => SelectSurface::class,
             'signport.web-user' => RequireWebUser::class,
             'signport.developer' => RequireDeveloperAccess::class,
+            'signport.console-limit' => ThrottleConsoleMutation::class,
             'signport.api' => RequireApiHost::class,
             'signport.application' => AuthenticateApplication::class,
             'signport.scope' => RequireScope::class,

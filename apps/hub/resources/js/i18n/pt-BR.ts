@@ -114,10 +114,29 @@ export const t = {
       requestsBody:
         "A criação e o acompanhamento de solicitações pela API chegam na próxima entrega. Hoje você já pode registrar a aplicação e gerar credenciais.",
       steps: {
-        title: "Como começar",
-        one: "Crie uma aplicação e cadastre os endereços de retorno.",
-        two: "Gere uma credencial de sandbox e guarde o segredo (ele aparece uma única vez).",
-        three: "Confirme a credencial com a chamada de exemplo da página da aplicação.",
+        title: "Primeiros passos",
+        note: "O progresso vem do que já aconteceu neste espaço de trabalho.",
+        done: "concluído",
+        pending: "pendente",
+        access: {
+          title: "Ative o acesso de desenvolvedor",
+          body: "Feito: este espaço pode criar aplicações e credenciais de sandbox.",
+        },
+        application: {
+          title: "Crie sua primeira aplicação",
+          body: "Ela representa o seu sistema e guarda credenciais e endereços de retorno.",
+          action: "Criar aplicação",
+        },
+        credential: {
+          title: "Gere uma credencial de sandbox",
+          body: "Escolha só as permissões necessárias. O segredo aparece uma única vez.",
+          action: "Abrir aplicação",
+        },
+        call: {
+          title: "Faça sua primeira chamada à API",
+          body: "Use o exemplo da página da aplicação. O passo conclui quando o SignPort recebe uma chamada autenticada.",
+          action: "Ver o exemplo",
+        },
       },
     },
     apps: {

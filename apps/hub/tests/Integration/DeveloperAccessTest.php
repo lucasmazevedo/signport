@@ -218,6 +218,7 @@ it('allows two usable credentials, rotates into a free slot and frees one on rev
     $second = $credentials->rotate($context, $application, $first->credential['id'], null);
     expect($second->credential['scopes'])->toBe(['requests:read', 'documents:read'])
         ->and(DB::table('application_credentials')->where('id', $second->credential['id'])->value('rotated_from_id'))->toBe($first->credential['id'])
+        ->and($second->credential['rotated_from'])->toBe($first->credential['public_id'])
         ->and($second->reveal())->not->toBe($first->reveal())
         // Both work during the overlap.
         ->and(Developers::call('GET', '/api/v1/application', $first->reveal())->getStatusCode())->toBe(200)
@@ -265,7 +266,7 @@ it('enforces the rules in the database as well: sandbox, scopes, two credentials
             $statement();
             $this->fail('the database accepted '.($why ?? 'a statement it must refuse'));
         } catch (QueryException $e) {
-            expect($e->getCode())->toBeIn(['23514', '23505', 'P0001', '42501', '55000', '23503', '23001']);
+            expect($e->getCode())->toBeIn(['23514', '23505', 'P0001', '42501', '55000', '23503', '23001', 'SP001']);
         }
     };
     $expectRefused(fn () => $insert('aaaaaaaaaaaaaaaa', 'live'), 'a live credential');
@@ -344,4 +345,67 @@ it('revokes a credential once even when two revocations race, and the revoked on
     app(ApplicationCredentials::class)->revoke($context, $application, $issued->credential['id']);
     expect(DB::table('audit_events')->where('event_type', 'credential.revoked')->count())->toBe(1)
         ->and(Developers::call('GET', '/api/v1/application', $issued->reveal())->getStatusCode())->toBe(401);
+});
+
+it('classifies the limit of two credentials by its SQLSTATE, never by the words of the message', function (): void {
+    $context = Developers::context();
+    $application = Developers::application($context);
+    Developers::credential($context, $application);
+    Developers::credential($context, $application);
+    $third = static fn () => DB::insert(
+        "INSERT INTO application_credentials (public_id, tenant_id, application_id, label, secret_sha256, scopes, created_by_user_id)
+         VALUES ('jjjjjjjjjjjjjjjj', ?, ?, 'x', decode(?, 'hex'), '{documents:read}', ?)",
+        [$context->tenantId, $application, hash('sha256', 'j'), $context->userId],
+    );
+    $code = static function (callable $statement): string {
+        try {
+            $statement();
+        } catch (QueryException $e) {
+            return (string) $e->getCode();
+        }
+
+        return 'none';
+    };
+    expect($code($third))->toBe(ApplicationCredentials::LIMIT_SQLSTATE)->toBe('SP001');
+    // Other refusals of the same table never use that code, whatever their words.
+    expect($code(fn () => DB::update("UPDATE application_credentials SET label = 'outro' WHERE application_id = ?", [$application])))->not->toBe('SP001')->not->toBe('none');
+    // Another message, same code: still the limit. Same words, another code: not the limit.
+    $function = (string) DB::selectOne("SELECT pg_get_functiondef('application_credentials_limit'::regproc) AS d")->d;
+    DB::unprepared(str_replace("'an application has at most two usable credentials'", "'qualquer outro texto'", $function));
+    expect($code($third))->toBe('SP001');
+    DB::unprepared(str_replace(["'an application has at most two usable credentials'", "ERRCODE = 'SP001'"], ["'an application has at most two usable credentials'", "ERRCODE = 'check_violation'"], $function));
+    expect($code($third))->toBe('23514');
+});
+
+it('keeps a rotation inside its own tenant and application, in the database', function (): void {
+    $one = Developers::context('one@example.test');
+    $two = Developers::context('two@example.test');
+    $appA = Developers::application($one, 'A');
+    $appB = Developers::application($one, 'B');
+    $appC = Developers::application($two, 'C');
+    $inA = Developers::credential($one, $appA)->credential['id'];
+    $insert = static fn (string $publicId, DeveloperContext $who, string $application, ?string $from) => DB::insert(
+        "INSERT INTO application_credentials (public_id, tenant_id, application_id, label, secret_sha256, scopes, rotated_from_id, created_by_user_id)
+         VALUES (?, ?, ?, 'x', decode(?, 'hex'), '{documents:read}', ?, ?)",
+        [$publicId, $who->tenantId, $application, hash('sha256', $publicId), $from, $who->userId],
+    );
+    $refused = function (callable $statement): void {
+        try {
+            $statement();
+            $this->fail('the database accepted a rotation across applications or tenants');
+        } catch (QueryException $e) {
+            expect($e->getCode())->toBe('23503');
+        }
+    };
+    $refused(fn () => $insert('kkkkkkkkkkkkkkkk', $one, $appB, $inA));
+    $refused(fn () => $insert('llllllllllllllll', $two, $appC, $inA));
+    $refused(fn () => $insert('mmmmmmmmmmmmmmmm', $one, $appA, (string) Str::uuid()));
+    $insert('nnnnnnnnnnnnnnnn', $one, $appA, $inA);
+    expect(DB::table('application_credentials')->where('rotated_from_id', $inA)->count())->toBe(1);
+    // Through the domain, a rotation of a credential of another application or tenant is "not found".
+    expect(fn () => app(ApplicationCredentials::class)->rotate($one, $appB, $inA, null))->toThrow(DomainRefused::class)
+        ->and(fn () => app(ApplicationCredentials::class)->rotate($two, $appC, $inA, null))->toThrow(DomainRefused::class);
+    // A revoked credential is not rotated, and the limit holds when the pair is already usable.
+    app(ApplicationCredentials::class)->revoke($one, $appA, $inA);
+    expect(fn () => app(ApplicationCredentials::class)->rotate($one, $appA, $inA, null))->toThrow(DomainRefused::class);
 });

@@ -76,6 +76,14 @@ return [
     'public_api_requests_per_minute_per_credential' => 120,
     'public_api_requests_per_minute_per_tenant' => 600,
     'public_api_auth_failures_per_minute_per_network' => 60,
+    // What one signed-in person may change in the Console: attempts per window. Revocation has its own bucket.
+    'console_mutation_limits' => [
+        'activate' => ['attempts' => 10, 'seconds' => 3600],
+        'application' => ['attempts' => 30, 'seconds' => 3600],
+        'credential' => ['attempts' => 30, 'seconds' => 3600],
+        'revoke' => ['attempts' => 120, 'seconds' => 3600],
+        'edit' => ['attempts' => 120, 'seconds' => 3600],
+    ],
     // Shown to every user of an installation that is not in production.
     'development_notice' => env('SIGNPORT_DEVELOPMENT_NOTICE', true),
 ];

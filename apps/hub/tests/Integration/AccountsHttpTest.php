@@ -682,6 +682,17 @@ it('creates an application and shows the secret of a credential once, in a JSON 
     // The cURL example is the one thing that names a credential, and it names an environment variable.
     $example = page(web('GET', "/console/applications/$id"))['props']['quickStart'][0]['command'];
     expect($example)->toContain('$SIGNPORT_API_TOKEN')->not->toContain('sp_sandbox_');
+    // The secret is read at a silent prompt, never typed into the command, and the command is valid in bash and zsh.
+    expect($example)->toContain('read -rs SIGNPORT_API_TOKEN')->toContain('-H @-')->not->toContain("='")->not->toContain('history')
+        ->not->toContain('export')->not->toContain('-H "Authorization');
+    foreach (['bash', 'zsh'] as $shell) {
+        $process = proc_open([$shell, '-n', '-c', $example], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        if (is_resource($process)) {
+            stream_get_contents($pipes[1]);
+            $error = stream_get_contents($pipes[2]);
+            expect(proc_close($process))->toBe(0, "$shell: $error");
+        }
+    }
     // It works against the API, with the very token that was shown.
     expect(Developers::call('GET', '/api/v1/application', $token)->getStatusCode())->toBe(200);
     // And nothing wrote it down.
@@ -750,4 +761,54 @@ it('disables an application from the Console, which revokes its credentials', fu
     expect(Developers::call('GET', '/api/v1/application', $issued['token'])->getStatusCode())->toBe(401)
         ->and(page(web('GET', "/console/applications/$id"))['props']['application']['status'])->toBe('disabled');
     web('POST', "/console/applications/$id/credentials", ['label' => 'b', 'scopes' => ['requests:read']])->assertStatus(404);
+});
+
+it('limits what one person changes in the Console, per kind of change, and never the emergency revocation', function (): void {
+    config()->set('signport.console_mutation_limits.application', ['attempts' => 2, 'seconds' => 3600]);
+    config()->set('signport.console_mutation_limits.credential', ['attempts' => 2, 'seconds' => 3600]);
+    config()->set('signport.console_mutation_limits.activate', ['attempts' => 2, 'seconds' => 3600]);
+    consoleUser();
+    web('POST', '/console/developer-access')->assertRedirect();
+    web('POST', '/console/developer-access')->assertStatus(429);
+    web('POST', '/console/applications', ['name' => 'Um', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    web('POST', '/console/applications', ['name' => 'Dois', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    $third = web('POST', '/console/applications', ['name' => 'Três', 'description' => '', 'return_urls' => '']);
+    expect($third->getStatusCode())->toBe(429)->and($third->headers->get('Retry-After'))->not->toBeNull()
+        ->and(DB::table('applications')->count())->toBe(2);
+    $id = (string) DB::table('applications')->orderBy('created_at')->value('id');
+    $a = (array) json_decode((string) web('POST', "/console/applications/$id/credentials", ['label' => 'a', 'scopes' => ['requests:read']])->getContent(), true);
+    web('POST', "/console/applications/$id/credentials/{$a['credential']['id']}/rotate", [])->assertStatus(201);
+    // Creating and rotating used the allowance of credentials; one more is refused ...
+    web('POST', "/console/applications/$id/credentials", ['label' => 'b', 'scopes' => ['requests:read']])->assertStatus(429);
+    // ... but revoking, which has its own allowance, still works at once.
+    web('POST', "/console/applications/$id/credentials/{$a['credential']['id']}/revoke")->assertRedirect();
+    expect(DB::table('application_credentials')->where('status', 'revoked')->count())->toBe(1);
+    // Disabling an application revokes everything, so it shares the emergency allowance, not the one of editing.
+    config()->set('signport.console_mutation_limits.edit', ['attempts' => 1, 'seconds' => 3600]);
+    web('PUT', "/console/applications/$id", ['name' => 'Renomeada', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    web('PUT', "/console/applications/$id", ['name' => 'Renomeada de novo', 'description' => '', 'return_urls' => ''])->assertStatus(429);
+    web('POST', "/console/applications/$id/disable")->assertRedirect();
+    expect(DB::table('applications')->where('id', $id)->value('status'))->toBe('disabled');
+
+    // Another person has an allowance of their own.
+    Browser::$cookies = [];
+    Browser::$csrf = null;
+    verifiedUser('outra@example.test');
+    signInWeb('outra@example.test', prefix: '/console');
+    open('/console/');
+    web('POST', '/console/developer-access')->assertRedirect();
+    web('POST', '/console/applications', ['name' => 'Outra', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    expect(DB::table('applications')->count())->toBe(3);
+});
+
+it('derives the first steps from what really happened', function (): void {
+    consoleUser();
+    expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => false, 'credential' => false, 'firstCall' => false]);
+    web('POST', '/console/applications', ['name' => 'ERP', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    $id = (string) DB::table('applications')->value('id');
+    expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => true, 'credential' => false, 'firstCall' => false]);
+    $issued = (array) json_decode((string) web('POST', "/console/applications/$id/credentials", ['label' => 'a', 'scopes' => ['requests:read']])->getContent(), true);
+    expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => true, 'credential' => true, 'firstCall' => false]);
+    expect(Developers::call('GET', '/api/v1/application', $issued['token'])->getStatusCode())->toBe(200);
+    expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => true, 'credential' => true, 'firstCall' => true]);
 });

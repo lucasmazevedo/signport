@@ -216,6 +216,16 @@ describe("creating a credential", () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/console/entrar"));
   });
 
+  it("tells the person to wait when the Console limits the change, without a secret", async () => {
+    mockFetch(() => new Response(JSON.stringify({ error: {} }), { status: 429 }));
+    panel();
+    await userEvent.type(screen.getByLabelText("Nome da credencial"), "x");
+    await userEvent.click(screen.getByLabelText(/Ler documentos/));
+    await userEvent.click(screen.getByRole("button", { name: "Gerar credencial" }));
+    expect(await screen.findByText(/Muitas tentativas/)).toBeInTheDocument();
+    expect(screen.queryByTestId("secret")).toBeNull();
+  });
+
   it("answers a failed network call with a plain message and no secret", async () => {
     mockFetch(() => {
       throw new TypeError("network");
@@ -315,19 +325,47 @@ describe("console pages", () => {
   });
 
   it("the overview shows real numbers or an honest empty state, never invented ones", () => {
-    const { unmount } = render(<Overview totals={{ applications: 0, credentials: 0 }} recent={[]} />);
+    const { unmount } = render(
+      <Overview
+        progress={{ access: true, application: false, credential: false, firstCall: false }}
+        totals={{ applications: 0, credentials: 0 }}
+        recent={[]}
+      />,
+    );
     expect(screen.getByText("Nenhuma aplicação ainda")).toBeInTheDocument();
     expect(screen.queryByText("Aplicações ativas")).toBeNull();
     expect(screen.getByText("Solicitações de assinatura")).toBeInTheDocument();
     unmount();
     render(
       <Overview
+        progress={{ access: true, application: true, credential: true, firstCall: false }}
         totals={{ applications: 2, credentials: 3 }}
         recent={[{ id: "a", name: "ERP", status: "active", usable_credentials: 1 }]}
       />,
     );
     expect(screen.getByText("Aplicações ativas").parentElement).toHaveTextContent("2");
     expect(screen.getByText("1 credencial ativa")).toBeInTheDocument();
+  });
+
+  it("the first steps show only what really happened, with the next action", () => {
+    render(
+      <Overview
+        progress={{ access: true, application: true, credential: false, firstCall: false }}
+        totals={{ applications: 1, credentials: 0 }}
+        recent={[{ id: "a1", name: "ERP", status: "active", usable_credentials: 0 }]}
+      />,
+    );
+    const steps = screen.getAllByRole("listitem").filter((li) => li.textContent?.match(/concluído|pendente/));
+    expect(steps).toHaveLength(4);
+    expect(steps[0]).toHaveTextContent("concluído");
+    expect(steps[1]).toHaveTextContent("concluído");
+    expect(steps[2]).toHaveTextContent("pendente");
+    expect(steps[3]).toHaveTextContent("pendente");
+    expect(within(steps[2] as HTMLElement).getByRole("link", { name: "Abrir aplicação" })).toHaveAttribute(
+      "href",
+      "/console/applications/a1",
+    );
+    expect(within(steps[1] as HTMLElement).queryByRole("link")).toBeNull();
   });
 
   it("the list identifies the sandbox, the state and the credential count of each application", () => {

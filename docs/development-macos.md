@@ -76,6 +76,8 @@ Conta de demonstração: `tools/dev/dev.sh account demo@signport.test "Demo Sint
 cd apps/hub
 pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build && pnpm run check:artifacts   # frontend
 
+`vite build` trava o projeto inteiro (qualquer `--outDir`): ele recusa rodar enquanto outro `vite build` do mesmo worktree está ativo, e o `dev.sh up` mantém um `vite build --watch` que escreve em `public/build`. Procedimento: antes de `pnpm run build`, confira `pgrep -fl 'vite build --watch'`. Se o processo for do seu `dev.sh up`, rode `tools/dev/dev.sh down`, faça o build e a verificação (`pnpm run build && pnpm run check:artifacts`) e suba de novo com `up`. Se for de outro worktree ou sessão, não o encerre: ele não compartilha `public/build` com o seu, então espere ou rode a verificação no seu worktree depois que ele terminar. Nunca use `--bypass-lock` como rotina (dois builds escrevendo na mesma saída corrompem os assets). Teste e demonstração usam o mesmo `public/build`: o que a demonstração serve é sempre o último build verificado.
+
 export DB_HOST=127.0.0.1 DB_PORT=5418 DB_DATABASE=signport_test DB_USERNAME=signport_hub DB_PASSWORD="$(cat ~/.local/share/signport-dev/pg18/pw)" SIGNPORT_TEST_PG_EPHEMERAL=1
 export SIGNPORT_ENGINE_ROOT="$PWD/../engine" SIGNPORT_ENGINE_PYTHON="$PWD/../engine/.venv/bin/python"   # uv sync --frozen em apps/engine
 vendor/bin/pest tests/Integration/AccountsHttpTest.php tests/Unit      # direcionado

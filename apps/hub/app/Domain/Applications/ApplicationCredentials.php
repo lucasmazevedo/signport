@@ -27,6 +27,9 @@ final readonly class ApplicationCredentials
 {
     public const string PREFIX = 'sp_sandbox_';
 
+    /** The SQLSTATE of the trigger that enforces the limit; no other statement raises it. */
+    public const string LIMIT_SQLSTATE = 'SP001';
+
     public const int USABLE_LIMIT = 2;
 
     private const string TIME = "to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
@@ -78,6 +81,22 @@ final readonly class ApplicationCredentials
 
             return $this->insert($context, $applicationId, $label, $scopes, $expiresInDays, null, AuditEvent::CredentialCreated);
         });
+    }
+
+    /**
+     * What the workspace has really done: whether any credential was ever made and whether any of them was ever used.
+     * Nothing here is counted or invented; it is the "first steps" of the Console.
+     *
+     * @return array{credential: bool, first_call: bool}
+     */
+    public function progress(string $tenantId): array
+    {
+        $row = Row::of($this->database->selectOne(
+            'SELECT count(*) > 0 AS made, count(last_used_at) > 0 AS used FROM application_credentials WHERE tenant_id = ?',
+            [$tenantId],
+        ));
+
+        return ['credential' => $row->bool('made'), 'first_call' => $row->bool('used')];
     }
 
     /**
@@ -259,7 +278,7 @@ final readonly class ApplicationCredentials
             );
         } catch (QueryException $e) {
             // The trigger is the last word when two creations race past the count above.
-            if (str_contains($e->getMessage(), 'at most two usable credentials')) {
+            if ($e->getCode() === self::LIMIT_SQLSTATE) {
                 throw new ApplicationInvalid(['credentials' => 'Cada aplicação pode ter até '.self::USABLE_LIMIT.' credenciais ativas. Revogue uma antes de criar outra.']);
             }
             throw $e;
@@ -270,7 +289,7 @@ final readonly class ApplicationCredentials
         return new IssuedCredential(
             ['id' => $found->string('id'), 'public_id' => $publicId, 'label' => $label, 'scopes' => array_map(static fn (Scope $s): string => $s->value, $scopes),
                 'state' => 'active', 'created_at' => $found->string('created_at'), 'expires_at' => $found->nullableString('expires_at'),
-                'last_used_at' => null, 'revoked_at' => null, 'rotated_from' => null],
+                'last_used_at' => null, 'revoked_at' => null, 'rotated_from' => $rotatedFrom === null ? null : Row::of($this->database->selectOne('SELECT public_id FROM application_credentials WHERE id = ?', [$rotatedFrom]))->string('public_id')],
             self::PREFIX.$publicId.'_'.$secret,
         );
     }

@@ -118,7 +118,7 @@ Shared design system in `resources/js/ui`: tokens, navigation shell, button, for
 ### 5.1 Flow
 
 1. The application uploads a PDF and creates a signing request with the signer's e-mail, purpose, expiry and optional return URL.
-2. The API returns `signing_url` = `https://app.<domain>/sign/<request-id>#t=<token>`.
+2. The API returns `signing_url` = `https://app.<domain>/sign/<request-id>#t=<token>` **once**, in the `201` answer of the creation. The token is stored only as SHA-256, so no later answer (GET or replay) can show it again; a new URL comes only from an explicit `POST /signing-requests/{id}/signing-url` (amendment A1, 19/12/2026).
 3. The external system sends the person there. The landing page reads the token from the fragment, removes it from the address bar and exchanges it by `POST`.
 4. The person signs in or registers **with the intended e-mail address, verified**. The request is bound to their membership and the token is spent.
 5. The journey of §4.3 follows. The result page offers the return URL with the request id and nothing secret.
@@ -179,7 +179,8 @@ The contract will be `packages/protocol/openapi/hub-public.v1.yaml`, written by 
 | `POST /documents`, `GET /documents/{id}`, `POST /documents/{id}/versions` | `documents:write`, `documents:read` | 3 |
 | `POST /signing-requests`, `GET /signing-requests/{id}` | `requests:write`, `requests:read` | 3 |
 | `POST /signing-requests/{id}/cancel` | `requests:write` | 3 |
-| `POST /signing-requests/{id}/signing-url` (**new**: issues a new URL, ends the old one) | `requests:write` | 3 |
+| `POST /signing-requests/{id}/signing-url` (**new**: issues a new URL, ends the old one, only while `awaiting_signer`, creates nothing and is not a new unit of use) | `requests:write` | 3 |
+| `GET /application` (**new**, implemented in milestone 3 Part A: confirms a credential and names its application, environment and scopes; no extra scope, no secret) | any valid credential | 3 |
 | `POST /signing-requests/{id}/retry` | `requests:write` | 5 |
 | `GET /signing-requests/{id}/download` | `artifacts:read` | 5 |
 | `/webhook-endpoints`, `/webhook-endpoints/{id}/deliveries`, `.../rotate-secret`, `.../retry` (**new**) | `webhooks:manage` | 5 |
@@ -188,7 +189,7 @@ The contract will be `packages/protocol/openapi/hub-public.v1.yaml`, written by 
 
 - **Credential:** `Authorization: Bearer sp_sandbox_<id>_<secret>`, 256-bit random secret, shown once, stored as SHA-256 and compared in constant time. It has scopes, optional expiry, last use and immediate revocation; rotation allows two active credentials. Recommended as a small table of its own, because the Hub uses no Eloquent models and Sanctum would bring them in for this alone (MD-06).
 - **Ownership:** every query carries tenant and application. An application sees only what it created.
-- **Idempotency:** `Idempotency-Key` is required on creation. Same key and body: same answer for 24 h; other body: `IDEMPOTENCY_CONFLICT`. It needs its own table, because the existing one is tied to a membership.
+- **Idempotency:** `Idempotency-Key` is required on creation and scoped to tenant, application and operation. The first success is `201`; a repeat with the same key and content within 24 h is `200` with `Idempotent-Replay: true`, creates nothing and carries the stable result of the creation (documents and versions: the same body; signing requests: identity and fields fixed at creation, `replayed: true`, **never** `signing_url`, a token or the current state). Other content: `IDEMPOTENCY_CONFLICT`; original still running: `CONFLICT`. A repeat is authenticated and authorized again, so it cannot get around an expired, revoked or under-scoped credential. It needs its own table, because the existing one is tied to a membership, and it never stores a token or a signing URL (amendment A1).
 - **Errors:** the existing `HttpError` and registry. **Lists:** opaque cursor, at most 100. **Times:** RFC 3339 UTC. **Ids:** UUIDv7. **Limits:** per credential and per tenant, `429` with `Retry-After`.
 - **Versioning:** additive changes inside `v1`; a breaking change needs `v2` and a migration period.
 - **Public status** is computed in one place from request, attempt and artifact: `awaiting_signer`, `awaiting_certificate`, `preparing`, `awaiting_consent`, `awaiting_signature`, `finalizing`, `validating`, `signed`, `failed`, `cancelled`, `expired`, `validation_indeterminate`.
@@ -255,3 +256,19 @@ Prices, quotas and the unit (one credit per finalized signature is the working a
 | Payment gateway adapter, invoicing, managed operations | separate service behind an HTTP contract, later |
 
 **Needs legal review (MD-08)** before any closed Cloud code: how AGPL section 13 applies to Cloud changes to the Hub; whether a closed component loaded in the Hub process is allowed, since outside contributions arrive under DCO without a CLA and cannot be relicensed by the maintainer alone; and personal data duties under LGPD as operator of the service. The name is a separate risk: a Swedish signature service called Signport exists and L09 is unresolved, which matters more for a commercial service than for source code.
+
+
+## Amendment A1 (19/12/2026): public contract still in development
+
+Maintainer decisions on the public API `v1` before Part B: (1) `GET /api/v1/application` is part of the contract; (2) idempotent creation answers `201` first and `200` on a repeat, with the replay rules above, which removes the earlier promise of "same status and body"; (3) the invitation token is stored only as SHA-256, so `signing_url` is disclosed once and a replay returns the request identity without it; (4) `POST /signing-requests/{id}/signing-url` is the only way to get a new link and ends the previous one. These change only the new public contract (`hub-public.v1.yaml`), not Protocol 1, Protocol 2, the Engine or any P1.5 contract.
+
+### Rules for the Part B idempotency table (from the A1 review)
+
+1. Unique key `(tenant_id, application_id, operation, idempotency_key)`; the content hash is a column, not part of the key, so the same key with other content is `IDEMPOTENCY_CONFLICT`, not a second creation.
+2. The content hash is a keyed HMAC (the signing request body holds the signer's e-mail), over the validated and normalized fields, not the raw bytes (key order and spacing must not cause a false conflict). For documents: the PDF's SHA-256, `type_label` and `X-File-Name`.
+3. "Still running" must produce `409 CONFLICT`: take `pg_try_advisory_xact_lock` on a hash of the key tuple, or use `lock_timeout` and map SQLSTATE `55P03`, never let the second caller wait and then answer 200.
+4. A signing request is created in one transaction: idempotency row, request, token hash and the entitlement reserve. A crash after the commit and before the response leaves the retry with the `200` replay and no `signing_url`; the client calls `POST .../signing-url`.
+5. Documents depend on MVP-2: the file store is outside the transaction. The idempotency row is committed with the document service's transaction (the service accepts an outer transaction) or a `pending` row carries a lease that a retry may take over; no retry is locked out for 24 h by a crash.
+6. A row older than 24 h never blocks the key: take it over in the same transaction (`ON CONFLICT ... DO UPDATE ... WHERE expires_at <= now()`).
+7. The stored replay holds no token and no signing URL. The document replay stores the 201 body (the first version).
+8. `POST .../signing-url` locks the request row (`FOR NO KEY UPDATE`), updates the invitation only while `awaiting_signer`, and returns `issued_at`; Part B tests the race with the invitation claim.
