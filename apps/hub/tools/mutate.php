@@ -393,14 +393,14 @@ $mutations = [
     [$originals, 'if ($total > $this->maxBytes) {', 'if ($total > $this->maxBytes + 1) {', $documentTests],
     [$originals, "if (\$total === 0) {\n                throw IngestRefused::empty();", "if (false) {\n                throw IngestRefused::empty();", $documentTests],
     [$originals, "if (\$header !== '%PDF-') {\n                throw IngestRefused::notPdf();", "if (false) {\n                throw IngestRefused::notPdf();", $documentTests],
-    [$originals, "if (strlen(\$header) === 5 && \$header !== '%PDF-') {", "if (false) {", $documentTests],
+    [$originals, "if (strlen(\$header) === 5 && \$header !== '%PDF-') {", 'if (false) {', $documentTests],
     [$originals, 'hash_update($hash, $chunk);', '', $documentTests],
     [$body, '$upload = UploadRoutes::matches($request);', '$upload = true;', $documentTests],
     [$body, "if (\$upload) {\n            return \$next(\$request);", "if (false) {\n            return \$next(\$request);", $documentTests],
     [$body, "(\$upload ? 'signport.max_document_bytes' : 'signport.max_body_bytes')", "(\$upload ? 'signport.max_body_bytes' : 'signport.max_document_bytes')", $documentTests],
     [$uploadRoutes, "if (\$request->getMethod() !== 'POST') {", 'if (false) {', $documentTests],
-    [$uploadRoutes, "self::NEXT_VERSION, \$path) === 1;", "self::NEXT_VERSION, \$path) !== 0 || true;", $documentTests],
-    [$uploadController, "\$declared !== null && ctype_digit(\$declared) ? (int) \$declared : null", 'null', $documentTests],
+    [$uploadRoutes, 'self::NEXT_VERSION, $path) === 1;', 'self::NEXT_VERSION, $path) !== 0 || true;', $documentTests],
+    [$uploadController, '$declared !== null && ctype_digit($declared) ? (int) $declared : null', 'null', $documentTests],
     [$uploadController, 'if ($this->limiter->tooManyAttempts($key,', 'if (false && $this->limiter->tooManyAttempts($key,', $documentTests],
     [$uploadController, "if (self::mediaType(\$request) !== 'application/pdf') {", 'if (false) {', $documentTests],
     [$fileController, "'X-Content-Type-Options' => 'nosniff',\n            'Cache-Control' => 'no-store, private',", "'Cache-Control' => 'no-store, private',", $documentTests],
@@ -408,7 +408,7 @@ $mutations = [
     [$fileController, "'Cache-Control' => 'no-store, private',\n            'Cross-Origin", "'Cross-Origin", $documentTests],
     [$documentMigration, "'id', 'tenant_id', 'type_label_id', 'display_label', 'file_name', 'created_by_user_id', 'created_at');", "'id', 'tenant_id', 'type_label_id', 'display_label', 'created_by_user_id', 'created_at');", $documentTests],
     [$documentMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('archived_at');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('nothing');", $documentTests],
-    [$documentMigration, "FOR EACH ROW EXECUTE FUNCTION document_versions_archived_guard();", "FOR EACH ROW WHEN (false) EXECUTE FUNCTION document_versions_archived_guard();", $documentTests],
+    [$documentMigration, 'FOR EACH ROW EXECUTE FUNCTION document_versions_archived_guard();', 'FOR EACH ROW WHEN (false) EXECUTE FUNCTION document_versions_archived_guard();', $documentTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],
@@ -554,6 +554,7 @@ $mutations = array_merge($mutations, [
     [$credentials, 'strlen($password) > self::MAX_PASSWORD_BYTES', 'false', ['tests/Unit/CredentialsTest.php']],
 ]);
 
+/** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
 $baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
