@@ -2,14 +2,15 @@ import { createInertiaApp } from "@inertiajs/react";
 import { createRoot } from "react-dom/client";
 import "../css/app.css";
 
-// Pages are bundled with the app: the CSP allows no script from anywhere else and no dynamic evaluation.
-const pages = import.meta.glob("./pages/**/*.tsx", { eager: true }) as Record<string, { default: unknown }>;
+// One chunk per page, fetched from this origin only (CSP script-src 'self'), so a visitor of the sign-in page does not
+// download the signed-in shell.
+const pages = import.meta.glob<{ default: unknown }>("./pages/**/*.tsx");
 
 createInertiaApp({
-  resolve: (name) => {
+  resolve: async (name) => {
     const page = pages[`./pages/${name}.tsx`];
     if (!page) throw new Error(`Unknown page: ${name}`);
-    return page.default as never;
+    return (await page()).default as never;
   },
   setup({ el, App, props }) {
     createRoot(el).render(<App {...props} />);

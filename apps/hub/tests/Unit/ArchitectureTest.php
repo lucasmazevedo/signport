@@ -143,3 +143,53 @@ it('writes the dispatch tables from the Engine domain only', function (): void {
 
     expect($writers)->toBe(['Domain/Engine/EngineDispatcher.php']);
 });
+
+it('keeps every state-changing web route behind its surface, session and CSRF middleware', function (): void {
+    foreach (['app' => 'routes/app.php', 'console' => 'routes/console-surface.php'] as $surface => $file) {
+        $source = (string) file_get_contents(dirname(__DIR__, 2).'/'.$file);
+        expect($source)->toContain("Route::middleware(['signport.surface:$surface', 'signport.session', 'signport.web', 'signport.csrf'])->group(")
+            // Nothing is registered outside that one group.
+            ->and(preg_match_all('/^Route::/m', $source))->toBe(1);
+    }
+});
+
+it('pins the paths of the web surfaces and keeps the public API empty until it has its own guard', function (): void {
+    $paths = static function (string $file): array {
+        preg_match_all("/Route::(get|post|put|patch|delete)\\('([^']+)'/", (string) file_get_contents(dirname(__DIR__, 2).'/'.$file), $found, PREG_SET_ORDER);
+
+        return array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found);
+    };
+    expect($paths('routes/app.php'))->toBe([
+        'GET /entrar', 'POST /entrar', 'GET /cadastro', 'POST /cadastro', 'GET /verificar-email', 'POST /verificar-email',
+        'GET /reenviar-confirmacao', 'POST /reenviar-confirmacao', 'GET /recuperar-senha', 'POST /recuperar-senha',
+        'GET /redefinir-senha', 'POST /redefinir-senha', 'GET /', 'GET /configuracoes', 'PUT /configuracoes/perfil',
+        'PUT /configuracoes/senha', 'POST /sair', 'POST /sair/todos',
+    ])
+        ->and($paths('routes/console-surface.php'))->toBe(['GET /entrar', 'POST /entrar', 'GET /', 'POST /sair'])
+        ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/public-api.php'))->not->toContain('Route::');
+});
+
+it('lets only the account domain write users, memberships and account tokens', function (): void {
+    $writers = [];
+    $root = dirname(__DIR__, 2).'/app';
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match_all('/(?:INSERT INTO|UPDATE|DELETE FROM)\s+(users|tenants|tenant_memberships|account_tokens|outbox_events)\b/', (string) file_get_contents($file->getPathname()), $found)) {
+            foreach ($found[1] as $table) {
+                $writers[$table][substr($file->getPathname(), strlen($root) + 1)] = true;
+            }
+        }
+    }
+    ksort($writers);
+    expect(array_map(static function (array $files): array {
+        $names = array_keys($files);
+        sort($names);
+
+        return $names;
+    }, $writers))->toBe([
+        'account_tokens' => ['Domain/Accounts/AccountTokens.php', 'Domain/Installation/RestoreRecovery.php'],
+        'outbox_events' => ['Infrastructure/Outbox/Outbox.php'],
+        'tenant_memberships' => ['Domain/Accounts/Workspaces.php'],
+        'tenants' => ['Domain/Accounts/Workspaces.php'],
+        'users' => ['Domain/Accounts/AccountService.php'],
+    ]);
+});

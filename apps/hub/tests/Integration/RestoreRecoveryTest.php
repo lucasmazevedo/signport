@@ -69,6 +69,8 @@ it('fences a restored authorization and a previously used attempt even when its 
     DB::table('sessions')->insert(['id' => 'synthetic', 'payload' => 'synthetic', 'last_activity' => 0]);
     DB::table('cache')->insert(['key' => 'synthetic', 'value' => 'synthetic', 'expiration' => 0]);
     DB::table('cache_locks')->insert(['key' => 'synthetic', 'owner' => 'synthetic', 'expiration' => 0]);
+    DB::insert("WITH u AS (INSERT INTO users (email, password, display_name, status) VALUES ('restore@example.test', 'x', 'Restore', 'active') RETURNING id)
+        INSERT INTO account_tokens (user_id, purpose, token_hash, expires_at) SELECT id, 'password_reset', sha256('synthetic'), now() + interval '1 hour' FROM u");
 
     $cluster->snapshot();
     consumeFixture($auth);
@@ -91,7 +93,8 @@ it('fences a restored authorization and a previously used attempt even when its 
     expect(fn () => $cluster->connect(RecoveryDatabase::DATABASE, RecoveryDatabase::RUNTIME, RecoveryDatabase::INITIAL_PASSWORD))
         ->toThrow(PDOException::class);
     $owner = DB::connection('recovery');
-    expect($owner->table('local_authorizations')->where('id', $auth)->value('revocation_reason'))->toBe('restore_recovery')
+    expect((int) $owner->table('account_tokens')->whereNull('used_at')->count())->toBe(0)
+        ->and($owner->table('local_authorizations')->where('id', $auth)->value('revocation_reason'))->toBe('restore_recovery')
         ->and($owner->table('local_authorizations')->where('id', $auth)->value('sealed_response'))->toBeNull()
         ->and((int) $owner->table('signing_attempts')->where('status', 'reconciliation_required')->where('integrity_hold', true)->count())->toBe(3)
         ->and($owner->table('engine_dispatches')->where('id', $dispatch)->value('outcome'))->toBe('unknown')

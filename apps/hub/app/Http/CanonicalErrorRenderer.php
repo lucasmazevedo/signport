@@ -32,6 +32,11 @@ use Throwable;
  */
 final class CanonicalErrorRenderer
 {
+    private const string NOT_FOUND_PAGE = '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
+        .'<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">'
+        .'<title>Página não encontrada</title></head><body><main><h1>Página não encontrada</h1>'
+        .'<p><a href="/">Voltar ao início</a></p></main></body></html>';
+
     public static function render(Throwable $e, Request $request): Response
     {
         $code = self::code($e);
@@ -52,6 +57,17 @@ final class CanonicalErrorRenderer
 
                 return $page;
             }
+        }
+
+        // Someone who mistyped an address in a browser gets words and a way back; programs keep the canonical error.
+        // The page is static: no script, style, session or anything taken from the request.
+        if ($code === ErrorCode::NotFound && $request->headers->get('Sec-Fetch-Dest') === 'document' && ! $request->is('api/*', '.well-known/*')) {
+            return new Response(self::NOT_FOUND_PAGE, 404, $headers + [
+                'Content-Type' => 'text/html; charset=UTF-8',
+                'Content-Security-Policy' => "default-src 'none'; img-src data:; base-uri 'none'; frame-ancestors 'none'",
+                'X-Content-Type-Options' => 'nosniff',
+                'Referrer-Policy' => 'no-referrer',
+            ]);
         }
 
         return new JsonResponse([

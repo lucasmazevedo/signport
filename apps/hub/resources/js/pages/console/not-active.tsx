@@ -10,6 +10,7 @@ export default function NotActive() {
   const { urls } = usePage<SharedProps>().props;
   return (
     <ConsoleLayout title={t.console.notActiveTitle}>
+      <h1 className="mb-8 text-2xl font-semibold tracking-tight">{t.console.title}</h1>
       <EmptyState icon={Lock} title={t.console.notActiveTitle} body={t.console.notActiveBody} />
       <div className="mt-6 flex justify-center">
         <Button asChild variant="secondary">

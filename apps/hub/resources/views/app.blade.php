@@ -7,6 +7,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
+@if (Illuminate\Support\Facades\Vite::cspNonce())
+<meta property="csp-nonce" nonce="{{ Illuminate\Support\Facades\Vite::cspNonce() }}">
+@endif
+@viteReactRefresh
 @vite('resources/js/app.tsx')
 @inertiaHead
 </head>

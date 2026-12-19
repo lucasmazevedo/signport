@@ -44,7 +44,7 @@ final readonly class AccountMailHandler implements OutboxHandler
         }
         $verification = $kind === AccountService::MAIL_VERIFY;
         $row = $this->database->selectOne(
-            'SELECT email, display_name, status FROM users WHERE id = ?',
+            'SELECT email, status FROM users WHERE id = ?',
             [$userId],
         );
         if ($row === null) {
@@ -57,11 +57,11 @@ final readonly class AccountMailHandler implements OutboxHandler
         }
         $token = $this->tokens->issue($userId, $verification ? AccountTokens::VERIFICATION : AccountTokens::RESET, $verification ? $this->verificationTtl : $this->resetTtl);
         $path = $verification ? '/verificar-email' : '/redefinir-senha';
-        $link = $this->appOrigin.$path.'?token='.$token;
+        $link = $this->appOrigin.$path.'#token='.$token;
         $subject = $verification ? 'Confirme seu e-mail no SignPort' : 'Redefinição de senha no SignPort';
         $lead = $verification ? 'Confirme seu e-mail para ativar a conta.' : 'Recebemos um pedido para redefinir sua senha.';
         $hours = (int) round(($verification ? $this->verificationTtl : $this->resetTtl) / 3600);
-        $body = "Olá, {$user->string('display_name')}.\n\n$lead\n\n$link\n\nO link vale por $hours hora(s) e só pode ser usado uma vez. Se você não pediu isso, ignore esta mensagem.\n\nAmbiente de desenvolvimento do SignPort.\n";
+        $body = "Olá.\n\n$lead\n\n$link\n\nO link vale por $hours hora(s) e só pode ser usado uma vez. Se você não pediu isso, ignore esta mensagem.\n\nAmbiente de desenvolvimento do SignPort.\n";
         $address = $user->string('email');
         $this->mailer->raw($body, static function (Message $message) use ($address, $subject): void {
             $message->to($address)->subject($subject);

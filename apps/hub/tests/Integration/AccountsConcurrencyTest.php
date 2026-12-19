@@ -43,7 +43,7 @@ function waitingSessions(int $sessions): void
 
 function pendingUser(): string
 {
-    $id = (string) DB::selectOne("INSERT INTO users (email, password, display_name, status) VALUES ('race@example.test', 'x', 'Race', 'pending') RETURNING id")->id;
+    $id = (string) DB::selectOne("INSERT INTO users (email, password, display_name, status) VALUES ('race@example.test', ?, 'Race', 'pending') RETURNING id", [app('hash')->make(CONCURRENT_PASSWORD)])->id;
 
     return $id;
 }
@@ -52,8 +52,8 @@ it('lets one of two simultaneous uses of a verification token win, with one work
     $user = pendingUser();
     $token = app(AccountTokens::class)->issue($user, AccountTokens::VERIFICATION, 3600);
     $this->other->exec('BEGIN; LOCK TABLE account_tokens IN EXCLUSIVE MODE');
-    $one = accountChild($this->hub, 'verify', $token);
-    $two = accountChild($this->hub, 'verify', $token);
+    $one = accountChild($this->hub, 'verify', $token, CONCURRENT_PASSWORD);
+    $two = accountChild($this->hub, 'verify', $token, CONCURRENT_PASSWORD);
     waitingSessions(2);
     $this->other->exec('COMMIT');
     $answers = [$one->line(), $two->line()];

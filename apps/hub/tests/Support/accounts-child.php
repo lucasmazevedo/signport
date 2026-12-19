@@ -21,7 +21,7 @@ $app->make(Kernel::class)->bootstrap();
 config()->set('signport.operating_mode', 'testing');
 [, $action, $first] = $argv;
 $answer = match ($action) {
-    'verify' => $app->make(AccountService::class)->verifyEmail($first) ? 'true' : 'false',
+    'verify' => $app->make(AccountService::class)->verifyEmail($first, $argv[3]) === AccountService::VERIFIED ? 'true' : 'false',
     'reset' => $app->make(AccountService::class)->resetPassword($first, $argv[3]) ? 'true' : 'false',
     'provision' => $app->make(Connection::class)->transaction(function () use ($app, $first): string {
         $app->make(Workspaces::class)->provisionPersonal($first);

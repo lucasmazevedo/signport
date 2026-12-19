@@ -57,7 +57,8 @@ function UserMenu() {
   if (!auth.user) return null;
   const initial = auth.user.name.trim().charAt(0).toUpperCase() || "?";
   return (
-    <Menu.Root>
+    // Not modal: the modal mode injects a <style> element to lock scrolling, which the CSP refuses.
+    <Menu.Root modal={false}>
       <Menu.Trigger
         aria-label={t.common.userMenu}
         className="flex h-10 items-center gap-2 rounded-control px-2 hover:bg-canvas"

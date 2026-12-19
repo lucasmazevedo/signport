@@ -128,11 +128,21 @@ describe("auth pages", () => {
     expect(posted[0]?.url).toBe("/cadastro");
   });
 
-  it("the verification page only confirms on an explicit click, never on load", async () => {
+  it("the verification page sends nothing on load, then the token with the password", async () => {
     render(<Verify token="abc" />);
     expect(posted).toEqual([]);
+    await userEvent.type(screen.getByLabelText("Senha"), "uma-senha-longa-1");
     await userEvent.click(screen.getByRole("button", { name: "Confirmar e-mail" }));
-    expect(posted).toEqual([{ url: "/verificar-email", data: { token: "abc" } }]);
+    expect(posted).toEqual([{ url: "/verificar-email", data: { token: "abc", password: "uma-senha-longa-1" } }]);
+  });
+
+  it("the verification page reads the token from the URL fragment", async () => {
+    window.location.hash = "#token=from-fragment";
+    render(<Verify token="" />);
+    await userEvent.type(screen.getByLabelText("Senha"), "uma-senha-longa-1");
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar e-mail" }));
+    expect(posted[0]?.data).toMatchObject({ token: "from-fragment" });
+    window.location.hash = "";
   });
 
   it("the verification page cannot be confirmed without a token", () => {

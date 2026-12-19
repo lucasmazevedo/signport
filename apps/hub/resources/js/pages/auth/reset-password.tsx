@@ -1,6 +1,7 @@
 import { useForm } from "@inertiajs/react";
 import { t } from "@/i18n/pt-BR";
 import { AuthLayout } from "@/layouts/auth-layout";
+import { useFragmentToken } from "@/lib/fragment-token";
 import { Alert } from "@/ui/alert";
 import { Button } from "@/ui/button";
 import { Field } from "@/ui/field";
@@ -8,7 +9,7 @@ import { Field } from "@/ui/field";
 type Props = { token: string; invalid?: boolean; errors?: Record<string, string> };
 
 export default function ResetPassword({ token, invalid = false, errors = {} }: Props) {
-  const form = useForm({ token, password: "", password_confirmation: "" });
+  const form = useForm({ token: useFragmentToken(token), password: "", password_confirmation: "" });
   return (
     <AuthLayout title={t.auth.resetTitle}>
       <form

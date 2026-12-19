@@ -55,23 +55,24 @@ final readonly class Outbox
         });
     }
 
-    public function markSent(string $id): void
+    /** `$attempts` identifies the claim: a worker whose lease was taken over changes nothing. */
+    public function markSent(string $id, int $attempts): void
     {
-        $this->database->update("UPDATE outbox_events SET status = 'sent', sent_at = now(), locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending'", [$id]);
+        $this->database->update("UPDATE outbox_events SET status = 'sent', sent_at = now(), locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND attempts = ?", [$id, $attempts]);
     }
 
     /** Back to pending after a delay that grows with the attempts, or failed for good. */
     public function markFailure(string $id, string $code, int $attempts, int $maxAttempts): bool
     {
         if ($attempts >= $maxAttempts) {
-            $this->database->update("UPDATE outbox_events SET status = 'failed', locked_until = NULL, last_error = ? WHERE id = ? AND status = 'pending'", [$code, $id]);
+            $this->database->update("UPDATE outbox_events SET status = 'failed', locked_until = NULL, last_error = ? WHERE id = ? AND status = 'pending' AND attempts = ?", [$code, $id, $attempts]);
 
             return true;
         }
         $delay = min(3600, 30 * (2 ** ($attempts - 1)));
         $this->database->update(
-            "UPDATE outbox_events SET available_at = now() + make_interval(secs => ?), locked_until = NULL, last_error = ? WHERE id = ? AND status = 'pending'",
-            [$delay, $code, $id],
+            "UPDATE outbox_events SET available_at = now() + make_interval(secs => ?), locked_until = NULL, last_error = ? WHERE id = ? AND status = 'pending' AND attempts = ?",
+            [$delay, $code, $id, $attempts],
         );
 
         return false;

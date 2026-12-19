@@ -18,13 +18,16 @@ final readonly class RequireSession
 {
     public const string USER = 'user_id';
 
+    public const string GENERATION = 'session_generation';
+
     public function __construct(private Accounts $accounts) {}
 
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next): Response
     {
         $userId = $request->session()->get(self::USER);
-        if (! is_string($userId) || ! $this->accounts->isActive($userId)) {
+        $generation = $request->session()->get(self::GENERATION);
+        if (! is_string($userId) || ! is_int($generation) || ! $this->accounts->sessionCurrent($userId, $generation)) {
             $request->session()->invalidate();
             throw new AuthenticationException;
         }

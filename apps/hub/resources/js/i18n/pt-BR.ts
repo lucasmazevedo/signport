@@ -38,7 +38,8 @@ export const t = {
     resendSubmit: "Reenviar",
     resendNeutral: "Se houver uma confirmação pendente para este endereço, enviamos um novo link.",
     verifyConfirm: "Confirmar e-mail",
-    verifyConfirmBody: "Confirme que este endereço é seu para ativar a conta.",
+    verifyConfirmBody:
+      "Para ativar a conta, digite a senha que você escolheu no cadastro. Se não a lembra ou não fez o cadastro, cadastre-se novamente.",
     verifyDone: "E-mail confirmado. Você já pode entrar.",
     verifyInvalid: "Este link não é mais válido. Peça um novo.",
     recoverTitle: "Recuperar senha",
@@ -86,6 +87,7 @@ export const t = {
     signOutEverywhereDone: "Todas as sessões foram encerradas.",
   },
   console: {
+    title: "Console",
     notActiveTitle: "Acesso de desenvolvedor não ativado",
     notActiveBody:
       "O Console é para quem integra o SignPort a outros sistemas. A ativação é feita pelo administrador do espaço de trabalho e ainda não está disponível nesta etapa.",

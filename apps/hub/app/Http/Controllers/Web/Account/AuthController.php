@@ -33,7 +33,7 @@ final readonly class AuthController
     {
         $email = $this->text($request, 'email', 254);
         $password = $this->text($request, 'password', 1024);
-        $this->limit('login-address|'.hash('sha256', strtolower($email)), config()->integer('signport.login_attempts_per_minute'), 60);
+        $this->limit('login-address|'.self::addressKey($email), config()->integer('signport.login_attempts_per_minute'), 60);
         $this->limit('login-network|'.$this->network($request), 30, 60);
         $user = $this->accounts->login($email, $password);
         if ($user === null) {
@@ -81,7 +81,7 @@ final readonly class AuthController
         $this->limit('register|'.$this->network($request), config()->integer('signport.registrations_per_hour_per_network'), 3600);
         $password = $this->text($request, 'password', 1024);
         // Registering a pending address again sends its link again, so the same limit per address applies here.
-        $this->limit('verify-address|'.hash('sha256', strtolower($this->text($request, 'email', 254))), config()->integer('signport.account_requests_per_hour_per_address'), 3600);
+        $this->limit('verify-address|'.self::addressKey($this->text($request, 'email', 254)), config()->integer('signport.account_requests_per_hour_per_address'), 3600);
         if ($password !== $this->text($request, 'password_confirmation', 1024)) {
             return Inertia::render('auth/register', ['errors' => ['password' => 'As senhas não são iguais.']]);
         }
@@ -98,17 +98,21 @@ final readonly class AuthController
     /** Opens the link of the e-mail. It spends nothing: a mail scanner that follows the link changes no state. */
     public function showVerify(Request $request): Response
     {
-        $token = $request->query('token');
-
-        return Inertia::render('auth/verify', ['token' => is_string($token) && strlen($token) <= 64 ? $token : '']);
+        // The token is in the URL fragment, which the browser never sends: it reaches no access log.
+        return Inertia::render('auth/verify', ['token' => '']);
     }
 
     public function verify(Request $request): Response
     {
         $this->limit('verify|'.$this->network($request), 30, 3600);
-        $ok = $this->accounts->verifyEmail($this->text($request, 'token', 64));
+        $token = $this->text($request, 'token', 64);
+        $this->limit('verify-token|'.hash('sha256', $token), 10, 3600);
 
-        return Inertia::render('auth/notice', ['kind' => $ok ? 'verified' : 'verify-invalid']);
+        return match ($this->accounts->verifyEmail($token, $this->text($request, 'password', 1024))) {
+            AccountService::VERIFIED => Inertia::render('auth/notice', ['kind' => 'verified']),
+            AccountService::WRONG_PASSWORD => Inertia::render('auth/verify', ['token' => $token, 'errors' => ['password' => 'Essa não é a senha deste cadastro.']]),
+            default => Inertia::render('auth/notice', ['kind' => 'verify-invalid']),
+        };
     }
 
     public function showResend(): Response
@@ -120,7 +124,7 @@ final readonly class AuthController
     {
         $email = $this->text($request, 'email', 254);
         $this->limit('verify-resend-network|'.$this->network($request), 20, 3600);
-        $this->limit('verify-address|'.hash('sha256', strtolower($email)), config()->integer('signport.account_requests_per_hour_per_address'), 3600);
+        $this->limit('verify-address|'.self::addressKey($email), config()->integer('signport.account_requests_per_hour_per_address'), 3600);
         $this->accounts->resendVerification($email);
 
         // The same page whatever the address is.
@@ -136,17 +140,15 @@ final readonly class AuthController
     {
         $email = $this->text($request, 'email', 254);
         $this->limit('reset-network|'.$this->network($request), 20, 3600);
-        $this->limit('reset-address|'.hash('sha256', strtolower($email)), config()->integer('signport.account_requests_per_hour_per_address'), 3600);
+        $this->limit('reset-address|'.self::addressKey($email), config()->integer('signport.account_requests_per_hour_per_address'), 3600);
         $this->accounts->requestReset($email);
 
         return Inertia::render('auth/notice', ['kind' => 'recover-sent']);
     }
 
-    public function showReset(Request $request): Response
+    public function showReset(): Response
     {
-        $token = $request->query('token');
-
-        return Inertia::render('auth/reset-password', ['token' => is_string($token) && strlen($token) <= 64 ? $token : '']);
+        return Inertia::render('auth/reset-password', ['token' => '']);
     }
 
     public function reset(Request $request): Response
@@ -164,6 +166,12 @@ final readonly class AuthController
         }
 
         return $ok ? Inertia::render('auth/notice', ['kind' => 'reset-done']) : Inertia::render('auth/reset-password', ['token' => $token, 'invalid' => true]);
+    }
+
+    /** The same key for every spelling that the database treats as one address (case, surrounding space). */
+    public static function addressKey(string $email): string
+    {
+        return hash('sha256', mb_strtolower(trim($email)));
     }
 
     private function registration(): string

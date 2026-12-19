@@ -7,8 +7,10 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Http\Surfaces;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Vite;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -22,8 +24,13 @@ final class WebSecurity
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next): Response
     {
-        $response = $next($request);
         [$sources, $connect] = $this->development();
+        if ($sources !== '') {
+            // Only with the dev server: its React preamble is an inline script and it adds <style> elements. Both carry
+            // this nonce, chosen before the page is rendered.
+            $sources .= " 'nonce-".Vite::useCspNonce()."'";
+        }
+        $response = $next($request);
         $response->headers->set('Content-Security-Policy', implode('; ', [
             "default-src 'none'",
             "script-src 'self'$sources",
@@ -41,7 +48,9 @@ final class WebSecurity
         $response->headers->set('X-Content-Type-Options', 'nosniff');
         $response->headers->set('Referrer-Policy', 'no-referrer');
         // Readable by the page's own script, which sends it back in X-XSRF-TOKEN.
-        $response->headers->setCookie(Cookie::create('XSRF-TOKEN', $request->session()->token(), 0, '/', null, true, false, false, Cookie::SAMESITE_STRICT));
+        // In the single-domain profile the Console's cookie is scoped to its path, so it does not replace the App's.
+        $path = SelectSurface::of($request) === Surfaces::CONSOLE ? (app(Surfaces::class)->consolePrefix() ?: '/') : '/';
+        $response->headers->setCookie(Cookie::create('XSRF-TOKEN', $request->session()->token(), 0, $path, null, true, false, false, Cookie::SAMESITE_STRICT));
 
         return $response;
     }

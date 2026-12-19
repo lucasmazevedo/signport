@@ -30,10 +30,11 @@ final readonly class OutboxWorker
     public function runOnce(int $limit = 20): array
     {
         $counts = ['sent' => 0, 'retried' => 0, 'failed' => 0];
-        foreach ($this->outbox->claim($limit, $this->leaseSeconds) as $event) {
+        // One claim at a time: a lease then has to cover one delivery, not a whole batch.
+        for ($done = 0; $done < $limit && ($event = $this->outbox->claim(1, $this->leaseSeconds)[0] ?? null) !== null; $done++) {
             try {
                 $this->handlerFor($event['kind'])->handle($event['kind'], $event['payload']);
-                $this->outbox->markSent($event['id']);
+                $this->outbox->markSent($event['id'], $event['attempts']);
                 $counts['sent']++;
             } catch (Throwable $e) {
                 $code = 'E_'.strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '_', (new \ReflectionClass($e))->getShortName()) ?? 'ERROR', 0, 40));

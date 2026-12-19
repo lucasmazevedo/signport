@@ -31,6 +31,8 @@ const WEB_PASSWORD = 'synthetic correct horse battery';
 const CONSOLE_ORIGIN = Hub::ORIGIN; // single-domain profile: the Console is under /console
 
 beforeEach(function (): void {
+    // A dev server running on this machine must not change what the tests see.
+    app()->usePublicPath(storage_path('framework/no-public'));
     $this->withoutVite();
     Hub::fresh();
     config()->set('signport.registration', 'open');
@@ -91,7 +93,7 @@ function deliveredToken(): string
 {
     expect(app(OutboxWorker::class)->runOnce()['failed'])->toBe(0);
     $messages = Mail::mailer('array')->getSymfonyTransport()->messages();
-    preg_match('#token=([A-Za-z0-9_-]{43})#', quoted_printable_decode($messages->last()->getOriginalMessage()->toString()), $found);
+    preg_match('~#token=([A-Za-z0-9_-]{43})~', quoted_printable_decode($messages->last()->getOriginalMessage()->toString()), $found);
 
     return $found[1];
 }
@@ -100,8 +102,8 @@ function verifiedUser(string $email = 'ana@example.test'): void
 {
     registerUser($email);
     $token = deliveredToken();
-    open('/verificar-email?token='.$token);
-    web('POST', '/verificar-email', ['token' => $token])->assertOk();
+    open('/verificar-email');
+    web('POST', '/verificar-email', ['token' => $token, 'password' => WEB_PASSWORD])->assertOk();
 }
 
 function signInWeb(string $email = 'ana@example.test', string $password = WEB_PASSWORD, string $prefix = ''): TestResponse
@@ -128,9 +130,9 @@ it('registers pending, provisions nothing before the address is verified, and th
         ->and(DB::table('account_tokens')->count())->toBe(0); // the token is made when the message is sent
     $token = deliveredToken();
     // Opening the link changes nothing: a mail scanner that follows it does not verify the address.
-    open('/verificar-email?token='.$token);
+    open('/verificar-email');
     expect(DB::table('users')->where('id', $user->id)->value('status'))->toBe('pending');
-    $kind = page(web('POST', '/verificar-email', ['token' => $token]))['props']['kind'];
+    $kind = page(web('POST', '/verificar-email', ['token' => $token, 'password' => WEB_PASSWORD]))['props']['kind'];
     expect($kind)->toBe('verified')
         ->and(DB::table('users')->where('id', $user->id)->value('status'))->toBe('active')
         ->and(DB::table('tenants')->where('owner_user_id', $user->id)->where('kind', 'personal')->count())->toBe(1);
@@ -142,9 +144,9 @@ it('registers pending, provisions nothing before the address is verified, and th
 it('spends a verification token once', function (): void {
     registerUser();
     $token = deliveredToken();
-    open('/verificar-email?token='.$token);
-    expect(page(web('POST', '/verificar-email', ['token' => $token]))['props']['kind'])->toBe('verified');
-    expect(page(web('POST', '/verificar-email', ['token' => $token]))['props']['kind'])->toBe('verify-invalid')
+    open('/verificar-email');
+    expect(page(web('POST', '/verificar-email', ['token' => $token, 'password' => WEB_PASSWORD]))['props']['kind'])->toBe('verified');
+    expect(page(web('POST', '/verificar-email', ['token' => $token, 'password' => WEB_PASSWORD]))['props']['kind'])->toBe('verify-invalid')
         ->and(DB::table('tenants')->where('kind', 'personal')->count())->toBe(1);
 });
 
@@ -152,12 +154,12 @@ it('refuses an expired token and a token of another purpose', function (): void 
     registerUser();
     $user = DB::table('users')->first();
     DB::insert("INSERT INTO account_tokens (user_id, purpose, token_hash, created_at, expires_at) VALUES (?, 'email_verification', decode(?, 'hex'), now() - interval '2 hours', now() - interval '1 hour')", [$user->id, hash('sha256', str_repeat('a', 43))]);
-    open('/verificar-email?token='.str_repeat('a', 43));
-    expect(page(web('POST', '/verificar-email', ['token' => str_repeat('a', 43)]))['props']['kind'])->toBe('verify-invalid')
+    open('/verificar-email');
+    expect(page(web('POST', '/verificar-email', ['token' => str_repeat('a', 43), 'password' => WEB_PASSWORD]))['props']['kind'])->toBe('verify-invalid')
         ->and(DB::table('users')->where('id', $user->id)->value('status'))->toBe('pending');
     // A verification token is no reset token.
     $token = deliveredToken();
-    open('/redefinir-senha?token='.$token);
+    open('/redefinir-senha');
     web('POST', '/redefinir-senha', ['token' => $token, 'password' => WEB_PASSWORD.'x', 'password_confirmation' => WEB_PASSWORD.'x']);
     expect(DB::table('users')->where('id', $user->id)->value('status'))->toBe('pending');
 });
@@ -214,6 +216,16 @@ it('serves the home page to a signed-in user and sends a visitor to the sign-in 
         ->and($page['props']['development'])->toBeTrue();
 });
 
+it('sends a page left open past its session to sign-in, without executing what it asked for', function (): void {
+    verifiedUser();
+    signInWeb();
+    Browser::$cookies = [];
+    Browser::$csrf = 'token of the expired session';
+    $response = web('PUT', '/configuracoes/perfil', ['name' => 'Outro']);
+    expect($response->getStatusCode())->toBe(303)->and($response->headers->get('Location'))->toEndWith('/entrar')
+        ->and(DB::table('users')->value('display_name'))->not->toBe('Outro');
+});
+
 it('requires the CSRF token on every state change', function (): void {
     verifiedUser();
     signInWeb();
@@ -258,8 +270,8 @@ it('refuses a verification token for an account that is not pending, so a suspen
     registerUser();
     $token = deliveredToken();
     DB::update("UPDATE users SET status = 'suspended'");
-    open('/verificar-email?token='.$token);
-    expect(page(web('POST', '/verificar-email', ['token' => $token]))['props']['kind'])->toBe('verify-invalid')
+    open('/verificar-email');
+    expect(page(web('POST', '/verificar-email', ['token' => $token, 'password' => WEB_PASSWORD]))['props']['kind'])->toBe('verify-invalid')
         ->and(DB::selectOne('SELECT status FROM users')->status)->toBe('suspended')
         ->and(DB::table('tenants')->where('kind', 'personal')->count())->toBe(0);
 });
@@ -279,10 +291,10 @@ it('ends an earlier verification or reset link when a new one is issued', functi
     registerUser(); // the same pending address again: a new link, and the first one ends
     $second = deliveredToken();
     expect($second)->not->toBe($first);
-    open('/verificar-email?token='.$first);
-    expect(page(web('POST', '/verificar-email', ['token' => $first]))['props']['kind'])->toBe('verify-invalid');
-    open('/verificar-email?token='.$second);
-    expect(page(web('POST', '/verificar-email', ['token' => $second]))['props']['kind'])->toBe('verified');
+    open('/verificar-email');
+    expect(page(web('POST', '/verificar-email', ['token' => $first, 'password' => WEB_PASSWORD]))['props']['kind'])->toBe('verify-invalid');
+    open('/verificar-email');
+    expect(page(web('POST', '/verificar-email', ['token' => $second, 'password' => WEB_PASSWORD]))['props']['kind'])->toBe('verified');
 });
 
 it('sends the confirmation again to a pending address only, with the same answer for every address', function (): void {
@@ -302,8 +314,8 @@ it('sends the confirmation again to a pending address only, with the same answer
         ->and($answer("bad\0address"))->toBe($pending)
         ->and(DB::table('outbox_events')->count())->toBe(1);
     $token = deliveredToken();
-    open('/verificar-email?token='.$token);
-    expect(page(web('POST', '/verificar-email', ['token' => $token]))['props']['kind'])->toBe('verified');
+    open('/verificar-email');
+    expect(page(web('POST', '/verificar-email', ['token' => $token, 'password' => WEB_PASSWORD]))['props']['kind'])->toBe('verified');
 });
 
 it('limits how often one address can be asked for another confirmation', function (): void {
@@ -312,6 +324,92 @@ it('limits how often one address can be asked for another confirmation', functio
     web('POST', '/reenviar-confirmacao', ['email' => 'x@example.test'])->assertOk();
     web('POST', '/reenviar-confirmacao', ['email' => 'x@example.test'])->assertOk();
     web('POST', '/reenviar-confirmacao', ['email' => 'x@example.test'])->assertStatus(429);
+});
+
+it('cannot be pre-empted by someone who registered the address first', function (): void {
+    registerUser('victim@example.test', 'Atacante'); // the attacker chooses WEB_PASSWORD
+    DB::table('outbox_events')->delete();
+    $own = 'the password of the owner of the address';
+    open('/cadastro');
+    web('POST', '/cadastro', ['name' => 'Vítima', 'email' => 'victim@example.test', 'password' => $own, 'password_confirmation' => $own])->assertOk();
+    $token = deliveredToken();
+    open('/verificar-email');
+    web('POST', '/verificar-email', ['token' => $token, 'password' => $own])->assertOk();
+    expect(DB::selectOne('SELECT status, display_name FROM users')->display_name)->toBe('Vítima');
+    Browser::$cookies = [];
+    expect(page(signInWeb('victim@example.test', WEB_PASSWORD))['props']['failed'] ?? null)->toBeTrue()
+        ->and(signInWeb('victim@example.test', $own)->getStatusCode())->toBe(303);
+});
+
+it('does not activate an account for a link holder who does not know its password, and keeps the link', function (): void {
+    registerUser();
+    $token = deliveredToken();
+    open('/verificar-email');
+    $page = page(web('POST', '/verificar-email', ['token' => $token, 'password' => 'not the chosen password']));
+    expect($page['props']['errors'] ?? [])->toHaveKey('password')
+        ->and(DB::selectOne('SELECT status FROM users')->status)->toBe('pending')
+        ->and(page(web('POST', '/verificar-email', ['token' => $token, 'password' => WEB_PASSWORD]))['props']['kind'])->toBe('verified');
+});
+
+it('ends the sessions of the signer routes too, after sign out everywhere', function (): void {
+    verifiedUser();
+    signInWeb();
+    $stolen = Browser::$cookies;
+    $attempt = '/attempts/00000000-0000-7000-8000-000000000000';
+    expect(web('GET', $attempt)->getStatusCode())->not->toBe(401);
+    Browser::$cookies = [];
+    Browser::$csrf = null;
+    signInWeb();
+    web('POST', '/sair/todos')->assertStatus(303);
+    Browser::$cookies = $stolen;
+    expect(web('GET', $attempt)->getStatusCode())->toBe(401);
+});
+
+it('counts every spelling of an address against one sign-in budget', function (): void {
+    foreach (['a@example.test', ' a@example.test', 'A@Example.test', "a@example.test\n", "\ta@example.test"] as $spelling) {
+        Browser::$cookies = [];
+        Browser::$csrf = null;
+        signInWeb($spelling, 'wrong password!!')->assertOk();
+    }
+    Browser::$cookies = [];
+    Browser::$csrf = null;
+    signInWeb('a@example.test ', 'wrong password!!')->assertStatus(429);
+});
+
+it('reports no reset for an account that is no longer active, and records none', function (): void {
+    verifiedUser();
+    open('/recuperar-senha');
+    web('POST', '/recuperar-senha', ['email' => 'ana@example.test'])->assertOk();
+    $token = deliveredToken();
+    DB::update("UPDATE users SET status = 'suspended'");
+    expect(app(AccountService::class)->resetPassword($token, 'another synthetic password!'))->toBeFalse()
+        ->and(DB::table('audit_events')->where('event_type', 'account.password_reset')->count())->toBe(0);
+});
+
+it('bounds attempts to change the password', function (): void {
+    verifiedUser();
+    signInWeb();
+    $body = ['current_password' => 'not it, no', 'password' => 'another synthetic password!', 'password_confirmation' => 'another synthetic password!'];
+    foreach (range(1, 5) as $_) {
+        web('PUT', '/configuracoes/senha', $body)->assertOk();
+    }
+    web('PUT', '/configuracoes/senha', $body)->assertStatus(429);
+});
+
+it('refuses, without an error, a password of an account whose hash predates Argon2id', function (): void {
+    verifiedUser();
+    DB::update('UPDATE users SET password = ?', [password_hash(WEB_PASSWORD, PASSWORD_BCRYPT)]);
+    expect(page(signInWeb(password: 'wrong password!!'))['props']['failed'] ?? null)->toBeTrue();
+    Browser::$cookies = [];
+    expect(signInWeb()->getStatusCode())->toBe(303);
+});
+
+it('answers a browser at an unknown address with a page, and everyone else with the canonical error', function (): void {
+    $browser = $this->get('https://hub.example.test/nao-existe', ['Sec-Fetch-Dest' => 'document']);
+    expect($browser->getStatusCode())->toBe(404)->and($browser->getContent())->toContain('Página não encontrada')->not->toContain('nao-existe')
+        ->and($browser->headers->get('Content-Security-Policy'))->toContain("default-src 'none'");
+    expect($this->get('https://hub.example.test/nao-existe')->json('code'))->toBe('NOT_FOUND')
+        ->and($this->get('https://hub.example.test/api/v1/nao-existe', ['Sec-Fetch-Dest' => 'document'])->json('code'))->toBe('NOT_FOUND');
 });
 
 it('refuses a password beyond the byte limit before any hashing', function (): void {
@@ -359,7 +457,7 @@ it('recovers a password with a single-use link and ends the old sessions', funct
     $unknown = page(web('POST', '/recuperar-senha', ['email' => 'nobody@example.test']));
     expect($unknown['props'])->toBe($known['props']);
     $token = deliveredToken();
-    open('/redefinir-senha?token='.$token);
+    open('/redefinir-senha');
     $new = 'a brand new synthetic password';
     expect(page(web('POST', '/redefinir-senha', ['token' => $token, 'password' => $new, 'password_confirmation' => $new]))['props']['kind'])->toBe('reset-done');
     expect(page(web('POST', '/redefinir-senha', ['token' => $token, 'password' => $new.'2', 'password_confirmation' => $new.'2']))['props']['invalid'])->toBeTrue();
@@ -463,6 +561,20 @@ it('retries a failing delivery with a growing delay and gives up after the limit
     expect(DB::table('outbox_events')->value('status'))->toBe('failed')
         ->and(DB::table('outbox_events')->value('last_error'))->toMatch('/\AE_[A-Z0-9_]+\z/')
         ->and(DB::table('audit_events')->where('event_type', 'outbox.event_failed')->count())->toBe(1);
+});
+
+it('lets only the current claim record the outcome of a delivery', function (): void {
+    registerUser();
+    $outbox = app(Outbox::class);
+    $stale = $outbox->claim(1, 60)[0];
+    DB::update("UPDATE outbox_events SET locked_until = now() - interval '1 second'");
+    $current = $outbox->claim(1, 60)[0];
+    $outbox->markSent($stale['id'], $stale['attempts']);
+    $outbox->markFailure($stale['id'], 'E_STALE', $stale['attempts'], 1);
+    expect(DB::table('outbox_events')->value('status'))->toBe('pending')
+        ->and(DB::table('outbox_events')->value('locked_until'))->not->toBeNull();
+    $outbox->markSent($current['id'], $current['attempts']);
+    expect(DB::table('outbox_events')->value('status'))->toBe('sent');
 });
 
 it('sends the message only to the address of the account and never keeps the token', function (): void {

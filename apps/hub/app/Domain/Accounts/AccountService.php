@@ -56,8 +56,10 @@ final readonly class AccountService
 
                 return;
             }
-            // A known address: a person who never finished verifying may ask again; an active account is left alone.
-            $known = $this->database->selectOne("SELECT id FROM users WHERE email = ? AND status = 'pending'", [$email]);
+            // A known address: an account that never finished verifying takes the latest name and password, so that whoever
+            // registered first does not decide them. Verification asks for that password, so a link cannot activate an
+            // account with a password its owner did not choose. An active account is left alone.
+            $known = $this->database->selectOne("UPDATE users SET password = ?, display_name = ? WHERE email = ? AND status = 'pending' RETURNING id", [$hash, $name, $email]);
             if ($known !== null) {
                 $userId = Row::of($known)->string('id');
                 $this->outbox->enqueue(self::MAIL_VERIFY, $this->mailKey('verify', $userId), ['user_id' => $userId]);
@@ -78,22 +80,41 @@ final readonly class AccountService
         $this->database->transaction(fn () => $this->outbox->enqueue(self::MAIL_VERIFY, $this->mailKey('verify', $userId), ['user_id' => $userId]));
     }
 
-    /** Spends a verification token; activates the user and provisions the workspace in one transaction. */
-    public function verifyEmail(string $token): bool
+    public const string VERIFIED = 'verified';
+
+    public const string INVALID_LINK = 'invalid';
+
+    public const string WRONG_PASSWORD = 'wrong-password';
+
+    /**
+     * Activates a pending account and provisions its workspace in one transaction. The token proves control of the
+     * address and the password proves that the person holding the link chose the registration being activated; a
+     * wrong password spends nothing.
+     *
+     * @return self::VERIFIED|self::INVALID_LINK|self::WRONG_PASSWORD
+     */
+    public function verifyEmail(string $token, #[SensitiveParameter] string $password): string
     {
-        return $this->database->transaction(function () use ($token): bool {
-            $userId = $this->tokens->spend($token, AccountTokens::VERIFICATION);
+        return $this->database->transaction(function () use ($token, $password): string {
+            $userId = $this->tokens->holder($token, AccountTokens::VERIFICATION);
             if ($userId === null) {
-                return false;
+                return self::INVALID_LINK;
+            }
+            $found = $this->database->selectOne("SELECT password FROM users WHERE id = ? AND status = 'pending' FOR UPDATE", [$userId]);
+            if ($found === null) {
+                return self::INVALID_LINK;
+            }
+            if (! $this->hasher->check($password, Row::of($found)->string('password'))) {
+                return self::WRONG_PASSWORD;
+            }
+            if ($this->tokens->spend($token, AccountTokens::VERIFICATION) === null) {
+                return self::INVALID_LINK;
             }
             $this->database->update("UPDATE users SET status = 'active', email_verified_at = now() WHERE id = ? AND status = 'pending'", [$userId]);
-            if ($this->database->selectOne("SELECT 1 FROM users WHERE id = ? AND status = 'active'", [$userId]) === null) {
-                return false;
-            }
             $this->workspaces->provisionPersonal($userId);
             $this->audit->record(AuditEvent::AccountEmailVerified, ActorType::User, $userId, actorId: $userId);
 
-            return true;
+            return self::VERIFIED;
         });
     }
 
@@ -164,10 +185,13 @@ final readonly class AccountService
             if ($userId === null) {
                 return false;
             }
-            $this->database->update(
+            $changed = $this->database->update(
                 "UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? AND status = 'active'",
                 [$hash, $userId],
             );
+            if ($changed !== 1) {
+                return false;
+            }
             $this->audit->record(AuditEvent::AccountPasswordReset, ActorType::User, $userId, actorId: $userId);
 
             return true;

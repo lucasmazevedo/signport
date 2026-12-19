@@ -349,7 +349,7 @@ $mutations = [
     [$issuance, "\$this->authorizations->ofAuthorization(\$request->tenantId, \$authorizationId, AuthorizationRevocationReason::Security,\n                \$row->string('instant'));", '', $issuanceTests],
     [$jsonRequest, '{16,128}', '{1,128}', $issuanceHttp],
     [$csrf, '! hash_equals($token, $sent)', 'false', $issuanceHttp],
-    [$session, '|| ! $this->accounts->isActive($userId)', '', $issuanceHttp],
+    [$session, '|| ! $this->accounts->sessionCurrent($userId, $generation)', '', $issuanceHttp],
     [$engineTransport, "// No curl number is no proof of anything: some such failures happen after the request left (A4R-04).\n            return new TransportFailure(TransportFailureKind::Other);", 'return new TransportFailure(TransportFailureKind::RequestTooLarge);'],
     // A5 acceptance: claim integrity failures and the single decision instant.
     [$issuance, "throw new IssuanceIntegrityFailure('consent_inconsistent');", "throw new IssuanceRefused(IssuanceRefusal::Conflict, 'consent_inconsistent');", $issuanceTests],
@@ -480,7 +480,18 @@ $surface = 'app/Http/Middleware/SelectSurface.php';
 $webUser = 'app/Http/Middleware/RequireWebUser.php';
 $accountsHttp = ['tests/Integration/AccountsHttpTest.php'];
 $accountsRaces = ['tests/Integration/AccountsConcurrencyTest.php'];
+$outbox = 'app/Infrastructure/Outbox/Outbox.php';
+$tenancyAccounts = 'app/Domain/Tenancy/Accounts.php';
+$restore = 'app/Domain/Installation/RestoreRecovery.php';
+$surfaces = 'app/Http/Surfaces.php';
 $mutations = array_merge($mutations, [
+    [$tenancyAccounts, "AND status = 'active' AND session_generation = ?\"", "AND status = 'active' AND (session_generation = ? OR true)\"", $accountsHttp],
+    [$accountService, 'RETURNING id", [$hash, $name, $email]', 'AND false RETURNING id", [$hash, $name, $email]', $accountsHttp],
+    [$accountService, "if (! \$this->hasher->check(\$password, Row::of(\$found)->string('password'))) {\n                return self::WRONG_PASSWORD;", "if (false) {\n                return self::WRONG_PASSWORD;", $accountsHttp],
+    [$accountService, 'if ($changed !== 1) {', 'if (false) {', $accountsHttp],
+    [$outbox, "locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND attempts = ?", "locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND ? > 0", $accountsHttp],
+    [$restore, 'UPDATE account_tokens SET used_at = now() WHERE used_at IS NULL', 'UPDATE account_tokens SET used_at = now() WHERE false', $recoveryTests],
+    [$surfaces, 'return self::origin($value) ?? throw new \\UnexpectedValueException(', 'return self::origin($value) ?: null; throw new \\UnexpectedValueException(', ['tests/Unit/SurfaceRoutingTest.php']],
     [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND expires_at > now() RETURNING user_id', $accountsHttp],
     [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND used_at IS NULL RETURNING user_id', $accountsHttp],
     [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND used_at IS NULL AND expires_at > now() RETURNING user_id', $accountsHttp],

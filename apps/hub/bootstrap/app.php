@@ -72,6 +72,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
         // Host check of SelectSurface still applies to every request.
         $configured = is_string(config('signport.issuer_origin')) && config('signport.issuer_origin') !== '';
         $surfaces = new Surfaces;
+        $surfaces->apiOrigin();
         $appRoutes = $configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]);
         $appRoutes->group(__DIR__.'/../routes/app.php');
         $consoleRoutes = $configured ? Route::domain($surfaces->consoleHostname())->prefix($surfaces->consolePrefix()) : Route::prefix('/console');

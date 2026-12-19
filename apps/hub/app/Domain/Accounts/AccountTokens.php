@@ -37,6 +37,20 @@ final readonly class AccountTokens
         return $token;
     }
 
+    /** The user of a token that could still be spent, locked until the transaction ends. It spends nothing. */
+    public function holder(string $token, string $purpose): ?string
+    {
+        if (preg_match('/\A[A-Za-z0-9_-]{43}\z/', $token) !== 1) {
+            return null;
+        }
+        $row = $this->database->selectOne(
+            "SELECT user_id FROM account_tokens WHERE token_hash = decode(?, 'hex') AND purpose = ? AND used_at IS NULL AND expires_at > now() FOR UPDATE",
+            [hash('sha256', $token), $purpose],
+        );
+
+        return $row === null ? null : Row::of($row)->string('user_id');
+    }
+
     /**
      * Spends a token. Returns the user it belongs to, or null for a token that is unknown, spent or expired, which
      * the caller reports in one way.

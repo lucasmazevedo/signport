@@ -10,14 +10,16 @@ namespace App\Http\Controllers\Web\Account;
 use App\Domain\Accounts\AccountInvalid;
 use App\Domain\Accounts\AccountService;
 use App\Http\Middleware\RequireWebUser;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 
 final readonly class SettingsController
 {
-    public function __construct(private AccountService $accounts) {}
+    public function __construct(private AccountService $accounts, private RateLimiter $limiter) {}
 
     public function show(): Response
     {
@@ -38,6 +40,12 @@ final readonly class SettingsController
     public function password(Request $request): Response|RedirectResponse
     {
         $userId = RequireWebUser::profile($request)['id'];
+        // Each attempt costs two Argon2id runs and is a guess at the current password, so it is bounded per account.
+        $key = 'password-change|'.$userId;
+        if ($this->limiter->tooManyAttempts($key, 5)) {
+            throw new TooManyRequestsHttpException($this->limiter->availableIn($key));
+        }
+        $this->limiter->hit($key, 60);
         $new = $this->text($request, 'password', 1024);
         if ($new !== $this->text($request, 'password_confirmation', 1024)) {
             return Inertia::render('app/settings', ['errors' => ['password' => 'As senhas não são iguais.']]);

@@ -190,6 +190,8 @@ final readonly class RestoreRecovery
     private function revoke(): array
     {
         $this->authorizations->afterRestore();
+        // A backup can hold a verification or reset token that was used after it was taken.
+        $this->database->update('UPDATE account_tokens SET used_at = now() WHERE used_at IS NULL');
 
         return [];
     }
@@ -229,6 +231,7 @@ final readonly class RestoreRecovery
              UNION ALL SELECT 1 FROM engine_preparations WHERE restore_epoch < ? AND request_state IN ('reserved', 'unresolved')
              UNION ALL SELECT 1 FROM engine_dispatches d JOIN engine_preparations p ON p.tenant_id = d.tenant_id AND p.attempt_id = d.attempt_id
                  WHERE d.outcome = 'pending' AND p.restore_epoch < ?
+             UNION ALL SELECT 1 FROM account_tokens WHERE used_at IS NULL
              UNION ALL SELECT 1 FROM sessions UNION ALL SELECT 1 FROM cache
              UNION ALL SELECT 1 FROM cache_locks UNION ALL SELECT 1 FROM idempotency_records LIMIT 1",
             [$epoch, $epoch, $epoch],

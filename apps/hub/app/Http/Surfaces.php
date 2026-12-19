@@ -25,7 +25,12 @@ final readonly class Surfaces
 
     public function consoleOrigin(): string
     {
-        return self::origin(config('signport.console_origin')) ?? $this->appOrigin();
+        $console = self::configured('signport.console_origin', 'SIGNPORT_CONSOLE_ORIGIN') ?? $this->appOrigin();
+        if ($console !== $this->appOrigin() && explode(':', self::host($console))[0] === $this->appHostname()) {
+            throw new \UnexpectedValueException('SIGNPORT_CONSOLE_ORIGIN must differ from SIGNPORT_ISSUER_ORIGIN by host name, or be unset');
+        }
+
+        return $console;
     }
 
     public function consoleHost(): string
@@ -68,6 +73,22 @@ final readonly class Surfaces
     private static function host(string $origin): string
     {
         return substr($origin, strlen('https://'));
+    }
+
+    public function apiOrigin(): ?string
+    {
+        return self::configured('signport.api_origin', 'SIGNPORT_API_ORIGIN');
+    }
+
+    /** @return string|null null when not set; an exception when set to something that is not an https origin */
+    private static function configured(string $key, string $name): ?string
+    {
+        $value = config($key);
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return self::origin($value) ?? throw new \UnexpectedValueException("$name is not an https origin");
     }
 
     private static function origin(mixed $value): ?string
