@@ -404,6 +404,12 @@ it('searches by part of the name and ignores wildcard characters', function (): 
         ->and(dwPage('/documentos?q=laudo')['props']['filters']['q'])->toBe('laudo');
 });
 
+it('treats a search that is not valid UTF-8 as an empty search, not as an error', function (): void {
+    dwSignIn('ana@example.test');
+    dw('POST', '/documentos', dwPdf('Laudo.pdf'), Streams::pdf(1_000, 'enc'));
+    expect(dwNames(dwPage('/documentos?q=%C3')))->toHaveCount(1);
+});
+
 it('pages through a long list by cursor and falls back to the first page for a cursor that is not ours', function (): void {
     dwSignIn('ana@example.test');
     foreach (range(1, 22) as $i) {

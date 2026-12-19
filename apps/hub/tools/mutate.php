@@ -101,6 +101,9 @@ $library = 'app/Domain/Documents/DocumentLibrary.php';
 $uploadRoutes = 'app/Http/UploadRoutes.php';
 $uploadController = 'app/Http/Controllers/Web/Documents/DocumentUploadController.php';
 $fileController = 'app/Http/Controllers/Web/Documents/DocumentFileController.php';
+$pagesController = 'app/Http/Controllers/Web/Documents/DocumentsController.php';
+$homeController = 'app/Http/Controllers/Web/Account/HomeController.php';
+$postSize = 'app/Http/Middleware/ValidatePostSizeExceptUploads.php';
 $documentMigration = 'database/migrations/2026_12_19_000010_add_document_metadata.php';
 $concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
 $dispatch = ['tests/Integration/EngineDispatchTest.php'];
@@ -409,6 +412,18 @@ $mutations = [
     [$documentMigration, "'id', 'tenant_id', 'type_label_id', 'display_label', 'file_name', 'created_by_user_id', 'created_at');", "'id', 'tenant_id', 'type_label_id', 'display_label', 'created_by_user_id', 'created_at');", $documentTests],
     [$documentMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('archived_at');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('nothing');", $documentTests],
     [$documentMigration, 'FOR EACH ROW EXECUTE FUNCTION document_versions_archived_guard();', 'FOR EACH ROW WHEN (false) EXECUTE FUNCTION document_versions_archived_guard();', $documentTests],
+    [$postSize, '&& UploadRoutes::matches($request) ?', '&& true ?', ['tests/Unit/ValidatePostSizeTest.php']],
+    [$postSize, ': parent::handle($request, $next);', ': $next($request);', ['tests/Unit/ValidatePostSizeTest.php']],
+    [$library, '! mb_check_encoding($search, \'UTF-8\')', 'false', $documentTests],
+    [$pagesController, "&& mb_check_encoding(\$value, 'UTF-8') ? \$value : null;", '? $value : null;', $documentTests],
+    // MVP-2 part B: what the pages show and archive.
+    [$pagesController, "\$archived = \$request->query('estado') === 'arquivados';", '$archived = false;', $documentTests],
+    [$pagesController, "// A cursor that is not one of ours (a stale or edited link): show the first page instead of an error.\n            if (\$refused->refusal !== Refusal::Conflict) {", "// A cursor that is not one of ours (a stale or edited link): show the first page instead of an error.\n            if (false) {", $documentTests],
+    [$pagesController, "// Only a document that is still in use is refused with a reason a person can act on; the rest is an error page.\n            if (\$refused->refusal !== Refusal::Conflict) {", "// Only a document that is still in use is refused with a reason a person can act on; the rest is an error page.\n            if (false) {", $documentTests],
+    [$pagesController, "'viewing' => in_array(\$viewing, \$numbers, true) ? \$viewing : (\$numbers[0] ?? 1),", "'viewing' => \$viewing,", $documentTests],
+    [$pagesController, "\$page = \$this->library->list(\$actor, \$archived, \$search);\n        }", "\$page = \$this->library->list(\$actor, \$archived, \$search, \$cursor);\n        }", $documentTests],
+    [$homeController, 'private const int RECENT = 5;', 'private const int RECENT = 50;', $documentTests],
+    [$homeController, 'if ($refused->refusal !== Refusal::NotFound) {', 'if (false) {', $documentTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],

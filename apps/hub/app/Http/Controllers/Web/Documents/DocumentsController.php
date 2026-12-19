@@ -93,7 +93,8 @@ final readonly class DocumentsController
 
     private static function text(mixed $value): ?string
     {
-        return is_string($value) && $value !== '' ? $value : null;
+        // Text that is not valid UTF-8 is not a name anyone searched for (and could not be sent back to the page as JSON).
+        return is_string($value) && $value !== '' && mb_check_encoding($value, 'UTF-8') ? $value : null;
     }
 
     /** @return array{maxBytes: int} */
