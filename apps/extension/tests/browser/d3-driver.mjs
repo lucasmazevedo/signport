@@ -176,7 +176,16 @@ export async function createKit({ context, extensionId }) {
         for (const origin of held.origins ?? [])
           await chrome.permissions.remove({ origins: [origin] }).catch(() => false);
         await chrome.storage.local.clear();
+        await chrome.storage.session.clear().catch(() => {});
         await chrome.scripting.unregisterContentScripts().catch(() => {});
+        // What is left, so the caller can refuse to start a scenario on a dirty extension.
+        const after = await chrome.permissions.getAll();
+        const stored = (await chrome.storage.local.get("approvals")).approvals;
+        return {
+          origins: after.origins ?? [],
+          approvals: Array.isArray(stored) ? stored : Object.values(stored ?? {}),
+          scripts: await chrome.scripting.getRegisteredContentScripts(),
+        };
       }),
     /** The service worker's own session storage: it is wiped when the extension is reloaded, which makes a reload observable. */
     sessionMarker: {

@@ -28,6 +28,7 @@ export const ID = Object.freeze({
 
 export const STEP = Object.freeze({
   install: "step: install the unpacked extension",
+  probeGranted: "step: the browser granted the probe request",
   refusal: "step: the person refuses the native prompt",
   settingsRevoke: "step: site access removed in the browser's own settings",
   settingsRegrant: "step: site access granted again in the browser's own settings",
@@ -59,7 +60,7 @@ export const MATRIX = Object.freeze([
   row(6, "Text of the native prompt", "observe", [OBSERVE.promptText], {
     ask: "Type the prompt's wording, or 'none' if no prompt appeared",
   }),
-  row(7, "Permission accepted", "scenario", [ID.probe]),
+  row(7, "Permission accepted", "scenario", [ID.probe, STEP.probeGranted]),
   row(8, "Permission refused", "gesture", [STEP.refusal], {
     gesture: "Click Deny (or close) on the native prompt when asked",
   }),

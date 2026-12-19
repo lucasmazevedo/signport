@@ -479,6 +479,8 @@ D3_LIMITED_EXECUTED_PER_TARGET = 25
 D3_LIMITED_EXECUTED_BY_SUITE = {"permissions": 4, "onboarding": 21, "revocation": 0, "reconciliation": 0}
 D3_LIMITED_DEFERRED_PER_TARGET = 14
 D3_LIMITED_DEFERRED_BY_SUITE = {"permissions": 3, "onboarding": 1, "revocation": 6, "reconciliation": 4}
+# The 14 scenarios of level B, by id: the supervisor holds the identities, not only the counts (tied to the catalog by a test).
+D3_LIMITED_DEFERRED_IDS = ["onboarding: the permission request in this browser is observed, never assumed", "permissions: a grant for the default port reaches that origin only", "permissions: a grant for another port reaches that port only", "permissions: subframes and navigation follow the granted origin", "revocation: cancelling the removal changes nothing", "revocation: confirmed removal", "revocation: removal declined in the Desktop still revokes locally", "revocation: registry changed during the removal", "revocation: host disconnects during the removal", "revocation: a double click removes once", "reconciliation: the connection survives a browser restart", "reconciliation: the connection survives a service worker restart", "reconciliation: a permission removed outside the extension deletes the approval", "reconciliation: a new grant does not revive the earlier approval"]
 D3_DEFERRED_FIELDS = ("reason", "missing", "windows", "evidence", "criterion")
 STATUS_HUMAN = "HUMAN_REQUIRED"
 
@@ -534,6 +536,8 @@ def check_d3_limited(evidence, d1_planned):
         listed = [item.get("id") for item in deferred if isinstance(item, dict)]
         if len(listed) != len(deferred) or len(set(listed)) != len(listed):
             problems.append(f"{name}: the deferred scenarios are not unique objects")
+        if sorted(str(item).removeprefix(f"{name}: ") for item in listed) != sorted(D3_LIMITED_DEFERRED_IDS):
+            problems.append(f"{name}: the deferred scenarios are not the 14 fixed by the plan")
         if set(listed) & set(ids):
             problems.append(f"{name}: a scenario is both recorded and deferred")
         for item in deferred:

@@ -10,4 +10,4 @@ matrix and the prompt for the Claude Code of the Windows machine.
 - `matrix.mjs`: the 26 rows and the ids they map to. `steps.mjs`: the scenarios that need a gesture in the browser's own UI.
 
 PowerShell wrappers were not added: they would duplicate `campaign.mjs`, and Node is already a requirement of the extension. Not run on
-Windows yet. It never writes to the repository; evidence goes to `%USERPROFILE%\signport-d3-evidence\<sha8>`.
+Windows yet. It writes nothing tracked in the repository (`prepare` may create the ignored `node_modules` and `.output`); evidence goes to `%USERPROFILE%\signport-d3-evidence\<sha8>-<nonce>`.

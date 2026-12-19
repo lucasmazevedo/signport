@@ -511,7 +511,7 @@ result = {"status": "PASSED", "executed": True, "scope": sys.argv[2], "reasons":
 if sys.argv[2] == "full" and json.loads(sys.argv[4]).get("d3mode") == "limited":
     spec = json.loads(sys.argv[4])
     suites = {"permissions": 4, "onboarding": 21}
-    deferred_by = {"onboarding": 1, "permissions": 3, "revocation": 6, "reconciliation": 4}
+    deferred_ids = json.loads(spec["deferredIds"])
     scenarios = [{"id": "d1 %d" % n, "group": "fixture", "status": "passed"} for n in range(spec["d1"])]
     targets = {}
     for name in ("chrome", "edge"):
@@ -519,11 +519,11 @@ if sys.argv[2] == "full" and json.loads(sys.argv[4]).get("d3mode") == "limited":
             for n in range(number):
                 scenarios.append({"id": "%s %s a%d" % (name, suite, n), "group": "d3-" + suite, "tier": "auto", "target": name, "status": "passed"})
         deferred = []
-        for suite, number in deferred_by.items():
-            for n in range(number):
-                deferred.append({"id": "%s %s h%d" % (name, suite, n), "suite": suite, "tier": "granted", "target": name, "status": "HUMAN_REQUIRED",
-                                 "situation": "not executed", "reason": "no native prompt in headless", "missing": "a visible native prompt",
-                                 "windows": "the Windows matrix row", "evidence": "the properties of the matrix", "criterion": "the assertions hold"})
+        for full in deferred_ids:
+            suite = full.split(":")[0]
+            deferred.append({"id": "%s: %s" % (name, full), "suite": suite, "tier": "granted", "target": name, "status": "HUMAN_REQUIRED",
+                             "situation": "not executed", "reason": "no native prompt in headless", "missing": "a visible native prompt",
+                             "windows": "the Windows matrix row", "evidence": "the properties of the matrix", "criterion": "the assertions hold"})
         targets[name] = {"grant": "not-attempted", "unavailable": [], "deferred": deferred}
     plan = {"mode": "limited", "executed": 25, "deferred": 14, "humanRequired": 7}
     d3 = {"mode": "limited", "plan": plan, "targets": targets, "readiness": "PENDING_HUMAN",
@@ -542,6 +542,8 @@ if sys.argv[2] == "full" and json.loads(sys.argv[4]).get("d3mode") == "limited":
         targets["edge"]["deferred"].pop()
     if mode == "l-defer-status":
         targets["chrome"]["deferred"][0]["status"] = "PASSED"
+    if mode == "l-defer-swapped":
+        targets["chrome"]["deferred"][0]["id"] = "chrome: onboarding: something else"
     if mode == "l-defer-passed-too":
         scenarios.append({"id": targets["chrome"]["deferred"][0]["id"], "group": "d3-revocation", "tier": "granted", "target": "chrome", "status": "passed"})
     if mode == "l-defer-reason":
@@ -635,7 +637,7 @@ class FakeOps:
     def argv(self, mode, isolated, mounted=True, scope="smoke"):
         self.scope = scope
         counts = self.counts if scope == "smoke" else {"passed": 146, "failed": 0, "skipped": 0, "blocked": 0}
-        spec = {"d1": 146, "auto": bc.D3_AUTO_PER_TARGET, "granted": bc.D3_GRANTED_PER_TARGET, "human": bc.D3_HUMAN_LISTED, "d3mode": bc.D3_MODE}
+        spec = {"d1": 146, "auto": bc.D3_AUTO_PER_TARGET, "granted": bc.D3_GRANTED_PER_TARGET, "human": bc.D3_HUMAN_LISTED, "d3mode": bc.D3_MODE, "deferredIds": json.dumps(bc.D3_LIMITED_DEFERRED_IDS)}
         return [PY, "-I", self.script, self.mode, scope, json.dumps(counts), json.dumps(spec)]
 
     def environment(self):
@@ -720,6 +722,7 @@ class LimitedPhase(PhaseBase):
             ("l-fail", "did not pass"),
             ("l-defer-short", "deferred scenarios are not exactly"),
             ("l-defer-status", "not listed as HUMAN_REQUIRED"),
+            ("l-defer-swapped", "not the 14 fixed by the plan"),
             ("l-defer-passed-too", "both recorded and deferred"),
             ("l-defer-reason", "lacks its reason"),
             ("l-defer-suite", "deferred scenarios by suite"),

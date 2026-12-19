@@ -5,8 +5,12 @@ import { describe, expect, it } from "vitest";
 import { deferredScenarios } from "../browser/d3-deferred.mjs";
 import { D3_AUTO, D3_GRANTED } from "../browser/d3-scenarios.mjs";
 import {
+  acceptEvidence,
   buildReport,
+  cleanSlate,
+  mergeRun,
   nativeManifest,
+  ownsProcess,
   PRESETS,
   REAL_REGISTRY,
   REGISTRY,
@@ -157,5 +161,49 @@ describe("sanitizing", () => {
     });
     expect(out).not.toMatch(/Ana/);
     expect(sanitize("x".repeat(1000)).length).toBe(300);
+  });
+});
+
+describe("evidence integrity", () => {
+  it("never lets a later run erase an earlier failure or stop condition", () => {
+    const previous = {
+      results: { a: { status: "failed" }, b: { status: "passed" } },
+      stopCondition: { scenario: "permissions: x" },
+    };
+    const merged = mergeRun(previous, {
+      results: { a: { status: "passed" }, b: { status: "passed" }, c: { status: "passed" } },
+      stopCondition: null,
+    });
+    expect(merged.results.a.status).toBe("failed");
+    expect(merged.results.c.status).toBe("passed");
+    expect(merged.stopCondition).toEqual({ scenario: "permissions: x" });
+    const report = buildReport({ candidate: "c", browsers: { chrome: merged, edge: merged } });
+    expect(report.overall).toBe(STATUS.FAIL);
+  });
+  it("rejects a file of another campaign", () => {
+    expect(acceptEvidence({ nonce: "n1", results: {} }, "n1")).not.toBeNull();
+    expect(acceptEvidence({ nonce: "n0", results: {} }, "n1")).toBeNull();
+    expect(acceptEvidence(null, "n1")).toBeNull();
+    expect(acceptEvidence({ results: {} }, "n1")).toBeNull();
+  });
+  it("owns a process only when image and start time both match", () => {
+    const recorded = { path: "C:\\A\\chrome.exe", started: "1" };
+    expect(ownsProcess(recorded, { path: "c:\\a\\CHROME.exe", started: "1" })).toBe(true);
+    expect(ownsProcess(recorded, { path: "C:\\A\\chrome.exe", started: "2" })).toBe(false);
+    expect(ownsProcess(recorded, { path: "C:\\B\\other.exe", started: "1" })).toBe(false);
+    expect(ownsProcess(recorded, null)).toBe(false);
+    expect(ownsProcess(undefined, recorded)).toBe(false);
+  });
+  it("refuses a scenario on an extension that kept a grant, an approval or a script", () => {
+    expect(cleanSlate({ origins: [], approvals: [], scripts: [] })).toEqual([]);
+    expect(cleanSlate({ origins: ["https://a/*"], approvals: [], scripts: [] })).toHaveLength(1);
+    expect(cleanSlate({ origins: [], approvals: [1], scripts: [1] })).toHaveLength(2);
+    expect(cleanSlate(undefined)).toHaveLength(3);
+  });
+  it("does not mark 'permission accepted' when the browser refused", () => {
+    const row = MATRIX.find((item) => item.row === "W07");
+    expect(rowStatus(row, { [row.ids[0]]: { status: "passed" }, [row.ids[1]]: { status: "failed" } })).toBe(
+      STATUS.FAIL,
+    );
   });
 });

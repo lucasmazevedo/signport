@@ -21,9 +21,13 @@ import { runD3 } from "../d3-run.mjs";
 import { D3_AUTO, D3_GRANTED } from "../d3-scenarios.mjs";
 import { createSystem } from "../system.mjs";
 import {
+  acceptEvidence,
   BROWSERS,
   buildReport,
+  cleanSlate,
+  mergeRun,
   nativeManifest,
+  ownsProcess,
   PRESETS,
   REAL_REGISTRY,
   REGISTRY,
@@ -32,7 +36,7 @@ import {
   sanitize,
   wrapperText,
 } from "./lib.mjs";
-import { ID, OBSERVE } from "./matrix.mjs";
+import { ID, OBSERVE, STEP } from "./matrix.mjs";
 import { STEP_SCENARIOS, say, WAIT_MS } from "./steps.mjs";
 
 // The assisted campaign runs the catalog in the native mode (a person answers the prompt), whatever the automated plan fixes.
@@ -58,10 +62,22 @@ export function regDefault(key) {
   const match = /REG_SZ\s+(.*)$/m.exec(out.stdout);
   return match ? match[1].trim() : "";
 }
-const regAdd = (key, value) => run("reg", ["add", key, "/ve", "/t", "REG_SZ", "/d", value, "/f"]).status === 0;
+const regAdd = (key, value) => run("reg", ["add", key, "/ve", "/t", "REG_SZ", "/d", value]).status === 0; // no /f: a key created since the check fails here instead of being overwritten
 const regDelete = (key) => run("reg", ["delete", key, "/f"]).status === 0;
 const alive = (pid) => run("tasklist", ["/FI", `PID eq ${pid}`, "/NH"]).stdout.includes(String(pid));
-const kill = (pid) => run("taskkill", ["/PID", String(pid), "/T", "/F"]);
+/** Image path and start time of a process, or null: a pid alone can be reused by another process after ours ended. */
+function identityOf(pid) {
+  const query = `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { $p.Path; $p.StartTime.ToFileTimeUtc() }`;
+  const [path, started] = run("powershell", ["-NoProfile", "-Command", query]).stdout.trim().split(/\r?\n/);
+  return path && started ? { path, started } : null;
+}
+/** Kills a process this campaign started, and only it: an identity that no longer matches the recorded one is left alone. */
+function killOwned(record) {
+  if (!record || !alive(record.pid)) return true;
+  if (!ownsProcess(record.identity, identityOf(record.pid))) return false;
+  run("taskkill", ["/PID", String(record.pid), "/T", "/F"]);
+  return !alive(record.pid);
+}
 const portFree = (port) =>
   new Promise((done) => {
     const server = net.createServer();
@@ -75,7 +91,7 @@ function browserInfo(name) {
   const version = run("powershell", [
     "-NoProfile",
     "-Command",
-    `(Get-Item -LiteralPath '${exe}').VersionInfo.ProductVersion`,
+    `(Get-Item -LiteralPath '${exe.replaceAll("'", "''")}').VersionInfo.ProductVersion`,
   ]);
   return { name, found: true, exe, version: version.stdout.trim() };
 }
@@ -145,9 +161,16 @@ function prepare() {
   const head = run("git", ["-C", REPO, "rev-parse", "HEAD"]).stdout.trim();
   if (head !== candidate) throw new Error(`HEAD is ${head}, not the candidate`);
   const work = join(tmpdir(), `${WORK_PREFIX}${randomBytes(4).toString("hex")}`);
+  if (work.includes("%")) throw new Error("a % in the temporary path would be expanded by the host wrapper");
   for (const sub of ["state", "manifests", "presets", "profiles"]) mkdirSync(join(work, sub), { recursive: true });
-  const evidence = resolve(arg("evidence", join(homedir(), "signport-d3-evidence", candidate.slice(0, 8))));
+  const nonce = randomBytes(8).toString("hex");
+  const evidence = resolve(
+    arg("evidence", join(homedir(), "signport-d3-evidence", `${candidate.slice(0, 8)}-${nonce.slice(0, 6)}`)),
+  );
+  if (existsSync(evidence) && readdirSync(evidence).length > 0)
+    throw new Error("the evidence directory is not empty: the evidence of another campaign is never reused");
   mkdirSync(join(evidence, "shots"), { recursive: true });
+  writeFileSync(join(evidence, "campaign.json"), JSON.stringify({ candidate, nonce }));
   if (!existsSync(join(EXTENSION, "node_modules"))) {
     const installed = run("pnpm", ["install", "--frozen-lockfile"], { cwd: EXTENSION, shell: true });
     if (installed.status !== 0) throw new Error("pnpm install --frozen-lockfile failed");
@@ -183,6 +206,7 @@ function prepare() {
   writeFileSync(join(work, "scenario"), JSON.stringify(PRESETS["default-only"]));
   saveState(work, {
     candidate,
+    nonce,
     work,
     evidence,
     artifacts,
@@ -233,7 +257,7 @@ function launch(state, name) {
     },
   );
   child.unref();
-  state.processes[name] = { pid: child.pid, exe: info.exe, version: info.version };
+  state.processes[name] = { pid: child.pid, exe: info.exe, version: info.version, identity: null };
   return child.pid;
 }
 
@@ -248,6 +272,8 @@ async function start() {
   saveState(work, state);
   if (!(await waitFor(() => targets(PORTS[name]), 30_000)))
     throw new Error("the browser did not open its debugging port");
+  state.processes[name].identity = identityOf(state.processes[name].pid);
+  saveState(work, state);
   say(
     `in the ${name} window that opened (a disposable profile): open the extensions page, turn on Developer mode, click "Load unpacked" and choose ${state.artifacts[name].dir}`,
   );
@@ -274,13 +300,29 @@ async function start() {
   state.registrations[name] = { created: true, key: REGISTRY[name], manifest: manifestPath };
   state.ids[name] = id;
   saveState(work, state);
+  const first = join(state.evidence, `results-${name}.json`);
+  const earlier = existsSync(first) ? acceptEvidence(JSON.parse(readFileSync(first, "utf8")), state.nonce) : null;
+  writeFileSync(
+    first,
+    JSON.stringify(
+      {
+        nonce: state.nonce,
+        answers: {},
+        ...earlier,
+        extensionId: id,
+        version: state.processes[name].version,
+        results: { ...earlier?.results, [STEP.install]: { status: "passed", failures: [] } },
+      },
+      null,
+      2,
+    ),
+  );
   out({ ok: true, browser: name, extensionId: id, registration: REGISTRY[name] });
 }
 
 function stopBrowser(state, name) {
   const record = state.processes[name];
-  if (record && alive(record.pid)) kill(record.pid);
-  return !record || !alive(record.pid);
+  return !record || !alive(record.pid) || killOwned(record);
 }
 
 // ---- run ----------------------------------------------------------------------------------------------------------------
@@ -299,6 +341,11 @@ async function runCampaign() {
     current.kit = await createKit({ context: current.context, extensionId: state.ids[name] });
   };
   await attach();
+  // The extension under test must be the candidate's synthetic artifact, not another folder the person loaded.
+  const loaded = await current.kit.worker.manifest();
+  const built = JSON.parse(readFileSync(join(state.artifacts[name].dir, "manifest.json"), "utf8"));
+  if (loaded.name !== built.name || loaded.version !== built.version)
+    throw new Error("the loaded extension is not the candidate's artifact (name or version differs)");
   const space = { dir: work, state: join(work, "state"), registrations: join(work, "manifests") };
   const deps = { clock: { setTimeout, clearTimeout }, fs: createSystem({ hostScript: HOST_SCRIPT }) };
   const results = {};
@@ -314,17 +361,20 @@ async function runCampaign() {
     evidence: {},
     open: async (label) => {
       for (const page of current.context.pages().slice(1)) await page.close().catch(() => {});
-      await current.kit.resetExtension();
+      const dirty = cleanSlate(await current.kit.resetExtension());
+      if (dirty.length > 0) throw new Error(`the extension was not reset between scenarios: ${dirty.join(", ")}`);
       return { space, name: label, session: { kit: async () => current.kit, close: async () => {} } };
     },
     reopen: async (opened) => {
-      const record = loadState(work).processes[name];
-      if (record && alive(record.pid)) kill(record.pid);
-      await current.browser.close().catch(() => {});
       const latest = loadState(work);
+      if (!killOwned(latest.processes[name]))
+        throw new Error("the browser process is not the one this campaign started: not killing it");
+      await current.browser.close().catch(() => {});
       launch(latest, name);
       saveState(work, latest);
       await waitFor(() => targets(PORTS[name]), 30_000);
+      latest.processes[name].identity = identityOf(latest.processes[name].pid);
+      saveState(work, latest);
       await attach();
       opened.session = { kit: async () => current.kit, close: async () => {} };
     },
@@ -338,7 +388,8 @@ async function runCampaign() {
         status: failures.length === 0 ? "passed" : "failed",
         failures: failures.map((text) => sanitize(text, clean(work, state))),
       };
-      if (failures.length > 0 && id.startsWith("permissions:") && !stopCondition)
+      // The stop condition: a failed assertion about the reach of a grant, or about access left after a refusal.
+      if (failures.length > 0 && (id.startsWith("permissions:") || id === STEP.refusal) && !stopCondition)
         stopCondition = { scenario: id, detail: results[id].failures[0] };
     },
     stopped: () => stopCondition !== null,
@@ -347,17 +398,24 @@ async function runCampaign() {
   await runD3(ctx);
   for (const item of before.unavailable ?? [])
     results[item.id.replace(/^[a-z]+: /, "")] = { status: "unavailable", failures: [] };
-  const previous = existsSync(evidenceFile) ? JSON.parse(readFileSync(evidenceFile, "utf8")) : {};
+  results[STEP.probeGranted] = {
+    status: before.grant === "granted" ? "passed" : "failed",
+    failures: before.grant === "granted" ? [] : [`the browser's answer to the request was ${before.grant}`],
+  };
+  const previous = existsSync(evidenceFile)
+    ? acceptEvidence(JSON.parse(readFileSync(evidenceFile, "utf8")), state.nonce)
+    : null;
   const data = {
+    nonce: state.nonce,
     version: state.processes[name]?.version ?? null,
     extensionId: state.ids[name],
     grant: before.grant,
     observations: before.observations,
     results,
-    answers: previous.answers ?? {},
+    answers: previous?.answers ?? {},
     stopCondition,
   };
-  writeFileSync(evidenceFile, JSON.stringify(data, null, 2));
+  writeFileSync(evidenceFile, JSON.stringify(mergeRun(previous, data), null, 2));
   if (stopCondition)
     say(
       `STOP CONDITION: ${stopCondition.scenario}: ${stopCondition.detail}. Do not mitigate; report this to the maintainer.`,
@@ -388,7 +446,11 @@ function answer() {
   const verdict = arg("status", "").toUpperCase();
   if (!["PASS", "FAIL"].includes(verdict)) throw new Error("--status pass|fail");
   const file = join(state.evidence, `results-${name}.json`);
-  const data = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { answers: {}, results: {} };
+  const data = (existsSync(file) ? acceptEvidence(JSON.parse(readFileSync(file, "utf8")), state.nonce) : null) ?? {
+    nonce: state.nonce,
+    answers: {},
+    results: {},
+  };
   data.answers = {
     ...data.answers,
     [id]: { status: verdict, note: sanitize(arg("note", ""), clean(arg("work"), state)) },
@@ -397,15 +459,28 @@ function answer() {
   out({ recorded: id, status: verdict });
 }
 
+/** The campaign's identity: from the work directory while it exists, from the evidence directory after the cleanup removed it. */
+function campaignOf() {
+  const work = arg("work");
+  if (work && existsSync(statePath(work))) return loadState(work);
+  const evidence = resolve(arg("evidence", ""));
+  return { ...JSON.parse(readFileSync(join(evidence, "campaign.json"), "utf8")), evidence };
+}
+
 function report() {
-  const state = loadState(arg("work"));
+  const state = campaignOf();
   const browsers = {};
   for (const name of BROWSERS) {
     const file = join(state.evidence, `results-${name}.json`);
     if (!existsSync(file)) continue;
-    browsers[name] = JSON.parse(readFileSync(file, "utf8"));
+    browsers[name] = acceptEvidence(JSON.parse(readFileSync(file, "utf8")), state.nonce);
+    if (browsers[name] === null) {
+      delete browsers[name]; // the file of another campaign is not evidence: that browser is NOT_RUN
+      continue;
+    }
     const cleanupFile = join(state.evidence, "cleanup.json");
-    if (existsSync(cleanupFile) && JSON.parse(readFileSync(cleanupFile, "utf8")).verified === true)
+    const cleaned = existsSync(cleanupFile) ? JSON.parse(readFileSync(cleanupFile, "utf8")) : null;
+    if (cleaned?.nonce === state.nonce && cleaned.verified === true)
       browsers[name].results["step: cleanup verified"] = { status: "passed", failures: [] };
   }
   const result = buildReport({ candidate: state.candidate, browsers });
@@ -484,7 +559,10 @@ function cleanup() {
     residue.workDirectories.length === 0 &&
     Object.values(residue.testHostKeys).every((value) => value === "absent");
   if (state.evidence)
-    writeFileSync(join(state.evidence, "cleanup.json"), JSON.stringify({ verified, steps, residue }, null, 2));
+    writeFileSync(
+      join(state.evidence, "cleanup.json"),
+      JSON.stringify({ nonce: state.nonce, verified, steps, residue }, null, 2),
+    );
   out({ verified, steps, residue });
   return verified ? 0 : 1;
 }

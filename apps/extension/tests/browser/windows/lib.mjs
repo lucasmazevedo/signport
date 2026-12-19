@@ -143,3 +143,43 @@ export function buildReport({ candidate, browsers, matrix = MATRIX }) {
   out.overall = out.stopCondition ? STATUS.FAIL : worst(all);
   return out;
 }
+
+/**
+ * Evidence is append-only for a failure: a later run can add passes, never erase an earlier FAIL or stop condition, and a file
+ * of another campaign (a different nonce) is not evidence at all.
+ */
+export function acceptEvidence(data, nonce) {
+  return data && typeof data === "object" && data.nonce === nonce ? data : null;
+}
+
+export function mergeRun(previous, current) {
+  const results = { ...current.results };
+  for (const [id, earlier] of Object.entries(previous?.results ?? {})) {
+    if (earlier.status === "failed") results[id] = earlier;
+    else if (results[id] === undefined) results[id] = earlier;
+  }
+  return {
+    ...current,
+    results,
+    answers: { ...(previous?.answers ?? {}), ...(current.answers ?? {}) },
+    stopCondition: previous?.stopCondition ?? current.stopCondition ?? null,
+  };
+}
+
+/** A process is ours only if its image and its start time are the ones recorded when it was launched (a pid alone can be reused). */
+export function ownsProcess(recorded, current) {
+  if (!recorded || !current) return false;
+  return (
+    String(recorded.path).toLowerCase() === String(current.path).toLowerCase() &&
+    String(recorded.started) === String(current.started)
+  );
+}
+
+/** After the reset between two scenarios the extension must hold nothing: no grant, no approval, no script. */
+export function cleanSlate(held) {
+  const problems = [];
+  if ((held?.origins ?? ["?"]).length > 0) problems.push("a granted pattern remains");
+  if ((held?.approvals ?? ["?"]).length > 0) problems.push("an approval remains");
+  if ((held?.scripts ?? ["?"]).length > 0) problems.push("a registered script remains");
+  return problems;
+}

@@ -19,12 +19,13 @@ authorized campaign. A reload is not a version update: a true update is not simu
   Real TLS and DNS would test nothing about this question. (Trusting a certificate authority or editing the hosts file would be a
   system change needing the maintainer's explicit authorization; it is not needed.)
 - **The extension is loaded by a person, once per browser** (Load unpacked), because branded Chrome and Edge no longer load an
-  extension from the command line. Everything else is driven through the browser's debugging port on `127.0.0.1`, which is a
-  measurement channel and not a security change.
+  extension from the command line. Everything else is driven through the browser's debugging port on `127.0.0.1`. That port is an
+  unauthenticated local control channel for as long as it is open (any process of this machine can use it): it is a measurement
+  channel and not a change of the browser's protections, but keep the windows short and run `stop` as soon as a browser is done.
 - **The native prompt is answered by a person** (that is the point). The script waits, then measures what the browser really did:
   the pattern it returned, `permissions.contains`, which frames the extension can script, where the inert script was injected.
 - **Registration is per user (HKCU), not per profile**, and Edge also reads the Chrome key. The campaign registers the test host
-  `org.signport.extensiontest` for ONE browser at a time, refuses if any registration already exists under that name, never
+  `org.signport.extensiontest` when each browser is started (the Chrome key stays until `cleanup`, and Edge also reads the Chrome key; the allowed origin is the extension id of that browser only), refuses if any registration already exists under that name, never
   writes or removes `org.signport.nativehost`, and removes only a key it created while it still points at its own manifest.
 - **Properties are never inferred from each other.** The report keeps apart: the request, the grant, the pattern returned by the
   browser, the effective access, the content-script execution, the sender origin, the worker's approval, and the Desktop's trust
@@ -40,15 +41,14 @@ node tests/browser/windows/campaign.mjs answer    --work W --browser chrome --id
 node tests/browser/windows/campaign.mjs stop      --work W --browser chrome
 (repeat start/run/answer/stop for edge)
 node tests/browser/windows/campaign.mjs cleanup   --work W
-node tests/browser/windows/campaign.mjs report    --work W
+node tests/browser/windows/campaign.mjs report    --evidence E   (E is printed by prepare; works after cleanup)
 node tests/browser/windows/campaign.mjs status    [--work W]
 ```
-Evidence goes to `%USERPROFILE%\signport-d3-evidence\<sha8>` (outside the repository, sanitized: no user name, no paths). Nothing is
-written to the repository.
+Evidence goes to a new `%USERPROFILE%\signport-d3-evidence\<sha8>-<nonce>` directory (outside the repository; `prepare` refuses a non-empty one and every file carries the campaign nonce, so evidence of another campaign is never reused). Results are append-only for failures: a later `run` can add passes but never erase an earlier FAIL or stop condition. Messages are sanitized (no user name, no paths). `prepare` may create `node_modules` and `.output` (both ignored by git) in the candidate checkout; nothing tracked is written.
 
 ## Acceptance matrix
 Status per row and browser: `PASS`, `FAIL`, `HUMAN_REQUIRED` (waiting for a person's answer), `NOT_RUN`. A row is PASS only when every
-id it names is PASS. A broader reach than the approved origin is a **stop condition**: the run stops, the report is FAIL, no
+id it names is PASS. A broader reach than the approved origin, or access left after a refusal, is a **stop condition**: the run stops, the report is FAIL, no
 mitigation is applied, and the maintainer decides.
 
 | Row | What | Kind | Catalog ids and steps | Person does |
@@ -137,12 +137,12 @@ file edit, no administrative elevation: stop and ask if any step seems to need o
    b. node tests/browser/windows/campaign.mjs run --work <W> --browser <b>
       The script prints lines starting with "ACTION REQUIRED:". Relay each one to the maintainer in one short sentence (which window,
       which button, Allow or Deny). The native prompt is outside the page: if you can take a screenshot of the screen, save it in
-      the evidence directory; if not, ask the maintainer to read the prompt's wording and record it with the answer command.
-      If the output contains "STOP CONDITION", stop everything, do not mitigate, run report and cleanup, and report it.
+      the evidence directory (only the browser window or the prompt, never the whole desktop; check it shows no user name); if not, ask the maintainer to read the prompt's wording and record it with the answer command.
+      If the output contains "STOP CONDITION", stop everything, do not mitigate, run cleanup then report, and report it.
    c. Ask the maintainer the three observation questions (prompt text, keyboard navigation, accessibility), and record each with
       the answer command (--id prompt|keyboard|accessibility --status pass|fail --note "<short>").
    d. node tests/browser/windows/campaign.mjs stop --work <W> --browser <b>
-6. node tests/browser/windows/campaign.mjs cleanup --work <W> ; then node tests/browser/windows/campaign.mjs report --work <W>
+6. node tests/browser/windows/campaign.mjs cleanup --work <W> ; then node tests/browser/windows/campaign.mjs report --evidence <E>
    Confirm the cleanup JSON has "verified": true and the residue lists no work directory and the test host keys absent.
 7. Report to the maintainer: the report.json rows (PASS, FAIL, HUMAN_REQUIRED, NOT_RUN) per browser, the versions, the stop condition
    if any, the residue check, and the path of the evidence directory. Do not claim the D3 is accepted: only list what passed.

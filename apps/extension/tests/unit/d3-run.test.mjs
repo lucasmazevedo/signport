@@ -336,6 +336,12 @@ describe("the supervisor and the catalog agree on the plan", () => {
       return out;
     };
     const parse = (name) => JSON.parse(new RegExp(`^${name} = (\\{.*\\})$`, "m").exec(source)?.[1] ?? "null");
+    const fixed = JSON.parse(/^D3_LIMITED_DEFERRED_IDS = (\[.*\])$/m.exec(source)?.[1] ?? "null");
+    expect([...fixed].sort()).toEqual(
+      deferredScenarios(D3_AUTO, D3_GRANTED)
+        .map((item) => item.id)
+        .sort(),
+    );
     expect(parse("D3_LIMITED_EXECUTED_BY_SUITE")).toEqual(bySuite(executedScenarios(D3_AUTO)));
     expect(parse("D3_LIMITED_DEFERRED_BY_SUITE")).toEqual(bySuite(deferredScenarios(D3_AUTO, D3_GRANTED)));
     const table = (name) => JSON.parse(new RegExp(`^${name} = (\\{.*\\})$`, "m").exec(source)?.[1] ?? "null");
