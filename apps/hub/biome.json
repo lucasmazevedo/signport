@@ -1,0 +1,7 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "files": { "includes": ["resources/js/**", "resources/css/**", "tests/web/**", "vite.config.ts", "vitest.config.ts"] },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "linter": { "enabled": true, "rules": { "preset": "recommended", "complexity": { "noImportantStyles": "off" } } },
+  "css": { "parser": { "tailwindDirectives": true } }
+}
