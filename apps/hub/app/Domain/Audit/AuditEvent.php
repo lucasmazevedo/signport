@@ -39,6 +39,9 @@ enum AuditEvent: string
     case SecretOpenFailed = 'secret.open_failed';
     case AuthoritySuspended = 'authority.suspended';
     case DocumentVersionAdded = 'document.version_added';
+    case DocumentCreated = 'document.created';
+    case DocumentArchived = 'document.archived';
+    case DocumentDownloaded = 'document.downloaded';
     case SigningRequestCreated = 'signing_request.created';
     case AttemptCancelled = 'attempt.cancelled';
     case AttemptFailed = 'attempt.failed';
@@ -54,6 +57,27 @@ enum AuditEvent: string
     case ConsentRecorded = 'consent.recorded';
     case ConsentWithdrawn = 'consent.withdrawn';
     case AuditRetentionRun = 'audit.retention_run';
+    case AccountRegistered = 'account.registered';
+    case AccountEmailVerified = 'account.email_verified';
+    case AccountLoginSucceeded = 'account.login_succeeded';
+    case AccountLoginRefused = 'account.login_refused';
+    case AccountLogout = 'account.logout';
+    case AccountSessionsRevoked = 'account.sessions_revoked';
+    case AccountPasswordResetRequested = 'account.password_reset_requested';
+    case AccountPasswordReset = 'account.password_reset';
+    case AccountPasswordChanged = 'account.password_changed';
+    case AccountProfileUpdated = 'account.profile_updated';
+    case AccountCreatedByOperator = 'account.created_by_operator';
+    case WorkspaceProvisioned = 'workspace.provisioned';
+    case WorkspaceDeveloperAccessChanged = 'workspace.developer_access_changed';
+    case ApplicationCreated = 'application.created';
+    case ApplicationUpdated = 'application.updated';
+    case ApplicationDisabled = 'application.disabled';
+    case CredentialCreated = 'credential.created';
+    case CredentialRotated = 'credential.rotated';
+    case CredentialRevoked = 'credential.revoked';
+    case CredentialRefused = 'credential.refused';
+    case OutboxEventFailed = 'outbox.event_failed';
 
     /** An authority suspension names its own target type when it is recorded. */
     public function target(): string
@@ -64,7 +88,13 @@ enum AuditEvent: string
             $this === self::AuthorizationIssueRefused, $this === self::AuthorizationIntegrityFailed => 'attempt',
             str_starts_with($this->value, 'authorization.') => 'authorization',
             $this === self::AuditRetentionRun => 'audit',
-            $this === self::DocumentVersionAdded => 'document_version',
+            $this === self::DocumentVersionAdded, $this === self::DocumentDownloaded => 'document_version',
+            $this === self::DocumentCreated, $this === self::DocumentArchived => 'document',
+            $this === self::WorkspaceProvisioned, $this === self::WorkspaceDeveloperAccessChanged => 'workspace',
+            str_starts_with($this->value, 'application.') => 'application',
+            str_starts_with($this->value, 'credential.') => 'credential',
+            $this === self::OutboxEventFailed => 'outbox',
+            str_starts_with($this->value, 'account.') => 'user',
             $this === self::SigningRequestCreated => 'signing_request',
             str_starts_with($this->value, 'engine.incident_') => 'incident',
             str_starts_with($this->value, 'key.'), str_starts_with($this->value, 'secret.') => 'key',

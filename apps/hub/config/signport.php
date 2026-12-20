@@ -26,6 +26,8 @@ return [
     // Write-once originals shared with the Engine: an absolute directory outside the repository.
     'document_storage_dir' => env('SIGNPORT_DOCUMENT_STORAGE_DIR'),
     'max_document_bytes' => 20 * 1024 * 1024,
+    // Uploads of one person (a document or a version), per minute.
+    'uploads_per_minute_per_user' => 30,
     // Audit rows older than this may be removed by signport:audit:prune; never below 90.
     'audit_retention_days' => env('SIGNPORT_AUDIT_RETENTION_DAYS', 90),
 
@@ -59,4 +61,31 @@ return [
     // Addresses of reverse proxies whose X-Forwarded-For is believed, for the client address only.
     'trusted_proxies' => env('SIGNPORT_TRUSTED_PROXIES', ''),
     'public_requests_per_minute' => 120,
+
+    // Web surfaces (ADR-0020, MD-02). The App is the issuer origin. An empty Console origin means the Console is served
+    // from the issuer origin under /console (single-domain profile); an empty API origin means the issuer origin.
+    'console_origin' => env('SIGNPORT_CONSOLE_ORIGIN'),
+    'api_origin' => env('SIGNPORT_API_ORIGIN'),
+    // closed (default) | open. Invitations arrive with a later milestone, so 'invite' behaves as closed.
+    'registration' => env('SIGNPORT_REGISTRATION', 'closed'),
+    // Seconds a verification link and a reset link stay valid.
+    'email_verification_ttl_seconds' => 86400,
+    'password_reset_ttl_seconds' => 3600,
+    'registrations_per_hour_per_network' => 10,
+    'account_requests_per_hour_per_address' => 5,
+    'outbox_max_attempts' => 6,
+    // The public REST API (MVP-3): per credential and per tenant, and failed authentications per client network.
+    'public_api_requests_per_minute_per_credential' => 120,
+    'public_api_requests_per_minute_per_tenant' => 600,
+    'public_api_auth_failures_per_minute_per_network' => 60,
+    // What one signed-in person may change in the Console: attempts per window. Revocation has its own bucket.
+    'console_mutation_limits' => [
+        'activate' => ['attempts' => 10, 'seconds' => 3600],
+        'application' => ['attempts' => 30, 'seconds' => 3600],
+        'credential' => ['attempts' => 30, 'seconds' => 3600],
+        'revoke' => ['attempts' => 120, 'seconds' => 3600],
+        'edit' => ['attempts' => 120, 'seconds' => 3600],
+    ],
+    // Shown to every user of an installation that is not in production.
+    'development_notice' => env('SIGNPORT_DEVELOPMENT_NOTICE', true),
 ];

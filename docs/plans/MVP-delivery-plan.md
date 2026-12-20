@@ -141,7 +141,7 @@ Commits carry exactly one `Signed-off-by` and no AI attribution. Nobody merges w
 |---|---|---|---|
 | **MD-01** | accept ADR-0020 and the texts of §9 | accept | MVP-1 |
 | **MD-02** | issuer is the App host; keep `/api/v1` on the API host; separate hosts in Cloud, single domain supported | accept; fix the Cloud domain before its first lasting installation | MVP-1 |
-| **MD-04** | frontend and Inertia dependency graph for development only, like P3-Q11 | accept the direct list in Prompt 40; the resolved graph is shown in the pull request | MVP-1 merge |
+| **MD-04** | frontend and Inertia dependency graph for development only, like P3-Q11 | accept the direct list in Prompt 40; the resolved graph is shown in the pull request | MVP-1 merge. **Done 19/12/2026:** exact graph approved for development (hashes in `apps/hub/DEPENDENCIES.md`) |
 | **MD-07** | PostgreSQL outbox now, Valkey and Horizon later | accept; ADR-0008 stays the target | MVP-1 |
 | **MD-03** | signer registers; no guest flow | accept | MVP-3 |
 | **MD-05** | `awaiting_signer` request state with the signer set once | accept | MVP-3 |

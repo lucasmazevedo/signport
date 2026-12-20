@@ -14,12 +14,16 @@ use App\Domain\LocalAuthorization\ConsumeRefused;
 use App\Domain\LocalAuthorization\IssuanceRefused;
 use App\Domain\Refusal;
 use App\Http\Middleware\CorrelationId;
+use App\Http\Middleware\RequireApiHost;
+use App\Http\Middleware\SelectSurface;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Inertia\Inertia;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
@@ -29,7 +33,12 @@ use Throwable;
  */
 final class CanonicalErrorRenderer
 {
-    public static function render(Throwable $e, Request $request): JsonResponse
+    private const string NOT_FOUND_PAGE = '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
+        .'<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">'
+        .'<title>Página não encontrada</title></head><body><main><h1>Página não encontrada</h1>'
+        .'<p><a href="/">Voltar ao início</a></p></main></body></html>';
+
+    public static function render(Throwable $e, Request $request): Response
     {
         $code = self::code($e);
         $correlationId = CorrelationId::of($request);
@@ -38,6 +47,33 @@ final class CanonicalErrorRenderer
         if ($code === ErrorCode::RateLimited) {
             $retryAfter = $e instanceof HttpExceptionInterface ? ($e->getHeaders()['Retry-After'] ?? null) : null;
             $headers['Retry-After'] = (string) max(1, is_numeric($retryAfter) ? (int) $retryAfter : 1);
+        }
+
+        // A refused bearer token says which scheme would work (RFC 6750); the body stays the one canonical error.
+        if ($code === ErrorCode::Unauthenticated && RequireApiHost::applies($request)) {
+            $headers['WWW-Authenticate'] = 'Bearer';
+        }
+
+        // The web surfaces answer a person with a page; every other route answers with the canonical error.
+        if (SelectSurface::of($request) !== null) {
+            $page = Inertia::render('error', ['status' => $code->status()])->toResponse($request);
+            if ($page instanceof Response) {
+                $page->setStatusCode($code->status());
+                $page->headers->add($headers);
+
+                return $page;
+            }
+        }
+
+        // Someone who mistyped an address in a browser gets words and a way back; programs keep the canonical error.
+        // The page is static: no script, style, session or anything taken from the request.
+        if ($code === ErrorCode::NotFound && $request->headers->get('Sec-Fetch-Dest') === 'document' && ! $request->is('api/*', '.well-known/*')) {
+            return new Response(self::NOT_FOUND_PAGE, 404, $headers + [
+                'Content-Type' => 'text/html; charset=UTF-8',
+                'Content-Security-Policy' => "default-src 'none'; img-src data:; base-uri 'none'; frame-ancestors 'none'",
+                'X-Content-Type-Options' => 'nosniff',
+                'Referrer-Policy' => 'no-referrer',
+            ]);
         }
 
         return new JsonResponse([

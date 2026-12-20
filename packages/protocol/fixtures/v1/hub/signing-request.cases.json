@@ -1,0 +1,137 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/SigningRequest",
+  "description": "GET /signing-requests/{id} response. Never carries the signing URL, the invitation token or the intended e-mail.",
+  "valid": [
+    {
+      "name": "awaiting signer",
+      "data": {
+        "id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "status": "awaiting_signer",
+        "document_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c03",
+        "document_version_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c04",
+        "purpose_code": "treatment_record",
+        "policy": "icpbr-pades-rb",
+        "environment": "sandbox",
+        "external_reference": "pedido-1234",
+        "return_url": "https://erp.example.test/assinaturas/retorno",
+        "created_at": "2026-12-19T12:00:00Z",
+        "expires_at": "2026-12-26T12:00:00Z",
+        "cancelled_at": null
+      }
+    },
+    {
+      "name": "cancelled without references",
+      "data": {
+        "id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "status": "cancelled",
+        "document_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c03",
+        "document_version_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c04",
+        "purpose_code": "treatment_record",
+        "policy": "icpbr-pades-rb",
+        "environment": "sandbox",
+        "external_reference": null,
+        "return_url": null,
+        "created_at": "2026-12-19T12:00:00Z",
+        "expires_at": "2026-12-26T12:00:00Z",
+        "cancelled_at": "2026-12-19T13:00:00Z"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "closed public status list",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/status",
+          "value": "pending"
+        }
+      ],
+      "reason": "closed public status list"
+    },
+    {
+      "name": "internal states are not public",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/status",
+          "value": "open"
+        }
+      ],
+      "reason": "internal states are not public"
+    },
+    {
+      "name": "extra /signing_url",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/signing_url",
+          "value": "https://app.example.test/sign/x#t=y"
+        }
+      ],
+      "reason": "the URL is shown only at creation"
+    },
+    {
+      "name": "extra /signer_email",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/signer_email",
+          "value": "a@example.test"
+        }
+      ],
+      "reason": "the intended address is never returned"
+    },
+    {
+      "name": "extra /invitation_token",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/invitation_token",
+          "value": "x"
+        }
+      ],
+      "reason": "the invitation token is never returned"
+    },
+    {
+      "name": "https only",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/return_url",
+          "value": "http://erp.example.test/"
+        }
+      ],
+      "reason": "https only"
+    },
+    {
+      "name": "characters are restricted",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/external_reference",
+          "value": "a b"
+        }
+      ],
+      "reason": "characters are restricted"
+    },
+    {
+      "name": "missing /cancelled_at",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/cancelled_at"
+        }
+      ],
+      "reason": "cancelled_at is always present"
+    }
+  ]
+}

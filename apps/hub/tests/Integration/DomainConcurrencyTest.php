@@ -128,3 +128,37 @@ it('revokes an authorization whose insert was still open when its key was revoke
     expect($revoke->wait())->toBe(0, $revoke->output())
         ->and(Domain::status('local_authorizations', $row['id']))->toBe('revoked');
 });
+
+it('gives concurrent versions of one document different numbers and leaves no gap', function (): void {
+    $document = $this->a->document;
+    $this->other->exec('BEGIN; LOCK TABLE audit_events IN EXCLUSIVE MODE');
+    $children = [];
+    // All six start together: the lock timeout (2 s) runs from the first one's wait, so they must not start one by one.
+    foreach (range(1, 6) as $i) {
+        $children[] = competitor($this->hub, $this->a, 'intake-version', $document);
+    }
+    waiting(6);
+    $this->other->exec('COMMIT');
+    $numbers = array_map(fn (Child $child): string => $child->line(), $children);
+    sort($numbers);
+    expect($numbers)->toBe(['ok 1', 'ok 2', 'ok 3', 'ok 4', 'ok 5', 'ok 6'])
+        ->and(DB::table('document_versions')->where('document_id', $document)->orderBy('version_number')->pluck('version_number')->all())->toBe([1, 2, 3, 4, 5, 6])
+        ->and(count(glob($this->hub->path('documents/originals/*/*.pdf')) ?: []))->toBe(6);
+});
+
+it('orders an archive against a concurrent version: the version is either stored or refused, never both archived and extended', function (): void {
+    $document = $this->a->document;
+    $this->other->exec('BEGIN; LOCK TABLE audit_events IN EXCLUSIVE MODE');
+    $version = competitor($this->hub, $this->a, 'intake-version', $document);
+    waiting(1);
+    $archive = competitor($this->hub, $this->a, 'archive-document', $document);
+    waiting(2);
+    $this->other->exec('COMMIT');
+    $outcomes = [$version->line(), $archive->line()];
+    expect($outcomes[1])->toBe('ok ')
+        ->and($outcomes[0])->toBeIn(['ok 1', 'refused conflict'])
+        ->and(DB::table('documents')->where('id', $document)->value('archived_at'))->not->toBeNull()
+        ->and(DB::table('document_versions')->where('document_id', $document)->count())->toBe($outcomes[0] === 'ok 1' ? 1 : 0)
+        // Whatever the order, a file exists only for a version that has a row.
+        ->and(count(glob($this->hub->path('documents/originals/*/*.pdf')) ?: []))->toBe($outcomes[0] === 'ok 1' ? 1 : 0);
+});

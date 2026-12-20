@@ -108,6 +108,53 @@
     },
     "SignHashResult": {
       "$ref": "../results.schema.json#/$defs/SignHashResult"
+    },
+    "SelectCertificateResult": {
+      "description": "The user selected one certificate. Minimal disclosure by construction: nothing here identifies the holder beyond a masked label, and there is no fingerprint, DER, chain, serial number, issuer or holder name member (the schema is closed). 'selectionId' is a random correlation handle created in the host process that showed the window: it is NOT a credential, authorizes no signature and proves no identity, and no component validates it later. The label is a display text with the document number masked by the host; the schema only refuses digit runs of seven or more and a formatted CPF as a backstop, it cannot check that masking was applied (that is runtime behavior). Failures use existing codes and change nothing: CONSENT_DECLINED (cancel, close or expiry of the window, at most 120 seconds), NATIVE_DISCONNECTED (the connection ended first), INSTANCE_UNTRUSTED (no trust record for the origin, or it was removed or replaced before the answer was released), CERT_NOT_FOUND (no eligible certificate to offer), INVALID_MESSAGE (a request outside this contract), INTERNAL_ERROR (store or provider failure, or another native window already being shown: retry is the user's decision).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selectionId",
+        "keyAlgorithm",
+        "expiresOn",
+        "label"
+      ],
+      "properties": {
+        "selectionId": {
+          "$ref": "../../common.schema.json#/$defs/Uuid"
+        },
+        "keyAlgorithm": {
+          "$ref": "../results.schema.json#/$defs/CertificateSummary/properties/keyAlgorithm"
+        },
+        "expiresOn": {
+          "description": "Expiry as a calendar date in UTC (YYYY-MM-DD); no time of day, to reduce how well it singles a certificate out.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+        },
+        "label": {
+          "description": "Minimized display label chosen by the host: the kind of certificate and the document number masked so that at most three digits are visible (CPF: ***.***.789-**; CNPJ: **.***.***/****-**), and never the holder name (the name is shown only in the native window, which the user sees and the page does not). At most 64 characters, no C0 control characters or DEL. The schema refuses a run of seven or more digits, a formatted CPF or CNPJ and three groups of three digits separated by space, dot or hyphen as a backstop only; other unmasked numbers (for example 12.345.678 or 123456-78901) are not detected: it cannot check that the mask was applied, and it does not see bidirectional, format or non-ASCII digit characters (runtime behavior).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\x00-\\x1F\\x7F]*$",
+          "not": {
+            "anyOf": [
+              {
+                "pattern": "^[^\\x00-\\x1F\\x7F]*[0-9]{7}[^\\x00-\\x1F\\x7F]*$"
+              },
+              {
+                "pattern": "^[^\\x00-\\x1F\\x7F]*[0-9]{3}[.][0-9]{3}[.][0-9]{3}-[0-9]{2}[^\\x00-\\x1F\\x7F]*$"
+              },
+              {
+                "pattern": "^[^\\x00-\\x1F\\x7F]*[0-9]{2}[.][0-9]{3}[.][0-9]{3}/[0-9]{4}-[0-9]{2}[^\\x00-\\x1F\\x7F]*$"
+              },
+              {
+                "pattern": "^[^\\x00-\\x1F\\x7F]*[0-9]{3}[ .-][0-9]{3}[ .-][0-9]{3}[^\\x00-\\x1F\\x7F]*$"
+              }
+            ]
+          }
+        }
+      }
     }
   }
 }

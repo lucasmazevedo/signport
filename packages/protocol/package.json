@@ -17,7 +17,7 @@
     "README.md"
   ],
   "scripts": {
-    "lint:openapi": "redocly lint --config redocly.yaml openapi/engine.v1.yaml openapi/hub-authorization.v1.yaml",
+    "lint:openapi": "redocly lint --config redocly.yaml openapi/engine.v1.yaml openapi/hub-authorization.v1.yaml openapi/hub-public.v1.yaml",
     "test": "vitest run",
     "check": "pnpm run lint:openapi && pnpm run test",
     "fixtures:crypto": "node scripts/generate-crypto-fixtures.mjs"

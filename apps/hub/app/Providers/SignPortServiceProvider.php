@@ -7,6 +7,10 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Domain\Accounts\AccountTokens;
+use App\Domain\Audit\AuditRecorder;
+use App\Domain\Documents\ApplicationDocumentPolicy;
+use App\Domain\Documents\DenyApplicationDocuments;
 use App\Domain\Engine\EngineObservations;
 use App\Domain\Engine\EngineTiming;
 use App\Domain\Installation\IdentityConfiguration;
@@ -24,6 +28,7 @@ use App\Domain\LocalAuthorization\IssueAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\LocalAuthorization\Secrets\SecretStore;
 use App\Http\Session\MinimalSessionHandler;
+use App\Http\Surfaces;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
@@ -36,9 +41,13 @@ use App\Infrastructure\Files\FileProblem;
 use App\Infrastructure\Files\NoCheckpoints;
 use App\Infrastructure\Files\PrivateFiles;
 use App\Infrastructure\Files\PrivateLocation;
+use App\Infrastructure\Mail\AccountMailHandler;
+use App\Infrastructure\Outbox\Outbox;
+use App\Infrastructure\Outbox\OutboxWorker;
 use App\Infrastructure\Storage\OriginalStorage;
 use Closure;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Contracts\Mail\Mailer;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\PostgresConnection;
@@ -76,6 +85,9 @@ final class SignPortServiceProvider extends ServiceProvider
             );
         });
 
+        // No application may use documents until MVP-3 binds its own policy (README, "Documentos").
+        $this->app->bind(ApplicationDocumentPolicy::class, DenyApplicationDocuments::class);
+
         $this->app->bind(OriginalStorage::class, fn (): OriginalStorage => new OriginalStorage(
             $this->path('document_storage_dir'),
             $this->repository(),
@@ -107,6 +119,7 @@ final class SignPortServiceProvider extends ServiceProvider
         $this->app->singleton(EngineTiming::class, fn (): EngineTiming => EngineTiming::fromConfig());
         $this->registerInstallation();
         $this->registerIssuance();
+        $this->registerAccounts();
     }
 
     private function registerIssuance(): void
@@ -133,6 +146,25 @@ final class SignPortServiceProvider extends ServiceProvider
 
             return is_numeric($ttl) ? (int) $ttl : throw new InvalidArgumentException('SIGNPORT_AUTHORIZATION_TTL_SECONDS is not a number');
         });
+    }
+
+    private function registerAccounts(): void
+    {
+        $this->app->bind(AccountMailHandler::class, fn (): AccountMailHandler => new AccountMailHandler(
+            $this->app->make(Connection::class),
+            $this->app->make(AccountTokens::class),
+            $this->app->make(Mailer::class),
+            $this->app->make(Surfaces::class)->appOrigin(),
+            config()->integer('signport.email_verification_ttl_seconds'),
+            config()->integer('signport.password_reset_ttl_seconds'),
+        ));
+        $this->app->bind(OutboxWorker::class, fn (): OutboxWorker => new OutboxWorker(
+            $this->app->make(Outbox::class),
+            $this->app->make(Connection::class),
+            $this->app->make(AuditRecorder::class),
+            [$this->app->make(AccountMailHandler::class)],
+            config()->integer('signport.outbox_max_attempts'),
+        ));
     }
 
     private static function text(mixed $value): ?string

@@ -1,0 +1,47 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/BearerToken",
+  "description": "Shape of the secret shown once at creation. Synthetic placeholders only: none of these is a working credential.",
+  "valid": [
+    {
+      "name": "placeholder token",
+      "data": "sp_sandbox_abcd1234efgh5678_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "live environment",
+      "data": "sp_live_abcd1234efgh5678_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "reason": "sandbox is the only environment"
+    },
+    {
+      "name": "short secret",
+      "data": "sp_sandbox_abcd1234efgh5678_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "reason": "the secret is exactly 43 characters"
+    },
+    {
+      "name": "long secret",
+      "data": "sp_sandbox_abcd1234efgh5678_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "reason": "the secret is exactly 43 characters"
+    },
+    {
+      "name": "uppercase credential id",
+      "data": "sp_sandbox_ABCD1234EFGH5678_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "reason": "the credential id is lowercase letters and digits"
+    },
+    {
+      "name": "short credential id",
+      "data": "sp_sandbox_abcd1234_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "reason": "the credential id has 16 characters"
+    },
+    {
+      "name": "padded secret",
+      "data": "sp_sandbox_abcd1234efgh5678_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=",
+      "reason": "unpadded Base64url only"
+    },
+    {
+      "name": "no prefix",
+      "data": "abcd1234efgh5678_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "reason": "the prefix names the environment"
+    }
+  ]
+}

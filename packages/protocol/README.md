@@ -14,6 +14,7 @@ Canonical SignPort contracts (ADR-0007, ADR-0013, ADR-0014). License: Apache-2.0
 | `schemas/v1/engine/api.schema.json` | Engine internal API bodies |
 | `openapi/engine.v1.yaml` | Engine internal API (12 canonical routes, ADR-0014) |
 | `openapi/hub-authorization.v1.yaml` | Hub Authorization Foundation, P1.5 (ADR-0013) |
+| `openapi/hub-public.v1.yaml`, `schemas/v1/hub/` | Public REST API of the Hub for developers, MVP-3 (ADR-0020): bearer-only; each operation says `x-signport-availability` (`implemented` or `planned-part-b`) |
 | `fixtures/v1/**/*.cases.json` | Synthetic valid cases and negative cases (RFC 6902 patches over a valid case, each with a reason) |
 | `fixtures/v1/crypto/` | Synthetic ES256 authorization vectors (incl. duplicate members, DER-vs-R||S, algorithm confusion), strict-profile and replay-identity vectors (`authorization-jws-strict.vectors.json`, RS-01..RS-05, RS-08), RFC 8785 JCS vectors and an RSA "no double hashing" known-answer vector |
 
@@ -88,3 +89,5 @@ Dev dependencies are not distributed with the contracts. `lightningcss` (MPL-2.0
 `tests/support/reference-host-verifier.mjs` and `tests/support/strict-json.mjs` are an executable specification of the native-host authorization checks (including the strict parsing profile and the replay identity) for tests only; they are not the Desktop implementation and perform no online consumption.
 
 `pnpm run fixtures:crypto -- strict` regenerates only the strict-profile vectors; the P0 vector sets are kept byte-for-byte unless explicitly selected (`authorization`, `rsa`, `jcs`).
+
+P3-D4 (ADR-0021): protocol 2 gains `selectCertificate` and the page bridge offers `detect`, `selectCertificate` and `signHash`; `listCertificates` and `readCertificate` are no page operations. A browser-launched host refuses the two enumeration actions with `ORIGIN_DENIED` (behavior, not schema; the v1 files are unchanged). `tests/select-certificate.test.mjs` fixes what the schemas guarantee; `docs/plans/P3-D4-contracts.md` lists what only the runtime can.

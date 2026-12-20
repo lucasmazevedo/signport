@@ -12,3 +12,5 @@ Canonical initial ADRs 0002–0011 are in SPEC.md §26; ADR-0012 in §29. ADR-00
 | [0018](ADR-0018-p3-overlap-with-p2-acceptance.md) | P3 implementation may overlap outstanding P2 physical acceptance | Accepted |
 | [0019](ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md) | P3-D2b: serialized release gate and trust store format 2 | Accepted (19/12/2026, for development implementation) |
 | [0020](ADR-0020-accelerated-mvp-delivery.md) | Accelerated MVP delivery with controlled overlap of P2 to P5 | Accepted (19/12/2026, for development; maintainer decisions MD-01 to MD-11) |
+| [0021](ADR-0021-p3-d4-certificate-selection-and-disclosure.md) | P3-D4: certificate selection and disclosure (Desktop owns consent, additive `selectCertificate`) | Accepted (19/12/2026, design direction for development; no contract or code) |
+| [0022](ADR-0022-p3-d4-signing-selection-authorization.md) | P3-D4: authorization of a signing selection (decision D-1, Hub-issued selection JWS) | Accepted (20/12/2026, scope: stage 1 contracts; runtime stages and H-1 open) |

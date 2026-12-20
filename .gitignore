@@ -43,3 +43,6 @@ apps/desktop/.nuget/
 /last.json
 /*-evidence.json
 /campaign-evidence*.json
+
+# Per-worktree development profile (tools/dev/profile.sh)
+.signport-dev.env

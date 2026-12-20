@@ -1,0 +1,159 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/CreateSigningRequest",
+  "description": "POST /signing-requests body.",
+  "valid": [
+    {
+      "name": "minimal",
+      "data": {
+        "document_version_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c04",
+        "signer_email": "paciente@example.test",
+        "purpose_code": "treatment_record",
+        "policy": "icpbr-pades-rb"
+      }
+    },
+    {
+      "name": "complete",
+      "data": {
+        "document_version_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c04",
+        "signer_email": "paciente@example.test",
+        "purpose_code": "treatment_record",
+        "policy": "icpbr-pades-rb",
+        "external_reference": "pedido-1234",
+        "expires_in_seconds": 86400,
+        "return_url": "https://erp.example.test/assinaturas/retorno"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "missing /signer_email",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/signer_email"
+        }
+      ],
+      "reason": "the signer is required"
+    },
+    {
+      "name": "missing /document_version_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/document_version_id"
+        }
+      ],
+      "reason": "a version is named, never a document alone"
+    },
+    {
+      "name": "only the supported policy",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/policy",
+          "value": "other"
+        }
+      ],
+      "reason": "only the supported policy"
+    },
+    {
+      "name": "lowercase letters and underscores",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/purpose_code",
+          "value": "Treatment Record"
+        }
+      ],
+      "reason": "lowercase letters and underscores"
+    },
+    {
+      "name": "an e-mail address has no spaces",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/signer_email",
+          "value": "paciente example"
+        }
+      ],
+      "reason": "an e-mail address has no spaces"
+    },
+    {
+      "name": "extra /tenant_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/tenant_id",
+          "value": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c05"
+        }
+      ],
+      "reason": "tenant and application come from the credential, never from the body"
+    },
+    {
+      "name": "extra /application_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/application_id",
+          "value": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c05"
+        }
+      ],
+      "reason": "tenant and application come from the credential, never from the body"
+    },
+    {
+      "name": "extra /signer_membership_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/signer_membership_id",
+          "value": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c05"
+        }
+      ],
+      "reason": "the signer is bound by the invitation, not by the caller"
+    },
+    {
+      "name": "too short lifetime",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/expires_in_seconds",
+          "value": 10
+        }
+      ],
+      "reason": "lifetime is at least one hour"
+    },
+    {
+      "name": "too long lifetime",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/expires_in_seconds",
+          "value": 99999999
+        }
+      ],
+      "reason": "lifetime is at most 30 days"
+    },
+    {
+      "name": "http return url",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/return_url",
+          "value": "http://erp.example.test/"
+        }
+      ],
+      "reason": "return URLs are https"
+    }
+  ]
+}

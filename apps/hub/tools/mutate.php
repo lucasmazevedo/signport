@@ -95,15 +95,68 @@ $public = ['tests/Integration/PublicIdentityTest.php'];
 $shown = ['tests/Integration/InstallationShowTest.php'];
 $schemaTests = ['tests/Integration/DomainSchemaTest.php'];
 $actions = ['tests/Integration/DomainActionsTest.php'];
+$documentTests = ['tests/Integration/DocumentIntakeTest.php', 'tests/Integration/DocumentsHttpTest.php'];
+$intake = 'app/Domain/Documents/DocumentIntake.php';
+$library = 'app/Domain/Documents/DocumentLibrary.php';
+$uploadRoutes = 'app/Http/UploadRoutes.php';
+$uploadController = 'app/Http/Controllers/Web/Documents/DocumentUploadController.php';
+$fileController = 'app/Http/Controllers/Web/Documents/DocumentFileController.php';
+$pagesController = 'app/Http/Controllers/Web/Documents/DocumentsController.php';
+$homeController = 'app/Http/Controllers/Web/Account/HomeController.php';
+$workerController = 'app/Http/Controllers/Web/Documents/PdfWorkerController.php';
+$postSize = 'app/Http/Middleware/ValidatePostSizeExceptUploads.php';
+$access = 'app/Domain/Documents/DocumentAccess.php';
+$denyPolicy = 'app/Domain/Documents/DenyApplicationDocuments.php';
+$applicationTests = ['tests/Integration/DocumentApplicationAccessTest.php'];
+$documentMigration = 'database/migrations/2026_12_19_000010_add_document_metadata.php';
 $concurrency = ['tests/Integration/DomainConcurrencyTest.php'];
 $dispatch = ['tests/Integration/EngineDispatchTest.php'];
 $dispatchCrash = ['tests/Integration/EngineDispatchCrashTest.php'];
 $observationTests = ['tests/Integration/EngineObservationTest.php'];
 $recoveryTests = ['tests/Integration/RestoreRecoveryTest.php'];
 
+$credentialsDomain = 'app/Domain/Applications/ApplicationCredentials.php';
+$applicationsDomain = 'app/Domain/Applications/Applications.php';
+$developerAccess = 'app/Domain/Applications/DeveloperAccess.php';
+$applicationAuth = 'app/Http/Middleware/AuthenticateApplication.php';
+$apiHost = 'app/Http/Middleware/RequireApiHost.php';
+$consoleHttp = ['tests/Integration/AccountsHttpTest.php'];
+$applicationsMigration = 'database/migrations/2026_12_20_000020_create_applications_and_credentials.php';
+$throttle = 'app/Http/Middleware/ThrottleConsoleMutation.php';
+$quickStart = 'app/Http/Controllers/Web/Console/QuickStart.php';
+$developerTests = ['tests/Integration/DeveloperAccessTest.php', 'tests/Integration/PublicApiAuthTest.php'];
+
 $sanitized = 'app/Exceptions/SanitizedExceptionHandler.php';
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
+/** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
 $mutations = [
+    // MVP-3 Part A hardening: Console throttle, rotation integrity, SQLSTATE of the limit, honest progress, safe example.
+    [$throttle, 'if ($this->limiter->hit($key, $limit[\'seconds\']) > $limit[\'attempts\']) {', 'if (false) {', $consoleHttp],
+    [$throttle, 'if ($bucket === self::EMERGENCY) {', 'if (false) {', $consoleHttp],
+    [$throttle, 'return $found === null ? \'unknown\' : ', 'return ', $consoleHttp],
+    ['app/Domain/Applications/DeveloperAccess.php', 'if ($tenant === null || $user === null || $membership === null) {', 'if (false) {', $developerTests],
+    ['app/Domain/Applications/DeveloperAccess.php', "status = 'active' AND developer_access FOR SHARE\"", "status = 'active' AND developer_access\"", $developerTests],
+    [$credentialsDomain, '$reason === CredentialRefusal::Secret ? null : $found->string(\'application_id\')', '$found->string(\'application_id\')', ['tests/Integration/PublicApiAuthTest.php']],
+    [$throttle, '"console|$bucket|".User::profile($request)[\'id\']', '"console|$bucket"', $consoleHttp],
+    [$credentialsDomain, 'count(last_used_at) > 0 AS used', 'count(*) > 0 AS used', $consoleHttp],
+    [$quickStart, 'read -rs ', 'read -r ', $consoleHttp],
+    [$applicationsMigration, 'FOREIGN KEY (tenant_id, application_id, rotated_from_id) REFERENCES application_credentials (tenant_id, application_id, id)', 'FOREIGN KEY (tenant_id, rotated_from_id) REFERENCES application_credentials (tenant_id, id)', $developerTests],
+    [$applicationsMigration, "USING ERRCODE = 'SP001'", "USING ERRCODE = 'check_violation'", $developerTests],
+    // MVP-3 Part A: developer access, application credentials and the public API guard.
+    [$credentialsDomain, "if (! hash_equals(\$found->string('secret_hex'), \$computed)) {", 'if (false) {', $developerTests],
+    [$credentialsDomain, "\$found->string('status') !== 'active' => CredentialRefusal::Revoked,", '', $developerTests],
+    [$credentialsDomain, "\$found->bool('expired') => CredentialRefusal::Expired,", '', $developerTests],
+    [$credentialsDomain, "\$found->string('application_status') !== 'active', ", '', $developerTests],
+    [$credentialsDomain, "\$found->string('user_status') !== 'active', ", '', $developerTests],
+    [$credentialsDomain, "AND m.status = \\'active\\' AND m.developer_access) AS developer_access", ') AS developer_access', $developerTests],
+    [$credentialsDomain, "if (Row::of(\$row)->string('status') === 'revoked') {\n                return;\n            }\n            \$this->database->update(", '$this->database->update(', $developerTests],
+    [$applicationsDomain, "AND status = 'active'\",\n                [\$context->userId, \$context->tenantId, \$applicationId],", "\",\n                [\$context->userId, \$context->tenantId, \$applicationId],", $developerTests],
+    [$developerAccess, "AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "AND m.status = 'active' AND m.developer_access\",", $developerTests],
+    [$developerAccess, "AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "AND m.role = 'admin' AND m.status = 'active'\",", $developerTests],
+    [$applicationAuth, '$this->limiter->hit($failures, 60) >', '0 >', $developerTests],
+    [$applicationAuth, "\$this->limit('api-credential|'.\$principal->credentialId, config()->integer('signport.public_api_requests_per_minute_per_credential'));", '', $developerTests],
+    [$applicationAuth, "\$this->limit('api-tenant|'.\$principal->tenantId, config()->integer('signport.public_api_requests_per_minute_per_tenant'));", '', $developerTests],
+    [$apiHost, '!== ', '=== ', $developerTests],
     [$guard, "if (\$this->runtimeEnvironment === 'production' || \$this->configuredEnvironment === 'production') {", 'if (false) {'],
     [$guard, " || \$this->configuredEnvironment === 'production') {", ') {'],
     [$guard, " && \$this->configuredEnvironment === 'testing'", ''],
@@ -349,7 +402,7 @@ $mutations = [
     [$issuance, "\$this->authorizations->ofAuthorization(\$request->tenantId, \$authorizationId, AuthorizationRevocationReason::Security,\n                \$row->string('instant'));", '', $issuanceTests],
     [$jsonRequest, '{16,128}', '{1,128}', $issuanceHttp],
     [$csrf, '! hash_equals($token, $sent)', 'false', $issuanceHttp],
-    [$session, '|| ! $this->accounts->isActive($userId)', '', $issuanceHttp],
+    [$session, '|| ! $this->accounts->sessionCurrent($userId, $generation)', '', $issuanceHttp],
     [$engineTransport, "// No curl number is no proof of anything: some such failures happen after the request left (A4R-04).\n            return new TransportFailure(TransportFailureKind::Other);", 'return new TransportFailure(TransportFailureKind::RequestTooLarge);'],
     // A5 acceptance: claim integrity failures and the single decision instant.
     [$issuance, "throw new IssuanceIntegrityFailure('consent_inconsistent');", "throw new IssuanceRefused(IssuanceRefusal::Conflict, 'consent_inconsistent');", $issuanceTests],
@@ -369,6 +422,62 @@ $mutations = [
     [$recovery, '$this->journal->nextEpoch($installation->restoreEpoch)', '$installation->restoreEpoch + 1', $recoveryTests],
     [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
+    // MVP-2 documents: ownership and tenant, authorization, limits, integrity and immutability.
+    [$intake, '$this->access->authorize($actor, DocumentOperation::Create);', '$this->access->authorize($actor, DocumentOperation::Read);', $documentTests],
+    [$intake, "if (\$row->nullableString('archived_at') !== null) {\n            throw DomainRefused::conflict('the document is archived');", "if (false) {\n            throw DomainRefused::conflict('the document is archived');", $documentTests],
+    [$intake, 'if ($declaredBytes !== null && $declaredBytes !== $stored->sizeBytes) {', 'if (false) {', $documentTests],
+    [$intake, "'SELECT display_label, archived_at FROM documents WHERE tenant_id = ? AND id = ?'", "'SELECT display_label, archived_at FROM documents WHERE ? IS NOT NULL AND id = ?'", $documentTests],
+    [$library, "\$conditions = ['d.tenant_id = ?', ", "\$conditions = ['? IS NOT NULL', ", $documentTests],
+    [$library, "'WHERE d.tenant_id = ? AND d.id = ?'", "'WHERE ? IS NOT NULL AND d.id = ?'", $documentTests],
+    [$library, "'WHERE v.tenant_id = ? AND v.document_id = ? AND v.version_number = ?'", "'WHERE ? IS NOT NULL AND v.document_id = ? AND v.version_number = ?'", $documentTests],
+    [$library, "'SELECT archived_at FROM documents WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE'", "'SELECT archived_at FROM documents WHERE ? IS NOT NULL AND id = ? FOR NO KEY UPDATE'", $documentTests],
+    [$library, "\$this->tenancy->requireAdministrator(\$actor);\n            \$row = Row::of(\$this->database->selectOne(\n                'SELECT archived_at", "\$this->tenancy->requireActiveMembership(\$actor);\n            \$row = Row::of(\$this->database->selectOne(\n                'SELECT archived_at", $documentTests],
+    [$library, 'if ($open !== null) {', 'if (false) {', $documentTests],
+    [$library, '$this->audit->record(AuditEvent::DocumentDownloaded, $this->access->auditType($actor), $row->string(\'id\'), [\'kind\' => $kind]', '$this->audit->record(AuditEvent::DocumentVersionAdded, $this->access->auditType($actor), $row->string(\'id\'), []', $documentTests],
+    [$library, "\$cursor !== null && preg_match('/\\A[0-9a-f]{8}", "\$cursor !== null && false && preg_match('/\\A[0-9a-f]{8}", $documentTests],
+    [$originals, '|| ! hash_equals($sha256, hash(\'sha256\', $bytes))', '', $documentTests],
+    [$originals, 'if ($total > $this->maxBytes) {', 'if ($total > $this->maxBytes + 1) {', $documentTests],
+    [$originals, "if (\$total === 0) {\n                throw IngestRefused::empty();", "if (false) {\n                throw IngestRefused::empty();", $documentTests],
+    [$originals, "if (\$header !== '%PDF-') {\n                throw IngestRefused::notPdf();", "if (false) {\n                throw IngestRefused::notPdf();", $documentTests],
+    [$originals, "if (strlen(\$header) === 5 && \$header !== '%PDF-') {", 'if (false) {', $documentTests],
+    [$originals, 'hash_update($hash, $chunk);', '', $documentTests],
+    [$body, '$upload = UploadRoutes::matches($request);', '$upload = true;', $documentTests],
+    [$body, "if (\$upload) {\n            return \$next(\$request);", "if (false) {\n            return \$next(\$request);", $documentTests],
+    [$body, "(\$upload ? 'signport.max_document_bytes' : 'signport.max_body_bytes')", "(\$upload ? 'signport.max_body_bytes' : 'signport.max_document_bytes')", $documentTests],
+    [$uploadRoutes, "if (\$request->getMethod() !== 'POST') {", 'if (false) {', $documentTests],
+    [$uploadRoutes, 'self::NEXT_VERSION, $path) === 1;', 'self::NEXT_VERSION, $path) !== 0 || true;', $documentTests],
+    [$uploadController, '$declared !== null && ctype_digit($declared) ? (int) $declared : null', 'null', $documentTests],
+    [$uploadController, 'if ($this->limiter->tooManyAttempts($key,', 'if (false && $this->limiter->tooManyAttempts($key,', $documentTests],
+    [$uploadController, "if (self::mediaType(\$request) !== 'application/pdf') {", 'if (false) {', $documentTests],
+    [$fileController, "'X-Content-Type-Options' => 'nosniff',\n            'Cache-Control' => 'no-store, private',", "'Cache-Control' => 'no-store, private',", $documentTests],
+    [$fileController, 'HeaderUtils::DISPOSITION_ATTACHMENT', 'HeaderUtils::DISPOSITION_INLINE', $documentTests],
+    [$fileController, "'Cache-Control' => 'no-store, private',\n            'Cross-Origin", "'Cross-Origin", $documentTests],
+    [$documentMigration, "'id', 'tenant_id', 'type_label_id', 'display_label', 'file_name', 'created_by_user_id', 'created_at');", "'id', 'tenant_id', 'type_label_id', 'display_label', 'created_by_user_id', 'created_at');", $documentTests],
+    [$documentMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('archived_at');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('nothing');", $documentTests],
+    [$documentMigration, 'FOR EACH ROW EXECUTE FUNCTION document_versions_archived_guard();', 'FOR EACH ROW WHEN (false) EXECUTE FUNCTION document_versions_archived_guard();', $documentTests],
+    [$postSize, '&& UploadRoutes::matches($request) ?', '&& true ?', ['tests/Unit/ValidatePostSizeTest.php']],
+    [$postSize, ': parent::handle($request, $next);', ': $next($request);', ['tests/Unit/ValidatePostSizeTest.php']],
+    [$library, '! mb_check_encoding($search, \'UTF-8\')', 'false', $documentTests],
+    [$pagesController, "&& mb_check_encoding(\$value, 'UTF-8') ? \$value : null;", '? $value : null;', $documentTests],
+    // MVP-2 part B: what the pages show and archive.
+    [$pagesController, "\$archived = \$request->query('estado') === 'arquivados';", '$archived = false;', $documentTests],
+    [$pagesController, "'viewing' => in_array(\$viewing, \$numbers, true) ? \$viewing : (\$numbers[0] ?? 1),", "'viewing' => \$viewing,", $documentTests],
+    [$homeController, 'private const int RECENT = 5;', 'private const int RECENT = 50;', $documentTests],
+    // The identity of the writer: an application is never a person and is refused unless the policy allows it.
+    [$access, '$this->applications->authorize($this->database, $who, $operation, $documentId);', '', $applicationTests],
+    [$access, '$this->applications->created($this->database, $who, $documentId);', '', $applicationTests],
+    [$access, 'ActorType::User : ActorType::Application', 'ActorType::User : ActorType::User', $applicationTests],
+    [$access, '$who instanceof Actor ? $who->userId : $who->applicationId', '$who instanceof Actor ? $who->userId : $who->tenantId', $applicationTests],
+    [$access, '$who instanceof Actor ? $who->userId : null', '$who instanceof Actor ? $who->userId : $who->tenantId', $applicationTests],
+    [$access, '$this->tenancy->requireAdministrator($who)', '$this->tenancy->requireActiveMembership($who)', $documentTests],
+    [$access, 'if ($this->database->transactionLevel() === 0) {', 'if (false) {', $applicationTests],
+    [$denyPolicy, "?string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "?string \$documentId): void\n    {\n        return;", $applicationTests],
+    [$denyPolicy, "ApplicationIdentity \$application, string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "ApplicationIdentity \$application, string \$documentId): void\n    {\n        return;", $applicationTests],
+    [$intake, "\$documentId) !== 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", "\$documentId) === 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", $applicationTests],
+    [$workerController, 'script-src $data; connect-src $data', "script-src 'self'; connect-src 'self'", $documentTests],
+    [$workerController, "'Cross-Origin-Resource-Policy' => 'same-origin',", '', $documentTests],
+    [$workerController, "'private, max-age=31536000, immutable'", "'public, max-age=31536000, immutable'", $documentTests],
+    [$workerController, "\$code === false || \$code === ''", '$code === false', $documentTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],
@@ -471,7 +580,51 @@ array_push($mutations,
 );
 
 // A suite that already fails would report every mutation as killed.
-$baselineSuites = [$isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
+// MVP-1: accounts, tokens, per-surface sessions and the personal workspace.
+$accountTokens = 'app/Domain/Accounts/AccountTokens.php';
+$accountService = 'app/Domain/Accounts/AccountService.php';
+$workspaces = 'app/Domain/Accounts/Workspaces.php';
+$credentials = 'app/Domain/Accounts/Credentials.php';
+$surface = 'app/Http/Middleware/SelectSurface.php';
+$webUser = 'app/Http/Middleware/RequireWebUser.php';
+$accountsHttp = ['tests/Integration/AccountsHttpTest.php'];
+$accountsRaces = ['tests/Integration/AccountsConcurrencyTest.php'];
+$outbox = 'app/Infrastructure/Outbox/Outbox.php';
+$tenancyAccounts = 'app/Domain/Tenancy/Accounts.php';
+$restore = 'app/Domain/Installation/RestoreRecovery.php';
+$surfaces = 'app/Http/Surfaces.php';
+$mutations = array_merge($mutations, [
+    [$tenancyAccounts, "AND status = 'active' AND session_generation = ?\"", "AND status = 'active' AND (session_generation = ? OR true)\"", $accountsHttp],
+    [$accountService, 'RETURNING id", [$hash, $name, $email]', 'AND false RETURNING id", [$hash, $name, $email]', $accountsHttp],
+    [$accountService, "if (! \$this->hasher->check(\$password, Row::of(\$found)->string('password'))) {\n                return self::WRONG_PASSWORD;", "if (false) {\n                return self::WRONG_PASSWORD;", $accountsHttp],
+    [$accountService, 'if ($changed !== 1) {', 'if (false) {', $accountsHttp],
+    [$outbox, "locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND attempts = ?", "locked_until = NULL, last_error = NULL WHERE id = ? AND status = 'pending' AND ? > 0", $accountsHttp],
+    [$outbox, '[$code, $id, $attempts]) === 1;', '[$code, $id, $attempts]) >= 0;', $accountsHttp],
+    [$restore, 'UPDATE account_tokens SET used_at = now() WHERE used_at IS NULL', 'UPDATE account_tokens SET used_at = now() WHERE false', $recoveryTests],
+    [$surfaces, 'return self::origin($value) ?? throw new \\UnexpectedValueException(', 'return self::origin($value) ?: null; throw new \\UnexpectedValueException(', ['tests/Unit/SurfaceRoutingTest.php']],
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND expires_at > now() RETURNING user_id', $accountsHttp],
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND used_at IS NULL RETURNING user_id', $accountsHttp],
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND used_at IS NULL AND expires_at > now() RETURNING user_id', $accountsHttp],
+    [$accountTokens, 'WHERE user_id = ? AND purpose = ? AND used_at IS NULL\', [$userId, $purpose]);', 'WHERE false\', []);', $accountsHttp],
+    // Not listed: `status = 'pending'` in the activation UPDATE (the locked SELECT before it already requires it), the token shape check in AccountTokens::spend (a malformed token cannot match a stored SHA-256 anyway; the
+    // check only avoids a query), the dummy hash for an unknown address in AccountService::login (a timing equaliser that no
+    // test can observe) and `email_verified_at IS NOT NULL` in the login query (an active user always has it: only
+    // verification and the operator command activate an account).
+    [$accountTokens, ' AND purpose = ? AND used_at IS NULL AND expires_at > now() RETURNING user_id', ' AND purpose = ? AND (used_at IS NULL OR true) AND expires_at > now() RETURNING user_id', $accountsRaces],
+    [$accountService, "            \$this->workspaces->provisionPersonal(\$userId);\n            \$this->audit->record(AuditEvent::AccountEmailVerified", '            $this->audit->record(AuditEvent::AccountEmailVerified', $accountsHttp],
+    [$accountService, "UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? AND status = 'active'", "UPDATE users SET password = ? WHERE id = ? AND status = 'active'", $accountsHttp],
+    [$accountService, 'UPDATE users SET password = ?, session_generation = session_generation + 1 WHERE id = ? RETURNING session_generation', 'UPDATE users SET password = ? WHERE id = ? RETURNING session_generation', $accountsHttp],
+    [$accountService, 'UPDATE users SET session_generation = session_generation + 1 WHERE id = ?\', [$userId]);', 'UPDATE users SET session_generation = session_generation WHERE id = ?\', [$userId]);', $accountsHttp],
+    [$accountService, "AND status = 'active' AND session_generation = ?\"", "AND status = 'active'\"", $accountsHttp],
+    [$workspaces, 'ON CONFLICT (owner_user_id) DO NOTHING RETURNING id', 'RETURNING id', $accountsRaces],
+    [$surface, 'if (strtolower((string) $request->headers->get(\'Host\')) !== $expected) {', 'if (false) {', $accountsHttp],
+    [$surface, "config(['session.cookie' => \$this->surfaces->cookieName(\$surface)]);", '', $accountsHttp],
+    [$webUser, '$session->get(self::SURFACE) === $surface && ', '', $accountsHttp],
+    [$credentials, 'strlen($password) > self::MAX_PASSWORD_BYTES', 'false', ['tests/Unit/CredentialsTest.php']],
+]);
+
+/** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
+$baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {

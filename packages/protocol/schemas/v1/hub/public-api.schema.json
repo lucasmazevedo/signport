@@ -1,0 +1,464 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/hub/public-api.schema.json",
+  "title": "SignPort Hub public REST API v1 (MVP-3)",
+  "description": "Request and response bodies of openapi/hub-public.v1.yaml. These are the public DTOs of the integration API; they are not the internal Engine DTOs and not the local authorization bodies. Every object is closed. Sandbox is the only environment. Which operations are implemented is stated in the OpenAPI document (x-signport-availability), not here.",
+  "$defs": {
+    "Scope": {
+      "description": "What a credential may do. A route requires exactly one scope. `documents:*` and `requests:*` belong to milestone 3; `artifacts:read` and `webhooks:manage` are added by a later milestone, additively. No scope allows consent, starting an attempt, obtaining or consuming a local authorization, delivering a result or reaching the Engine: those are never API operations.",
+      "type": "string",
+      "enum": [
+        "documents:read",
+        "documents:write",
+        "requests:read",
+        "requests:write"
+      ]
+    },
+    "Environment": {
+      "description": "The only environment of the MVP. `live` does not exist yet and is refused by a database constraint.",
+      "type": "string",
+      "enum": [
+        "sandbox"
+      ]
+    },
+    "CredentialId": {
+      "description": "Public part of a credential: 16 lowercase letters and digits, never secret, shown in the Console and in `GET /application`. Not an authenticator.",
+      "type": "string",
+      "pattern": "^[a-z0-9]{16}$"
+    },
+    "BearerToken": {
+      "description": "The shape of the secret a credential is shown as, once, at creation: `sp_sandbox_` + the 16-character credential id + `_` + 43 characters of unpadded Base64url (256 random bits). Documentation and tests use only the all-`x` placeholder `sp_sandbox_<credential_id>_<secret>`; no example is a working credential.",
+      "type": "string",
+      "pattern": "^sp_sandbox_[a-z0-9]{16}_[A-Za-z0-9_-]{43}$"
+    },
+    "CurrentApplication": {
+      "description": "The application and credential that the bearer token authenticates. Contains no secret.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "application_id",
+        "application_name",
+        "environment",
+        "credential_id",
+        "scopes",
+        "expires_at"
+      ],
+      "properties": {
+        "application_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "application_name": {
+          "$ref": "../common.schema.json#/$defs/ShortText"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment"
+        },
+        "credential_id": {
+          "$ref": "#/$defs/CredentialId"
+        },
+        "scopes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Scope"
+          }
+        },
+        "expires_at": {
+          "description": "Null when the credential does not expire.",
+          "oneOf": [
+            {
+              "$ref": "../common.schema.json#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ExternalReference": {
+      "description": "The caller's own identifier for a request, stored as given and returned unchanged. Visible in webhooks and logs of the caller's choice, so it must not carry personal data. Characters are limited so that it is safe in audit and log fields.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "TypeLabel": {
+      "description": "One of the controlled document type labels of the workspace. Never a file name and never free text from a person.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\x00-\\x1F\\x7F]*$"
+    },
+    "DocumentVersion": {
+      "description": "An immutable version of a document. The SHA-256 is the hash of the exact stored bytes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "document_id",
+        "number",
+        "sha256",
+        "size_bytes",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "document_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "$ref": "../common.schema.json#/$defs/Sha256Hex"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20971520
+        },
+        "created_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "Document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type_label",
+        "created_at",
+        "latest_version"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "type_label": {
+          "$ref": "#/$defs/TypeLabel"
+        },
+        "created_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "latest_version": {
+          "$ref": "#/$defs/DocumentVersion"
+        }
+      }
+    },
+    "PublicStatus": {
+      "description": "The public state of a signing request, computed in one place from the request, its attempt and its artifact. Terminal: `signed`, `failed`, `cancelled`, `expired`, `validation_indeterminate`. `validation_indeterminate` is shown as 'not confirmed': there is no signed download for it.",
+      "type": "string",
+      "enum": [
+        "awaiting_signer",
+        "awaiting_certificate",
+        "preparing",
+        "awaiting_consent",
+        "awaiting_signature",
+        "finalizing",
+        "validating",
+        "signed",
+        "failed",
+        "cancelled",
+        "expired",
+        "validation_indeterminate"
+      ]
+    },
+    "CreateSigningRequest": {
+      "description": "Creates a request for one invited signer. The signer is bound exactly once, when the invited person registers or signs in with the verified intended e-mail address and claims the invitation.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_version_id",
+        "signer_email",
+        "purpose_code",
+        "policy"
+      ],
+      "properties": {
+        "document_version_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "signer_email": {
+          "description": "The intended signer. Stored encrypted and compared by keyed hash; never returned, logged or audited.",
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "pattern": "^[^\\x00-\\x20\\x7F]+$"
+        },
+        "purpose_code": {
+          "type": "string",
+          "pattern": "^[a-z_]{1,64}$"
+        },
+        "policy": {
+          "$ref": "../common.schema.json#/$defs/PolicyId"
+        },
+        "external_reference": {
+          "$ref": "#/$defs/ExternalReference"
+        },
+        "expires_in_seconds": {
+          "description": "Lifetime of the request. Default 604800 (7 days).",
+          "type": "integer",
+          "minimum": 3600,
+          "maximum": 2592000
+        },
+        "return_url": {
+          "description": "Where the signer may be sent after the journey. Must equal, byte for byte, one of the return URLs registered for the application; anything else is VALIDATION_FAILED.",
+          "$ref": "../common.schema.json#/$defs/HttpsUrl"
+        }
+      }
+    },
+    "SigningRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "status",
+        "document_id",
+        "document_version_id",
+        "purpose_code",
+        "policy",
+        "environment",
+        "external_reference",
+        "return_url",
+        "created_at",
+        "expires_at",
+        "cancelled_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "status": {
+          "$ref": "#/$defs/PublicStatus"
+        },
+        "document_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "document_version_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "purpose_code": {
+          "type": "string",
+          "pattern": "^[a-z_]{1,64}$"
+        },
+        "policy": {
+          "$ref": "../common.schema.json#/$defs/PolicyId"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment"
+        },
+        "external_reference": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ExternalReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "return_url": {
+          "oneOf": [
+            {
+              "$ref": "../common.schema.json#/$defs/HttpsUrl"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "expires_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "cancelled_at": {
+          "oneOf": [
+            {
+              "$ref": "../common.schema.json#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SigningUrl": {
+      "description": "A signing URL. The invitation token is in the URL fragment, which browsers never send to a server. It is shown once, to the application that asked, and only in the answer that issues it (creation or `signing-url`); it is stored only as a SHA-256 and is never returned by a GET or by a replay. Treat it as a secret. A new URL ends the previous one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signing_url",
+        "issued_at",
+        "expires_at"
+      ],
+      "properties": {
+        "signing_url": {
+          "$ref": "../common.schema.json#/$defs/HttpsUrl"
+        },
+        "expires_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "issued_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp",
+          "description": "When the Hub issued this URL. Of several URLs for one request, only the one with the greatest `issued_at` works."
+        }
+      }
+    },
+    "SigningRequestCreated": {
+      "description": "The answer to the first, successful creation (201). It is the only answer to a creation that carries `signing_url` (the other is the answer of `POST /signing-requests/{id}/signing-url`): the invitation token is stored only as a SHA-256 and cannot be produced again. `status`, `expires_at` and `cancelled_at` are the state at the moment of creation; the state afterwards comes from `GET /signing-requests/{id}`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "document_id",
+        "document_version_id",
+        "purpose_code",
+        "policy",
+        "environment",
+        "external_reference",
+        "return_url",
+        "created_at",
+        "status",
+        "expires_at",
+        "cancelled_at",
+        "signing_url"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "status": {
+          "$ref": "#/$defs/PublicStatus"
+        },
+        "document_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "document_version_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "purpose_code": {
+          "type": "string",
+          "pattern": "^[a-z_]{1,64}$"
+        },
+        "policy": {
+          "$ref": "../common.schema.json#/$defs/PolicyId"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment"
+        },
+        "external_reference": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ExternalReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "return_url": {
+          "oneOf": [
+            {
+              "$ref": "../common.schema.json#/$defs/HttpsUrl"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "expires_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "cancelled_at": {
+          "oneOf": [
+            {
+              "$ref": "../common.schema.json#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signing_url": {
+          "$ref": "../common.schema.json#/$defs/HttpsUrl"
+        }
+      }
+    },
+    "SigningRequestReplay": {
+      "description": "The answer to a repeat (200) of a creation with the same Idempotency-Key and content. It carries only what was fixed at creation (identity, document, purpose, policy, environment, reference, return URL, creation time). It has no `signing_url` and no token, because the first answer is not stored; and it has no `status`, `expires_at` or `cancelled_at`, because those change: ask `GET /signing-requests/{id}` for the current state. A repeat never invalidates a link the signer already received. To get a working link again, call `POST /signing-requests/{id}/signing-url`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "document_id",
+        "document_version_id",
+        "purpose_code",
+        "policy",
+        "environment",
+        "external_reference",
+        "return_url",
+        "created_at",
+        "replayed"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "document_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "document_version_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "purpose_code": {
+          "type": "string",
+          "pattern": "^[a-z_]{1,64}$"
+        },
+        "policy": {
+          "$ref": "../common.schema.json#/$defs/PolicyId"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment"
+        },
+        "external_reference": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ExternalReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "return_url": {
+          "oneOf": [
+            {
+              "$ref": "../common.schema.json#/$defs/HttpsUrl"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "replayed": {
+          "description": "Always true: this answer repeats the identity of an earlier creation. It carries no `signing_url` and no state.",
+          "const": true
+        }
+      }
+    }
+  }
+}
