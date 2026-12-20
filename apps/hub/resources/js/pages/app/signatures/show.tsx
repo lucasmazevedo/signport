@@ -1,4 +1,4 @@
-import { Link, router } from "@inertiajs/react";
+import { Link, router, usePage } from "@inertiajs/react";
 import { ArrowLeft, Ban, Cloud, HardDrive, KeyRound } from "lucide-react";
 import { useRef, useState } from "react";
 import { formatBytes, formatDateTime } from "@/documents/format";
@@ -7,6 +7,7 @@ import type { SignatureRow } from "@/documents/types";
 import { t } from "@/i18n/pt-BR";
 import { AppLayout } from "@/layouts/app-layout";
 import { useBase } from "@/lib/paths";
+import type { SharedProps } from "@/lib/types";
 import { Alert } from "@/ui/alert";
 import { Button } from "@/ui/button";
 import { StatusPill } from "./index";
@@ -24,6 +25,7 @@ export default function SignatureShow({ request, timeline }: Props) {
   const d = t.signatures.detail;
   const [confirming, setConfirming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const { flash } = usePage<SharedProps>().props;
   const opener = useRef<HTMLButtonElement>(null);
   const path = `${base}/assinaturas/${request.id}`;
   const open = request.status === "open";
@@ -67,7 +69,8 @@ export default function SignatureShow({ request, timeline }: Props) {
         ) : null}
       </header>
 
-      {confirming ? (
+      {/* Only while open: after the cancellation the same component stays mounted with the new request. */}
+      {confirming && open ? (
         <div
           role="alertdialog"
           aria-labelledby="cancelar-titulo"
@@ -92,6 +95,12 @@ export default function SignatureShow({ request, timeline }: Props) {
             </Button>
           </div>
         </div>
+      ) : null}
+
+      {flash.status ? (
+        <Alert tone="notice" className="mb-6">
+          {flash.status}
+        </Alert>
       ) : null}
 
       <Alert tone={open ? "notice" : "success"} className="mb-6">

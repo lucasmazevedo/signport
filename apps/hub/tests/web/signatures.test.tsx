@@ -45,6 +45,7 @@ beforeEach(() => {
     urls: { app: "https://a.test", console: "https://c.test" },
     auth: { user: { name: "Ana Sintética", email: "ana@example.test" } },
     workspace: { name: "Espaço pessoal", kind: "personal" },
+    flash: { status: null },
   } as unknown as SharedProps;
 });
 afterEach(() => {
@@ -116,6 +117,15 @@ describe("signature page", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await waitFor(() => expect(opener).toHaveFocus());
     expect(posts).toEqual([]);
+  });
+
+  it("drops the question once the request is no longer open, and says what happened", async () => {
+    const view = render(<Show request={row()} timeline={timeline} />);
+    await userEvent.click(screen.getByRole("button", { name: "Cancelar este pedido" }));
+    shared = { ...shared, flash: { status: "Solicitação cancelada." } };
+    view.rerender(<Show request={row({ status: "cancelled" })} timeline={timeline} />);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByText("Solicitação cancelada.")).toBeInTheDocument();
   });
 
   it("offers neither viewer, methods nor cancellation once the request is cancelled", () => {
