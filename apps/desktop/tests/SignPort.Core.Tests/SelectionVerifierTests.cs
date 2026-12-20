@@ -157,6 +157,10 @@ public sealed class SelectionVerifierTests
         Assert.Equal("INSTANCE_UNTRUSTED", Verify(hub, hub.SelectionClaims(), trust: legacy).Code);
         Assert.Equal("INSTANCE_UNTRUSTED", Verify(hub, hub.SelectionClaims(), trust: memory).Code);
         Assert.Equal("INSTANCE_UNTRUSTED", Verify(hub, hub.SelectionClaims(), trust: TrustSnapshot.Empty.Identified()).Code);
+        // Pins and a store id intact, but flagged as a format 1 store: only the early guard refuses it.
+        TrustSnapshot flagged = new TrustSnapshot([hub.Record]) { Legacy = true, StoreId = hub.Trust.StoreId, Generation = 1 };
+        Assert.Equal("INSTANCE_UNTRUSTED", Verify(hub, hub.SelectionClaims(), trust: flagged).Code);
+        Assert.Equal("trust identity", Verify(hub, hub.SelectionClaims(), trust: flagged).Detail);
     }
 
     [Fact]
@@ -219,6 +223,19 @@ public sealed class SelectionVerifierTests
     }
 
     [Fact]
+    public void The_title_is_counted_in_code_points()
+    {
+        using var hub = new Installation("a", "kid-a", InstanceA);
+        JsonNode accepted = hub.SelectionClaims();
+        accepted["consent"]!["document_title"] = string.Concat(Enumerable.Repeat("\U0001F4C4", 200));
+        JsonNode refused = hub.SelectionClaims();
+        refused["consent"]!["document_title"] = string.Concat(Enumerable.Repeat("\U0001F4C4", 201));
+
+        Assert.True(Verify(hub, accepted).Succeeded);
+        Assert.Equal("claims schema", Verify(hub, refused).Detail);
+    }
+
+    [Fact]
     public void The_policy_of_the_signing_verifier_is_not_the_policy_of_the_selection()
     {
         Assert.Equal(180, SelectionVerificationPolicy.Default.MaxLifetimeSeconds);
@@ -250,6 +267,9 @@ public sealed class SelectionVerifierTests
 
         Assert.Equal("compact form", Verify(hub, claims, token: "a.b.c").Detail);
         Assert.Equal("compact form", Verify(hub, claims, token: new string('a', 8190) + "..").Detail);
+        // The limit itself: 8193 well-formed characters are refused for their length, 8192 get past the compact form check.
+        Assert.Equal("compact form", Verify(hub, claims, token: new string('a', 8189) + ".a.a").Detail);
+        Assert.NotEqual("compact form", Verify(hub, claims, token: new string('a', 8188) + ".a.a").Detail);
         Assert.Equal("compact form", Verify(hub, claims, token: token + ".extra").Detail);
         // A padded segment is not canonical unpadded Base64url.
         Assert.Equal("compact form", Verify(hub, claims, token: $"{parts[0]}=.{parts[1]}.{parts[2]}").Detail);
