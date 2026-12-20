@@ -69,6 +69,20 @@
     },
     "SelectCertificateResult": {
       "$ref": "../native/protocol-2/results.schema.json#/$defs/SelectCertificateResult"
+    },
+    "SelectSigningCertificateResult": {
+      "$ref": "../native/protocol-2/results.schema.json#/$defs/SelectSigningCertificateResult"
+    },
+    "SelectCertificateAnyResult": {
+      "description": "The result of selectCertificate is one of two closed shapes with disjoint required members: the identification result (ADR-0021) or the signing-selection result (ADR-0022). Which one applies follows the request, which a schema cannot see: a client that sent an identification request must treat a signing result as invalid, and the worker never returns a signing result to a request without an authorization.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SelectCertificateResult"
+        },
+        {
+          "$ref": "#/$defs/SelectSigningCertificateResult"
+        }
+      ]
     }
   }
 }

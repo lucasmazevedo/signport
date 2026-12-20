@@ -124,7 +124,7 @@
       "then": {
         "properties": {
           "result": {
-            "$ref": "results.schema.json#/$defs/SelectCertificateResult"
+            "$ref": "results.schema.json#/$defs/SelectCertificateAnyResult"
           }
         }
       }
