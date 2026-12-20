@@ -19,7 +19,6 @@ use App\Domain\Tenancy\TenantContext;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use Illuminate\Database\Connection;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Str;
 
 /**
@@ -65,17 +64,16 @@ final readonly class SigningWorkflow
                 throw DomainRefused::conflict('the document is archived');
             }
             $id = (string) Str::uuid7();
-            try {
-                $this->database->insert(
-                    'INSERT INTO signing_requests (id, tenant_id, document_version_id, signer_membership_id, purpose_code, policy, status) '
-                    ."VALUES (?, ?, ?, ?, ?, 'icpbr-pades-rb', 'open')",
-                    [$id, $actor->tenantId, $versionId, $signerMembershipId, $purpose->value],
-                );
-            } catch (QueryException $problem) {
-                // One open request per version and signer (migration 000030): a refusal a person can act on, not a 500.
-                throw ($problem->errorInfo[0] ?? null) === '23505'
-                    ? DomainRefused::conflict('this version already has an open request for this signer')
-                    : $problem;
+            // One open request per version and signer (migration 000030): a refusal a person can act on. Only that index is
+            // answered this way; any other violation stays the error it is.
+            $inserted = $this->database->affectingStatement(
+                'INSERT INTO signing_requests (id, tenant_id, document_version_id, signer_membership_id, purpose_code, policy, status) '
+                ."VALUES (?, ?, ?, ?, ?, 'icpbr-pades-rb', 'open') "
+                ."ON CONFLICT (tenant_id, document_version_id, signer_membership_id) WHERE status = 'open' DO NOTHING",
+                [$id, $actor->tenantId, $versionId, $signerMembershipId, $purpose->value],
+            );
+            if ($inserted !== 1) {
+                throw DomainRefused::conflict('this version already has an open request for this signer');
             }
             $this->audit->record(AuditEvent::SigningRequestCreated, ActorType::User, $id, [], $actor->userId, $actor->tenantId);
 

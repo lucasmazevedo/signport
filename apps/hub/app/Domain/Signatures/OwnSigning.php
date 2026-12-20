@@ -32,7 +32,7 @@ final readonly class OwnSigning
     public function start(Actor $actor, string $documentId, int $versionNumber, Purpose $purpose = Purpose::DocumentSignature): string
     {
         [$versionId, $membershipId] = $this->resolve($actor, $documentId, $versionNumber);
-        $found = $this->open($actor->tenantId, $versionId, $membershipId);
+        $found = $this->open($actor->tenantId, $versionId, $membershipId, $purpose);
         if ($found !== null) {
             return $found;
         }
@@ -40,7 +40,7 @@ final readonly class OwnSigning
             return $this->workflow->createRequest($actor, $versionId, $membershipId, $purpose);
         } catch (DomainRefused $refused) {
             // The other submission won the race (one open request per version and signer): its request is the one.
-            $winner = $refused->refusal === Refusal::Conflict ? $this->open($actor->tenantId, $versionId, $membershipId) : null;
+            $winner = $refused->refusal === Refusal::Conflict ? $this->open($actor->tenantId, $versionId, $membershipId, $purpose) : null;
 
             return $winner ?? throw $refused;
         }
@@ -67,11 +67,11 @@ final readonly class OwnSigning
         });
     }
 
-    private function open(string $tenantId, string $versionId, string $membershipId): ?string
+    private function open(string $tenantId, string $versionId, string $membershipId, Purpose $purpose): ?string
     {
         $row = $this->database->selectOne(
-            "SELECT id FROM signing_requests WHERE tenant_id = ? AND document_version_id = ? AND signer_membership_id = ? AND status = 'open'",
-            [$tenantId, $versionId, $membershipId],
+            "SELECT id FROM signing_requests WHERE tenant_id = ? AND document_version_id = ? AND signer_membership_id = ? AND purpose_code = ? AND status = 'open'",
+            [$tenantId, $versionId, $membershipId, $purpose->value],
         );
 
         return $row === null ? null : Row::of($row)->string('id');

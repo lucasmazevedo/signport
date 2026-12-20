@@ -96,34 +96,99 @@ foreach (['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatur
     arch("request creation, Engine work and authorization writes stay out of the HTTP layer: $subject")
         ->expect($subject)->not->toBeUsedIn('App\Http')->ignoring(HTTP_SIGNATURE_ENTRY_POINTS);
 }
-// Independent of the arch engine: scans the HTTP sources for imports of the forbidden namespaces.
-function httpImportsOf(string $source, array $namespaces, array $allowed): array
-{
-    preg_match_all('/^use\s+([A-Za-z0-9_\\\\]+)/m', $source, $uses);
+// Independent of the arch engine, whose `ignoring` excuses by prefix (OwnSigningAdmin would pass as OwnSigning) and which
+// does not see route files. This reads every mention of a domain class in the HTTP sources and the routes, however it is
+// written (use, group use, fully qualified, string), and compares the whole name.
+const HTTP_FORBIDDEN_NAMESPACES = [
+    'App\\Domain\\Engine', 'App\\Domain\\Reconciliation', 'App\\Domain\\Signatures', 'App\\Domain\\LocalAuthorization\\AuthorizationRevocation',
+];
 
-    return array_values(array_filter($uses[1], static function (string $import) use ($namespaces, $allowed): bool {
-        foreach ($namespaces as $namespace) {
-            if (($import === $namespace || str_starts_with($import, $namespace.'\\')) && ! in_array($import, $allowed, true)) {
+/** @return list<string> the forbidden names a source mentions */
+function httpReferencesOf(string $source): array
+{
+    $source = (string) preg_replace('/\\\\+/', '\\', $source);
+    // `use A\B\{C, D\E}` names A\B\C and A\B\D\E.
+    $source = (string) preg_replace_callback('/\buse\s+([A-Za-z0-9_\\\\]+?)\\\\\{([^}]*)\}/', static fn (array $m): string => implode(' ', array_map(
+        static fn (string $part): string => $m[1].'\\'.trim((string) preg_replace('/\s+as\s+\w+/', '', $part)),
+        explode(',', $m[2]),
+    )), $source);
+    preg_match_all('/App\\\\Domain\\\\[A-Za-z0-9_\\\\]*[A-Za-z0-9_]/i', $source, $found);
+    $allowed = array_map(strtolower(...), HTTP_SIGNATURE_ENTRY_POINTS);
+
+    return array_values(array_unique(array_filter($found[0], static function (string $name) use ($allowed): bool {
+        $lower = strtolower($name);
+        foreach (HTTP_FORBIDDEN_NAMESPACES as $namespace) {
+            $namespace = strtolower($namespace);
+            if (($lower === $namespace || str_starts_with($lower, $namespace.'\\')) && ! in_array($lower, $allowed, true)) {
                 return true;
             }
         }
 
         return false;
-    }));
+    })));
 }
-it('has a scan that sees a forbidden import in the HTTP layer', function (): void {
-    expect(httpImportsOf("use App\\Domain\\Signatures\\SigningWorkflow;\nuse App\\Domain\\Tenancy\\Actor;", ['App\\Domain\\Signatures'], []))
-        ->toBe(['App\\Domain\\Signatures\\SigningWorkflow']);
+
+/** @return iterable<string> */
+function httpSources(): iterable
+{
+    foreach (['app/Http', 'routes'] as $directory) {
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2).'/'.$directory, FilesystemIterator::SKIP_DOTS)) as $file) {
+            yield (string) $file;
+        }
+    }
+}
+
+it('sees a forbidden reference in every way of writing it', function (string $source, string $expected): void {
+    expect(httpReferencesOf($source))->toBe([$expected]);
+})->with([
+    'use' => ['use App\\Domain\\Signatures\\SigningWorkflow;', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'alias' => ['use App\\Domain\\Signatures\\SigningWorkflow as Facade;', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'group' => ['use App\\Domain\\Signatures\\{SignerAccess, SigningWorkflow};', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'outer group' => ['use App\\Domain\\{Signatures\\SigningWorkflow};', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'qualified' => ['app(\\App\\Domain\\Signatures\\SigningWorkflow::class);', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'string' => ["app('App\\\\Domain\\\\Signatures\\\\SigningWorkflow');", 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'case' => ['app(\\app\\domain\\signatures\\signingworkflow::class);', 'app\\domain\\signatures\\signingworkflow'],
+    'same prefix' => ['app(\\App\\Domain\\Signatures\\OwnSigningAdmin::class);', 'App\\Domain\\Signatures\\OwnSigningAdmin'],
+    'namespace' => ['use App\\Domain\\Signatures;', 'App\\Domain\\Signatures'],
+    'engine' => ['new \\App\\Domain\\Engine\\StartAttempt;', 'App\\Domain\\Engine\\StartAttempt'],
+]);
+
+it('lets the named entry points through', function (): void {
+    expect(httpReferencesOf("use App\\Domain\\Signatures\\{OwnSigning, SignerAccess};\nuse App\\Domain\\Tenancy\\Actor;"))->toBe([]);
 });
-it('keeps the forbidden namespaces out of the HTTP sources', function (): void {
+
+it('keeps the forbidden namespaces out of the HTTP sources and the routes', function (): void {
     $found = [];
-    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2).'/app/Http', FilesystemIterator::SKIP_DOTS)) as $file) {
-        $hits = httpImportsOf((string) file_get_contents((string) $file), ['App\\Domain\\Engine', 'App\\Domain\\Reconciliation', 'App\\Domain\\Signatures', 'App\\Domain\\LocalAuthorization\\AuthorizationRevocation'], HTTP_SIGNATURE_ENTRY_POINTS);
+    foreach (httpSources() as $file) {
+        $hits = httpReferencesOf((string) file_get_contents($file));
         if ($hits !== []) {
-            $found[(string) $file] = $hits;
+            $found[$file] = $hits;
         }
     }
     expect($found)->toBe([]);
+});
+
+// The arch rule above excuses by prefix: no class of these namespaces may hide behind the name of an entry point.
+it('has no domain class whose name only starts like an entry point', function (): void {
+    foreach (glob(dirname(__DIR__, 2).'/app/Domain/Signatures/*.php') ?: [] as $file) {
+        $class = 'App\\Domain\\Signatures\\'.basename($file, '.php');
+        foreach (HTTP_SIGNATURE_ENTRY_POINTS as $entry) {
+            expect($class !== $entry && str_starts_with($class, $entry))->toBeFalse("$class is excused by $entry");
+        }
+    }
+});
+
+// Who acts is established by authentication: the HTTP layer builds an Actor in these three places only, each from the
+// session's user and a tenant read from the server's records.
+it('builds a domain actor in the HTTP layer only where the signed-in user is resolved', function (): void {
+    $builders = [];
+    foreach (httpSources() as $file) {
+        if (preg_match('/new\s+\\\\?(App\\\\Domain\\\\Tenancy\\\\)?Actor\s*\(/', (string) file_get_contents($file)) === 1) {
+            $builders[] = basename($file);
+        }
+    }
+    sort($builders);
+    expect($builders)->toBe(['ActingUser.php', 'AttemptStatusController.php', 'ConsentController.php']);
 });
 
 // Only the dispatcher and the observation path use the preparation client in the domain.

@@ -103,3 +103,9 @@ it('refuses a request on an archived document inside the request transaction', f
     expect(ownRefusal(fn () => app(SigningWorkflow::class)->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::DocumentSignature)))->toBe(Refusal::Conflict)
         ->and(DB::table('signing_requests')->count())->toBe(0);
 });
+
+it('does not hand back an open request made for another purpose', function (): void {
+    app(SigningWorkflow::class)->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::ReportSignature);
+    expect(ownRefusal(fn () => app(OwnSigning::class)->start($this->a->actor(), $this->doc->documentId, 1)))->toBe(Refusal::Conflict)
+        ->and(DB::table('signing_requests')->count())->toBe(1);
+});

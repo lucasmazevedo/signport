@@ -434,8 +434,9 @@ $mutations = [
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
     // MVP-2 documents: ownership and tenant, authorization, limits, integrity and immutability.
     [$ownSigning, 'return $winner ?? throw $refused;', 'throw $refused;', $raceTests],
-    [$ownSigning, 'AND signer_membership_id = ? AND status = \'open\'', 'AND ? IS NOT NULL AND status = \'open\'', $raceTests],
-    [$workflow, "=== '23505'\n                    ? DomainRefused::conflict", "=== '23504'\n                    ? DomainRefused::conflict", $raceTests],
+    [$ownSigning, 'AND signer_membership_id = ? AND purpose_code', 'AND ? IS NOT NULL AND purpose_code', $raceTests],
+    [$workflow, 'if ($inserted !== 1) {', 'if (false) {', $raceTests],
+    [$ownSigning, 'AND purpose_code = ? AND status', 'AND ? IS NOT NULL AND status', $raceTests],
     [$tenantContext, "return \$membership->role === 'admin' ? \$membership : throw DomainRefused::notFound();", 'return $membership;', $signerTests],
     [$signerAccess, "if (\$request->string('status') !== 'open') {\n                throw DomainRefused::notFound();", "if (false) {\n                throw DomainRefused::notFound();", $signerTests],
     [$signerAccess, "WHERE r.id = ? AND m.user_id = ? AND m.status = 'active' FOR SHARE OF t, m, r", "WHERE r.id = ? AND ? IS NOT NULL AND m.status = 'active' FOR SHARE OF t, m, r", $signerTests],

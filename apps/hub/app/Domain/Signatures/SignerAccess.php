@@ -107,11 +107,12 @@ final readonly class SignerAccess
     public function timeline(string $userId, string $requestId): array
     {
         return Locks::decision($this->database, function () use ($userId, $requestId): array {
-            $this->lockedRow($userId, $requestId);
+            $tenantId = Row::of($this->lockedRow($userId, $requestId))->string('tenant_id');
             $events = [];
             foreach ($this->database->select(
-                "SELECT event_type, occurred_at FROM audit_events WHERE target_id = ? AND event_type = 'signing_request.created' ORDER BY occurred_at, id",
-                [$requestId],
+                "SELECT event_type, occurred_at FROM audit_events WHERE tenant_id = ? AND target_type = 'signing_request' AND target_id = ? "
+                ."AND event_type = 'signing_request.created' ORDER BY occurred_at, id",
+                [$tenantId, $requestId],
             ) as $event) {
                 $found = Row::of($event);
                 $events[] = ['kind' => 'created', 'at' => (new DateTimeImmutable($found->string('occurred_at')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.v\Z')];
@@ -139,9 +140,12 @@ final readonly class SignerAccess
         }
         // Tenant, then user, then membership and request: the order the rest of the domain locks in. The tenant is
         // read first without a lock only to know which row to lock; the joined read below re-checks it.
-        $tenant = $this->database->selectOne('SELECT tenant_id FROM signing_requests WHERE id = ?', [$requestId]) ?? throw DomainRefused::notFound();
-        $this->database->selectOne("SELECT 1 FROM tenants WHERE id = ? AND status = 'active' FOR SHARE", [Row::of($tenant)->string('tenant_id')]) ?? throw DomainRefused::notFound();
+        $found = Row::of($this->database->selectOne('SELECT tenant_id FROM signing_requests WHERE id = ?', [$requestId]) ?? throw DomainRefused::notFound());
+        $tenantId = $found->string('tenant_id');
+        $this->database->selectOne("SELECT 1 FROM tenants WHERE id = ? AND status = 'active' FOR SHARE", [$tenantId]) ?? throw DomainRefused::notFound();
         $this->requireActiveUser($userId);
+        $this->database->selectOne("SELECT 1 FROM tenant_memberships WHERE tenant_id = ? AND user_id = ? AND status = 'active' FOR SHARE", [$tenantId, $userId])
+            ?? throw DomainRefused::notFound();
 
         return $this->database->selectOne(
             self::ASSIGNED."WHERE r.id = ? AND m.user_id = ? AND m.status = 'active' FOR SHARE OF t, m, r",
