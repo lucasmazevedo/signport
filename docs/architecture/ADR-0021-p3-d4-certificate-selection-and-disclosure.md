@@ -30,6 +30,16 @@ Details, tables and tests: `docs/plans/P3-D4-contracts.md`. The contracts are in
 
 **Supersession.** Where the contract maps outcomes to existing codes (cancel and timeout are both `CONSENT_DECLINED`; a host-side busy is `INTERNAL_ERROR`; there is no code for "not permitted for this origin" other than `ORIGIN_DENIED`), points 7 and 9 below are superseded on that detail. The frozen v1 error enum cannot gain a code, so `INTERNAL_ERROR` covers both a transient busy and a store failure; separating them is decision D-2 and needs a deliberate registry decision. Point 13 and the record keep `listCertificates` and `readCertificate` in the protocol 2 schema (shape is not authorization): only the browser-launched dispatch refuses them.
 
+## Amendments by ADR-0022 (20/12/2026; the points above keep their original text for the decision history)
+- **Point 2:** as already recorded in the contract-stage decisions, the browser-launched host refuses the native `listCertificates` and `readCertificate`; the implementation is a Desktop runtime change composed in the product `Program` of the distribution host, not in the shared dispatcher (the separate hardware test host keeps its own composition).
+- **Point 5:** the label belongs to the identification answer only; a signing selection returns leaf DER and intermediates (no label is needed) under ADR-0022.
+- **Point 7:** the five-second cooldown is applied by the **worker** (the host has no state across processes); the one-window-at-a-time rule and the consent per window are the host's controls.
+- **Point 8:** superseded by the disclosure gate described in the contract-stage decisions; "a selection releases nothing" no longer holds for a signing selection, which releases personal data.
+- **Point 10:** a signing selection reaches the Hub as an untrusted receipt accepted once; neither consent nor key possession is proven by it (ADR-0022 point 8).
+- **Point 12:** design (a) (the worker fills the fingerprint so the page never sees it) is moot for signing: the page receives the DER and the Hub derives the fingerprint.
+- **O-3:** answered by the chain release of ADR-0022 point 13 (leaf plus intermediates, no self-signed root).
+- **Holder identity:** the relation between the certificate holder and the authenticated signer is open decision H-1 and is not settled by this ADR or ADR-0022.
+
 ## Alternatives
 - Expose `listCertificates` to the page with minimum fields: the page gets an inventory, correlatable identifiers and a selection UI it controls; rejected by the maintainer's direction.
 - A selection UI owned by the extension: weaker trust (a page-influenced context), not a native trusted surface, and the extension would need the inventory.
