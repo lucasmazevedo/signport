@@ -38,6 +38,27 @@
           "futureAction"
         ]
       }
+    },
+    {
+      "name": "selectCertificate listed",
+      "data": {
+        "digestAlgorithms": [
+          "SHA-256"
+        ],
+        "signatureAlgorithms": [
+          "RSA_PKCS1_V1_5"
+        ],
+        "keyProviders": [],
+        "maxMessageBytes": 262144,
+        "capabilities": [
+          "getCapabilities",
+          "getTrustStatus",
+          "listCertificates",
+          "readCertificate",
+          "removeTrust",
+          "selectCertificate"
+        ]
+      }
     }
   ],
   "invalid": [

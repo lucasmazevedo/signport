@@ -1,0 +1,53 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/bridge/results.schema.json#/$defs/SelectCertificateResult",
+  "description": "What a page receives from selectCertificate: the minimal native result and nothing else.",
+  "valid": [
+    {
+      "name": "minimal answer",
+      "data": {
+        "selectionId": "01936f3c-0000-7000-8000-00000000000d",
+        "keyAlgorithm": "RSA",
+        "expiresOn": "2027-06-30",
+        "label": "TITULAR SINTETICO (***.456.789-**)"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "fingerprint",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificateSha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "closed: a page gets no fingerprint from the minimal selection"
+    },
+    {
+      "name": "DER",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificateDerB64",
+          "value": "MIIBAAAAAAAA"
+        }
+      ],
+      "reason": "closed: no DER"
+    },
+    {
+      "name": "inventory",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificates",
+          "value": []
+        }
+      ],
+      "reason": "closed: no inventory"
+    }
+  ]
+}

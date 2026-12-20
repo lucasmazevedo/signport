@@ -61,7 +61,7 @@
         "version": 1,
         "direction": "response",
         "requestId": "01936f3c-0000-7000-8000-00000000000b",
-        "operation": "listCertificates",
+        "operation": "selectCertificate",
         "success": false,
         "error": {
           "code": "HOST_MISSING",

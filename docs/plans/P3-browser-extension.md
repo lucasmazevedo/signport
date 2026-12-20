@@ -135,7 +135,7 @@ Envelope, in `packages/protocol` so that the Apache-2.0 SDK never imports extens
 | Operation | Exposed | Note |
 |---|---|---|
 | `detect` | P3-D4 | extension and host presence, versions; no certificate data |
-| `listCertificates`, `readCertificate` | P3-D4 | off by default; see below |
+| `selectCertificate` | P3-D4 | user selection in a native Desktop window, minimal answer (ADR-0021; replaces `listCertificates` and `readCertificate`, which are no page operations) |
 | `signHash` | P3-D5 | the page does not supply `origin` |
 | trust operations | never | options page only |
 
@@ -358,7 +358,7 @@ CI for the extension (§10) reaches `main` with or before D1.
 - **Hardware:** none beyond Chrome and Edge.
 
 ### D4 — page bridge
-- **Scope:** content script; worker sender policy; `detect` and certificate disclosure as in §5, after its field policy is approved; limits.
+- **Scope:** content script; worker sender policy; `detect` and `selectCertificate` as in §5 and ADR-0021 (contracts in `docs/plans/P3-D4-contracts.md`); limits; and, in the Desktop, the native selection window, the disclosure gate and the browser-launched refusal of the enumeration actions (decision O-1). Beyond `apps/extension/**` this touches `apps/desktop` and `packages/protocol`.
 - **Excludes:** `signHash`. **Files:** `apps/extension/**`. **Protocol:** page envelope.
 - **Invariants:** §5 checks; page never supplies origin; no generic forwarding.
 - **Tests:** forged, replayed and cross-origin messages, iframes, lookalike origins, redirects, two tabs, navigation mid-request, prototype keys, oversize, flood; SEC-01 extension part. **Mutations:** each sender check, response routing.

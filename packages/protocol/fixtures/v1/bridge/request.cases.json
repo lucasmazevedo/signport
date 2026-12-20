@@ -14,27 +14,14 @@
       }
     },
     {
-      "name": "listCertificates",
+      "name": "selectCertificate",
       "data": {
         "channel": "signport",
         "version": 1,
         "direction": "request",
         "requestId": "01936f3c-0000-7000-8000-00000000000b",
-        "operation": "listCertificates",
+        "operation": "selectCertificate",
         "payload": {}
-      }
-    },
-    {
-      "name": "readCertificate",
-      "data": {
-        "channel": "signport",
-        "version": 1,
-        "direction": "request",
-        "requestId": "01936f3c-0000-7000-8000-00000000000b",
-        "operation": "readCertificate",
-        "payload": {
-          "certificateSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        }
       }
     },
     {
@@ -95,7 +82,7 @@
     },
     {
       "name": "page supplies origin",
-      "base": 3,
+      "base": 2,
       "patch": [
         {
           "op": "add",
@@ -253,7 +240,7 @@
     },
     {
       "name": "signHash with an extra field",
-      "base": 3,
+      "base": 2,
       "patch": [
         {
           "op": "add",
@@ -265,7 +252,7 @@
     },
     {
       "name": "signHash missing authorization",
-      "base": 3,
+      "base": 2,
       "patch": [
         {
           "op": "remove",
@@ -273,6 +260,86 @@
         }
       ],
       "reason": "authorization required"
+    },
+    {
+      "name": "listCertificates is no page operation",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "listCertificates"
+        }
+      ],
+      "reason": "the page never receives an inventory (ADR-0021)"
+    },
+    {
+      "name": "readCertificate is no page operation",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "readCertificate"
+        }
+      ],
+      "reason": "a page never reads a certificate by fingerprint (ADR-0021)"
+    },
+    {
+      "name": "selectCertificate asks for the DER",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "includeDer": true
+          }
+        }
+      ],
+      "reason": "empty payload: the page can choose nothing"
+    },
+    {
+      "name": "selectCertificate with an origin",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "origin": "https://app.example.invalid"
+          }
+        }
+      ],
+      "reason": "the page never supplies an origin and none is proof"
+    },
+    {
+      "name": "selectCertificate with a purpose",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "purpose": "sign"
+          }
+        }
+      ],
+      "reason": "the purpose is the worker's, never the page's"
+    },
+    {
+      "name": "selectCertificate with a fingerprint",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "certificateSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "reason": "the page cannot name a certificate"
     }
   ]
 }
