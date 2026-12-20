@@ -319,10 +319,18 @@ describe("document detail page", () => {
     expect(screen.getByText("Versão 2 (atual)")).toBeInTheDocument();
     expect(screen.getByText("Versão 1")).toBeInTheDocument();
     expect(screen.getByText("b".repeat(64))).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Assinar" })).toBeDisabled();
-    expect(screen.getByText(/Assinatura ainda não disponível/)).toBeInTheDocument();
+    // Asking to sign is real; asking someone else to sign says it is coming and sends nothing.
+    expect(screen.getByRole("button", { name: "Assinar este documento" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Solicitar assinatura" })).toBeDisabled();
+    expect(screen.getByText(/exige o aplicativo SignPort e a extensão do navegador/)).toBeInTheDocument();
     expect(screen.getByText("Nenhuma solicitação de assinatura para este documento.")).toBeInTheDocument();
     expect(posts).toEqual([]);
+  });
+
+  it("asks to sign the exact version on screen, once", async () => {
+    render(<Show {...props} />);
+    await userEvent.click(screen.getByRole("button", { name: "Assinar este documento" }));
+    expect(posts).toEqual([{ url: "/documentos/0190a000-0000-7000-8000-000000000001/versoes/2/assinatura" }]);
   });
 
   it("lists signing requests exactly as recorded", () => {

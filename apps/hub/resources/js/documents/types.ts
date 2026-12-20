@@ -16,4 +16,15 @@ export type RequestInfo = { version: number; status: string };
 
 export type DocumentDetail = DocumentSummary & { versions: VersionInfo[]; requests: RequestInfo[] };
 
+export type SignatureRow = {
+  id: string;
+  name: string;
+  version: number;
+  sizeBytes: number;
+  purpose: string;
+  status: string;
+  own: boolean;
+  versionAt: string;
+};
+
 export type Limits = { maxBytes: number };

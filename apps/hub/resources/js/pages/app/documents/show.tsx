@@ -27,6 +27,7 @@ export default function DocumentShow({ document: doc, viewing, canArchive, limit
   const d = t.documents.detail;
   const [confirming, setConfirming] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [signing, setSigning] = useState(false);
   const archived = doc.archivedAt !== null;
   const shown = doc.versions.find((v) => v.number === viewing) ?? doc.versions[0];
   const current = doc.versions[0];
@@ -35,6 +36,15 @@ export default function DocumentShow({ document: doc, viewing, canArchive, limit
   const archive = () => {
     if (archiving) return;
     router.post(`${path}/arquivar`, {}, { onStart: () => setArchiving(true), onFinish: () => setArchiving(false) });
+  };
+
+  const sign = () => {
+    if (signing || !shown) return;
+    router.post(
+      `${path}/versoes/${shown.number}/assinatura`,
+      {},
+      { onStart: () => setSigning(true), onFinish: () => setSigning(false) },
+    );
   };
 
   return (
@@ -63,10 +73,14 @@ export default function DocumentShow({ document: doc, viewing, canArchive, limit
               </a>
             </Button>
           ) : null}
-          {/* Signing does not exist yet: the button is present but says so, and sends nothing. */}
-          <Button variant="secondary" disabled aria-describedby="assinar-info">
-            <FileSignature aria-hidden className="size-4" />
-            {d.sign}
+          {shown && !archived ? (
+            <Button variant="primary" onClick={sign} disabled={signing} aria-describedby="assinar-info">
+              <FileSignature aria-hidden className="size-4" />
+              {signing ? d.signing : d.sign}
+            </Button>
+          ) : null}
+          <Button variant="secondary" disabled aria-describedby="solicitar-info">
+            {d.requestSign}
           </Button>
           {canArchive && !archived ? (
             <Button variant="danger" onClick={() => setConfirming(true)} disabled={confirming}>
@@ -106,8 +120,11 @@ export default function DocumentShow({ document: doc, viewing, canArchive, limit
         </div>
       ) : null}
 
-      <p id="assinar-info" className="mb-6 rounded-control bg-canvas px-3 py-2 text-sm text-ink-muted">
-        <strong className="font-medium text-ink">{d.signUnavailableTitle}.</strong> {d.signUnavailableBody}
+      <p id="assinar-info" className="mb-1 rounded-control bg-canvas px-3 py-2 text-sm text-ink-muted">
+        {d.signNote}
+      </p>
+      <p id="solicitar-info" className="mb-6 px-3 text-xs text-ink-muted">
+        {d.requestSignSoon}
       </p>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
