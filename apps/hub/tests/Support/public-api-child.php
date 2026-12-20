@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 use App\Domain\Documents\ApplicationIdentity;
 use App\Domain\DomainRefused;
+use App\Domain\PublicApi\ApiDocuments;
 use App\Domain\PublicApi\SigningRequests;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Application;
@@ -43,6 +44,7 @@ try {
     $answer = match ($action) {
         'create' => $create()['replayed'] ? 'replayed' : 'created',
         'cancel' => $requests->cancel($who, $target)['status'],
+        'upload' => $app->make(ApiDocuments::class)->create($who, $key, ($stream = tmpfile()) && fwrite($stream, "%PDF-1.7\n$target\n") && rewind($stream) ? $stream : null, hash('sha256', "%PDF-1.7\n$target\n"), null, "$target.pdf")['replayed'] ? 'replayed' : 'created',
         'url' => $requests->issueUrl($who, $target)['signing_url'] !== '' ? 'issued' : 'none',
         default => throw new LogicException($action),
     };

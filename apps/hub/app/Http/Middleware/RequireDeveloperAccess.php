@@ -19,7 +19,8 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 /**
  * The restricted Console pages: the signed-in person administers a workspace whose developer access is on. Reading a
  * page without it goes back to the Console's start (which shows the activation); changing anything is refused. The
- * workspace always comes from the signed-in user, never from the request.
+ * workspace always comes from the signed-in user, never from the request. `signport.developer:revocation` is only for the
+ * route that revokes a credential: it also accepts the owner of a suspended workspace.
  */
 final readonly class RequireDeveloperAccess
 {
@@ -28,9 +29,10 @@ final readonly class RequireDeveloperAccess
     public function __construct(private DeveloperAccess $access, private Surfaces $surfaces) {}
 
     /** @param Closure(Request): Response $next */
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, ?string $purpose = null): Response
     {
-        $context = $this->access->contextOf(RequireWebUser::profile($request)['id']);
+        $userId = RequireWebUser::profile($request)['id'];
+        $context = $purpose === 'revocation' ? $this->access->revocationContextOf($userId) : $this->access->contextOf($userId);
         if ($context === null) {
             if ($request->isMethodSafe()) {
                 return redirect($this->surfaces->consolePrefix().'/', 303);

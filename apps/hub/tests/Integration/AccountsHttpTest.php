@@ -847,3 +847,45 @@ it('derives the first steps from what really happened', function (): void {
     expect(Developers::call('GET', '/api/v1/application', $issued['token'])->getStatusCode())->toBe(200);
     expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => true, 'credential' => true, 'firstCall' => true]);
 });
+
+it('lets the owner of a suspended workspace revoke credentials in the Console, and do nothing else', function (): void {
+    $context = Developers::context('dono@example.test');
+    $application = Developers::application($context);
+    $issued = Developers::credential($context, $application);
+    $id = $issued->credential['id'];
+    $revoke = "/console/applications/$application/credentials/$id/revoke";
+    DB::update("UPDATE tenants SET status = 'suspended' WHERE id = ?", [$context->tenantId]);
+
+    // Someone else, with their own developer access, cannot touch it.
+    Developers::context('outra@example.test');
+    signInWeb('outra@example.test', Developers::PASSWORD, '/console');
+    open('/console/');
+    expect(web('POST', $revoke)->getStatusCode())->toBe(404)
+        ->and(DB::table('application_credentials')->where('id', $id)->value('status'))->toBe('active');
+    [Browser::$cookies, Browser::$csrf] = [[], null];
+
+    signInWeb('dono@example.test', Developers::PASSWORD, '/console');
+    $start = open('/console/');
+    expect($start['component'])->toBe('console/suspended')
+        ->and(array_column($start['props']['credentials'], 'id'))->toBe([$id])
+        ->and((string) json_encode($start))->not->toContain(substr($issued->reveal(), -43));
+    foreach (['/console/applications', "/console/applications/$application", '/console/requests'] as $path) {
+        expect(web('GET', $path)->getStatusCode())->toBe(303, $path);
+    }
+    expect(web('POST', '/console/applications', ['name' => 'Nova'])->getStatusCode())->toBe(403)
+        ->and(web('POST', "/console/applications/$application/credentials", ['label' => 'x', 'scopes' => ['documents:read']])->getStatusCode())->toBe(403)
+        ->and(web('POST', "/console/applications/$application/credentials/$id/rotate")->getStatusCode())->toBe(403)
+        ->and(web('POST', "/console/applications/$application/disable")->getStatusCode())->toBe(403);
+
+    // Without the CSRF token it is refused like any change.
+    $token = Browser::$csrf;
+    Browser::$csrf = 'forged';
+    expect(web('POST', $revoke)->getStatusCode())->toBeIn([403, 419]);
+    Browser::$csrf = $token;
+
+    expect(web('POST', $revoke)->headers->get('Location'))->toEndWith('/console')
+        ->and(DB::table('application_credentials')->where('id', $id)->value('status'))->toBe('revoked')
+        ->and(DB::table('audit_events')->where('event_type', 'credential.revoked')->where('actor_id', $context->userId)->count())->toBe(1);
+    DB::update("UPDATE tenants SET status = 'active' WHERE id = ?", [$context->tenantId]);
+    expect(Developers::call('GET', '/api/v1/application', $issued->reveal())->getStatusCode())->toBe(401);
+});

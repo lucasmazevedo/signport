@@ -298,16 +298,12 @@ final readonly class SigningRequests
         ) !== null) {
             throw DomainRefused::conflict('the request is being signed');
         }
-        $this->database->update("UPDATE signing_requests SET status = 'cancelled' WHERE tenant_id = ? AND id = ?", [$tenantId, $requestId]);
+        // Who, first: the status change then dates what is not dated, releases the use and ends the link.
         $this->database->update(
             'UPDATE application_signing_requests SET cancelled_at = clock_timestamp(), cancelled_by = ? WHERE tenant_id = ? AND request_id = ?',
             [$by, $tenantId, $requestId],
         );
-        $this->database->update(
-            'UPDATE signing_invitations SET revoked_at = clock_timestamp() WHERE tenant_id = ? AND request_id = ? AND revoked_at IS NULL AND claimed_at IS NULL',
-            [$tenantId, $requestId],
-        );
-        $this->entitlements->release($requestId);
+        $this->database->update("UPDATE signing_requests SET status = 'cancelled' WHERE tenant_id = ? AND id = ?", [$tenantId, $requestId]);
         $this->audit->record(AuditEvent::SigningRequestCancelled, $actor, $requestId, [], $actorId, $tenantId);
     }
 

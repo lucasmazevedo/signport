@@ -126,6 +126,9 @@ $throttle = 'app/Http/Middleware/ThrottleConsoleMutation.php';
 $quickStart = 'app/Http/Controllers/Web/Console/QuickStart.php';
 $developerTests = ['tests/Integration/DeveloperAccessTest.php', 'tests/Integration/PublicApiAuthTest.php'];
 $signingApi = ['tests/Integration/PublicApiSigningTest.php'];
+$apiDocuments = 'app/Domain/PublicApi/ApiDocuments.php';
+$deployment = 'app/Domain/Installation/Deployment.php';
+$library = 'app/Domain/Documents/DocumentLibrary.php';
 $appAccess = 'app/Domain/Applications/ApplicationAccess.php';
 $documentPolicy = 'app/Domain/Applications/ApplicationDocumentAccess.php';
 $idempotency = 'app/Domain/PublicApi/Idempotency.php';
@@ -155,24 +158,37 @@ $mutations = [
     [$appAccess, "AND environment = 'sandbox' AND (expires_at IS NULL OR expires_at > clock_timestamp()) AND ? = ANY (scopes) FOR SHARE", "AND environment = 'sandbox' AND (expires_at IS NULL OR expires_at > clock_timestamp()) AND ? = ANY (scopes)", $signingApi],
     [$documentPolicy, 'if ($linked === null) {', 'if (false) {', $signingApi],
     [$documentPolicy, "'SELECT 1 FROM application_documents WHERE tenant_id = ? AND application_id = ? AND document_id = ? FOR SHARE',\n            [\$application->tenantId, \$application->applicationId, \$documentId],", "'SELECT 1 FROM application_documents WHERE tenant_id = ? AND document_id = ? FOR SHARE',\n            [\$application->tenantId, \$documentId],", $signingApi],
-    [$idempotency, "->bool('got')) {", "->bool('got') && false) {", $signingApi],
+    [$idempotency, "->bool('got')) {\n            throw DomainRefused::conflict('a request with this idempotency key is still running');\n        }\n        \$scope", "->bool('got') && false) {\n            throw DomainRefused::conflict('a request with this idempotency key is still running');\n        }\n        \$scope", $signingApi],
     [$idempotency, "if (! hash_equals(\$row->string('content'), \$contentHmac)) {", 'if (false) {', $signingApi],
     [$idempotency, 'AND expires_at <= clock_timestamp()", $scope);', 'AND false", $scope);', $signingApi],
     [$signingRequests, 'WHERE tenant_id = ? AND application_id = ? AND request_id = ?\',', 'WHERE tenant_id = ? AND ? <> \\\'\\\' AND request_id = ?\',', $signingApi],
     [$signingRequests, "\$state->string('status') !== 'awaiting_signer' || \$state->bool('expired')", "\$state->string('status') !== 'awaiting_signer'", $signingApi],
     [$signingRequests, "\$state->string('status') === 'closed' || \$state->bool('expired')", "\$state->string('status') === 'closed'", $signingApi],
     [$signingRequests, 'WHERE r.tenant_id = ? AND r.id = ? FOR NO KEY UPDATE OF r\',', 'WHERE r.tenant_id = ? AND r.id = ?\',', $signingApi],
-    [$signingRequests, '$this->entitlements->release($requestId);', '', $signingApi],
     [$signingRequests, "if (\$version->nullableString('archived_at') !== null) {", 'if (false) {', $signingApi],
     [$signingRequests, 'WHERE l.tenant_id = ? AND l.application_id = ? AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d\',', 'WHERE l.tenant_id = ? AND ? <> \\\'\\\' AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d\',', $signingApi],
-    [$entitlements, "if (\$deployment !== 'self_hosted' && \$deployment !== 'cloud') {", 'if (false) {', $signingApi],
-    [$entitlements, "->string('deployment') !== \$deployment) {", "->string('deployment') === '') {", $signingApi],
     [$entitlements, "if (\$this->usage(\$tenantId) >= config()->integer('signport.development_entitlement_credits')) {", 'if (false) {', $signingApi],
-    [$signingMigration, 'FROM public.application_signing_requests WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN', 'FROM public.application_signing_requests WHERE request_id = NEW.id) THEN', $signingApi],
+    [$signingMigration, 'WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN', 'WHERE request_id = NEW.id) THEN', $signingApi],
     [$signingMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('signer_membership_id');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('policy');", $signingApi],
     [$signingRequests, 'WHERE r.tenant_id = ? AND r.id = ? AND d.archived_at IS NULL FOR SHARE OF d', 'WHERE r.tenant_id = ? AND r.id = ? FOR SHARE OF d', $signingApi],
     [$signingMigration, "AND NOT response ?| ARRAY['signing_url', 'signer_email', 'token', 'secret']),", "AND response::text !~ 'signer_email'),", $signingApi],
     [$signingMigration, 'CREATE TRIGGER application_documents_keep BEFORE UPDATE OR DELETE', 'CREATE TRIGGER application_documents_keep BEFORE DELETE', $signingApi],
+    // MVP-3 Part B corrections: upload outside the transaction, deployment, emergency revocation, archive, database backstops.
+    [$apiDocuments, "                \$this->access->require(\$who, Scope::DocumentsWrite);\n\n                return \$this->idempotency->claim", '                return $this->idempotency->claim', $signingApi],
+    [$apiDocuments, 'throw new AlreadyRecorded($repeat);', '', $signingApi],
+    [$idempotency, 'SELECT pg_try_advisory_lock(hashtextextended(?, 0)) AS got', 'SELECT hashtextextended(?, 0) IS NOT NULL AS got', $signingApi],
+    [$deployment, '$configured => $configured,', 'default => $configured,', $signingApi],
+    [$deployment, 'in_array($value, self::KNOWN, true)', "\$value !== ''", $signingApi],
+    ['app/Domain/Applications/DeveloperAccess.php', "\$evenSuspended ? 'suspended' : 'active'", "'suspended'", $developerTests],
+    ['app/Domain/Applications/ApplicationCredentials.php', '$this->access->requireStill($context, evenSuspended: true);', '$this->access->requireStill($context);', $consoleHttp],
+    [$library, "r.status IN ('open', 'awaiting_signer') ", "r.status = 'open' ", $signingApi],
+    [$library, 'WHERE a.request_id = r.id AND a.expires_at <= clock_timestamp() ', 'WHERE a.request_id = r.id AND false ', $signingApi],
+    [$signingMigration, "WHERE v.tenant_id = NEW.tenant_id AND v.id = NEW.document_version_id AND d.archived_at IS NULL\n                    FOR SHARE OF d) THEN", 'WHERE v.tenant_id = NEW.tenant_id AND v.id = NEW.document_version_id AND d.archived_at IS NULL) THEN', $signingApi],
+    [$signingMigration, 'WHERE request_id = NEW.id AND claimed_at IS NOT NULL AND revoked_at IS NULL) THEN', 'WHERE request_id = NEW.id) THEN', $signingApi],
+    [$signingMigration, "p.status = 'active' AND t.status = 'active' AND d.archived_at IS NULL", 'true', $signingApi],
+    [$signingMigration, "WHERE request_id = NEW.id AND state = 'reserved';", 'WHERE false;', $signingApi],
+    [$signingMigration, 'WHERE request_id = NEW.signing_request_id AND expires_at <= clock_timestamp()) THEN', 'WHERE false) THEN', $signingApi],
+    [$signingMigration, 'CREATE TRIGGER deployment_record_keep_all BEFORE TRUNCATE ON deployment_record', 'CREATE TRIGGER deployment_record_keep_all BEFORE TRUNCATE ON signing_usage', $signingApi],
     // MVP-3 Part A: developer access, application credentials and the public API guard.
     [$credentialsDomain, "if (! hash_equals(\$found->string('secret_hex'), \$computed)) {", 'if (false) {', $developerTests],
     [$credentialsDomain, "\$found->string('status') !== 'active' => CredentialRefusal::Revoked,", '', $developerTests],
@@ -182,8 +198,8 @@ $mutations = [
     [$credentialsDomain, "AND m.status = \\'active\\' AND m.developer_access) AS developer_access", ') AS developer_access', $developerTests],
     [$credentialsDomain, "if (Row::of(\$row)->string('status') === 'revoked') {\n                return;\n            }\n            \$this->database->update(", '$this->database->update(', $developerTests],
     [$applicationsDomain, "AND status = 'active'\",\n                [\$context->userId, \$context->tenantId, \$applicationId],", "\",\n                [\$context->userId, \$context->tenantId, \$applicationId],", $developerTests],
-    [$developerAccess, "AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "AND m.status = 'active' AND m.developer_access\",", $developerTests],
-    [$developerAccess, "AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "AND m.role = 'admin' AND m.status = 'active'\",", $developerTests],
+    [$developerAccess, "t.status = 'active'\n               AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "t.status = 'active'\n               AND m.status = 'active' AND m.developer_access\",", $developerTests],
+    [$developerAccess, "t.status = 'active'\n               AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "t.status = 'active'\n               AND m.role = 'admin' AND m.status = 'active'\",", $developerTests],
     [$applicationAuth, '$this->limiter->hit($failures, 60) >', '0 >', $developerTests],
     [$applicationAuth, "\$this->limit('api-credential|'.\$principal->credentialId, config()->integer('signport.public_api_requests_per_minute_per_credential'));", '', $developerTests],
     [$applicationAuth, "\$this->limit('api-tenant|'.\$principal->tenantId, config()->integer('signport.public_api_requests_per_minute_per_tenant'));", '', $developerTests],

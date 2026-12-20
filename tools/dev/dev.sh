@@ -44,6 +44,7 @@ cleanup() {
 check_env() {
   [[ -f "$hub/.env" ]] || die "apps/hub/.env is missing; follow docs/development-macos.md (step 4)"
   grep -q '^SIGNPORT_OPERATING_MODE=development' "$hub/.env" || die "SIGNPORT_OPERATING_MODE must be development in apps/hub/.env"
+  grep -qE '^SIGNPORT_DEPLOYMENT=(self_hosted|cloud)$' "$hub/.env" || die "set SIGNPORT_DEPLOYMENT=self_hosted in apps/hub/.env, then: php artisan migrate && php artisan signport:installation:record-deployment self_hosted"
   [[ -d "$hub/vendor" ]] || die "PHP dependencies are missing; see docs/development-macos.md (step 3)"
   [[ -d "$hub/node_modules" ]] || die "frontend dependencies are missing; run: cd apps/hub && pnpm install --frozen-lockfile"
 }

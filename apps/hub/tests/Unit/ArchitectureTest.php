@@ -168,11 +168,11 @@ it('pins the paths of the web surfaces and of the public API, which has its own 
         'PUT /configuracoes/senha', 'POST /sair', 'POST /sair/todos',
     ])
         ->and($paths('routes/console-surface.php'))->toBe([
-            'GET /entrar', 'POST /entrar', 'GET /', 'POST /sair', 'POST /developer-access', 'GET /applications', 'GET /applications/new',
+            'GET /entrar', 'POST /entrar', 'GET /', 'POST /sair', 'POST /developer-access', 'POST /applications/{application}/credentials/{credential}/revoke', 'GET /applications', 'GET /applications/new',
             'POST /applications', 'GET /requests', 'GET /requests/{signingRequest}', 'POST /requests/{signingRequest}/cancel',
             'GET /applications/{application}', 'PUT /applications/{application}',
             'POST /applications/{application}/disable', 'POST /applications/{application}/credentials',
-            'POST /applications/{application}/credentials/{credential}/rotate', 'POST /applications/{application}/credentials/{credential}/revoke',
+            'POST /applications/{application}/credentials/{credential}/rotate',
         ])
         // The public API: bearer-only, behind its host guard and the application authentication, nothing else.
         ->and($paths('routes/public-api.php'))->toBe([

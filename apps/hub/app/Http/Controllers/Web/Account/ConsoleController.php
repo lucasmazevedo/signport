@@ -27,6 +27,11 @@ final readonly class ConsoleController
         $userId = RequireWebUser::profile($request)['id'];
         $context = $this->access->contextOf($userId);
         if ($context === null) {
+            $emergency = $this->access->revocationContextOf($userId);
+            if ($emergency !== null) {
+                return Inertia::render('console/suspended', ['credentials' => $this->credentials->usableOfWorkspace($emergency->tenantId)]);
+            }
+
             return Inertia::render('console/activation', ['mayActivate' => $this->access->mayActivate($userId)]);
         }
         $applications = $this->applications->list($context->tenantId);

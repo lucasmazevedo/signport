@@ -266,6 +266,11 @@ export const t = {
         },
       },
     },
+    suspended: {
+      title: "Espaço de trabalho suspenso",
+      body: "As integrações deste espaço estão paradas e nada pode ser criado ou alterado. Você ainda pode revogar credenciais, por exemplo se suspeitar de vazamento: sem revogação, elas voltam a funcionar quando o espaço for reativado.",
+      empty: "Não há credenciais ativas.",
+    },
     requests: {
       title: "Solicitações de assinatura",
       emptyTitle: "Nenhuma solicitação ainda",

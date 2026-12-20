@@ -32,6 +32,7 @@ const { CredentialsPanel } = await import("@/console/credentials-panel");
 const { SecretReveal } = await import("@/console/secret-reveal");
 const { default: Activation } = await import("@/pages/console/activation");
 const { default: Overview } = await import("@/pages/console/overview");
+const { default: Suspended } = await import("@/pages/console/suspended");
 const { default: Requests } = await import("@/pages/console/requests/index");
 const { default: ShowRequest } = await import("@/pages/console/requests/show");
 const { default: Applications } = await import("@/pages/console/applications/index");
@@ -540,5 +541,20 @@ describe("signing requests", () => {
   it("an ended request offers no cancellation", () => {
     render(<ShowRequest request={{ ...request, status: "expired", timeline: [] }} />);
     expect(screen.queryByRole("button", { name: /Cancelar/ })).toBeNull();
+  });
+});
+
+describe("suspended workspace", () => {
+  it("offers only the revocation, after a confirmation", async () => {
+    render(
+      <Suspended
+        credentials={[{ id: "c1", public_id: "abc", label: "servidor", application_id: "a1", application_name: "ERP" }]}
+      />,
+    );
+    expect(screen.getByText("ERP · servidor")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Revogar…" }));
+    expect(posted).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Revogar agora" }));
+    expect(posted[0]?.url).toBe("/console/applications/a1/credentials/c1/revoke");
   });
 });

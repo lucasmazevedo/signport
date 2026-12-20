@@ -105,9 +105,27 @@ return new class extends Migration
                     RAISE EXCEPTION 'forbidden signing request transition % to %', OLD.status, NEW.status
                         USING ERRCODE = 'restrict_violation';
                 END IF;
-                IF OLD.status = 'awaiting_signer' AND NEW.status = 'open' AND NOT EXISTS (SELECT 1
-                    FROM public.application_signing_requests WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN
-                    RAISE EXCEPTION 'an expired invitation is not claimed' USING ERRCODE = 'restrict_violation';
+                IF OLD.status = 'awaiting_signer' AND NEW.status = 'open' THEN
+                    IF NOT EXISTS (SELECT 1 FROM public.application_signing_requests
+                        WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN
+                        RAISE EXCEPTION 'an expired invitation is not claimed' USING ERRCODE = 'restrict_violation';
+                    END IF;
+                    -- In one transaction the acceptance locks the request row first (as a cancellation does), marks its
+                    -- invitation claimed, then opens the request.
+                    IF NOT EXISTS (SELECT 1 FROM public.signing_invitations
+                        WHERE request_id = NEW.id AND claimed_at IS NOT NULL AND revoked_at IS NULL) THEN
+                        RAISE EXCEPTION 'a request is opened only by a claimed invitation' USING ERRCODE = 'restrict_violation';
+                    END IF;
+                    -- A backstop for what the acceptance must have checked under its own locks.
+                    IF NOT EXISTS (SELECT 1 FROM public.application_signing_requests a
+                        JOIN public.applications p ON p.tenant_id = a.tenant_id AND p.id = a.application_id
+                        JOIN public.tenants t ON t.id = a.tenant_id
+                        JOIN public.document_versions v ON v.tenant_id = a.tenant_id AND v.id = NEW.document_version_id
+                        JOIN public.documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id
+                        WHERE a.request_id = NEW.id AND p.status = 'active' AND t.status = 'active' AND d.archived_at IS NULL
+                        FOR SHARE OF d) THEN
+                        RAISE EXCEPTION 'this invitation can no longer be claimed' USING ERRCODE = 'restrict_violation';
+                    END IF;
                 END IF;
                 IF OLD.status = 'awaiting_signer' AND NEW.status <> 'open' AND NEW.signer_membership_id IS NOT NULL THEN
                     RAISE EXCEPTION 'a signer is bound only by opening the request' USING ERRCODE = 'restrict_violation';
@@ -120,6 +138,44 @@ return new class extends Migration
                     'id', 'tenant_id', 'document_version_id', 'purpose_code', 'policy');
             CREATE TRIGGER signing_requests_signer_once BEFORE UPDATE ON signing_requests
                 FOR EACH ROW EXECUTE FUNCTION signport_set_once('signer_membership_id');
+
+            -- Every cancellation, whoever makes it (the application, the Console, the signer), is dated once and gives the
+            -- reserved use back once.
+            CREATE OR REPLACE FUNCTION signing_requests_cancelled() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                UPDATE public.application_signing_requests SET cancelled_at = clock_timestamp(), cancelled_by = 'user'
+                    WHERE request_id = NEW.id AND cancelled_at IS NULL;
+                UPDATE public.signing_usage SET state = 'released', settled_at = clock_timestamp()
+                    WHERE request_id = NEW.id AND state = 'reserved';
+                UPDATE public.signing_invitations SET revoked_at = clock_timestamp()
+                    WHERE request_id = NEW.id AND revoked_at IS NULL AND claimed_at IS NULL;
+                RETURN NULL;
+            END $$;
+            CREATE TRIGGER signing_requests_cancelled AFTER UPDATE OF status ON signing_requests
+                FOR EACH ROW WHEN (NEW.status = 'cancelled' AND OLD.status <> 'cancelled')
+                EXECUTE FUNCTION signing_requests_cancelled();
+
+            -- The expiry of an invitation request stays its deadline after the acceptance: no attempt starts past it.
+            CREATE OR REPLACE FUNCTION signing_attempts_within_invitation() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM public.application_signing_requests WHERE request_id = NEW.signing_request_id) THEN
+                    RETURN NEW;
+                END IF;
+                -- Held until the attempt commits: an archive at the deadline waits and then sees the attempt.
+                IF NOT EXISTS (SELECT 1 FROM public.document_versions v
+                    JOIN public.documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id
+                    WHERE v.tenant_id = NEW.tenant_id AND v.id = NEW.document_version_id AND d.archived_at IS NULL
+                    FOR SHARE OF d) THEN
+                    RAISE EXCEPTION 'the document is archived' USING ERRCODE = 'restrict_violation';
+                END IF;
+                IF EXISTS (SELECT 1 FROM public.application_signing_requests
+                    WHERE request_id = NEW.signing_request_id AND expires_at <= clock_timestamp()) THEN
+                    RAISE EXCEPTION 'the signing request has expired' USING ERRCODE = 'restrict_violation';
+                END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER signing_attempts_within_invitation BEFORE INSERT ON signing_attempts
+                FOR EACH ROW EXECUTE FUNCTION signing_attempts_within_invitation();
 
             -- Idempotency of the public API: bound to tenant, application, operation and key; the content is a keyed
             -- hash. The stored answer never holds a token, a link or an address. Rows older than their window are
@@ -157,7 +213,7 @@ return new class extends Migration
             CREATE TRIGGER signing_usage_keep BEFORE DELETE ON signing_usage
                 FOR EACH ROW EXECUTE FUNCTION signport_refuse();
 
-            -- The deployment the installation serves as, written by the first request it accepts and never changed.
+            -- The deployment the installation serves as, written at its initialization and never changed (architecture §8.2).
             CREATE TABLE deployment_record (
                 singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
                 deployment text NOT NULL CHECK (deployment IN ('self_hosted', 'cloud')),
@@ -165,6 +221,8 @@ return new class extends Migration
             );
             CREATE TRIGGER deployment_record_keep BEFORE UPDATE OR DELETE ON deployment_record
                 FOR EACH ROW EXECUTE FUNCTION signport_refuse();
+            CREATE TRIGGER deployment_record_keep_all BEFORE TRUNCATE ON deployment_record
+                FOR EACH STATEMENT EXECUTE FUNCTION signport_refuse();
             SQL);
     }
 

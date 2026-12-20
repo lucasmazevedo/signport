@@ -21,6 +21,9 @@ Route::middleware(['signport.surface:console', 'signport.session', 'signport.web
         Route::get('/', ConsoleController::class);
         Route::post('/sair', [AuthController::class, 'logout']);
         Route::post('/developer-access', DeveloperAccessController::class)->middleware('signport.console-limit:activate');
+        // Emergency: also for the owner of a suspended workspace, and for nothing else.
+        Route::post('/applications/{application}/credentials/{credential}/revoke', [CredentialsController::class, 'revoke'])
+            ->whereUuid(['application', 'credential'])->middleware(['signport.developer:revocation', 'signport.console-limit:revoke']);
         // Restricted: the workspace's developer access must be on. The identifiers are UUIDs or the route does not exist.
         Route::middleware('signport.developer')->group(function (): void {
             Route::get('/applications', [ApplicationsController::class, 'index']);
@@ -37,7 +40,6 @@ Route::middleware(['signport.surface:console', 'signport.session', 'signport.web
                 Route::post('/applications/{application}/disable', [ApplicationsController::class, 'disable'])->middleware('signport.console-limit:revoke');
                 Route::post('/applications/{application}/credentials', [CredentialsController::class, 'store'])->middleware('signport.console-limit:credential');
                 Route::post('/applications/{application}/credentials/{credential}/rotate', [CredentialsController::class, 'rotate'])->middleware('signport.console-limit:credential');
-                Route::post('/applications/{application}/credentials/{credential}/revoke', [CredentialsController::class, 'revoke'])->middleware('signport.console-limit:revoke');
             });
         });
     });

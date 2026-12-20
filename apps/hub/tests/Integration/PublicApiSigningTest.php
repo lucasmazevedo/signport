@@ -9,9 +9,12 @@ use App\Domain\Applications\ApplicationCredentials;
 use App\Domain\Applications\Scope;
 use App\Domain\Documents\ApplicationIdentity;
 use App\Domain\Documents\DocumentIntake;
+use App\Domain\Documents\DocumentLibrary;
 use App\Domain\DomainRefused;
+use App\Domain\PublicApi\ApiDocuments;
 use App\Domain\PublicApi\Entitlements;
 use App\Domain\PublicApi\SigningRequests;
+use App\Domain\Signatures\SigningWorkflow;
 use App\Domain\Tenancy\Actor;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Database\QueryException;
@@ -19,6 +22,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\Child;
 use Tests\Support\Developers;
+use Tests\Support\Domain;
 use Tests\Support\Hub;
 use Tests\Support\Schemas;
 use Tests\Support\Streams;
@@ -387,6 +391,8 @@ it('binds a signer once, and only by opening the request, in the database itself
     $member = DB::table('tenant_memberships')->where('tenant_id', $this->context->tenantId)->value('id');
     $change = fn (string $set, array $with = []) => fn () => DB::transaction(fn () => DB::update("UPDATE signing_requests SET $set WHERE id = ?", [...$with, $request->id]));
 
+    expect($change("status = 'open', signer_membership_id = ?", [$member]))->toThrow(QueryException::class, 'only by a claimed invitation');
+    DB::update('UPDATE signing_invitations SET claimed_at = clock_timestamp() WHERE request_id = ?', [$request->id]);
     expect($change('signer_membership_id = ?', [$member]))->toThrow(QueryException::class, 'bound only by opening')
         ->and($change("status = 'open'"))->toThrow(QueryException::class)
         ->and($change("status = 'closed', signer_membership_id = ?", [$member]))->toThrow(QueryException::class, 'forbidden signing request transition');
@@ -474,27 +480,64 @@ it('refuses what is not the contract, before creating anything', function (): vo
     expect(DB::table('signing_requests')->count())->toBe(0)->and(DB::table('documents')->count())->toBe(2);
 });
 
-it('refuses new requests without a configured deployment, or a provider in Cloud, and counts each request once', function (): void {
-    $version = document($this->token)->latest_version->id;
-    foreach ([null, '', 'saas'] as $i => $deployment) {
-        config()->set('signport.deployment', $deployment);
-        refused(ask($this->token, apiKey("impl$i"), $version), 503, 'SERVICE_UNAVAILABLE');
-    }
+it('counts each request once and, in Cloud, spends a development credit per request', function (): void {
+    // A Cloud installation is initialized as one.
+    $this->hub->destroy();
+    $this->hub = Hub::fresh();
+    Hub::forgetDeployment();
     config()->set('signport.deployment', 'cloud');
-    refused(ask($this->token, apiKey('nuvem'), $version), 503, 'SERVICE_UNAVAILABLE');
-    expect(DB::table('signing_requests')->count())->toBe(0)->and(DB::table('deployment_record')->count())->toBe(0);
+    Hub::must('signport:installation:init');
+    $context = Developers::context();
+    $token = Developers::credential($context, Developers::application($context), Scope::cases())->reveal();
+    $version = document($token)->latest_version->id;
 
+    refused(ask($token, apiKey('sem-provedor'), $version), 503, 'SERVICE_UNAVAILABLE');
+    expect(DB::table('signing_requests')->count())->toBe(0);
     config()->set('signport.entitlement_provider', 'development');
     config()->set('signport.development_entitlement_credits', 1);
-    requested($this->token, $version, 'credito');
-    ask($this->token, apiKey('credito'), $version)->assertOk(); // a repeat needs no credit
-    refused(ask($this->token, apiKey('semcredito'), $version), 503, 'SERVICE_UNAVAILABLE');
-    expect(app(Entitlements::class)->usage($this->context->tenantId))->toBe(1)->and(DB::table('signing_requests')->count())->toBe(1);
-
-    // The deployment is recorded once; another one does not serve.
-    config()->set('signport.deployment', 'self_hosted');
-    refused(ask($this->token, apiKey('troca'), $version), 503, 'SERVICE_UNAVAILABLE');
+    requested($token, $version, 'credito');
+    ask($token, apiKey('credito'), $version)->assertOk(); // a repeat needs no credit
+    refused(ask($token, apiKey('semcredito'), $version), 503, 'SERVICE_UNAVAILABLE');
+    expect(app(Entitlements::class)->usage($context->tenantId))->toBe(1)->and(DB::table('signing_requests')->count())->toBe(1);
 });
+
+it('serves no request unless the configured deployment is the recorded one', function (): void {
+    expect(DB::table('deployment_record')->sole()->deployment)->toBe('self_hosted');
+    foreach ([null, '', 'saas', 'cloud'] as $deployment) {
+        config()->set('signport.deployment', $deployment);
+        refused(api('GET', 'application', $this->token), 503, 'SERVICE_UNAVAILABLE');
+        expect(test()->get(Hub::ORIGIN.'/.well-known/signport-jwks.json')->getStatusCode())->toBe(503);
+    }
+    config()->set('signport.deployment', 'self_hosted');
+    api('GET', 'application', $this->token)->assertOk();
+    foreach (['UPDATE deployment_record SET deployment = \'cloud\'', 'DELETE FROM deployment_record', 'TRUNCATE deployment_record'] as $statement) {
+        expect(fn () => DB::transaction(fn () => DB::statement($statement)))->toThrow(QueryException::class);
+    }
+});
+
+it('records the deployment of an existing installation only on the operator\'s explicit command', function (): void {
+    // As an installation initialized before the deployment was recorded.
+    Hub::forgetDeployment();
+    refused(api('GET', 'application', $this->token), 503, 'SERVICE_UNAVAILABLE');
+    expect(DB::table('deployment_record')->count())->toBe(0); // no request records it
+    $this->artisan('signport:installation:record-deployment', ['deployment' => 'cloud'])->assertExitCode(1);
+    config()->set('signport.deployment', null);
+    $this->artisan('signport:installation:record-deployment', ['deployment' => 'self_hosted'])->assertExitCode(1);
+    expect(DB::table('deployment_record')->count())->toBe(0);
+    config()->set('signport.deployment', 'self_hosted');
+    $this->artisan('signport:installation:record-deployment', ['deployment' => 'self_hosted'])->assertExitCode(0);
+    $this->artisan('signport:installation:record-deployment', ['deployment' => 'self_hosted'])->assertExitCode(0);
+    api('GET', 'application', $this->token)->assertOk();
+});
+
+it('refuses to initialize an installation without a known deployment, and leaves nothing behind', function (?string $deployment): void {
+    $this->hub->destroy();
+    $this->hub = Hub::fresh();
+    Hub::forgetDeployment();
+    config()->set('signport.deployment', $deployment);
+    $this->artisan('signport:installation:init')->assertExitCode(1);
+    expect(DB::table('installation')->count())->toBe(0)->and(is_dir($this->hub->path('keyring')))->toBeFalse();
+})->with(['missing' => [null], 'unknown' => ['saas']]);
 
 it('does not limit a self-hosted installation', function (): void {
     config()->set('signport.development_entitlement_credits', 0);
@@ -515,7 +558,246 @@ it('shows an honest page at the signing link and reads nothing', function (): vo
     $response->assertOk()->assertHeader('Referrer-Policy', 'no-referrer');
     expect($response->getContent())->toContain('ainda não está disponível')->not->toContain('<script')->not->toContain(SIGNER)
         ->and($response->headers->get('Content-Security-Policy'))->toStartWith("default-src 'none'")
-        ->and(DB::getQueryLog())->toBe([])
+        // Only the deployment check of every request: nothing about this or any request is looked up.
+        ->and(array_column(DB::getQueryLog(), 'query'))->toBe(['SELECT deployment FROM deployment_record'])
         ->and($response->headers->getCookies())->toBe([])
         ->and(DB::table('signing_invitations')->whereNull('claimed_at')->whereNull('revoked_at')->count())->toBe(1);
+});
+
+/** What the acceptance of MVP-4 does in one transaction: claim the invitation, then open the request for the signer. */
+function claim(string $requestId, string $membershipId): void
+{
+    DB::transaction(function () use ($requestId, $membershipId): void {
+        DB::select('SELECT 1 FROM signing_requests WHERE id = ? FOR NO KEY UPDATE', [$requestId]);
+        DB::update('UPDATE signing_invitations SET claimed_at = clock_timestamp() WHERE request_id = ? AND revoked_at IS NULL', [$requestId]);
+        DB::update("UPDATE signing_requests SET status = 'open', signer_membership_id = ? WHERE id = ?", [$membershipId, $requestId]);
+    });
+}
+
+it('lets no invitation be claimed for a disabled application, a suspended workspace or an archived document', function (string $change): void {
+    $mine = document($this->token);
+    $request = requested($this->token, $mine->latest_version->id);
+    $member = DB::table('tenant_memberships')->where('tenant_id', $this->context->tenantId)->value('id');
+    DB::statement($change);
+
+    expect(fn () => claim($request->id, $member))->toThrow(QueryException::class, 'can no longer be claimed')
+        ->and(DB::table('signing_requests')->sole()->status)->toBe('awaiting_signer')
+        ->and(DB::table('signing_invitations')->sole()->claimed_at)->toBeNull();
+})->with([
+    'application disabled' => "UPDATE applications SET status = 'disabled'",
+    'workspace suspended' => "UPDATE tenants SET status = 'suspended'",
+    'document archived' => 'UPDATE documents SET archived_at = clock_timestamp()',
+]);
+
+it('dates a cancellation by the signer and gives the use back once', function (): void {
+    $mine = document($this->token);
+    $request = requested($this->token, $mine->latest_version->id);
+    $member = DB::table('tenant_memberships')->where('tenant_id', $this->context->tenantId)->value('id');
+    claim($request->id, $member);
+
+    app(SigningWorkflow::class)->cancelRequest(new Actor($this->context->tenantId, $this->context->userId), $request->id);
+
+    $row = DB::table('application_signing_requests')->sole();
+    expect($row->cancelled_at)->not->toBeNull()->and($row->cancelled_by)->toBe('user')
+        ->and(DB::table('signing_usage')->sole()->state)->toBe('released')
+        ->and(app(Entitlements::class)->usage($this->context->tenantId))->toBe(0);
+    expect(conforms(api('POST', "signing-requests/{$request->id}/cancel", $this->token)->assertOk(), 'SigningRequest')->cancelled_at)->not->toBeNull();
+});
+
+it('keeps the deadline of the request after the acceptance: an expired one starts no attempt', function (): void {
+    $mine = document($this->token);
+    $request = requested($this->token, $mine->latest_version->id);
+    $member = DB::table('tenant_memberships')->where('tenant_id', $this->context->tenantId)->value('id');
+    claim($request->id, $member);
+    age($request->id);
+
+    $installation = DB::selectOne('SELECT restore_epoch, integrity_generation FROM installation');
+    expect(conforms(api('GET', "signing-requests/{$request->id}", $this->token)->assertOk(), 'SigningRequest')->status)->toBe('expired')
+        ->and(fn () => Domain::insert('signing_attempts', [
+            'tenant_id' => $this->context->tenantId, 'signing_request_id' => $request->id, 'document_version_id' => $mine->latest_version->id,
+            'restore_epoch' => $installation->restore_epoch, 'integrity_generation' => $installation->integrity_generation,
+            'status' => 'preparing', 'origin' => Hub::ORIGIN, 'expires_at' => Domain::in('15 minutes'),
+        ]))->toThrow(QueryException::class, 'the signing request has expired')
+        ->and(DB::table('signing_attempts')->count())->toBe(0);
+});
+
+it('keeps a document that a signing request still needs out of the archive', function (): void {
+    $library = app(DocumentLibrary::class);
+    $actor = new Actor($this->context->tenantId, $this->context->userId);
+    $upload = app(DocumentIntake::class)->createDocument($actor, Streams::of(pdfBytes('do app')), 'x.pdf');
+    $mine = document($this->token);
+    $request = requested($this->token, $mine->latest_version->id);
+    // The owner administers the workspace and may archive an application's document, but not while it is needed.
+    expect(fn () => $library->archive($actor, $mine->id))->toThrow(DomainRefused::class, 'still open');
+    age($request->id);
+    $library->archive($actor, $mine->id);
+    $library->archive($actor, $upload->documentId);
+
+    $second = document($this->token, 'segundo', 'segundo');
+    $other = requested($this->token, $second->latest_version->id, 'outro');
+    api('POST', "signing-requests/{$other->id}/cancel", $this->token)->assertOk();
+    $library->archive($actor, $second->id);
+    expect(DB::table('documents')->whereNotNull('archived_at')->count())->toBe(3);
+});
+
+it('creates no request for a document archived while the creation waited', function (): void {
+    $mine = document($this->token);
+    $other = otherSession();
+    $other->beginTransaction();
+    $other->prepare('UPDATE documents SET archived_at = clock_timestamp() WHERE id = ?')->execute([$mine->id]);
+    $child = apiChild($this, 'create', apiKey('arquivo'), $mine->latest_version->id);
+    apiWaiters(1);
+    $other->commit();
+
+    expect($child->line())->toBe('ok conflict')->and(DB::table('signing_requests')->count())->toBe(0);
+});
+
+/** An upload whose storage is slow: $during runs while the file is being stored. */
+function slowPdf(string $bytes, Closure $during)
+{
+    SlowStream::$bytes = $bytes;
+    SlowStream::$during = $during;
+    if (! in_array('slowpdf', stream_get_wrappers(), true)) {
+        stream_wrapper_register('slowpdf', SlowStream::class);
+    }
+
+    return fopen('slowpdf://upload', 'rb');
+}
+
+final class SlowStream
+{
+    public static string $bytes = '';
+
+    public static ?Closure $during = null;
+
+    /** @var resource|null */
+    public $context;
+
+    private int $offset = 0;
+
+    public function stream_open(): bool
+    {
+        return true;
+    }
+
+    public function stream_read(int $length): string
+    {
+        [$during, self::$during] = [self::$during, null];
+        $during?->__invoke();
+        $chunk = substr(self::$bytes, $this->offset, $length);
+        $this->offset += strlen($chunk);
+
+        return $chunk;
+    }
+
+    public function stream_eof(): bool
+    {
+        return $this->offset >= strlen(self::$bytes);
+    }
+}
+
+/** @return array<string, mixed> */
+function uploadThrough(object $test, string $name, Closure $during, ?string $documentId = null): array
+{
+    $bytes = pdfBytes($name);
+    $stream = slowPdf($bytes, $during);
+    $documents = app(ApiDocuments::class);
+
+    return $documentId === null
+        ? $documents->create(identity($test), apiKey($name), $stream, hash('sha256', $bytes), null, "$name.pdf")
+        : $documents->addVersion(identity($test), apiKey($name), $documentId, $stream, hash('sha256', $bytes));
+}
+
+function storedFiles(Hub $hub): int
+{
+    return count(array_filter($hub->snapshot(), fn (string $content): bool => str_starts_with($content, '%PDF')));
+}
+
+it('holds no transaction and no authorization lock while a file is stored', function (): void {
+    $seen = [];
+    $other = otherSession();
+    $during = function () use (&$seen, $other): void {
+        $seen['transaction'] = DB::transactionLevel();
+        $other->beginTransaction();
+        // Each of these would fail at once if the upload held a lock on the row.
+        foreach (['tenants', 'users', 'tenant_memberships', 'applications', 'application_credentials'] as $table) {
+            $other->query("SELECT 1 FROM $table FOR UPDATE NOWAIT");
+        }
+        $other->rollBack();
+        // No shared decision lock: an exclusive operation of the installation gets through.
+        $seen['exclusive'] = (int) DB::selectOne("SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ShareLock'")->n;
+    };
+
+    expect(uploadThrough($this, 'livre', $during)['replayed'])->toBeFalse()->and($seen)->toBe(['transaction' => 0, 'exclusive' => 0]);
+});
+
+it('refuses an upload whose credential or workspace was taken away while the file was stored, and keeps nothing', function (string $change): void {
+    $other = otherSession();
+    $during = fn () => $other->exec($change);
+
+    expect(fn () => uploadThrough($this, 'retirada', $during))->toThrow(DomainRefused::class)
+        ->and(DB::table('documents')->count())->toBe(0)
+        ->and(DB::table('api_idempotency_records')->count())->toBe(0)
+        ->and(storedFiles($this->hub))->toBe(0);
+})->with([
+    'credential revoked' => "UPDATE application_credentials SET status = 'revoked', revoked_at = clock_timestamp()",
+    'workspace suspended' => "UPDATE tenants SET status = 'suspended'",
+    'application disabled' => "UPDATE applications SET status = 'disabled'",
+]);
+
+it('refuses a second call with the key while the first stores its file', function (): void {
+    $seen = null;
+    $version = document($this->token)->latest_version->id;
+    $during = function () use (&$seen): void {
+        $seen = apiChild($this, 'upload', apiKey('junto'), 'junto')->line();
+    };
+
+    expect(uploadThrough($this, 'junto', $during)['replayed'])->toBeFalse()->and($seen)->toBe('ok conflict')
+        ->and(DB::table('documents')->count())->toBe(2);
+});
+
+it('discards only its own file when the key was recorded while it was storing', function (bool $version): void {
+    $documentId = $version ? document($this->token)->id : null;
+    $filesBefore = storedFiles($this->hub);
+    // Another call with the same key that did not hold the running mark (a lost database session) commits first.
+    $winner = null;
+    $during = function () use (&$winner, $documentId): void {
+        DB::select('SELECT pg_advisory_unlock_all()');
+        $winner = uploadThrough($this, 'corrida', fn () => null, $documentId);
+    };
+    $loser = uploadThrough($this, 'corrida', $during, $documentId);
+
+    expect($winner['replayed'])->toBeFalse()->and($loser['replayed'])->toBeTrue()->and($loser['body'])->toEqual($winner['body'])
+        ->and(storedFiles($this->hub))->toBe($filesBefore + 1)
+        ->and(DB::table('document_versions')->count())->toBe($version ? 2 : 1);
+})->with(['a document' => false, 'a version' => true]);
+
+it('makes an archive at the deadline wait for an attempt that started in time, and then see it', function (): void {
+    $library = app(DocumentLibrary::class);
+    $actor = new Actor($this->context->tenantId, $this->context->userId);
+    $mine = document($this->token);
+    $request = requested($this->token, $mine->latest_version->id);
+    claim($request->id, DB::table('tenant_memberships')->where('tenant_id', $this->context->tenantId)->value('id'));
+    $installation = DB::selectOne('SELECT restore_epoch, integrity_generation FROM installation');
+    age($request->id, '2 seconds');
+    $other = otherSession();
+    $other->beginTransaction();
+    $other->prepare("INSERT INTO signing_attempts (tenant_id, signing_request_id, document_version_id, restore_epoch, integrity_generation, status, origin, expires_at) VALUES (?, ?, ?, ?, ?, 'preparing', ?, clock_timestamp() + interval '15 minutes')")
+        ->execute([$this->context->tenantId, $request->id, $mine->latest_version->id, $installation->restore_epoch, $installation->integrity_generation, Hub::ORIGIN]);
+    usleep(2_200_000);
+
+    expect(fn () => $library->archive($actor, $mine->id))->toThrow(QueryException::class, 'lock timeout');
+    $other->commit();
+    expect(fn () => $library->archive($actor, $mine->id))->toThrow(DomainRefused::class, 'still open')
+        ->and(DB::table('documents')->value('archived_at'))->toBeNull();
+});
+
+it('authorizes a repeated upload again before it answers with the stored one', function (): void {
+    $bytes = pdfBytes('repetida');
+    $who = identity($this);
+    $send = fn (): array => app(ApiDocuments::class)->create($who, apiKey('repetida'), Streams::of($bytes), hash('sha256', $bytes), null, 'x.pdf');
+    expect($send()['replayed'])->toBeFalse()->and($send()['replayed'])->toBeTrue();
+    DB::update("UPDATE application_credentials SET status = 'revoked', revoked_at = clock_timestamp()");
+
+    expect($send)->toThrow(DomainRefused::class);
 });

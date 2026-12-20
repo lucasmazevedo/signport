@@ -15,12 +15,13 @@ use App\Domain\Documents\DocumentLibrary;
 use App\Domain\Documents\StoredVersion;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
+use Closure;
 use Illuminate\Database\Connection;
 use SensitiveParameter;
 
 /**
  * Documents of the public API, on top of the document services of MVP-2: storage, hashing, versions and their
- * authorization are theirs. This adds the public shape and idempotency, in one transaction with what it creates.
+ * authorization are theirs. This adds the public shape and idempotency, recorded in the transaction that creates the rows.
  */
 final readonly class ApiDocuments
 {
@@ -44,22 +45,13 @@ final readonly class ApiDocuments
     {
         $content = $this->secrets->hmac('api-idempotency', json_encode([$sha256, $typeLabel, $fileName], JSON_THROW_ON_ERROR));
 
-        return Locks::decision($this->database, function () use ($who, $key, $stream, $typeLabel, $fileName, $content): array {
-            $this->access->require($who, Scope::DocumentsWrite);
-            $stored = $this->idempotency->claim($who, 'documents.create', $key, $content);
-            if ($stored !== null) {
-                return ['replayed' => true, 'body' => $stored];
-            }
+        return $this->once($who, 'documents.create', $key, $content, function (Closure $record) use ($who, $stream, $typeLabel, $fileName): void {
             $label = null;
             if ($typeLabel !== null) {
-                $found = $this->database->selectOne('SELECT id FROM document_type_labels WHERE tenant_id = ? AND label = ?', [$who->tenantId, $typeLabel]);
+                $found = Locks::decision($this->database, fn (): mixed => $this->database->selectOne('SELECT id FROM document_type_labels WHERE tenant_id = ? AND label = ?', [$who->tenantId, $typeLabel]));
                 $label = Row::of($found ?? throw new RequestInvalid('unknown type label'))->string('id');
             }
-            $version = $this->intake->createDocument($who, $stream, $fileName, null, $label);
-            $body = $this->document($who, $version->documentId);
-            $this->idempotency->store($who, 'documents.create', $key, $content, $body);
-
-            return ['replayed' => false, 'body' => $body];
+            $this->intake->createDocument($who, $stream, $fileName, null, $label, fn (StoredVersion $created) => $record(fn (): array => $this->document($who, $created->documentId)));
         });
     }
 
@@ -71,15 +63,44 @@ final readonly class ApiDocuments
     {
         $content = $this->secrets->hmac('api-idempotency', json_encode([$documentId, $sha256], JSON_THROW_ON_ERROR));
 
-        return Locks::decision($this->database, function () use ($who, $key, $documentId, $stream, $content): array {
-            $this->access->require($who, Scope::DocumentsWrite);
-            $stored = $this->idempotency->claim($who, 'documents.add_version', $key, $content);
+        return $this->once($who, 'documents.add_version', $key, $content, function (Closure $record) use ($who, $documentId, $stream): void {
+            $this->intake->addVersion($who, $documentId, $stream, null, fn (StoredVersion $added) => $record(fn (): array => $this->version($who, $added)));
+        });
+    }
+
+    /**
+     * An upload once per key, with no transaction and no lock held while the file is stored:
+     * 1. a short decision authorizes and answers a repeat;
+     * 2. the document service stores the file outside any transaction;
+     * 3. in its final transaction, which authorizes again, the key is claimed and recorded with the rows.
+     *
+     * @param  Closure(Closure(Closure(): array<string, mixed>): void): void  $store  calls the document service and passes it the recorder
+     * @return array{replayed: bool, body: array<string, mixed>}
+     */
+    private function once(ApplicationIdentity $who, string $operation, string $key, string $content, Closure $store): array
+    {
+        return $this->idempotency->whileRunning($who, $operation, $key, function () use ($who, $operation, $key, $content, $store): array {
+            $stored = Locks::decision($this->database, function () use ($who, $operation, $key, $content): ?array {
+                $this->access->require($who, Scope::DocumentsWrite);
+
+                return $this->idempotency->claim($who, $operation, $key, $content);
+            });
             if ($stored !== null) {
                 return ['replayed' => true, 'body' => $stored];
             }
-            $added = $this->intake->addVersion($who, $documentId, $stream);
-            $body = $this->version($who, $added);
-            $this->idempotency->store($who, 'documents.add_version', $key, $content, $body);
+            $body = [];
+            try {
+                $store(function (Closure $result) use ($who, $operation, $key, $content, &$body): void {
+                    $repeat = $this->idempotency->claim($who, $operation, $key, $content);
+                    if ($repeat !== null) {
+                        throw new AlreadyRecorded($repeat);
+                    }
+                    $body = $result();
+                    $this->idempotency->store($who, $operation, $key, $content, $body);
+                });
+            } catch (AlreadyRecorded $done) {
+                return ['replayed' => true, 'body' => $done->response];
+            }
 
             return ['replayed' => false, 'body' => $body];
         });

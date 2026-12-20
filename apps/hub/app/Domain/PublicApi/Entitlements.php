@@ -8,45 +8,31 @@ declare(strict_types=1);
 namespace App\Domain\PublicApi;
 
 use App\Domain\DomainRefused;
+use App\Domain\Installation\Deployment;
 use App\Domain\Installation\Mode;
 use App\Domain\Installation\OperatingMode;
 use App\Infrastructure\Database\Row;
 use Illuminate\Database\Connection;
 
 /**
- * The entitlement foundation (architecture §8.2): asked when a signing request is created, settled when it ends.
- * SIGNPORT_DEPLOYMENT is `self_hosted` or `cloud`, with no default, and is recorded with the first request. Self-hosted
- * allows everything and counts; Cloud without a working provider refuses new requests; the development provider exists
+ * The entitlement foundation (architecture §8.2): asked when a signing request is created, settled when it ends (the
+ * database releases the use of a cancelled request).
+ * The deployment is the installation's (Deployment), recorded at its initialization. Self-hosted allows everything and
+ * counts; Cloud without a working provider refuses new requests; the development provider exists
  * only in development and testing. No price, no ledger, no money, and never a security check.
  */
 final readonly class Entitlements
 {
-    public function __construct(private Connection $database, private OperatingMode $operatingMode) {}
+    public function __construct(private Connection $database, private OperatingMode $operatingMode, private Deployment $deployment) {}
 
     /** Inside the transaction that creates the request. @throws DomainRefused unavailable */
     public function reserve(string $tenantId, string $requestId): void
     {
-        $deployment = config('signport.deployment');
-        if ($deployment !== 'self_hosted' && $deployment !== 'cloud') {
-            throw DomainRefused::unavailable('the deployment is not configured');
-        }
-        $this->database->insert('INSERT INTO deployment_record (deployment) VALUES (?) ON CONFLICT (singleton) DO NOTHING', [$deployment]);
-        if (Row::of($this->database->selectOne('SELECT deployment FROM deployment_record'))->string('deployment') !== $deployment) {
-            throw DomainRefused::unavailable('the deployment differs from the recorded one');
-        }
+        $deployment = $this->deployment->serving();
         if ($deployment === 'cloud') {
             $this->requireDevelopmentCredit($tenantId);
         }
         $this->database->insert("INSERT INTO signing_usage (request_id, tenant_id, state) VALUES (?, ?, 'reserved')", [$requestId, $tenantId]);
-    }
-
-    /** Inside the transaction that ends the request without a signature. */
-    public function release(string $requestId): void
-    {
-        $this->database->update(
-            "UPDATE signing_usage SET state = 'released', settled_at = clock_timestamp() WHERE request_id = ? AND state = 'reserved'",
-            [$requestId],
-        );
     }
 
     /** What the workspace really uses: open reservations (an expired invitation no longer counts) and captured ones. */

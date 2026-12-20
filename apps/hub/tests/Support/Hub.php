@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Tests\Support;
 
+use App\Domain\Installation\Deployment;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -33,13 +34,22 @@ final class Hub
             config()->set("signport.$name", $value);
         }
         config()->set('signport.operating_mode', 'testing');
+        config()->set('signport.deployment', 'self_hosted');
         // Only encrypts the synthetic consent manifests of this process.
         config()->set('app.key', 'base64:'.base64_encode(random_bytes(32)));
         app()->forgetInstance('encrypter');
         self::must('db:wipe', ['--force' => true]);
         self::must('migrate', ['--force' => true]);
+        // HTTP serves only a recorded deployment; a test of accounts needs no whole installation for that.
+        app(Deployment::class)->record();
 
         return $hub;
+    }
+
+    /** As a database that no initialization recorded yet. */
+    public static function forgetDeployment(): void
+    {
+        DB::unprepared('ALTER TABLE deployment_record DISABLE TRIGGER USER; DELETE FROM deployment_record; ALTER TABLE deployment_record ENABLE TRIGGER USER');
     }
 
     public static function initialized(): self
@@ -115,7 +125,7 @@ final class Hub
     public function environment(): array
     {
         $environment = [
-            'PATH' => (string) getenv('PATH'), 'LOG_LEVEL' => 'emergency', 'APP_ENV' => 'testing', 'SIGNPORT_OPERATING_MODE' => 'testing',
+            'PATH' => (string) getenv('PATH'), 'LOG_LEVEL' => 'emergency', 'APP_ENV' => 'testing', 'SIGNPORT_OPERATING_MODE' => 'testing', 'SIGNPORT_DEPLOYMENT' => 'self_hosted',
             'SIGNPORT_ISSUER_ORIGIN' => self::ORIGIN, 'SIGNPORT_DISPLAY_NAME' => 'Test Hub', 'SIGNPORT_SOURCE_CODE_URL' => 'https://code.example.test/hub',
             'SIGNPORT_AUTHZ_KEYRING_DIR' => $this->path('keyring'), 'SIGNPORT_RECOVERY_STATE_DIR' => $this->path('recovery'),
             'SIGNPORT_DOCUMENT_STORAGE_DIR' => $this->path('documents'), 'APP_KEY' => (string) config('app.key'),
