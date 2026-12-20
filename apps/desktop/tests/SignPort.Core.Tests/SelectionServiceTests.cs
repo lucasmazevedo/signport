@@ -25,6 +25,9 @@ public sealed class SelectionServiceTests : IDisposable
         new string('a', 64), "TITULAR SINTETICO", "e-CPF ***.***.789-**", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc), "RSA", [0x30, 0x03, 0x02, 0x01, 0x01], [[0x30, 0x03, 0x02, 0x01, 0x02]]);
 
+    private static readonly string[] IdentifyMembers = ["expiresOn", "keyAlgorithm", "label", "selectionId"];
+    private static readonly string[] SigningMembers = ["certificateDerB64", "chainDerB64", "selectionId"];
+
     private TrustStore Store() => new(directory, Fast);
 
     public void Dispose()
@@ -66,7 +69,7 @@ public sealed class SelectionServiceTests : IDisposable
         SelectionOutcome outcome = Service(Trusted()).Select(Identify(), CancellationToken.None);
 
         Assert.True(outcome.Succeeded, outcome.Code);
-        Assert.Equal(new[] { "expiresOn", "keyAlgorithm", "label", "selectionId" }, Members(outcome.ResultJson!).Order());
+        Assert.Equal(IdentifyMembers, Members(outcome.ResultJson!).Order());
         Assert.DoesNotContain("certificateDerB64", outcome.ResultJson!, StringComparison.Ordinal);
         Assert.DoesNotContain("TITULAR", outcome.ResultJson!, StringComparison.Ordinal);
         Assert.DoesNotContain(Leaf.Sha256, outcome.ResultJson!, StringComparison.Ordinal);
@@ -81,7 +84,7 @@ public sealed class SelectionServiceTests : IDisposable
         SelectionOutcome outcome = Service(Trusted()).Select(Signing(), CancellationToken.None);
 
         Assert.True(outcome.Succeeded, outcome.Code);
-        Assert.Equal(new[] { "certificateDerB64", "chainDerB64", "selectionId" }, Members(outcome.ResultJson!).Order());
+        Assert.Equal(SigningMembers, Members(outcome.ResultJson!).Order());
         using JsonDocument parsed = JsonDocument.Parse(outcome.ResultJson!);
         Assert.Equal(Convert.ToBase64String(Leaf.Der), parsed.RootElement.GetProperty("certificateDerB64").GetString());
         Assert.Single(parsed.RootElement.GetProperty("chainDerB64").EnumerateArray());

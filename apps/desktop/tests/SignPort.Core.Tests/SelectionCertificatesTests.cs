@@ -108,7 +108,7 @@ public sealed class SelectionCertificatesTests
 
     private sealed class Store(params PublicCertificate[] certificates) : ICertificateStore
     {
-        public IReadOnlyList<PublicCertificate> Stored => certificates;
+        public PublicCertificate[] Stored => certificates;
 
         public int PrivateKeyListings { get; private set; }
 
