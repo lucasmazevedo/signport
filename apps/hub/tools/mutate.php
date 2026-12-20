@@ -108,6 +108,11 @@ $tenantContext = 'app/Domain/Tenancy/TenantContext.php';
 $signerAccess = 'app/Domain/Signatures/SignerAccess.php';
 // OwnSigning::resolve repeats the administrator and archived checks that SigningWorkflow::createRequest makes again under
 // its own lock; mutating the first only re-raises the refusal of the second, so no mutant of it is kept (equivalent).
+$ownSigning = 'app/Domain/Signatures/OwnSigning.php';
+$workflow = 'app/Domain/Signatures/SigningWorkflow.php';
+// Not mutated: the `=== Refusal::Conflict` test before the recovery lookup. A refusal that is not a conflict is raised before
+// the INSERT, where no deterministic barrier separates it from the first read of OwnSigning; it is covered by reasoning only.
+$raceTests = ['tests/Integration/OwnSigningRaceTest.php', 'tests/Integration/OwnSigningTest.php'];
 $signerTests = ['tests/Integration/SignerAccessTest.php', 'tests/Integration/DocumentIntakeTest.php', 'tests/Integration/OwnSigningTest.php', 'tests/Integration/SignaturesHttpTest.php'];
 $postSize = 'app/Http/Middleware/ValidatePostSizeExceptUploads.php';
 $access = 'app/Domain/Documents/DocumentAccess.php';
@@ -428,6 +433,9 @@ $mutations = [
     [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
     // MVP-2 documents: ownership and tenant, authorization, limits, integrity and immutability.
+    [$ownSigning, 'return $winner ?? throw $refused;', 'throw $refused;', $raceTests],
+    [$ownSigning, 'AND signer_membership_id = ? AND status = \'open\'', 'AND ? IS NOT NULL AND status = \'open\'', $raceTests],
+    [$workflow, "=== '23505'\n                    ? DomainRefused::conflict", "=== '23504'\n                    ? DomainRefused::conflict", $raceTests],
     [$tenantContext, "return \$membership->role === 'admin' ? \$membership : throw DomainRefused::notFound();", 'return $membership;', $signerTests],
     [$signerAccess, "if (\$request->string('status') !== 'open') {\n                throw DomainRefused::notFound();", "if (false) {\n                throw DomainRefused::notFound();", $signerTests],
     [$signerAccess, "WHERE r.id = ? AND m.user_id = ? AND m.status = 'active' FOR SHARE OF t, m, r", "WHERE r.id = ? AND ? IS NOT NULL AND m.status = 'active' FOR SHARE OF t, m, r", $signerTests],
