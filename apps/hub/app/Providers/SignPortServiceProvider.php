@@ -42,6 +42,7 @@ use App\Infrastructure\Files\NoCheckpoints;
 use App\Infrastructure\Files\PrivateFiles;
 use App\Infrastructure\Files\PrivateLocation;
 use App\Infrastructure\Mail\AccountMailHandler;
+use App\Infrastructure\Mail\InvitationMailHandler;
 use App\Infrastructure\Outbox\Outbox;
 use App\Infrastructure\Outbox\OutboxWorker;
 use App\Infrastructure\Storage\OriginalStorage;
@@ -162,7 +163,7 @@ final class SignPortServiceProvider extends ServiceProvider
             $this->app->make(Outbox::class),
             $this->app->make(Connection::class),
             $this->app->make(AuditRecorder::class),
-            [$this->app->make(AccountMailHandler::class)],
+            [$this->app->make(AccountMailHandler::class), $this->app->make(InvitationMailHandler::class)],
             config()->integer('signport.outbox_max_attempts'),
         ));
     }

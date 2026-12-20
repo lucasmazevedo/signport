@@ -38,6 +38,18 @@ final readonly class TenantContext
     }
 
     /**
+     * Whoever may see a tenant's document library: its summaries, counts, search, every version and every request.
+     * A membership that only signs (role `signer`) is an invitation to one request, not a seat in the tenant: it is
+     * answered exactly as a stranger is, and reaches its own request only through SignerAccess.
+     */
+    public function requireLibraryAccess(Actor $actor): Membership
+    {
+        $membership = $this->requireActiveMembership($actor);
+
+        return $membership->role === 'admin' ? $membership : throw DomainRefused::notFound();
+    }
+
+    /**
      * The minimal permission policy (plan D-A05, F6): only a tenant administrator publishes document versions and
      * creates signing requests. Signing itself is bound to the request's signer, whatever the role.
      */

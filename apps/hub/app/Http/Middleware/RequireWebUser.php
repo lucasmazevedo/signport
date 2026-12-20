@@ -34,21 +34,33 @@ final readonly class RequireWebUser
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next): Response
     {
-        $session = $request->session();
-        $surface = SelectSurface::of($request);
-        $userId = $session->get(self::USER);
-        $generation = $session->get(self::GENERATION);
-        $profile = is_string($userId) && is_int($generation) && $session->get(self::SURFACE) === $surface && $this->accounts->sessionValid($userId, $generation)
-            ? $this->accounts->profile($userId) : null;
+        $profile = $this->current($request);
         if ($profile === null) {
+            $session = $request->session();
             $session->invalidate();
             $session->regenerateToken();
 
-            return redirect($this->signInPath($surface), 303);
+            return redirect($this->signInPath(SelectSurface::of($request)), 303);
         }
-        $request->attributes->set(self::PROFILE, ['id' => $userId, ...$profile]);
+        $request->attributes->set(self::PROFILE, $profile);
 
         return $next($request);
+    }
+
+    /**
+     * The signed-in user of this surface, or null, for a page that also serves a visitor. It changes nothing.
+     *
+     * @return array{id: string, name: string, email: string}|null
+     */
+    public function current(Request $request): ?array
+    {
+        $session = $request->session();
+        $userId = $session->get(self::USER);
+        $generation = $session->get(self::GENERATION);
+        $profile = is_string($userId) && is_int($generation) && $session->get(self::SURFACE) === SelectSurface::of($request)
+            && $this->accounts->sessionValid($userId, $generation) ? $this->accounts->profile($userId) : null;
+
+        return $profile === null ? null : ['id' => $userId, ...$profile];
     }
 
     /** @return array{id: string, name: string, email: string} */

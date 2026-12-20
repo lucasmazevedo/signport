@@ -35,4 +35,11 @@ final readonly class InstallationSecrets
     {
         return $this->encrypter->encrypt($value, false);
     }
+
+    public function open(string $sealed): string
+    {
+        $value = $this->encrypter->decrypt($sealed, false);
+
+        return is_string($value) ? $value : throw DomainRefused::unavailable('a sealed value is not readable');
+    }
 }

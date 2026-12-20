@@ -285,17 +285,25 @@ it('lets another tenant see nothing of a document: not found on every operation'
         ->and(DB::table('document_versions')->count())->toBe(1);
 });
 
-it('lets a member who is not an administrator read but not write or archive', function (): void {
+it('gives a signer-only member nothing of the library: not a list, a count, a document, a version or a write', function (): void {
     $stored = docStore($this->a->actor());
     $reader = Domain::user('reader@example.test');
     Domain::member($this->a->tenant, $reader, 'signer');
     $actor = new Actor($this->a->tenant, $reader);
-    expect(docLibrary()->find($actor, $stored->documentId)->document->id)->toBe($stored->documentId)
-        ->and(docLibrary()->content($actor, $stored->documentId, 1)->bytes)->toBe(Streams::pdf(2_000, 'one'))
+    expect(docRefusal(fn () => docLibrary()->list($actor)))->toBe(Refusal::NotFound)
+        ->and(docRefusal(fn () => docLibrary()->list($actor, archived: true, search: 'a')))->toBe(Refusal::NotFound)
+        ->and(docRefusal(fn () => docLibrary()->counts($actor)))->toBe(Refusal::NotFound)
+        ->and(docRefusal(fn () => docLibrary()->find($actor, $stored->documentId)))->toBe(Refusal::NotFound)
+        ->and(docRefusal(fn () => docLibrary()->content($actor, $stored->documentId, 1)))->toBe(Refusal::NotFound)
+        ->and(docRefusal(fn () => docLibrary()->content($actor, $stored->documentId, 1, 'preview')))->toBe(Refusal::NotFound)
         ->and(docRefusal(fn () => docStore($actor)))->toBe(Refusal::Forbidden)
         ->and(docRefusal(fn () => docIntake()->addVersion($actor, $stored->documentId, Streams::of(Streams::pdf(500)))))->toBe(Refusal::Forbidden)
         ->and(docRefusal(fn () => docLibrary()->archive($actor, $stored->documentId)))->toBe(Refusal::Forbidden)
-        ->and(DB::table('document_versions')->count())->toBe(1);
+        ->and(DB::table('document_versions')->count())->toBe(1)
+        ->and(DB::table('audit_events')->where('event_type', 'document.downloaded')->count())->toBe(0);
+    // The administrator of the same tenant is unaffected.
+    expect(docLibrary()->find($this->a->actor(), $stored->documentId)->document->id)->toBe($stored->documentId)
+        ->and(docLibrary()->content($this->a->actor(), $stored->documentId, 1)->bytes)->toBe(Streams::pdf(2_000, 'one'));
 });
 
 it('stops at once when the user, the membership or the tenant stops being active', function (string $table, string $value): void {
