@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/authorization/selection-claims.schema.json",
+  "title": "Selection authorization JWS claims v1",
+  "description": "Single-purpose authorization of ONE signing selection (ADR-0022): the Hub allows the Desktop to release the leaf certificate and its intermediates, after explicit native consent, to the exact App origin, for one exact signing request. It carries no certificate hash, fingerprint, certificate, signed-attributes digest, attempt or preparation identifier, tenant or user identifier: it binds the REQUEST, and the later signing authorization (claims.schema.json) binds the certificate and the digest. Semantic rules that no JSON Schema expresses and that the runtime stages must implement and test: typ checked before the claims; the key resolved only in the local trust store; iss, instance_id and kid belong to a locally trusted, non-revoked instance; origin equals iss and equals the origin the extension reports (the extension's report is asserted, not authenticated; a signed origin proves only what the Hub authorized); nbf <= now with the bounded skew of the signing profile, and now < exp strictly (no skew at entry or at release); exp - iat <= 180 seconds; the native window never outlives exp; the Hub accepts one receipt per jti and binds only from its own persisted row. Strict parsing profile of the signing authorization (RS-01..RS-05) applies unchanged. A signing authorization is never accepted as a selection authorization and the reverse: the typ differs, the closed schemas are disjoint, and the verifier entry points are separate. Contract validation establishes shape only: it does not establish authorization, identity or possession of a key.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "iss",
+    "aud",
+    "iat",
+    "nbf",
+    "exp",
+    "jti",
+    "instance_id",
+    "transaction_id",
+    "document",
+    "origin",
+    "purpose",
+    "disclosure",
+    "key_policy",
+    "consent"
+  ],
+  "properties": {
+    "iss": {
+      "description": "Hub issuer: the instance's exact canonical HTTPS origin.",
+      "$ref": "../common.schema.json#/$defs/HttpsOrigin"
+    },
+    "aud": {
+      "const": "org.signport.nativehost"
+    },
+    "iat": {
+      "$ref": "../common.schema.json#/$defs/UnixTime"
+    },
+    "nbf": {
+      "$ref": "../common.schema.json#/$defs/UnixTime"
+    },
+    "exp": {
+      "$ref": "../common.schema.json#/$defs/UnixTime"
+    },
+    "jti": {
+      "$ref": "../common.schema.json#/$defs/Uuid"
+    },
+    "instance_id": {
+      "$ref": "../common.schema.json#/$defs/Uuid"
+    },
+    "transaction_id": {
+      "description": "The exact signing request.",
+      "$ref": "../common.schema.json#/$defs/Uuid"
+    },
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_id",
+        "version_id"
+      ],
+      "properties": {
+        "document_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "version_id": {
+          "description": "The immutable document version the request is for.",
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        }
+      }
+    },
+    "origin": {
+      "description": "The exact App origin this selection is authorized for.",
+      "$ref": "../common.schema.json#/$defs/HttpsOrigin"
+    },
+    "purpose": {
+      "const": "select-signing-certificate"
+    },
+    "disclosure": {
+      "description": "The only disclosure a selection authorization can allow.",
+      "const": "leaf-and-intermediates"
+    },
+    "key_policy": {
+      "description": "What the request will accept, so the Desktop can filter the certificates it offers. A convenience only: the Engine and the Hub enforce the policy.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "digest_algorithms",
+        "signature_algorithms"
+      ],
+      "properties": {
+        "digest_algorithms": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "../common.schema.json#/$defs/DigestAlgorithm"
+          }
+        },
+        "signature_algorithms": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "../common.schema.json#/$defs/SignatureAlgorithm"
+          }
+        }
+      }
+    },
+    "consent": {
+      "description": "Display data of the native window, chosen by the Hub. The title is chosen by whoever named the document and may name a person: it is sensitive, never logged, and shown as quoted data apart from the host's fixed text. The schema refuses C0 control characters and DEL only; stripping bidirectional and format characters is runtime behavior.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_title",
+        "locale"
+      ],
+      "properties": {
+        "document_title": {
+          "$ref": "../common.schema.json#/$defs/ShortText"
+        },
+        "locale": {
+          "type": "string",
+          "enum": [
+            "pt-BR"
+          ]
+        }
+      }
+    }
+  }
+}

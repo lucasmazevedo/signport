@@ -1,0 +1,522 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/authorization/selection-claims.schema.json",
+  "description": "Selection authorization claims (synthetic). Binds a signing request, never a certificate. Validity of the signature, expiry, origin equality and acceptance are runtime behavior of the Desktop and the Hub.",
+  "valid": [
+    {
+      "name": "signing selection for one request",
+      "data": {
+        "iss": "https://app.example.invalid",
+        "aud": "org.signport.nativehost",
+        "iat": 1795780800,
+        "nbf": 1795780800,
+        "exp": 1795780920,
+        "jti": "01936f3c-0000-7000-8000-000000000011",
+        "instance_id": "01936f3c-0000-7000-8000-000000000008",
+        "transaction_id": "01936f3c-0000-7000-8000-000000000003",
+        "document": {
+          "document_id": "01936f3c-0000-7000-8000-000000000005",
+          "version_id": "01936f3c-0000-7000-8000-000000000006"
+        },
+        "origin": "https://app.example.invalid",
+        "purpose": "select-signing-certificate",
+        "disclosure": "leaf-and-intermediates",
+        "key_policy": {
+          "digest_algorithms": [
+            "SHA-256"
+          ],
+          "signature_algorithms": [
+            "RSA_PKCS1_V1_5"
+          ]
+        },
+        "consent": {
+          "document_title": "Contrato sintetico",
+          "locale": "pt-BR"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "carries certificate_sha256",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificate_sha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "carries signed_attributes_digest_b64",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/signed_attributes_digest_b64",
+          "value": "//0rVG4gB7nrYwgVR0XZn5PfJlNXUS9vUn5kzLY9NAc="
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "carries attempt_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attempt_id",
+          "value": "01936f3c-0000-7000-8000-000000000004"
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "carries preparation_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/preparation_id",
+          "value": "01936f3c-0000-7000-8000-000000000007"
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "carries tenant_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/tenant_id",
+          "value": "01936f3c-0000-7000-8000-000000000001"
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "carries user_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/user_id",
+          "value": "01936f3c-0000-7000-8000-000000000002"
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "carries consent_manifest_sha256",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/consent_manifest_sha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "carries fingerprint",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/fingerprint",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "carries certificate_der_b64",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificate_der_b64",
+          "value": "MIIBClNZTlRIRVRJQy1OT1QtQS1SRUFMLUNFUlRJRklDQVRFLVNDSEVNQS1GSVhUVVJFLU9OTFk="
+        }
+      ],
+      "reason": "a selection authorization binds the request only: no certificate, digest, attempt, preparation or personal identifier"
+    },
+    {
+      "name": "missing iss",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/iss"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing aud",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/aud"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing iat",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/iat"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing nbf",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/nbf"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing exp",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/exp"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing jti",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/jti"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing instance_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/instance_id"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing transaction_id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/transaction_id"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing document",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/document"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing origin",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/origin"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing purpose",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/purpose"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing disclosure",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/disclosure"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing key_policy",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/key_policy"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "missing consent",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/consent"
+        }
+      ],
+      "reason": "every member is required"
+    },
+    {
+      "name": "purpose sign",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/purpose",
+          "value": "sign"
+        }
+      ],
+      "reason": "the purpose is a constant"
+    },
+    {
+      "name": "purpose identify",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/purpose",
+          "value": "identify"
+        }
+      ],
+      "reason": "identification needs no authorization"
+    },
+    {
+      "name": "disclosure fingerprint only",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/disclosure",
+          "value": "fingerprint"
+        }
+      ],
+      "reason": "the only disclosure is leaf and intermediates"
+    },
+    {
+      "name": "disclosure full inventory",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/disclosure",
+          "value": "inventory"
+        }
+      ],
+      "reason": "no inventory"
+    },
+    {
+      "name": "aud other",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/aud",
+          "value": "org.signport.hub"
+        }
+      ],
+      "reason": "audience is the native host"
+    },
+    {
+      "name": "origin with default port",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/origin",
+          "value": "https://app.example.invalid:443"
+        }
+      ],
+      "reason": "canonical origin"
+    },
+    {
+      "name": "origin wildcard",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/origin",
+          "value": "https://*.example.invalid"
+        }
+      ],
+      "reason": "no wildcard"
+    },
+    {
+      "name": "iss http",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/iss",
+          "value": "http://app.example.invalid"
+        }
+      ],
+      "reason": "https only"
+    },
+    {
+      "name": "exp as string",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/exp",
+          "value": "1795780920"
+        }
+      ],
+      "reason": "integer NumericDate"
+    },
+    {
+      "name": "exp fractional",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/exp",
+          "value": 1795780920.5
+        }
+      ],
+      "reason": "integers only"
+    },
+    {
+      "name": "empty digest list",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/key_policy/digest_algorithms",
+          "value": []
+        }
+      ],
+      "reason": "at least one algorithm"
+    },
+    {
+      "name": "unknown signature algorithm",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/key_policy/signature_algorithms",
+          "value": [
+            "ECDSA"
+          ]
+        }
+      ],
+      "reason": "closed enum"
+    },
+    {
+      "name": "duplicate digest algorithm",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/key_policy/digest_algorithms",
+          "value": [
+            "SHA-256",
+            "SHA-256"
+          ]
+        }
+      ],
+      "reason": "unique items"
+    },
+    {
+      "name": "title with a control character",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/consent/document_title",
+          "value": "Contrato\u0007"
+        }
+      ],
+      "reason": "no C0 control characters"
+    },
+    {
+      "name": "title too long",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/consent/document_title",
+          "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "reason": "at most 200 characters"
+    },
+    {
+      "name": "other locale",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/consent/locale",
+          "value": "en-US"
+        }
+      ],
+      "reason": "closed locale list"
+    },
+    {
+      "name": "document without version",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/document/version_id"
+        }
+      ],
+      "reason": "the immutable version is required"
+    },
+    {
+      "name": "extra member in consent",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/consent/signer_name",
+          "value": "X"
+        }
+      ],
+      "reason": "closed consent"
+    }
+  ]
+}

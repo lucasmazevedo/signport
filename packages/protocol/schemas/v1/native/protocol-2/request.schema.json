@@ -205,21 +205,48 @@
       }
     },
     "SelectCertificatePayload": {
-      "description": "One user selection of a certificate, minimal answer only. 'origin' is the page origin that the extension took from the browser's sender information; it is asserted by the extension and is NOT authenticated by the host: it names the requester in the native window and selects the stored trust record by exact equality with its issuer (the same equality getTrustStatus uses; it settles nothing about P3-Q12), it proves nothing. 'purpose' has one value, 'identify': a selection that discloses no fingerprint, no DER and no chain. A selection that discloses them (for signing) needs a proof that this contract does not define yet (docs/plans/P3-D4-contracts.md, decision D-1): it is deliberately not expressible here, and a host refuses any other value with INVALID_MESSAGE. There is no field with which a page or an extension can ask for more.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "origin",
-        "purpose"
-      ],
-      "properties": {
-        "origin": {
-          "$ref": "../../common.schema.json#/$defs/HttpsOrigin"
+      "description": "Two purposes, one closed shape each (a oneOf on the purpose). 'identify' (ADR-0021): origin and purpose only, minimal answer, no authorization, never a disclosure. 'select-signing-certificate' (ADR-0022): origin, purpose and the Hub's selection authorization; the answer carries the leaf and the intermediates after native consent. 'origin' is the page origin that the extension took from the browser: asserted by the extension, NOT authenticated by the host, never proof. The 'authorization' is only a well-formed compact JWS here; whether it is a valid selection authorization, who may use it and whether the user consents are runtime behavior of the Desktop. A request that asks for a disclosure through 'identify' (any extra member, or an authorization with the identify purpose) is invalid, and so is a signing purpose without an authorization.",
+      "oneOf": [
+        {
+          "title": "identify",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "purpose"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "../../common.schema.json#/$defs/HttpsOrigin"
+            },
+            "purpose": {
+              "const": "identify"
+            }
+          }
         },
-        "purpose": {
-          "const": "identify"
+        {
+          "title": "select-signing-certificate",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "purpose",
+            "authorization"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "../../common.schema.json#/$defs/HttpsOrigin"
+            },
+            "purpose": {
+              "const": "select-signing-certificate"
+            },
+            "authorization": {
+              "description": "The Hub's selection authorization (typ signport-local-selection+jwt). Sensitive capability: never log it.",
+              "$ref": "../../common.schema.json#/$defs/CompactJws"
+            }
+          }
         }
-      }
+      ]
     }
   }
 }
