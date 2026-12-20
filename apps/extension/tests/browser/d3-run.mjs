@@ -16,22 +16,79 @@ const SCENARIO_DEADLINE_MS = 90_000;
 // All of one target's D3 scenarios together: the supervisor's deadline for the whole run is fixed and shorter than a hang.
 const TARGET_BUDGET_MS = 480_000;
 
+/** The classes of a failure, strongest first. A class is a diagnosis of a failed scenario; it never turns one into a pass. */
+export const FAILURE_CLASSES = Object.freeze([
+  "security-violation", // observed: access or reach wider than what was approved
+  "missing-human", // the person did not act in time
+  "infrastructure", // the campaign itself failed (navigation, browser, tool): the checks after it did not run
+  "product-assertion",
+]);
+
 export function createChecker() {
   const failures = [];
+  const classes = new Set();
+  const subchecks = [];
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const cut = (value) => JSON.stringify(value ?? null).slice(0, 160);
-  return {
+  const fail = (text, kind = "product-assertion") => {
+    failures.push(text);
+    classes.add(kind);
+  };
+  const differs = (actual, expected, message) => `${message}: got ${cut(actual)}, expected ${cut(expected)}`;
+  /** Something in `actual` that `allowed` does not cover (multiset): wider than approved, not merely different. */
+  const beyond = (actual, allowed) => {
+    const left = [...allowed];
+    return actual.some((item) => {
+      const at = left.indexOf(item);
+      if (at < 0) return true;
+      left.splice(at, 1);
+      return false;
+    });
+  };
+  const t = {
     failures,
+    subchecks,
+    fail,
     eq(actual, expected, message) {
-      if (!same(actual, expected)) failures.push(`${message}: got ${cut(actual)}, expected ${cut(expected)}`);
+      if (!same(actual, expected)) fail(differs(actual, expected, message));
     },
     ok(condition, message) {
-      if (!condition) failures.push(message);
+      if (!condition) fail(message);
     },
     match(text, pattern, message) {
-      if (!pattern.test(String(text ?? ""))) failures.push(`${message}: ${cut(text)} does not match ${pattern}`);
+      if (!pattern.test(String(text ?? ""))) fail(`${message}: ${cut(text)} does not match ${pattern}`);
     },
+    /** `held` must be false. */
+    noAccess(held, message) {
+      if (held !== false) fail(differs(held, false, message), held === true ? "security-violation" : undefined);
+    },
+    /** The list reached must be exactly `allowed`; anything beyond it is a violation, anything missing a failed assertion. */
+    reach(actual, allowed, message) {
+      if (same(actual, allowed)) return;
+      const wider = Array.isArray(actual) && beyond(actual, allowed);
+      fail(differs(actual, allowed, message), wider ? "security-violation" : undefined);
+    },
+    missingHuman(message) {
+      fail(message, "missing-human");
+    },
+    /** Declares the material parts of a scenario: one that never ran stays "not-run", which is not a pass. */
+    plan(names) {
+      subchecks.push(...names.map((name) => ({ name, status: "not-run" })));
+    },
+    async sub(name, body) {
+      const entry = subchecks.find((item) => item.name === name) ?? subchecks[subchecks.push({ name }) - 1];
+      const before = failures.length;
+      try {
+        await body();
+        entry.status = failures.length === before ? "passed" : "failed";
+      } catch (error) {
+        entry.status = "failed";
+        throw error;
+      }
+    },
+    classification: () => FAILURE_CLASSES.find((kind) => classes.has(kind)) ?? null,
   };
+  return t;
 }
 
 const group = (scenario) => `d3-${scenario.suite}`;
@@ -109,6 +166,7 @@ export async function runD3(ctx) {
       else await ctx.registerHost(opened);
       const build = async () => ({
         ...(await opened.session.kit()),
+        ...ctx.kitExtras?.(scenario),
         host: { trace: () => deps.fs.readTrace(opened.space, scenario.id) },
         observe: (key, value) => {
           observed[key] = value;
@@ -131,7 +189,10 @@ export async function runD3(ctx) {
         }),
       ]);
     } catch (error) {
-      t.failures.push(`scenario error: ${String(error?.message ?? error).slice(0, 200)}`);
+      t.fail(
+        `scenario error: ${String(error?.message ?? error).slice(0, 200)}`,
+        error?.kind === "missing-human" ? "missing-human" : "infrastructure",
+      );
       if (/exceeded its deadline/.test(String(error?.message))) {
         // The orphaned body must not touch the next scenario: close this browser now, reopen it before the next one.
         opened.dead = true;
@@ -151,7 +212,11 @@ export async function runD3(ctx) {
         label: ctx.label,
       },
       [...t.failures],
-      { observations: Object.keys(observed).length > 0 ? observed : undefined },
+      {
+        observations: Object.keys(observed).length > 0 ? observed : undefined,
+        ...(t.failures.length > 0 ? { classification: t.classification() } : {}),
+        ...(t.subchecks.length > 0 ? { subchecks: t.subchecks } : {}),
+      },
     );
     if (Object.keys(observed).length > 0) evidence.observations[scenario.id] = observed;
     return { failures: t.failures, observed };

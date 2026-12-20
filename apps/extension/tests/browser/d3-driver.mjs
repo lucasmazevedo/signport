@@ -2,8 +2,8 @@
 // The browser side of the P3-D3 scenarios (Playwright + the DevTools protocol of the launched browser). Test only.
 // What it does, and what it deliberately does not:
 //   - it opens the REAL options page of the artifact and drives it with input events, like a person would;
-//   - it answers the https pages of a synthetic host name INSIDE the browser by request interception: nothing leaves
-//     the machine, no certificate is trusted, no TLS check is turned off, and no browser flag is added;
+//   - it answers the https pages of a synthetic host name INSIDE the browser by request interception (d3-intercept.mjs):
+//     nothing leaves the machine, no certificate is trusted, no TLS check is turned off, and no browser flag is added;
 //   - it reads, from the service worker, what the browser says about permissions, registered scripts and storage, and
 //     observes from outside which frames the extension can script and where the inert script was injected;
 //   - it does NOT click the native permission prompt (a stock browser may not let automation do that); whatever the
@@ -12,7 +12,8 @@
 // DevTools protocol and the extension APIs of the approved Chrome for Testing, and a wrong one fails a scenario
 // with a bounded message, never a silent pass.
 
-const SYNTHETIC = /^https:\/\/([a-z0-9-]+\.)*example\.invalid(:\d+)?\//;
+import { openSynthetic } from "./d3-intercept.mjs";
+
 const POLL_MS = 100;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -27,21 +28,8 @@ function frameList(node) {
   return here.concat((node.childFrames ?? []).flatMap(frameList));
 }
 
-/** What a synthetic page answers: a plain page, a page with two subframes, and a redirect to another origin. */
-export function synthetic(url) {
-  const { pathname } = new URL(url);
-  if (pathname === "/redirect") return { status: 302, headers: { location: "https://b.example.invalid/" }, body: "" };
-  const body =
-    pathname === "/frames"
-      ? '<!doctype html><title>frames</title><iframe src="/inner"></iframe><iframe src="https://b.example.invalid/inner"></iframe>'
-      : "<!doctype html><title>synthetic</title><p>synthetic</p>";
-  return { status: 200, headers: { "content-type": "text/html; charset=utf-8" }, body };
-}
-
 export async function createKit({ context, extensionId }) {
   const extensionOrigin = `chrome-extension://${extensionId}`;
-  await context.route(SYNTHETIC, (route) => route.fulfill(synthetic(route.request().url())));
-
   const wake = async () => {
     const page = await context.newPage();
     try {
@@ -104,15 +92,19 @@ export async function createKit({ context, extensionId }) {
   const web = {
     async open(url) {
       const idsBefore = await inWorker(async () => (await chrome.tabs.query({})).map((tab) => tab.id));
-      const page = await context.newPage();
-      const cdp = await context.newCDPSession(page);
+      const { page, cdp, seen, goto } = await openSynthetic(context);
       const worlds = [];
       cdp.on("Runtime.executionContextCreated", ({ context: created }) => worlds.push(created));
       await cdp.send("Runtime.enable");
       await cdp.send("Page.enable");
-      await page.goto(url, { waitUntil: "load" });
+      await goto(url);
       await page.bringToFront();
       return {
+        /** Another navigation of the same tab: the worlds of the earlier document are not this one's. */
+        async navigate(next) {
+          worlds.length = 0;
+          await goto(next);
+        },
         async probe() {
           const tree = frameList((await cdp.send("Page.getFrameTree")).frameTree);
           const urlOf = (id) => tree.find((frame) => frame.id === id)?.url ?? "";
@@ -144,6 +136,9 @@ export async function createKit({ context, extensionId }) {
             injected,
             finalOrigin: new URL(page.url()).origin,
             pageRuntime: await page.evaluate(() => typeof globalThis.chrome?.runtime?.sendMessage),
+            hops: [...seen.hops],
+            redirects: [...seen.redirects],
+            frames: frameList((await cdp.send("Page.getFrameTree")).frameTree).map((frame) => frame.url),
           };
         },
         close: async () => {
@@ -219,7 +214,7 @@ export async function createKit({ context, extensionId }) {
         await page.close();
       }
     },
-    async grantOutsideManager(origin) {
+    async grantOutsideManager(origin, waitMs = 20_000) {
       const page = await openOptions();
       try {
         const cdp = await context.newCDPSession(page.raw);
@@ -232,7 +227,7 @@ export async function createKit({ context, extensionId }) {
               returnByValue: true,
             })
             .then((reply) => reply.result?.value ?? `error: ${reply.exceptionDetails?.text ?? "no value"}`),
-          pause(Number(globalThis.process?.env?.SIGNPORT_D3_PROMPT_WAIT_MS) || 20_000).then(() => "no answer"),
+          pause(waitMs).then(() => "no answer"),
         ]);
         await cdp.detach().catch(() => {});
         return answer;

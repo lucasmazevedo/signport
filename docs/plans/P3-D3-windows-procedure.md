@@ -37,6 +37,7 @@ node tests/browser/windows/campaign.mjs preflight --candidate <CANDIDATE_SHA>
 node tests/browser/windows/campaign.mjs prepare   --candidate <CANDIDATE_SHA>
 node tests/browser/windows/campaign.mjs start     --work W --browser chrome   (person: Load unpacked, when asked) [--confirm-extension-id <id>]
 node tests/browser/windows/campaign.mjs run       --work W --browser chrome   (person: clicks the native prompts, when asked)
+node tests/browser/windows/campaign.mjs ready     --work W --step N           (the person is watching: trigger the announced action)
 node tests/browser/windows/campaign.mjs answer    --work W --browser chrome --id keyboard --status pass|fail [--note "..."]
 node tests/browser/windows/campaign.mjs stop      --work W --browser chrome
 (repeat start/run/answer/stop for edge)
@@ -63,6 +64,25 @@ contradiction checks still apply and a confirmation never overrides them. The re
 exactly that id, intent recorded in `state.json`, key written (never over an existing one), the same id verified again, registration
 recorded, and only then W01 (a failure rolls back the key this call wrote). A `passed` W01 without the verification record is not a
 pass in the report. Attempts that did not verify are kept in `attempts` of the evidence file.
+
+## Redirect, instructions, waits and failure classes (correction of the second Windows run)
+- **Redirect.** `context.route` is called only for the first URL of a redirect chain, so the request after the synthetic 302 went to
+  DNS (`ERR_NAME_NOT_RESOLVED`; reproduced on macOS with the same Chrome version). The synthetic web is now answered through the
+  DevTools `Fetch` domain of the page under test (`d3-intercept.mjs`), which pauses every hop: the redirect stays a real HTTP 302 to
+  another origin that the browser follows. Anything not synthetic is failed inside the browser and recorded. `routing-check.mjs`
+  checks only this infrastructure in a real browser (no extension, no permission): it is not evidence about permissions.
+- **Instruction before the action.** Every operation that may need the native prompt prints `ACTION REQUIRED: <browser> — <row> — …`
+  (ALLOW or DENY, the origin) and then waits for `campaign.mjs ready --work W --step N` before triggering it (10 minutes; nothing is triggered
+  otherwise). `--no-ready-gate` on `run` removes the wait for a person watching the output directly. The acknowledgement is never
+  evidence: the browser's observed result is.
+- **Waits.** The assisted campaign waits 5 minutes for the prompt (the automated one, 20 s). The first run read the wait at import
+  time and used 20 s. A timeout is neither a refusal nor a pass.
+- **Failure classes** (diagnosis only; a failed scenario stays failed): `security-violation` (access or reach wider than approved),
+  `missing-human`, `infrastructure`, `product-assertion`. The frames scenario records its parts separately (`subchecks` in the
+  report); one that did not run stays `not-run`. The campaign halts for a violation anywhere and, as before, for any failure of a
+  `permissions:` scenario or of the refusal step; the class says which of the four it was.
+- **Notes.** The prompt's wording is asked for right after the first prompt. An earlier FAIL answer is not replaced by a PASS. After
+  the cleanup, `answer --evidence E --nonce <campaign nonce> …` writes `supplemental.json`, listed apart in the report and never changing a row.
 
 ## Acceptance matrix
 Status per row and browser: `PASS`, `FAIL`, `HUMAN_REQUIRED` (waiting for a person's answer), `NOT_RUN`. A row is PASS only when every
@@ -155,8 +175,9 @@ file edit, no administrative elevation: stop and ask if any step seems to need o
       The command exits 0 only with "ok": true and an extensionId it verified. If it prints diagnostics (not verified, ambiguous,
       folder not confirmed), report them verbatim and stop: do not pick an id yourself. If it asks for --confirm-extension-id, show the
       id to the maintainer, who confirms it on the browser's extensions page (name SignPort, the same id); only then rerun with it.
-   b. node tests/browser/windows/campaign.mjs run --work <W> --browser <b>
-      The script prints lines starting with "ACTION REQUIRED:". Relay each one to the maintainer in one short sentence (which window,
+   b. node tests/browser/windows/campaign.mjs run --work <W> --browser <b>   (run it in the background and follow its output)
+      The script prints lines starting with "ACTION REQUIRED:". For one that asks to confirm readiness, relay it, wait for the
+      maintainer to say they are watching, then run: campaign.mjs ready --work <W> --step <N>. Never run "ready" on your own. Relay each one to the maintainer in one short sentence (which window,
       which button, Allow or Deny). The native prompt is outside the page: if you can take a screenshot of the screen, save it in
       the evidence directory (only the browser window or the prompt, never the whole desktop; check it shows no user name); if not, ask the maintainer to read the prompt's wording and record it with the answer command.
       If the output contains "STOP CONDITION", stop everything, do not mitigate, run cleanup then report, and report it.

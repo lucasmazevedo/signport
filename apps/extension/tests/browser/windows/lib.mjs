@@ -153,17 +153,24 @@ export function buildReport({ candidate, browsers, matrix = MATRIX }) {
   for (const name of BROWSERS) {
     const data = browsers[name];
     const results = data && !installVerified(data) ? withoutInstall(data.results) : data?.results;
+    const classesOf = (ids) => [...new Set(ids.map((id) => results?.[id]?.classification).filter(Boolean))];
     const rows = matrix.map((row) => ({
       row: row.row,
       title: row.title,
       kind: row.kind,
       status: data ? rowStatus(row, results, data.answers) : STATUS.NOT_RUN,
+      ...(classesOf(row.ids).length > 0 ? { classes: classesOf(row.ids) } : {}),
     }));
     all.push(...rows.map((item) => item.status));
     out.browsers[name] = {
       version: data?.version ?? null,
       extensionId: data?.extensionId ?? null,
       rows,
+      subchecks: Object.fromEntries(
+        Object.entries(results ?? {})
+          .filter(([, value]) => value.subchecks)
+          .map(([id, value]) => [id, value.subchecks]),
+      ),
       stopCondition: data?.stopCondition ?? null,
     };
     if (data?.stopCondition && !out.stopCondition) out.stopCondition = { browser: name, ...data.stopCondition };
@@ -210,4 +217,23 @@ export function cleanSlate(held) {
   if ((held?.approvals ?? ["?"]).length > 0) problems.push("an approval remains");
   if ((held?.scripts ?? ["?"]).length > 0) problems.push("a registered script remains");
   return problems;
+}
+
+/** Waits for a process that was told to end: termination is asynchronous, so one look right after the kill proves nothing. */
+export function waitGone(isAlive, { timeoutMs = 15_000, pollMs = 500, sleep }) {
+  for (let waited = 0; isAlive(); waited += pollMs) {
+    if (waited >= timeoutMs) return false;
+    sleep(pollMs);
+  }
+  return true;
+}
+
+/** Whether a failed scenario halts the campaign: an observed violation anywhere, or any failure about reach or a refusal. */
+export function stopsCampaign(id, classification, refusalStep) {
+  return classification === "security-violation" || id.startsWith("permissions:") || id === refusalStep;
+}
+
+/** A person's answer never replaces an earlier FAIL of the same question. */
+export function mayAnswer(earlier, verdict) {
+  return !(earlier?.status === "FAIL" && verdict === "PASS");
 }

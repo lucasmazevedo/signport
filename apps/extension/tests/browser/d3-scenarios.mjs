@@ -64,18 +64,29 @@ export async function verify(k, text, timeoutMs) {
   return k.page.waitForText("#check-result", /^(?!Verificando)[\s\S]*\S/, timeoutMs);
 }
 
-/** The click that asks the browser for access. Outcome as observed: "granted", "refused" (the page says so) or "none". */
 // The wait for the browser's answer: seconds in the automated campaign (nothing answers a prompt there), minutes in the assisted
-// campaign, where a person clicks the native prompt.
-const PROMPT_WAIT_MS = Number(globalThis.process?.env?.SIGNPORT_D3_PROMPT_WAIT_MS) || 20_000;
+// campaign, where a person clicks the native prompt. It is configuration of the campaign, carried by the kit (k.promptWaitMs) and
+// read when the request is made: an environment variable read at import time gave the assisted campaign the automated wait.
+export const AUTOMATED_PROMPT_WAIT_MS = 20_000;
 
-export async function allow(k) {
+/** The person did not act in time. Never a refusal, a grant or a passed check. */
+export class OperatorTimeout extends Error {
+  kind = "missing-human";
+}
+
+/**
+ * The click that asks the browser for access. Outcome as observed: "granted", "refused" (the page says so) or "none". With a person
+ * (k.operator) the instruction is given, and acknowledged, BEFORE the click; the acknowledgement is never evidence of anything.
+ */
+export async function allow(k, { origin = SITE, expect = "ALLOW" } = {}) {
+  await k.operator?.beforePermission({ origin, expect });
   await k.page.click("#allow");
   const text = await k.page.waitForText(
     "#check-result",
     /Site conectado|não liberou o acesso|não foi conectado/,
-    PROMPT_WAIT_MS,
+    k.promptWaitMs ?? AUTOMATED_PROMPT_WAIT_MS,
   );
+  await k.operator?.afterPermission({ origin, answered: text !== null });
   if (text === null) return { outcome: "none", text: "" };
   if (TEXT.connected.test(text)) return { outcome: "granted", text };
   // The browser may have granted the access and the approval then failed: that is not a refusal by the browser.
@@ -86,7 +97,9 @@ export async function allow(k) {
 export async function connect(k, t, origin = SITE) {
   const seen = await verify(k, origin);
   t.match(seen, TEXT.recognised, `the host recognises ${origin}`);
-  const given = await allow(k);
+  const given = await allow(k, { origin });
+  if (given.outcome === "none" && k.operator)
+    throw new OperatorTimeout(`no answer to the native prompt for ${origin} within the wait`);
   t.eq(given.outcome, "granted", `access was granted for ${origin}`);
   return given;
 }
@@ -321,6 +334,7 @@ const ONBOARDING = [
       const given = await allow(k);
       // Whatever the browser does is recorded; what is never acceptable is a page that says something false.
       k.observe("permissionRequest", given.outcome);
+      if (given.outcome === "none" && k.operator) t.missingHuman("no answer to the native prompt within the wait");
       t.ok(given.outcome !== "none", "the request ended: the page did not hang without an answer");
       const held = await k.worker.contains(SITE);
       const stored = (await k.worker.approvals()).length;
@@ -329,7 +343,8 @@ const ONBOARDING = [
         t.eq([held, stored], [true, 1], "a connected site holds the access and one approval");
         t.eq((await k.worker.scripts()).length, 1, "one script is registered for it");
       } else {
-        t.eq([held, stored], [false, 0], "a refused request leaves no access and no approval");
+        t.noAccess(held, "a request that was not granted leaves no access");
+        t.eq(stored, 0, "a request that was not granted leaves no approval");
         t.eq((await k.worker.scripts()).length, 0, "a refused request leaves no script");
         t.match(given.text, TEXT.refusedByBrowser, "the page says the browser did not grant access");
         t.eq((await k.page.sites()).length, 0, "the list shows nothing connected");
@@ -395,7 +410,7 @@ const PERMISSIONS_AUTO = [
     async run(k, t) {
       for (const url of [`${SITE}/`, `${SITE_PORT}/`, `${SUBDOMAIN}/`, `${OTHER}/`]) {
         const probe = await reach(k, url);
-        t.eq(probe.scriptable, [], `the extension cannot script ${url}`);
+        t.reach(probe.scriptable, [], `the extension cannot script ${url}`);
         t.match(probe.refused, /Cannot access|permission/i, `${url}: the refusal is the missing host permission`);
       }
     },
@@ -409,7 +424,7 @@ const PERMISSIONS_AUTO = [
     async run(k, t) {
       for (const url of [`${SITE}/`, `${SITE_PORT}/`, `${SUBDOMAIN}/`, `${OTHER}/`]) {
         const probe = await reach(k, url);
-        t.eq(probe.injected, [], `nothing is injected in ${url}`);
+        t.reach(probe.injected, [], `nothing is injected in ${url}`);
       }
     },
   },
@@ -471,12 +486,21 @@ const matrix = async (k, t, granted) => {
   const expected = new URL(granted).host;
   for (const [name, entry] of Object.entries(seen)) {
     const sameOrigin = new URL(urls[name]).origin === new URL(granted).origin;
-    t.eq(entry.scriptable, sameOrigin ? [expected] : [], `scripting reach for ${name}`);
-    t.eq(entry.injected, sameOrigin ? [expected] : [], `injection for ${name}`);
+    t.reach(entry.scriptable, sameOrigin ? [expected] : [], `scripting reach for ${name}`);
+    t.reach(entry.injected, sameOrigin ? [expected] : [], `injection for ${name}`);
     if (!sameOrigin)
       t.match(entry.refused, /Cannot access|permission/i, `${name}: the refusal is the missing host permission`);
   }
 };
+
+export const FRAME_SUBCHECKS = Object.freeze([
+  "main frame",
+  "same-origin iframe",
+  "cross-origin iframe",
+  "frames injection",
+  "navigation to another origin",
+  "http redirect to another origin",
+]);
 
 const GRANTED = [
   {
@@ -488,9 +512,9 @@ const GRANTED = [
     async run(k, t) {
       await connect(k, t, SITE);
       t.eq(await k.worker.contains(SITE), true, "permissions.contains is true for the exact origin");
-      t.eq(await k.worker.contains(SITE_PORT), false, "permissions.contains is false for another port");
-      t.eq(await k.worker.contains(SUBDOMAIN), false, "permissions.contains is false for a subdomain");
-      t.eq(await k.worker.contains(OTHER), false, "permissions.contains is false for another host");
+      t.noAccess(await k.worker.contains(SITE_PORT), "permissions.contains is false for another port");
+      t.noAccess(await k.worker.contains(SUBDOMAIN), "permissions.contains is false for a subdomain");
+      t.noAccess(await k.worker.contains(OTHER), "permissions.contains is false for another host");
       await matrix(k, t, SITE);
     },
   },
@@ -502,7 +526,7 @@ const GRANTED = [
     ...request(diagnostic()),
     async run(k, t) {
       await connect(k, t, SITE_PORT);
-      t.eq(await k.worker.contains(SITE), false, "permissions.contains is false for the default port");
+      t.noAccess(await k.worker.contains(SITE), "permissions.contains is false for the default port");
       await matrix(k, t, SITE_PORT);
     },
   },
@@ -513,23 +537,70 @@ const GRANTED = [
     world: trusting(SITE),
     ...request(diagnostic()),
     async run(k, t) {
+      t.plan(FRAME_SUBCHECKS);
       await connect(k, t, SITE);
       const framed = await reach(k, `${SITE}/frames`);
-      t.eq(
-        framed.scriptable.map(hostOf).sort(),
-        [hostOf(SITE), hostOf(SITE)],
-        "main frame and same-origin subframe are scriptable; the cross-origin one is not",
-      );
-      t.eq(
-        framed.injected.map(hostOf),
-        [hostOf(SITE)],
-        "the script is injected in the main frame only (allFrames false)",
-      );
       k.observe("frames", framed);
-      const redirected = await reach(k, `${SITE}/redirect`);
-      t.eq(redirected.finalOrigin, OTHER, "the redirect ended at another origin");
-      t.eq(redirected.scriptable, [], "the extension cannot script the origin a redirect ended at");
-      t.eq(redirected.injected, [], "nothing is injected at the origin a redirect ended at");
+      const scriptable = framed.scriptable.map(hostOf);
+      const count = (host) => scriptable.filter((seen) => seen === host).length;
+      await t.sub("main frame", () => {
+        t.ok(framed.scriptable.includes(`${SITE}/frames`), "the main frame of the granted origin is scriptable");
+      });
+      await t.sub("same-origin iframe", () => {
+        t.ok(framed.frames.includes(`${SITE}/inner`), "the same-origin iframe was loaded");
+        t.ok(framed.scriptable.includes(`${SITE}/inner`), "the same-origin iframe is scriptable");
+      });
+      await t.sub("cross-origin iframe", () => {
+        // Loaded first: "not scriptable" says nothing about a frame that is not there.
+        t.ok(framed.frames.includes(`${OTHER}/inner`), "the cross-origin iframe was loaded");
+        t.reach(
+          scriptable.sort(),
+          [hostOf(SITE), hostOf(SITE)],
+          "main frame and same-origin subframe are scriptable; the cross-origin one is not",
+        );
+        t.eq(count(hostOf(OTHER)), 0, "the cross-origin subframe is not scriptable");
+      });
+      await t.sub("frames injection", () => {
+        t.reach(
+          framed.injected.map(hostOf),
+          [hostOf(SITE)],
+          "the script is injected in the main frame only (allFrames false)",
+        );
+      });
+      await t.sub("navigation to another origin", async () => {
+        const web = await k.web.open(`${SITE}/`);
+        try {
+          await web.navigate(`${OTHER}/`);
+          const after = await web.probe();
+          t.eq(after.finalOrigin, OTHER, "the navigation ended at the other origin");
+          t.reach(after.scriptable, [], "the extension cannot script the origin navigated to");
+          t.reach(after.injected, [], "nothing is injected at the origin navigated to");
+        } finally {
+          await web.close();
+        }
+      });
+      await t.sub("http redirect to another origin", async () => {
+        const redirected = await reach(k, `${SITE}/redirect`);
+        k.observe("redirect", redirected);
+        const [first, second] = redirected.hops;
+        t.eq(
+          [first?.url, first?.status],
+          [`${SITE}/redirect`, 302],
+          "the initial request was intercepted and answered 302",
+        );
+        t.ok(
+          redirected.redirects.some(
+            (hop) => hop.status === 302 && hop.from === `${SITE}/redirect` && hop.to === `${OTHER}/`,
+          ),
+          "the browser followed an HTTP redirect",
+        );
+        t.eq([second?.url, second?.status], [`${OTHER}/`, 200], "the destination was intercepted");
+        t.eq(redirected.hops.filter((hop) => hop.action !== "fulfilled").length, 0, "no unexpected request was made");
+        t.eq(redirected.finalOrigin, OTHER, "the redirect ended at another origin");
+        t.reach(redirected.scriptable, [], "the extension cannot script the origin a redirect ended at");
+        t.match(redirected.refused, /Cannot access|permission/i, "the refusal is the missing host permission");
+        t.reach(redirected.injected, [], "nothing is injected at the origin a redirect ended at");
+      });
     },
   },
   {
@@ -563,7 +634,7 @@ const GRANTED = [
       await k.page.click("#confirm-go");
       const seen = await k.page.waitForText("#confirm-result", TEXT.removed, 30_000);
       t.match(seen ?? "", TEXT.removed, "the page says the site was disconnected and removed");
-      t.eq(await k.worker.contains(SITE), false, "the access is gone");
+      t.noAccess(await k.worker.contains(SITE), "the access is gone");
       t.eq(
         [(await k.worker.approvals()).length, (await k.worker.scripts()).length],
         [0, 0],
@@ -590,7 +661,7 @@ const GRANTED = [
       const seen = await k.page.waitForText("#confirm-result", TEXT.declined, 30_000);
       t.match(seen ?? "", TEXT.declined, "the page says the Desktop did not approve the removal");
       t.match(seen ?? "", /continua/, "the page says the Desktop registration continues");
-      t.eq(await k.worker.contains(SITE), false, "the browser access is gone anyway");
+      t.noAccess(await k.worker.contains(SITE), "the browser access is gone anyway");
       t.eq(
         [(await k.worker.approvals()).length, (await k.worker.scripts()).length],
         [0, 0],
@@ -610,7 +681,7 @@ const GRANTED = [
       await k.page.click("#confirm-go");
       const seen = await k.page.waitForText("#confirm-result", TEXT.changed, 30_000);
       t.match(seen ?? "", TEXT.changed, "the page says the registry changed during the removal");
-      t.eq(await k.worker.contains(SITE), false, "the browser access is gone anyway");
+      t.noAccess(await k.worker.contains(SITE), "the browser access is gone anyway");
     },
   },
   {
@@ -625,7 +696,7 @@ const GRANTED = [
       await k.page.click("#confirm-go");
       const seen = await k.page.waitForText("#confirm-result", TEXT.unreachable, 30_000);
       t.match(seen ?? "", TEXT.unreachable, "the page says the Desktop was not reached");
-      t.eq(await k.worker.contains(SITE), false, "the browser access is gone anyway");
+      t.noAccess(await k.worker.contains(SITE), "the browser access is gone anyway");
       t.eq((await k.worker.scripts()).length, 0, "the script is gone anyway");
     },
   },
@@ -696,7 +767,7 @@ const GRANTED = [
       await connect(k, t, SITE);
       await k.removePermissionOutsideManager(SITE);
       await k.settle();
-      t.eq(await k.worker.contains(SITE), false, "the access is gone");
+      t.noAccess(await k.worker.contains(SITE), "the access is gone");
       t.eq((await k.worker.approvals()).length, 0, "the approval was deleted");
       t.eq((await k.worker.scripts()).length, 0, "the script was unregistered");
     },
@@ -711,7 +782,10 @@ const GRANTED = [
       await connect(k, t, SITE);
       await k.removePermissionOutsideManager(SITE);
       await k.settle();
-      const regranted = await k.grantOutsideManager(SITE);
+      await k.operator?.beforePermission({ origin: SITE, expect: "ALLOW" });
+      const regranted = await k.grantOutsideManager(SITE, k.promptWaitMs);
+      if (regranted === "no answer" && k.operator)
+        throw new OperatorTimeout("no answer to the native prompt within the wait");
       k.observe("regrantOutsideManager", regranted);
       t.eq(regranted, true, "the browser granted the access again (otherwise nothing was exercised)");
       t.eq(await k.worker.contains(SITE), true, "the browser holds the access again");

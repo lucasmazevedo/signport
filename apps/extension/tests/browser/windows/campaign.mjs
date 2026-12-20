@@ -26,6 +26,7 @@ import {
   BROWSERS,
   buildReport,
   cleanSlate,
+  mayAnswer,
   mergeRun,
   nativeManifest,
   ownsProcess,
@@ -35,9 +36,12 @@ import {
   registrationPlan,
   removalPlan,
   sanitize,
+  stopsCampaign,
+  waitGone,
   wrapperText,
 } from "./lib.mjs";
 import { ID, OBSERVE, STEP } from "./matrix.mjs";
+import { campaignKitExtras, fileGate } from "./operator.mjs";
 import { STEP_SCENARIOS, say, WAIT_MS } from "./steps.mjs";
 
 // The assisted campaign runs the catalog in the native mode (a person answers the prompt), whatever the automated plan fixes.
@@ -83,7 +87,8 @@ function killOwned(record) {
   if (!record || !alive(record.pid)) return true;
   if (!ownsProcess(record.identity, identityOf(record.pid))) return false;
   run("taskkill", ["/PID", String(record.pid), "/T", "/F"]);
-  return !alive(record.pid);
+  const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  return waitGone(() => alive(record.pid), { sleep });
 }
 const portFree = (port) =>
   new Promise((done) => {
@@ -454,7 +459,6 @@ async function runCampaign() {
   if (!state.installs?.[name]?.verified || state.installs[name].extensionId !== state.ids[name])
     throw new Error("the extension of this browser was not verified by start: run start first");
   const evidenceFile = join(state.evidence, `results-${name}.json`);
-  process.env.SIGNPORT_D3_PROMPT_WAIT_MS = String(WAIT_MS);
   process.env.SIGNPORT_D3_EVIDENCE = join(state.evidence, "shots");
   const current = { browser: null, context: null, kit: null };
   const attach = async () => {
@@ -472,12 +476,28 @@ async function runCampaign() {
   const deps = { clock: { setTimeout, clearTimeout }, fs: createSystem({ hostScript: HOST_SCRIPT }) };
   const results = {};
   let stopCondition = null;
+  const readyFile = join(work, "ready");
+  const operatorPorts = {
+    say,
+    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+    gate: process.argv.includes("--no-ready-gate")
+      ? null
+      : fileGate({
+          file: readyFile,
+          exists: existsSync,
+          read: (path) => readFileSync(path, "utf8"),
+          remove: (path) => rmSync(path, { force: true }),
+        }),
+  };
+  const session = {};
   const ctx = {
     target: name,
     label: `${name} (branded, Windows 11)`,
     mode: "native",
-    deadlineMs: WAIT_MS * 2,
-    budgetMs: 3_600_000,
+    // Bounded, and wide enough for a scenario with several gestures (each: readiness, then the answer).
+    deadlineMs: 45 * 60_000,
+    budgetMs: 6 * 3_600_000,
+    kitExtras: campaignKitExtras({ browser: name, promptWaitMs: WAIT_MS, ports: operatorPorts, session }),
     deps,
     catalog: { auto: SMOKE_AND_PROBE(), granted: [...D3_GRANTED, ...STEP_SCENARIOS] },
     evidence: {},
@@ -504,15 +524,17 @@ async function runCampaign() {
     clearHost: async () => {
       throw new Error("a scenario that unregisters the host is not part of the assisted campaign");
     },
-    record: (entry, failures) => {
+    record: (entry, failures, extra = {}) => {
       const id = entry.id.replace(/^[a-z]+: /, "");
       results[id] = {
         status: failures.length === 0 ? "passed" : "failed",
         failures: failures.map((text) => sanitize(text, clean(work, state))),
+        ...(extra.classification ? { classification: extra.classification } : {}),
+        ...(extra.subchecks ? { subchecks: extra.subchecks } : {}),
       };
       // The stop condition: a failed assertion about the reach of a grant, or about access left after a refusal.
-      if (failures.length > 0 && (id.startsWith("permissions:") || id === STEP.refusal) && !stopCondition)
-        stopCondition = { scenario: id, detail: results[id].failures[0] };
+      if (failures.length > 0 && stopsCampaign(id, extra.classification, STEP.refusal) && !stopCondition)
+        stopCondition = { scenario: id, classification: extra.classification, detail: results[id].failures[0] };
     },
     stopped: () => stopCondition !== null,
   };
@@ -523,6 +545,7 @@ async function runCampaign() {
   results[STEP.probeGranted] = {
     status: before.grant === "granted" ? "passed" : "failed",
     failures: before.grant === "granted" ? [] : [`the browser's answer to the request was ${before.grant}`],
+    ...(before.grant === "granted" ? {} : { classification: results[ID.probe]?.classification ?? "product-assertion" }),
   };
   const previous = existsSync(evidenceFile)
     ? acceptEvidence(JSON.parse(readFileSync(evidenceFile, "utf8")), state.nonce)
@@ -542,7 +565,7 @@ async function runCampaign() {
   writeAtomic(evidenceFile, JSON.stringify(mergeRun(previous, data), null, 2));
   if (stopCondition)
     say(
-      `STOP CONDITION: ${stopCondition.scenario}: ${stopCondition.detail}. Do not mitigate; report this to the maintainer.`,
+      `STOP CONDITION [${stopCondition.classification}]: ${stopCondition.scenario}: ${stopCondition.detail}. Do not mitigate; report this to the maintainer.`,
     );
   out({
     browser: name,
@@ -563,24 +586,54 @@ function SMOKE_AND_PROBE() {
 // ---- answers, report, status --------------------------------------------------------------------------------------------
 
 function answer() {
-  const state = loadState(arg("work"));
   const name = arg("browser");
+  if (!BROWSERS.includes(name)) throw new Error("--browser chrome|edge");
   const id = Object.values(OBSERVE).find((value) => value.includes(arg("id", "")) && arg("id", "") !== "");
   if (!id) throw new Error(`--id must match one of: ${Object.values(OBSERVE).join(" | ")}`);
   const verdict = arg("status", "").toUpperCase();
   if (!["PASS", "FAIL"].includes(verdict)) throw new Error("--status pass|fail");
-  const file = join(state.evidence, `results-${name}.json`);
-  const data = (existsSync(file) ? acceptEvidence(JSON.parse(readFileSync(file, "utf8")), state.nonce) : null) ?? {
-    nonce: state.nonce,
-    answers: {},
-    results: {},
-  };
-  data.answers = {
-    ...data.answers,
-    [id]: { status: verdict, note: sanitize(arg("note", ""), clean(arg("work"), state)) },
-  };
-  writeAtomic(file, JSON.stringify(data, null, 2));
+  const work = arg("work");
+  if (!work || !existsSync(statePath(work))) return supplement(name, id, verdict);
+  const state = loadState(work);
+  const note = sanitize(arg("note", ""), clean(work, state));
+  updateEvidence(state, name, (data) => {
+    if (!mayAnswer(data.answers?.[id], verdict))
+      throw new Error("an earlier FAIL of this question is kept: not replaced");
+    return { ...data, answers: { ...data.answers, [id]: { status: verdict, note } } };
+  });
   out({ recorded: id, status: verdict });
+}
+
+/** After the cleanup: a note of the operator, kept apart with its provenance. It never changes a row of the report. */
+function supplement(name, id, verdict) {
+  const state = campaignOf();
+  // The nonce ties the note to one campaign: a historical evidence directory is never written by mistake.
+  if (arg("nonce") !== state.nonce)
+    throw new Error("--nonce must be the nonce of that evidence directory's campaign.json");
+  const file = join(state.evidence, "supplemental.json");
+  const notes = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+  notes.push({
+    at: new Date().toISOString(),
+    nonce: state.nonce,
+    browser: name,
+    id,
+    status: verdict,
+    note: sanitize(arg("note", ""), clean(arg("work", ""), state)),
+    provenance: "operator note recorded after the cleanup: not browser evidence",
+  });
+  writeAtomic(file, JSON.stringify(notes, null, 2));
+  out({ recorded: id, status: verdict, as: "supplemental note: it does not change the report's rows" });
+}
+
+/** The person says they are watching: it lets the next announced action be triggered. Never evidence of anything. */
+function ready() {
+  const work = arg("work");
+  if (!ownedWork(work) || !existsSync(statePath(work)))
+    throw new Error("--work must be this campaign's work directory");
+  const step = arg("step", "");
+  if (!/^[0-9]+$/.test(step)) throw new Error("--step <the number printed in the instruction>");
+  writeFileSync(join(work, "ready"), step);
+  out({ ready: true, step: Number(step) });
 }
 
 /** The campaign's identity: from the work directory while it exists, from the evidence directory after the cleanup removed it. */
@@ -608,6 +661,9 @@ function report() {
       browsers[name].results["step: cleanup verified"] = { status: "passed", failures: [] };
   }
   const result = buildReport({ candidate: state.candidate, browsers });
+  const notesFile = join(state.evidence, "supplemental.json");
+  if (existsSync(notesFile))
+    result.supplemental = JSON.parse(readFileSync(notesFile, "utf8")).filter((item) => item.nonce === state.nonce);
   writeFileSync(join(state.evidence, "report.json"), JSON.stringify(result, null, 2));
   out({
     overall: result.overall,
@@ -706,12 +762,15 @@ const COMMANDS = {
   start,
   run: runCampaign,
   answer,
+  ready,
   report,
   status,
   stop: () => {
-    const work = arg("work");
-    const state = loadState(work);
-    out({ stopped: stopBrowser(state, arg("browser")) });
+    const name = arg("browser");
+    if (!BROWSERS.includes(name)) throw new Error("--browser chrome|edge");
+    const stopped = stopBrowser(loadState(arg("work")), name);
+    out(stopped ? { stopped } : { stopped, reason: "still running, or not the process this campaign started" });
+    return stopped ? 0 : 1;
   },
   cleanup,
 };
