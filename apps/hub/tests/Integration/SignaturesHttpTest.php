@@ -122,6 +122,16 @@ it('lists pending and past signatures with the real state', function (): void {
     expect($after['pending'])->toBe([])->and($after['history'])->toHaveCount(1)->and($after['history'][0]['status'])->toBe('cancelled');
 });
 
+it('counts on the start page only the signatures that wait for the person', function (): void {
+    $request = sgInvite();
+    sgSignIn('bia@example.test');
+    expect(sgPage('/')['pendingSignatures'])->toBe(1);
+    sg('POST', "/assinaturas/$request/cancelar");
+    expect(sgPage('/')['pendingSignatures'])->toBe(0);
+    sgSignIn('ana@example.test');
+    expect(sgPage('/')['pendingSignatures'])->toBe(0);
+});
+
 it('lets an invited signer open its request and the bound version, and nothing else of the tenant', function (): void {
     $request = sgInvite();
     sgSignIn('bia@example.test');

@@ -1,6 +1,6 @@
 import { Link, router } from "@inertiajs/react";
 import { ArrowLeft, Ban, Cloud, HardDrive, KeyRound } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { formatBytes, formatDateTime } from "@/documents/format";
 import { PdfViewer } from "@/documents/pdf-viewer";
 import type { SignatureRow } from "@/documents/types";
@@ -24,12 +24,20 @@ export default function SignatureShow({ request, timeline }: Props) {
   const d = t.signatures.detail;
   const [confirming, setConfirming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
   const path = `${base}/assinaturas/${request.id}`;
   const open = request.status === "open";
 
   const cancel = () => {
     if (cancelling) return;
     router.post(`${path}/cancelar`, {}, { onStart: () => setCancelling(true), onFinish: () => setCancelling(false) });
+  };
+
+  const dismiss = () => {
+    if (cancelling) return;
+    setConfirming(false);
+    // The opener is disabled while the question is up; it takes the focus back on the next frame.
+    setTimeout(() => opener.current?.focus(), 0);
   };
 
   const next = open ? d.nextOpen : request.status === "cancelled" ? d.nextCancelled : d.nextClosed;
@@ -52,7 +60,7 @@ export default function SignatureShow({ request, timeline }: Props) {
           </p>
         </div>
         {open ? (
-          <Button variant="danger" onClick={() => setConfirming(true)} disabled={confirming}>
+          <Button ref={opener} variant="danger" onClick={() => setConfirming(true)} disabled={confirming}>
             <Ban aria-hidden className="size-4" />
             {d.cancel}
           </Button>
@@ -64,6 +72,9 @@ export default function SignatureShow({ request, timeline }: Props) {
           role="alertdialog"
           aria-labelledby="cancelar-titulo"
           aria-describedby="cancelar-corpo"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") dismiss();
+          }}
           className="mb-6 rounded-panel border border-danger/30 bg-danger-soft p-4"
         >
           <h2 id="cancelar-titulo" className="font-semibold">
@@ -76,7 +87,7 @@ export default function SignatureShow({ request, timeline }: Props) {
             <Button variant="danger" onClick={cancel} disabled={cancelling} autoFocus>
               {cancelling ? d.cancelling : d.cancelConfirm}
             </Button>
-            <Button variant="secondary" onClick={() => setConfirming(false)} disabled={cancelling}>
+            <Button variant="secondary" onClick={dismiss} disabled={cancelling}>
               {d.keep}
             </Button>
           </div>

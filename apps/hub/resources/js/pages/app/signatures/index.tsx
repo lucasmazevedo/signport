@@ -6,6 +6,7 @@ import { t } from "@/i18n/pt-BR";
 import { AppLayout } from "@/layouts/app-layout";
 import { cn } from "@/lib/cn";
 import { useBase } from "@/lib/paths";
+import { Button } from "@/ui/button";
 import { EmptyState } from "@/ui/empty-state";
 
 type Props = { pending: SignatureRow[]; history: SignatureRow[] };
@@ -49,11 +50,17 @@ function Rows({ rows }: { rows: SignatureRow[] }) {
 
 export default function SignaturesIndex({ pending, history }: Props) {
   const s = t.signatures;
+  const base = useBase();
   return (
     <AppLayout title={s.title}>
-      <header className="mb-6">
-        <h1 className="text-2xl font-semibold tracking-tight">{s.title}</h1>
-        <p className="mt-1 text-sm text-ink-muted">{pending.length > 0 ? s.pendingCount(pending.length) : " "}</p>
+      <header className="mb-6 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">{s.title}</h1>
+          {pending.length > 0 ? <p className="mt-1 text-sm text-ink-muted">{s.pendingCount(pending.length)}</p> : null}
+        </div>
+        <Button asChild variant="secondary">
+          <Link href={`${base}/documentos`}>{s.choose}</Link>
+        </Button>
       </header>
       <section aria-labelledby="para-assinar" className="mb-10">
         <h2 id="para-assinar" className="mb-3 text-base font-semibold">

@@ -73,11 +73,16 @@ export const t = {
     emptyStatus: "Recurso ainda não disponível",
     recent: "Documentos recentes",
     viewAll: "Ver todos",
+    pending: (n: number) =>
+      n === 1 ? "1 documento aguarda a sua assinatura" : `${n} documentos aguardam a sua assinatura`,
+    pendingOpen: "Ver assinaturas",
     openCount: (n: number) => (n === 1 ? "1 documento" : `${n} documentos`),
     archivedCount: (n: number) => (n === 1 ? "1 arquivado" : `${n} arquivados`),
   },
   signatures: {
     title: "Assinaturas",
+    choose: "Escolher um documento para assinar",
+    loading: "Carregando…",
     pendingTitle: "Para assinar",
     pendingCount: (n: number) =>
       n === 1 ? "1 documento aguarda a sua assinatura" : `${n} documentos aguardam a sua assinatura`,

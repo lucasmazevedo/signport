@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignatureRow } from "@/documents/types";
@@ -58,6 +58,14 @@ describe("signatures list", () => {
     expect(screen.getByText("Ainda não há assinaturas encerradas ou canceladas.")).toBeInTheDocument();
   });
 
+  it("offers the way to start: choosing a document", () => {
+    render(<Index pending={[]} history={[]} />);
+    expect(screen.getByRole("link", { name: "Escolher um documento para assinar" })).toHaveAttribute(
+      "href",
+      "/documentos",
+    );
+  });
+
   it("separates what waits for the person from the history, with the real state", () => {
     render(
       <Index pending={[row()]} history={[row({ id: "x", status: "cancelled", name: "antigo.pdf", own: false })]} />,
@@ -98,6 +106,16 @@ describe("signature page", () => {
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Cancelar pedido" }));
     expect(posts).toEqual([{ url: `/assinaturas/${ID}/cancelar` }]);
+  });
+
+  it("closes the question with Escape and gives the focus back, without posting", async () => {
+    render(<Show request={row()} timeline={timeline} />);
+    const opener = screen.getByRole("button", { name: "Cancelar este pedido" });
+    await userEvent.click(opener);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(posts).toEqual([]);
   });
 
   it("offers neither viewer, methods nor cancellation once the request is cancelled", () => {

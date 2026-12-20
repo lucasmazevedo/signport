@@ -10,9 +10,14 @@ import type { SharedProps } from "@/lib/types";
 import { Button } from "@/ui/button";
 import { EmptyState } from "@/ui/empty-state";
 
-type Props = { recent: DocumentSummary[]; counts: { open: number; archived: number }; limits: Limits };
+type Props = {
+  recent: DocumentSummary[];
+  counts: { open: number; archived: number };
+  pendingSignatures?: number;
+  limits: Limits;
+};
 
-export default function Home({ recent, counts }: Props) {
+export default function Home({ recent, counts, pendingSignatures = 0 }: Props) {
   const { auth, workspace } = usePage<SharedProps>().props;
   const base = useBase();
   const upload = (
@@ -32,6 +37,14 @@ export default function Home({ recent, counts }: Props) {
         </div>
         {upload}
       </header>
+      {pendingSignatures > 0 ? (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-panel border border-brand/20 bg-brand-soft px-4 py-3">
+          <p className="font-medium text-brand-strong">{t.home.pending(pendingSignatures)}</p>
+          <Link href={`${base}/assinaturas`} className="text-sm font-medium text-brand hover:underline">
+            {t.home.pendingOpen}
+          </Link>
+        </div>
+      ) : null}
       {recent.length === 0 ? (
         <EmptyState icon={FileText} title={t.home.emptyTitle} body={t.home.emptyBody} />
       ) : (
