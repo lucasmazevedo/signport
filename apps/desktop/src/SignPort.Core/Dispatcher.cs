@@ -11,6 +11,23 @@ namespace SignPort.Core;
 public sealed record HostIdentity(string ApplicationVersion, string Platform);
 
 /// <summary>
+/// Whether the enumeration actions of the legacy certificate inventory are served (ADR-0021, decision O-1). Chosen once by the
+/// composition root of each executable, as a constant of that executable: nothing reads it from a file, an argument or the
+/// environment, and the distribution host composes <see cref="Refused"/>.
+/// </summary>
+public enum InventoryAccess
+{
+    /// <summary>Served when a catalog is composed: the test host, the probes and the separate hardware acceptance host.</summary>
+    Served = 0,
+
+    /// <summary>
+    /// Refused to the caller of this host: not listed in any capability list, and answered ORIGIN_DENIED in every protocol version
+    /// that has them. A page asks for a selection instead; the Desktop's own code keeps using the catalog.
+    /// </summary>
+    Refused,
+}
+
+/// <summary>
 /// One request, one response. Order: strict JSON, protocol number, closed schema, action. What the
 /// composition root does not provide is refused: without a catalog no certificate is read, without a
 /// signer nothing is signed.
@@ -21,8 +38,22 @@ public sealed class Dispatcher(
     CertificateCatalog? certificates = null,
     ISigner? signer = null,
     bool pkcs11 = false,
-    TrustActions? trust = null)
+    TrustActions? trust = null,
+    InventoryAccess inventory = InventoryAccess.Served)
 {
+    /// <summary>A host that refuses the inventory has no catalog to serve it from: both at once is a composition error.</summary>
+    private readonly bool inventoryRefused = RefusesInventory(inventory, certificates);
+
+    private static bool RefusesInventory(InventoryAccess inventory, CertificateCatalog? catalog)
+    {
+        if (inventory != InventoryAccess.Refused)
+        {
+            return false;
+        }
+
+        return catalog is null ? true : throw new ArgumentException("A host that refuses the inventory composes no catalog.", nameof(catalog));
+    }
+
     /// <summary>Protocol 2 exists only where the trust actions were composed; otherwise the host is protocol 1 only.</summary>
     private int[] Supported => trust is null ? [Protocol.Version] : [Protocol.Version, Protocol.TrustVersion];
 
@@ -167,6 +198,8 @@ public sealed class Dispatcher(
                         writer.WriteEndArray();
                     }
                 });
+            case Actions.ListCertificates or Actions.ReadCertificate when inventoryRefused:
+                return Refuse(requestId, ErrorCodes.OriginDenied, protocol, action);
             case Actions.ListCertificates when certificates is not null:
                 bool includeExpired = payload.TryGetProperty("includeExpired", out JsonElement include) && include.GetBoolean();
                 IReadOnlyList<CertificateSummary> listed = certificates.List(includeExpired);

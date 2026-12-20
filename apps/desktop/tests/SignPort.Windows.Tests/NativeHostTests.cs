@@ -64,8 +64,9 @@ public sealed class NativeHostTests
             Assert.Equal(3, frames.Count);
             Assert.All(frames.Take(2), frame => Assert.Contains("\"success\":true", frame, StringComparison.Ordinal));
 
-            // The stage gate of the operational host: certificates are read, nothing is signed.
-            Assert.Contains("\"listCertificates\"", frames[0], StringComparison.Ordinal);
+            // The distribution host never serves the legacy inventory to a browser (ADR-0021 O-1), and nothing is signed.
+            Assert.DoesNotContain("\"listCertificates\"", frames[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("\"readCertificate\"", frames[0], StringComparison.Ordinal);
             Assert.DoesNotContain("\"signHash\"", frames[0], StringComparison.Ordinal);
             Assert.Contains("\"keyProviders\":[]", frames[1], StringComparison.Ordinal);
             Assert.Contains("DRIVER_UNAVAILABLE", frames[2], StringComparison.Ordinal);

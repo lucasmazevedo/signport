@@ -33,7 +33,9 @@ public static class Responses
             writer.WriteString("code", code);
             writer.WriteString("message", action == Actions.RemoveTrust && code == ErrorCodes.ConsentDeclined
                 ? "The removal was not approved."
-                : Message(code));
+                : action is Actions.ListCertificates or Actions.ReadCertificate && code == ErrorCodes.OriginDenied
+                    ? "The certificate inventory is not available to a browser."
+                    : Message(code));
             writer.WriteBoolean("retryable", false);
             if (code == ErrorCodes.VersionUnsupported)
             {
