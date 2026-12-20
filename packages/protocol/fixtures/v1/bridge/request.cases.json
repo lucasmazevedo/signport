@@ -14,27 +14,14 @@
       }
     },
     {
-      "name": "listCertificates",
+      "name": "selectCertificate",
       "data": {
         "channel": "signport",
         "version": 1,
         "direction": "request",
         "requestId": "01936f3c-0000-7000-8000-00000000000b",
-        "operation": "listCertificates",
+        "operation": "selectCertificate",
         "payload": {}
-      }
-    },
-    {
-      "name": "readCertificate",
-      "data": {
-        "channel": "signport",
-        "version": 1,
-        "direction": "request",
-        "requestId": "01936f3c-0000-7000-8000-00000000000b",
-        "operation": "readCertificate",
-        "payload": {
-          "certificateSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        }
       }
     },
     {
@@ -52,6 +39,19 @@
           "signatureAlgorithm": "RSA_PKCS1_V1_5",
           "certificateSha256": "0d3c61a18544a97916ff01682072bba0f6ca447cd04e4b64c67075795529a35c",
           "authorization": "eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZQ"
+        }
+      }
+    },
+    {
+      "name": "selectCertificate with the Hub's selection authorization",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "request",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "selectCertificate",
+        "payload": {
+          "authorization": "eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZS1ub3QtdmFsaWQ"
         }
       }
     }
@@ -95,7 +95,7 @@
     },
     {
       "name": "page supplies origin",
-      "base": 3,
+      "base": 2,
       "patch": [
         {
           "op": "add",
@@ -253,7 +253,7 @@
     },
     {
       "name": "signHash with an extra field",
-      "base": 3,
+      "base": 2,
       "patch": [
         {
           "op": "add",
@@ -265,7 +265,7 @@
     },
     {
       "name": "signHash missing authorization",
-      "base": 3,
+      "base": 2,
       "patch": [
         {
           "op": "remove",
@@ -273,6 +273,173 @@
         }
       ],
       "reason": "authorization required"
+    },
+    {
+      "name": "listCertificates is no page operation",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "listCertificates"
+        }
+      ],
+      "reason": "the page never receives an inventory (ADR-0021)"
+    },
+    {
+      "name": "readCertificate is no page operation",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/operation",
+          "value": "readCertificate"
+        }
+      ],
+      "reason": "a page never reads a certificate by fingerprint (ADR-0021)"
+    },
+    {
+      "name": "selectCertificate asks for the DER",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "includeDer": true
+          }
+        }
+      ],
+      "reason": "empty payload: the page can choose nothing"
+    },
+    {
+      "name": "selectCertificate with an origin",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "origin": "https://app.example.invalid"
+          }
+        }
+      ],
+      "reason": "the page never supplies an origin and none is proof"
+    },
+    {
+      "name": "selectCertificate with a purpose",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "purpose": "sign"
+          }
+        }
+      ],
+      "reason": "the purpose is the worker's, never the page's"
+    },
+    {
+      "name": "selectCertificate with a fingerprint",
+      "base": 1,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "certificateSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "reason": "the page cannot name a certificate"
+    },
+    {
+      "name": "page supplies an origin",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/origin",
+          "value": "https://app.example.invalid"
+        }
+      ],
+      "reason": "the page never supplies an origin"
+    },
+    {
+      "name": "page supplies a purpose",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/purpose",
+          "value": "select-signing-certificate"
+        }
+      ],
+      "reason": "the worker derives the purpose"
+    },
+    {
+      "name": "page asks for the DER",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/includeDer",
+          "value": true
+        }
+      ],
+      "reason": "nothing asks for more"
+    },
+    {
+      "name": "page names a certificate",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/certificateSha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "no named certificate"
+    },
+    {
+      "name": "authorization is not a JWS",
+      "base": 3,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/authorization",
+          "value": "nope"
+        }
+      ],
+      "reason": "compact JWS form"
+    },
+    {
+      "name": "empty authorization",
+      "base": 3,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/authorization",
+          "value": ""
+        }
+      ],
+      "reason": "non empty"
+    },
+    {
+      "name": "authorization with an empty payload member",
+      "base": 3,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "authorization": "eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZS1ub3QtdmFsaWQ",
+            "extra": 1
+          }
+        }
+      ],
+      "reason": "closed payload"
     }
   ]
 }

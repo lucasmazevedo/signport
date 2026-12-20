@@ -16,12 +16,17 @@ const RESULTS = {
     getCapabilities: `${S}protocol-2/results.schema.json#/$defs/GetCapabilitiesResult`,
     getTrustStatus: `${S}protocol-2/results.schema.json#/$defs/GetTrustStatusResult`,
     removeTrust: `${S}protocol-2/results.schema.json#/$defs/RemoveTrustResult`,
+    // The result shape follows the PURPOSE of the request that the client sent (a schema cannot see the request).
+    selectCertificate: {
+      identify: `${S}protocol-2/results.schema.json#/$defs/SelectCertificateResult`,
+      'select-signing-certificate': `${S}protocol-2/results.schema.json#/$defs/SelectSigningCertificateResult`,
+    },
   },
 };
 /** Actions each version defines. getVersion exists only in protocol 1. */
 export const ACTIONS = {
   1: ['getVersion', 'getCapabilities', 'listCertificates', 'readCertificate', 'signHash'],
-  2: ['getCapabilities', 'listCertificates', 'readCertificate', 'signHash', 'getTrustStatus', 'removeTrust'],
+  2: ['getCapabilities', 'listCertificates', 'readCertificate', 'signHash', 'getTrustStatus', 'removeTrust', 'selectCertificate'],
 };
 
 const fail = (code, extra = {}) => ({ ok: false, code, close: true, retry: false, ...extra });
@@ -30,7 +35,7 @@ const fail = (code, extra = {}) => ({ ok: false, code, close: true, retry: false
  * Reads one answer on a connection pinned to `version`. The only answer in another protocol that is accepted
  * is the conforming protocol-1 VERSION_UNSUPPORTED failure for the pending request.
  */
-export function read(client, version, requestId, action, response) {
+export function read(client, version, requestId, action, response, options = {}) {
   if (response?.protocol !== version) {
     if (
       response?.protocol === 1 &&
@@ -51,7 +56,10 @@ export function read(client, version, requestId, action, response) {
     }
     return { ok: false, code: response.error.code, close: false, retry: false };
   }
-  const schema = RESULTS[version][action];
+  const entry = RESULTS[version][action];
+  // A result whose shape depends on the request purpose cannot be read without it: that is refused, never guessed.
+  const schema = typeof entry === 'object' ? entry[options.purpose] : entry;
+  if (typeof entry === 'object' && !schema) return fail('INVALID_MESSAGE');
   if (schema && !validatorFor(schema)(response.result)) return fail('INVALID_MESSAGE');
   return { ok: true, value: response.result };
 }

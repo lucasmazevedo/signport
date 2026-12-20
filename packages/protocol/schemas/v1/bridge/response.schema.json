@@ -104,6 +104,30 @@
           "operation"
         ]
       }
+    },
+    {
+      "description": "A successful selectCertificate carries exactly one of the two closed selection results and nothing the worker could add.",
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "selectCertificate"
+          },
+          "success": {
+            "const": true
+          }
+        },
+        "required": [
+          "operation",
+          "success"
+        ]
+      },
+      "then": {
+        "properties": {
+          "result": {
+            "$ref": "results.schema.json#/$defs/SelectCertificateAnyResult"
+          }
+        }
+      }
     }
   ],
   "$defs": {

@@ -61,7 +61,7 @@
         "version": 1,
         "direction": "response",
         "requestId": "01936f3c-0000-7000-8000-00000000000b",
-        "operation": "listCertificates",
+        "operation": "selectCertificate",
         "success": false,
         "error": {
           "code": "HOST_MISSING",
@@ -115,6 +115,41 @@
           "retryable": false,
           "supportedVersions": [
             1
+          ]
+        }
+      }
+    },
+    {
+      "name": "selectCertificate minimal result",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "response",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "selectCertificate",
+        "success": true,
+        "result": {
+          "selectionId": "01936f3c-0000-7000-8000-00000000000d",
+          "keyAlgorithm": "RSA",
+          "expiresOn": "2027-06-30",
+          "label": "e-CPF ***.***.789-**"
+        }
+      }
+    },
+    {
+      "name": "selectCertificate signing result",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "response",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "selectCertificate",
+        "success": true,
+        "result": {
+          "selectionId": "01936f3c-0000-7000-8000-00000000000d",
+          "certificateDerB64": "MIIBClNZTlRIRVRJQy1OT1QtQS1SRUFMLUNFUlRJRklDQVRFLVNDSEVNQS1GSVhUVVJFLU9OTFk=",
+          "chainDerB64": [
+            "MIIBClNZTlRIRVRJQy1JTlRFUk1FRElBVEUtQ0EtU0NIRU1BLUZJWFRVUkUtT05MWQ=="
           ]
         }
       }
@@ -293,6 +328,54 @@
         }
       ],
       "reason": "display text"
+    },
+    {
+      "name": "selectCertificate result with a DER",
+      "base": 7,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/result/certificateDerB64",
+          "value": "MIIBAAAAAAAA"
+        }
+      ],
+      "reason": "the envelope checks the selection result: no DER"
+    },
+    {
+      "name": "selectCertificate result with an inventory",
+      "base": 7,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/result/certificates",
+          "value": []
+        }
+      ],
+      "reason": "no inventory"
+    },
+    {
+      "name": "signing result with a fingerprint",
+      "base": 8,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/result/certificateSha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "the envelope checks the selection result: closed"
+    },
+    {
+      "name": "signing result mixed with identification members",
+      "base": 8,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/result/label",
+          "value": "e-CPF ***.***.789-**"
+        }
+      ],
+      "reason": "neither of the two closed shapes"
     }
   ]
 }

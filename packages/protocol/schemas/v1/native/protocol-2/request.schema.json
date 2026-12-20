@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://signport.invalid/schemas/v1/native/protocol-2/request.schema.json",
   "title": "Native Messaging request, protocol 2",
-  "description": "Protocol 2 is protocol 1 plus two trust actions (plan P3 §6.2, §6.5). Protocol 1 and its schemas are unchanged; a host that implements protocol 2 keeps answering protocol 1 exactly as before. Same framing, size limit (262144 bytes) and host validation order as protocol 1 (SPEC §8.4). Negotiation never happens in protocol 2: the client first sends the frozen protocol-1 getVersion, selects 2 only if both sides list it in supportedProtocolVersions, then pins 2 for every later request on that connection. getVersion is therefore NOT a protocol 2 action. A protocol-2 action sent in a protocol-1 request is invalid in protocol 1 (INVALID_MESSAGE). getTrustStatus and removeTrust are sent only by the extension's own pages, never on behalf of a web page (plan P3 §5). Their 'issuer' is asserted by the extension and is not authenticated by the host: it only selects a stored trust record, it never proves anything. Neither action can add trust, register or replace a key, or edit any other record.",
+  "description": "Protocol 2 is protocol 1 plus two trust actions (plan P3 §6.2, §6.5). Protocol 1 and its schemas are unchanged; a host that implements protocol 2 keeps answering protocol 1 exactly as before. Same framing, size limit (262144 bytes) and host validation order as protocol 1 (SPEC §8.4). Negotiation never happens in protocol 2: the client first sends the frozen protocol-1 getVersion, selects 2 only if both sides list it in supportedProtocolVersions, then pins 2 for every later request on that connection. getVersion is therefore NOT a protocol 2 action. A protocol-2 action sent in a protocol-1 request is invalid in protocol 1 (INVALID_MESSAGE). getTrustStatus and removeTrust are sent only by the extension's own pages, never on behalf of a web page (plan P3 §5). Their 'issuer' is asserted by the extension and is not authenticated by the host: it only selects a stored trust record, it never proves anything. Neither action can add trust, register or replace a key, or edit any other record. ADR-0021 (P3-D4) adds selectCertificate: the page asks for one certificate to be selected by the user in a native window of the Desktop and never receives an inventory. A host launched by a browser refuses the protocol 1 and protocol 2 listCertificates and readCertificate (ORIGIN_DENIED, never listed in its capabilities): those two actions stay in protocol 2 for non-browser callers (shape is not authorization): only the browser-launched dispatch refuses them, and removing them from this schema would be a separate protocol change (docs/plans/P3-D4-contracts.md O-1).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -139,11 +139,30 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "selectCertificate"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/SelectCertificatePayload"
+          }
+        }
+      }
     }
   ],
   "$defs": {
     "Action": {
-      "description": "The closed action list of protocol 2: the protocol 1 actions except getVersion (negotiation stays in protocol 1), plus getTrustStatus and removeTrust. 'signBatch' stays reserved and outside protocol 2.",
+      "description": "The closed action list of protocol 2: the protocol 1 actions except getVersion (negotiation stays in protocol 1), plus getTrustStatus and removeTrust. 'signBatch' stays reserved and outside protocol 2. selectCertificate (ADR-0021) is additive and is accepted only when the host lists it in getCapabilities; an unlisted action is never emulated.",
       "type": "string",
       "enum": [
         "getCapabilities",
@@ -151,7 +170,8 @@
         "readCertificate",
         "signHash",
         "getTrustStatus",
-        "removeTrust"
+        "removeTrust",
+        "selectCertificate"
       ]
     },
     "GetTrustStatusPayload": {
@@ -183,6 +203,50 @@
           "$ref": "../../common.schema.json#/$defs/Uuid"
         }
       }
+    },
+    "SelectCertificatePayload": {
+      "description": "Two purposes, one closed shape each (a oneOf on the purpose). 'identify' (ADR-0021): origin and purpose only, minimal answer, no authorization, never a disclosure. 'select-signing-certificate' (ADR-0022): origin, purpose and the Hub's selection authorization; the answer carries the leaf and the intermediates after native consent. 'origin' is the page origin that the extension took from the browser: asserted by the extension, NOT authenticated by the host, never proof. The 'authorization' is only a well-formed compact JWS here; whether it is a valid selection authorization, who may use it and whether the user consents are runtime behavior of the Desktop. A request that asks for a disclosure through 'identify' (any extra member, or an authorization with the identify purpose) is invalid, and so is a signing purpose without an authorization.",
+      "oneOf": [
+        {
+          "title": "identify",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "purpose"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "../../common.schema.json#/$defs/HttpsOrigin"
+            },
+            "purpose": {
+              "const": "identify"
+            }
+          }
+        },
+        {
+          "title": "select-signing-certificate",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "purpose",
+            "authorization"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "../../common.schema.json#/$defs/HttpsOrigin"
+            },
+            "purpose": {
+              "const": "select-signing-certificate"
+            },
+            "authorization": {
+              "description": "The Hub's selection authorization (typ signport-local-selection+jwt). Sensitive capability: never log it.",
+              "$ref": "../../common.schema.json#/$defs/CompactJws"
+            }
+          }
+        }
+      ]
     }
   }
 }

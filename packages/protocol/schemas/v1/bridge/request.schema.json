@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://signport.invalid/schemas/v1/bridge/request.schema.json",
   "title": "Page bridge request, envelope version 1",
-  "description": "Message a web page posts to the SignPort content script with window.postMessage (SPEC §27.2, plan P3 §5). Defined here so that SDKs never import extension code. The page is untrusted, also on an approved origin: this schema decides only what is well formed, never what is allowed. Envelope 'version' is the page bridge envelope version, independent of the Native Messaging protocol number, the REST API version and every release version. The page never supplies an origin: the worker takes the origin, tab, frame and document from the browser. The correlation identifier is the page's requestId; the worker maps it to its own native requestId and never forwards it to the host. Trust operations (trust status, removal, enrollment) are never page operations. LIMITS (plan P3 §5, P3-Q7; numbers are set in the stage that implements each bound): the UTF-8 length of the whole envelope, as serialized by the receiver with JSON.stringify, is at most 262144 bytes, and a longer one is answered INVALID_MESSAGE; requests beyond a bound per origin, per tab and frame, on outstanding requests overall or on native ports are refused at once with RATE_LIMITED, before anything is sent to the host, and are never queued, delayed or retried by the extension. Worker termination discards every counter and pending request. A message whose channel is not 'signport', whose direction is not 'request' or whose requestId is not a canonical UUID gets no answer; any other invalid request is answered INVALID_MESSAGE with its requestId, and an unsupported envelope version VERSION_UNSUPPORTED with supportedVersions; such a refusal repeats the operation only if it is a page operation of envelope version 1 (response.schema.json).",
+  "description": "Message a web page posts to the SignPort content script with window.postMessage (SPEC §27.2, plan P3 §5). Defined here so that SDKs never import extension code. The page is untrusted, also on an approved origin: this schema decides only what is well formed, never what is allowed. Envelope 'version' is the page bridge envelope version, independent of the Native Messaging protocol number, the REST API version and every release version. The page never supplies an origin: the worker takes the origin, tab, frame and document from the browser. The correlation identifier is the page's requestId; the worker maps it to its own native requestId and never forwards it to the host. Trust operations (trust status, removal, enrollment) are never page operations. LIMITS (plan P3 §5, P3-Q7; numbers are set in the stage that implements each bound): the UTF-8 length of the whole envelope, as serialized by the receiver with JSON.stringify, is at most 262144 bytes, and a longer one is answered INVALID_MESSAGE; requests beyond a bound per origin, per tab and frame, on outstanding requests overall or on native ports are refused at once with RATE_LIMITED, before anything is sent to the host, and are never queued, delayed or retried by the extension. Worker termination discards every counter and pending request. A message whose channel is not 'signport', whose direction is not 'request' or whose requestId is not a canonical UUID gets no answer; any other invalid request is answered INVALID_MESSAGE with its requestId, and an unsupported envelope version VERSION_UNSUPPORTED with supportedVersions; such a refusal repeats the operation only if it is a page operation of envelope version 1 (response.schema.json). ADR-0021: the page operations are detect, selectCertificate and signHash. listCertificates and readCertificate are no longer page operations (they were never exposed by any stage; envelope version 1 stays): the page asks for a selection and never receives an inventory.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -57,7 +57,7 @@
       "if": {
         "properties": {
           "operation": {
-            "const": "listCertificates"
+            "const": "selectCertificate"
           }
         },
         "required": [
@@ -67,26 +67,7 @@
       "then": {
         "properties": {
           "payload": {
-            "$ref": "../native/request.schema.json#/$defs/ListCertificatesPayload"
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "operation": {
-            "const": "readCertificate"
-          }
-        },
-        "required": [
-          "operation"
-        ]
-      },
-      "then": {
-        "properties": {
-          "payload": {
-            "$ref": "../native/request.schema.json#/$defs/ReadCertificatePayload"
+            "$ref": "#/$defs/SelectCertificatePayload"
           }
         }
       }
@@ -113,12 +94,11 @@
   ],
   "$defs": {
     "Operation": {
-      "description": "Page operations. detect: extension and host presence and versions, no certificate data (exposed in P3-D4). listCertificates, readCertificate: off by default and enabled per origin by explicit user approval; the field-level disclosure and selection policy is reviewed before P3-D4 and may narrow what is returned (P3-D4). signHash: P3-D5. Every operation is refused unless its stage exposes it and the origin is approved with its permission still granted.",
+      "description": "Page operations. detect: extension and host presence and versions, no certificate data (P3-D4). selectCertificate: the user selects one certificate in a native Desktop window, in every new request; the payload is empty (identification) or carries only the Hub's selection authorization (signing selection), because the page can choose nothing else: the worker adds the origin it takes from the browser, and no field exists with which a page asks for a fingerprint, DER or chain (P3-D4, ADR-0021). signHash: P3-D5. Every operation is refused unless its stage exposes it and the origin is approved with its permission still granted.",
       "type": "string",
       "enum": [
         "detect",
-        "listCertificates",
-        "readCertificate",
+        "selectCertificate",
         "signHash"
       ]
     },
@@ -154,6 +134,27 @@
           "$ref": "../common.schema.json#/$defs/CompactJws"
         }
       }
+    },
+    "SelectCertificatePayload": {
+      "description": "Empty for an identification selection (ADR-0021: the page chooses nothing). For a signing selection (ADR-0022) the page presents only the Hub's selection authorization, a compact JWS it cannot alter without breaking its signature: the page never supplies the origin, the purpose or any member that asks for a disclosure; the worker derives the native purpose (select-signing-certificate when an authorization is present, identify otherwise) and adds the origin it takes from the browser. A well-formed authorization says nothing about whether it is valid or accepted: that is verified by the Desktop and the Hub.",
+      "oneOf": [
+        {
+          "$ref": "../native/request.schema.json#/$defs/EmptyPayload"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "authorization"
+          ],
+          "properties": {
+            "authorization": {
+              "description": "The Hub's selection authorization. Sensitive capability: never log it.",
+              "$ref": "../common.schema.json#/$defs/CompactJws"
+            }
+          }
+        }
+      ]
     }
   }
 }
