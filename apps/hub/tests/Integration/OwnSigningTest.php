@@ -64,7 +64,7 @@ it('asks again for a new version, and again after the first request is cancelled
 
 it('refuses a version that does not exist, another tenant document, an archived one and a signer-only member', function (): void {
     $archived = app(DocumentIntake::class)->createDocument($this->a->actor(), Streams::of(Streams::pdf(2_000, 'arc')), 'velho.pdf');
-    DB::table('documents')->where('id', $archived->documentId)->update(['archived_at' => now()]);
+    DB::table('documents')->where('id', $archived->documentId)->update(['archived_at' => DB::raw('clock_timestamp()')]);
     $invited = Domain::user('invited@example.test');
     Domain::member($this->a->tenant, $invited, 'signer');
     $own = app(OwnSigning::class);
