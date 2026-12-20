@@ -28,6 +28,11 @@ return [
     'max_document_bytes' => 20 * 1024 * 1024,
     // Uploads of one person (a document or a version), per minute.
     'uploads_per_minute_per_user' => 30,
+    // MVP-3: self_hosted or cloud, no default: missing or unknown refuses new signing requests. Cloud needs a provider;
+    // the only one of this build is `development`, with synthetic credits, in development and testing.
+    'deployment' => env('SIGNPORT_DEPLOYMENT'),
+    'entitlement_provider' => env('SIGNPORT_ENTITLEMENT_PROVIDER'),
+    'development_entitlement_credits' => 100,
     // Audit rows older than this may be removed by signport:audit:prune; never below 90.
     'audit_retention_days' => env('SIGNPORT_AUDIT_RETENTION_DAYS', 90),
 

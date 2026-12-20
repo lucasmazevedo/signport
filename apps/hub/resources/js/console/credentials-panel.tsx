@@ -112,9 +112,10 @@ export function CredentialsPanel({
         <EmptyState icon={KeyRound} title={t.console.creds.title} body={t.console.creds.empty} />
       ) : (
         <div className="overflow-x-auto rounded-panel border border-line bg-surface">
-          <table className="w-full min-w-[40rem] text-left text-sm">
+          {/* Below md each row is a block of its own, so that every action stays on screen. */}
+          <table className="w-full text-left text-sm max-md:block md:min-w-[40rem]">
             <caption className="sr-only">{t.console.creds.title}</caption>
-            <thead className="border-b border-line text-xs uppercase tracking-wide text-ink-muted">
+            <thead className="border-b border-line text-xs uppercase tracking-wide text-ink-muted max-md:sr-only">
               <tr>
                 <th scope="col" className="px-4 py-3 font-medium">
                   {t.console.creds.columns.name}
@@ -133,17 +134,17 @@ export function CredentialsPanel({
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-line">
+            <tbody className="divide-y divide-line max-md:block">
               {credentials.map((c) => (
-                <tr key={c.id} className="align-top">
-                  <td className="px-4 py-3">
+                <tr key={c.id} className="align-top max-md:block max-md:py-2">
+                  <td className="px-4 py-3 max-md:block max-md:py-1">
                     <p className="font-medium">{c.label}</p>
                     <p className="mt-0.5 font-mono text-xs text-ink-muted">{c.public_id}</p>
                   </td>
-                  <td className="px-4 py-3 text-ink-muted">
+                  <td className="px-4 py-3 text-ink-muted max-md:block max-md:py-1">
                     {c.scopes.map((s) => t.console.creds.scope[s]?.label ?? s).join(", ")}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3 max-md:block max-md:py-1">
                     <span className={cn("rounded-full px-2.5 py-0.5 text-xs font-medium", stateStyle[c.state])}>
                       {t.console.creds.state[c.state]}
                     </span>
@@ -151,10 +152,11 @@ export function CredentialsPanel({
                       <p className="mt-1 text-xs text-ink-muted">{t.console.creds.expires(formatDate(c.expires_at))}</p>
                     ) : null}
                   </td>
-                  <td className="px-4 py-3 text-ink-muted">
+                  <td className="px-4 py-3 text-ink-muted max-md:block max-md:py-1">
+                    <span className="md:hidden">{t.console.creds.columns.lastUse}: </span>
                     {c.last_used_at ? formatDate(c.last_used_at) : t.console.creds.neverUsed}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3 max-md:block max-md:py-1">
                     {c.state === "active" && !disabled ? (
                       confirming === c.id ? (
                         <div
@@ -177,7 +179,7 @@ export function CredentialsPanel({
                           </div>
                         </div>
                       ) : (
-                        <div className="flex justify-end gap-2">
+                        <div className="flex flex-wrap justify-end gap-2 max-md:justify-start">
                           <Button
                             variant="secondary"
                             disabled={busy || full}
@@ -246,7 +248,6 @@ export function CredentialsPanel({
               );
             })}
             {errors.scopes ? <p className="text-sm text-danger">{errors.scopes}</p> : null}
-            <p className="text-xs text-ink-muted">{t.console.creds.scopesSoon}</p>
           </fieldset>
           <div className="space-y-1.5">
             <label htmlFor={`${formId}-days`} className="block text-sm font-medium">

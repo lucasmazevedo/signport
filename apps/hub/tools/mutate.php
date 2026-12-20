@@ -125,6 +125,13 @@ $applicationsMigration = 'database/migrations/2026_12_20_000020_create_applicati
 $throttle = 'app/Http/Middleware/ThrottleConsoleMutation.php';
 $quickStart = 'app/Http/Controllers/Web/Console/QuickStart.php';
 $developerTests = ['tests/Integration/DeveloperAccessTest.php', 'tests/Integration/PublicApiAuthTest.php'];
+$signingApi = ['tests/Integration/PublicApiSigningTest.php'];
+$appAccess = 'app/Domain/Applications/ApplicationAccess.php';
+$documentPolicy = 'app/Domain/Applications/ApplicationDocumentAccess.php';
+$idempotency = 'app/Domain/PublicApi/Idempotency.php';
+$entitlements = 'app/Domain/PublicApi/Entitlements.php';
+$signingRequests = 'app/Domain/PublicApi/SigningRequests.php';
+$signingMigration = 'database/migrations/2026_12_20_000021_create_signing_request_api.php';
 
 $sanitized = 'app/Exceptions/SanitizedExceptionHandler.php';
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
@@ -142,6 +149,27 @@ $mutations = [
     [$quickStart, 'read -rs ', 'read -r ', $consoleHttp],
     [$applicationsMigration, 'FOREIGN KEY (tenant_id, application_id, rotated_from_id) REFERENCES application_credentials (tenant_id, application_id, id)', 'FOREIGN KEY (tenant_id, rotated_from_id) REFERENCES application_credentials (tenant_id, id)', $developerTests],
     [$applicationsMigration, "USING ERRCODE = 'SP001'", "USING ERRCODE = 'check_violation'", $developerTests],
+    // MVP-3 Part B: application access, documents, idempotency, signing requests and entitlement.
+    [$appAccess, 'if ($tenant === null || $owner === null || $membership === null || $application === null || $credential === null) {', 'if (false) {', $signingApi],
+    [$appAccess, "AND environment = 'sandbox' AND (expires_at IS NULL OR expires_at > clock_timestamp()) AND ? = ANY (scopes) FOR SHARE", "AND environment = 'sandbox' AND (expires_at IS NULL OR expires_at > clock_timestamp()) AND ? <> '' FOR SHARE", $signingApi],
+    [$appAccess, "AND environment = 'sandbox' AND (expires_at IS NULL OR expires_at > clock_timestamp()) AND ? = ANY (scopes) FOR SHARE", "AND environment = 'sandbox' AND (expires_at IS NULL OR expires_at > clock_timestamp()) AND ? = ANY (scopes)", $signingApi],
+    [$documentPolicy, 'if ($linked === null) {', 'if (false) {', $signingApi],
+    [$documentPolicy, "'SELECT 1 FROM application_documents WHERE tenant_id = ? AND application_id = ? AND document_id = ? FOR SHARE',\n            [\$application->tenantId, \$application->applicationId, \$documentId],", "'SELECT 1 FROM application_documents WHERE tenant_id = ? AND document_id = ? FOR SHARE',\n            [\$application->tenantId, \$documentId],", $signingApi],
+    [$idempotency, "->bool('got')) {", "->bool('got') && false) {", $signingApi],
+    [$idempotency, "if (! hash_equals(\$row->string('content'), \$contentHmac)) {", 'if (false) {', $signingApi],
+    [$idempotency, 'AND expires_at <= clock_timestamp()", $scope);', 'AND false", $scope);', $signingApi],
+    [$signingRequests, 'WHERE tenant_id = ? AND application_id = ? AND request_id = ?\',', 'WHERE tenant_id = ? AND ? <> \\\'\\\' AND request_id = ?\',', $signingApi],
+    [$signingRequests, "\$state->string('status') !== 'awaiting_signer' || \$state->bool('expired')", "\$state->string('status') !== 'awaiting_signer'", $signingApi],
+    [$signingRequests, "\$state->string('status') === 'closed' || \$state->bool('expired')", "\$state->string('status') === 'closed'", $signingApi],
+    [$signingRequests, 'WHERE r.tenant_id = ? AND r.id = ? FOR NO KEY UPDATE OF r\',', 'WHERE r.tenant_id = ? AND r.id = ?\',', $signingApi],
+    [$signingRequests, '$this->entitlements->release($requestId);', '', $signingApi],
+    [$signingRequests, "if (\$version->nullableString('archived_at') !== null) {", 'if (false) {', $signingApi],
+    [$signingRequests, 'WHERE l.tenant_id = ? AND l.application_id = ? AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d\',', 'WHERE l.tenant_id = ? AND ? <> \\\'\\\' AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d\',', $signingApi],
+    [$entitlements, "if (\$deployment !== 'self_hosted' && \$deployment !== 'cloud') {", 'if (false) {', $signingApi],
+    [$entitlements, "->string('deployment') !== \$deployment) {", "->string('deployment') === '') {", $signingApi],
+    [$entitlements, "if (\$this->usage(\$tenantId) >= config()->integer('signport.development_entitlement_credits')) {", 'if (false) {', $signingApi],
+    [$signingMigration, 'FROM public.application_signing_requests WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN', 'FROM public.application_signing_requests WHERE request_id = NEW.id) THEN', $signingApi],
+    [$signingMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('signer_membership_id');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('policy');", $signingApi],
     // MVP-3 Part A: developer access, application credentials and the public API guard.
     [$credentialsDomain, "if (! hash_equals(\$found->string('secret_hex'), \$computed)) {", 'if (false) {', $developerTests],
     [$credentialsDomain, "\$found->string('status') !== 'active' => CredentialRefusal::Revoked,", '', $developerTests],
@@ -445,7 +473,7 @@ $mutations = [
     [$body, "if (\$upload) {\n            return \$next(\$request);", "if (false) {\n            return \$next(\$request);", $documentTests],
     [$body, "(\$upload ? 'signport.max_document_bytes' : 'signport.max_body_bytes')", "(\$upload ? 'signport.max_body_bytes' : 'signport.max_document_bytes')", $documentTests],
     [$uploadRoutes, "if (\$request->getMethod() !== 'POST') {", 'if (false) {', $documentTests],
-    [$uploadRoutes, 'self::NEXT_VERSION, $path) === 1;', 'self::NEXT_VERSION, $path) !== 0 || true;', $documentTests],
+    [$uploadRoutes, 'if (preg_match($route, $path) === 1) {', 'if (preg_match($route, $path) !== 0 || true) {', $documentTests],
     [$uploadController, '$declared !== null && ctype_digit($declared) ? (int) $declared : null', 'null', $documentTests],
     [$uploadController, 'if ($this->limiter->tooManyAttempts($key,', 'if (false && $this->limiter->tooManyAttempts($key,', $documentTests],
     [$uploadController, "if (self::mediaType(\$request) !== 'application/pdf') {", 'if (false) {', $documentTests],
@@ -624,7 +652,7 @@ $mutations = array_merge($mutations, [
 ]);
 
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
-$baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown];
+$baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown, $signingApi];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {

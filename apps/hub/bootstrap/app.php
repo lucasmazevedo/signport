@@ -82,6 +82,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $appRoutes->group(__DIR__.'/../routes/app.php');
         // The documents of the App (MVP-2): the same origin, in a file of their own.
         ($configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]))->group(__DIR__.'/../routes/documents.php');
+        ($configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]))->group(__DIR__.'/../routes/sign.php');
         $consoleRoutes = $configured ? Route::domain($surfaces->consoleHostname())->prefix($surfaces->consolePrefix()) : Route::prefix('/console');
         $consoleRoutes->group(__DIR__.'/../routes/console-surface.php');
         // The public API has its own host (or the issuer's), and its own guard on top of the route's domain.

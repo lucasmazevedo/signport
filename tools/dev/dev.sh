@@ -130,6 +130,7 @@ init() {
   env_dir="$hub/.env"
   while IFS='=' read -r key value; do set_env "$env_dir" "$key" "$value"; done < <("$here/pg18.sh" env)
   set_env "$env_dir" SIGNPORT_OPERATING_MODE development
+  set_env "$env_dir" SIGNPORT_DEPLOYMENT self_hosted
   set_env "$env_dir" SIGNPORT_ISSUER_ORIGIN "https://app.$site.test"
   set_env "$env_dir" SIGNPORT_CONSOLE_ORIGIN "https://console.$site.test"
   set_env "$env_dir" SIGNPORT_API_ORIGIN "https://api.$site.test"

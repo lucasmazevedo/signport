@@ -697,7 +697,10 @@ it('creates an application and shows the secret of a credential once, in a JSON 
         if ($binary === null) {
             continue;
         }
-        $process = proc_open([$binary, '-n', '-c', $example], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        // Every example of the page, not only the first.
+        $every = implode("\n", array_column(page(web('GET', "/console/applications/$id"))['props']['quickStart'], 'command'));
+        expect($every)->not->toContain('sp_sandbox_')->not->toContain('-H "Authorization');
+        $process = proc_open([$binary, '-n', '-c', $every], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         if (is_resource($process)) {
             stream_get_contents($pipes[1]);
             $error = stream_get_contents($pipes[2]);

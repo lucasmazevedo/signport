@@ -25,7 +25,7 @@ use Tests\Support\Streams;
 
 /**
  * The identity of the writer: an application is its own principal, never a user, and nothing is allowed to it unless the
- * policy that MVP-3 supplies says so. MVP-3 part B must repeat these properties with its real policy (README, "Documentos").
+ * policy that MVP-3 supplies says so; its real policy is exercised in PublicApiSigningTest (README, "Documentos").
  */
 beforeEach(function (): void {
     $this->hub = Hub::initialized();
@@ -88,8 +88,10 @@ function appPdf(string $marker = 'app'): string
     return Streams::pdf(2_000, $marker);
 }
 
-it('refuses every application operation when no policy is bound, and writes nothing', function (): void {
-    expect(app(ApplicationDocumentPolicy::class))->toBeInstanceOf(DenyApplicationDocuments::class);
+it('refuses every application operation under the denying policy, and writes nothing', function (): void {
+    app()->instance(ApplicationDocumentPolicy::class, new DenyApplicationDocuments);
+    app()->forgetInstance(DocumentIntake::class);
+    app()->forgetInstance(DocumentLibrary::class);
     $person = appIntake()->createDocument($this->a->actor(), Streams::of(appPdf('user')), 'a.pdf');
     $files = appFiles($this->hub);
     $documents = DB::table('documents')->count();
