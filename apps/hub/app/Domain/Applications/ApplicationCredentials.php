@@ -136,7 +136,7 @@ final readonly class ApplicationCredentials
     public function revoke(DeveloperContext $context, string $applicationId, string $credentialId): void
     {
         $this->database->transaction(function () use ($context, $applicationId, $credentialId): void {
-            $this->access->requireStill($context);
+            $this->access->requireStill($context, evenSuspended: true);
             $row = $this->database->selectOne(
                 'SELECT status FROM application_credentials WHERE tenant_id = ? AND application_id = ? AND id = ? FOR NO KEY UPDATE',
                 [$context->tenantId, $applicationId, $credentialId],
@@ -153,6 +153,28 @@ final readonly class ApplicationCredentials
             );
             $this->audit->record(AuditEvent::CredentialRevoked, ActorType::User, $credentialId, actorId: $context->userId, tenantId: $context->tenantId);
         });
+    }
+
+    /**
+     * Every usable credential of the workspace, for the emergency revocation of a suspended one.
+     *
+     * @return list<array{id: string, public_id: string, label: string, application_id: string, application_name: string}>
+     */
+    public function usableOfWorkspace(string $tenantId): array
+    {
+        $rows = $this->database->select(
+            "SELECT c.id, c.public_id, c.label, a.id AS application_id, a.name AS application_name FROM application_credentials c
+             JOIN applications a ON a.tenant_id = c.tenant_id AND a.id = c.application_id
+             WHERE c.tenant_id = ? AND c.status = 'active' AND (c.expires_at IS NULL OR c.expires_at > now()) ORDER BY a.name, c.id",
+            [$tenantId],
+        );
+
+        return array_values(array_map(static function (mixed $row): array {
+            $found = Row::of($row);
+
+            return ['id' => $found->string('id'), 'public_id' => $found->string('public_id'), 'label' => $found->string('label'),
+                'application_id' => $found->string('application_id'), 'application_name' => $found->string('application_name')];
+        }, $rows));
     }
 
     /**

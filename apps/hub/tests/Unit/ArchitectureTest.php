@@ -168,13 +168,20 @@ it('pins the paths of the web surfaces and of the public API, which has its own 
         'PUT /configuracoes/senha', 'POST /sair', 'POST /sair/todos',
     ])
         ->and($paths('routes/console-surface.php'))->toBe([
-            'GET /entrar', 'POST /entrar', 'GET /', 'POST /sair', 'POST /developer-access', 'GET /applications', 'GET /applications/new',
-            'POST /applications', 'GET /applications/{application}', 'PUT /applications/{application}',
+            'GET /entrar', 'POST /entrar', 'GET /', 'POST /sair', 'POST /developer-access', 'POST /applications/{application}/credentials/{credential}/revoke', 'GET /applications', 'GET /applications/new',
+            'POST /applications', 'GET /requests', 'GET /requests/{signingRequest}', 'POST /requests/{signingRequest}/cancel',
+            'GET /applications/{application}', 'PUT /applications/{application}',
             'POST /applications/{application}/disable', 'POST /applications/{application}/credentials',
-            'POST /applications/{application}/credentials/{credential}/rotate', 'POST /applications/{application}/credentials/{credential}/revoke',
+            'POST /applications/{application}/credentials/{credential}/rotate',
         ])
         // The public API: bearer-only, behind its host guard and the application authentication, nothing else.
-        ->and($paths('routes/public-api.php'))->toBe(['GET /api/v1/application'])
+        ->and($paths('routes/public-api.php'))->toBe([
+            'GET /api/v1/application', 'POST /api/v1/documents', 'POST /api/v1/signing-requests', 'GET /api/v1/documents/{document}',
+            'POST /api/v1/documents/{document}/versions', 'GET /api/v1/signing-requests/{signingRequest}',
+            'POST /api/v1/signing-requests/{signingRequest}/cancel', 'POST /api/v1/signing-requests/{signingRequest}/signing-url',
+        ])
+        // The signing link has no session, so it only ever reads nothing and changes nothing.
+        ->and($paths('routes/sign.php'))->toBe(['GET /sign/{signingRequest}'])
         ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/public-api.php'))
         ->toContain("Route::middleware(['signport.api', 'signport.application'])")
         ->not->toContain('signport.session')->not->toContain('signport.web')->not->toContain('signport.csrf');
@@ -261,7 +268,7 @@ it('keeps an application apart from a person in the document services and refuse
     expect($properties)->toBe(['tenantId', 'applicationId', 'credentialId'])
         ->and((new ReflectionClass(ApplicationIdentity::class))->isFinal())->toBeTrue()
         ->and(is_subclass_of(ApplicationIdentity::class, Actor::class))->toBeFalse()
-        ->and($provider)->toContain('ApplicationDocumentPolicy::class, DenyApplicationDocuments::class');
+        ->and($provider)->toContain('ApplicationDocumentPolicy::class, ApplicationDocumentAccess::class');
     // Only DocumentAccess picks the audit actor type of a read or a write; the one fixed use left is the archive, which
     // only a person can do.
     $root = dirname(__DIR__, 2).'/app/Domain/Documents';

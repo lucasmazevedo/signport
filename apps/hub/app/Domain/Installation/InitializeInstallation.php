@@ -10,6 +10,7 @@ namespace App\Domain\Installation;
 use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\DomainRefused;
 use App\Domain\Installation\Keys\KeyCommandRefused;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
 use App\Infrastructure\Database\Locks;
@@ -30,12 +31,19 @@ final readonly class InitializeInstallation
         private RecoveryJournal $journal,
         private Connection $database,
         private AuditRecorder $audit,
+        private Deployment $deployment,
     ) {}
 
     /** @return string the instance id */
     public function __invoke(): string
     {
         $configured = $this->identity->configured();
+        // Refused before any file or row is made.
+        try {
+            $this->deployment->configured();
+        } catch (DomainRefused $refused) {
+            throw new KeyCommandRefused($refused->getMessage());
+        }
         $this->assertNotInitialized();
         // An interrupted run finishes the keyring before it starts the journal.
         if (! $this->keyring->isComplete() && $this->journal->exists()) {
@@ -54,6 +62,7 @@ final readonly class InitializeInstallation
             Locks::exclusive($this->database, function () use ($instanceId, $configured): void {
                 $this->assertNotInitialized();
                 $this->installations->insert($instanceId, $configured);
+                $this->deployment->record();
                 $this->audit->record(AuditEvent::InstallationProvisioned, ActorType::Operator, $instanceId,
                     ['environment' => $configured->environment->value]);
             });

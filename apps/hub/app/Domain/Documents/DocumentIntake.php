@@ -18,6 +18,7 @@ use App\Infrastructure\Storage\IngestedOriginal;
 use App\Infrastructure\Storage\IngestRefused;
 use App\Infrastructure\Storage\OriginalStorage;
 use App\Infrastructure\Storage\StorageProblem;
+use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
 use SensitiveParameter;
@@ -49,12 +50,15 @@ final readonly class DocumentIntake
      * @param  resource  $stream  the bytes of one PDF; read once, at most max_document_bytes + 1
      * @param  string  $fileName  what the sender calls the file; cleaned by FileName and kept private
      * @param  int|null  $declaredBytes  the length the sender declared, when it did; a different count is Incomplete
+     * @param  (Closure(StoredVersion): void)|null  $commit  runs in the final transaction, after the rows and before it
+     *                                                       commits: what must exist exactly when the version does. A
+     *                                                       throw rolls everything back and discards this call's file.
      *
      * @throws IntakeRefused the body is empty, not a PDF, too large or incomplete
      * @throws DomainRefused not found (tenant, user or label), forbidden (not an administrator)
      * @throws StorageProblem the storage cannot take it
      */
-    public function createDocument(Actor|ApplicationIdentity $actor, $stream, #[SensitiveParameter] string $fileName, ?int $declaredBytes = null, ?string $typeLabelId = null): StoredVersion
+    public function createDocument(Actor|ApplicationIdentity $actor, $stream, #[SensitiveParameter] string $fileName, ?int $declaredBytes = null, ?string $typeLabelId = null, ?Closure $commit = null): StoredVersion
     {
         Locks::decision($this->database, fn (): string => $this->labelFor($actor, $typeLabelId)[0]);
         $versionId = (string) Str::uuid7();
@@ -64,7 +68,7 @@ final readonly class DocumentIntake
         $completed = false;
 
         try {
-            $result = Locks::decision($this->database, function () use ($actor, $typeLabelId, $name, $versionId, $reference, $stored, &$completed): StoredVersion {
+            $result = Locks::decision($this->database, function () use ($actor, $typeLabelId, $name, $versionId, $reference, $stored, $commit, &$completed): StoredVersion {
                 [$label, $display] = $this->labelFor($actor, $typeLabelId);
                 $documentId = Row::of($this->database->selectOne(
                     'INSERT INTO documents (tenant_id, type_label_id, display_label, file_name, created_by_user_id) VALUES (?, ?, ?, ?, ?) RETURNING id',
@@ -74,9 +78,13 @@ final readonly class DocumentIntake
                 $this->insertVersion($actor, $documentId, $versionId, 1, $reference, $stored->sha256, $stored->sizeBytes);
                 $this->audit->record(AuditEvent::DocumentCreated, $this->access->auditType($actor), $documentId, [], $this->access->auditId($actor), $actor->tenantId);
                 $this->audit->record(AuditEvent::DocumentVersionAdded, $this->access->auditType($actor), $versionId, [], $this->access->auditId($actor), $actor->tenantId);
+                $created = new StoredVersion($documentId, new ImmutableVersion($versionId, $actor->tenantId, 1, $reference, $stored->sha256, $stored->sizeBytes, $display, $documentId));
+                if ($commit !== null) {
+                    $commit($created);
+                }
                 $completed = true;
 
-                return new StoredVersion($documentId, new ImmutableVersion($versionId, $actor->tenantId, 1, $reference, $stored->sha256, $stored->sizeBytes, $display, $documentId));
+                return $created;
             });
         } catch (Throwable $failure) {
             $this->discardUnlessCommitting($reference, $completed);
@@ -96,7 +104,7 @@ final readonly class DocumentIntake
      * @throws DomainRefused not found, forbidden, or conflict when the document is archived
      * @throws StorageProblem
      */
-    public function addVersion(Actor|ApplicationIdentity $actor, string $documentId, $stream, ?int $declaredBytes = null): StoredVersion
+    public function addVersion(Actor|ApplicationIdentity $actor, string $documentId, $stream, ?int $declaredBytes = null, ?Closure $commit = null): StoredVersion
     {
         if (preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/', $documentId) !== 1) {
             throw DomainRefused::notFound();
@@ -108,7 +116,7 @@ final readonly class DocumentIntake
         $completed = false;
 
         try {
-            $result = Locks::decision($this->database, function () use ($actor, $documentId, $versionId, $reference, $stored, &$completed): StoredVersion {
+            $result = Locks::decision($this->database, function () use ($actor, $documentId, $versionId, $reference, $stored, $commit, &$completed): StoredVersion {
                 $display = $this->openDocument($actor, $documentId, true);
                 // The document row serializes the version numbers.
                 $number = Row::of($this->database->selectOne(
@@ -117,9 +125,13 @@ final readonly class DocumentIntake
                 ))->int('number');
                 $this->insertVersion($actor, $documentId, $versionId, $number, $reference, $stored->sha256, $stored->sizeBytes);
                 $this->audit->record(AuditEvent::DocumentVersionAdded, $this->access->auditType($actor), $versionId, [], $this->access->auditId($actor), $actor->tenantId);
+                $added = new StoredVersion($documentId, new ImmutableVersion($versionId, $actor->tenantId, $number, $reference, $stored->sha256, $stored->sizeBytes, $display, $documentId));
+                if ($commit !== null) {
+                    $commit($added);
+                }
                 $completed = true;
 
-                return new StoredVersion($documentId, new ImmutableVersion($versionId, $actor->tenantId, $number, $reference, $stored->sha256, $stored->sizeBytes, $display, $documentId));
+                return $added;
             });
         } catch (Throwable $failure) {
             $this->discardUnlessCommitting($reference, $completed);

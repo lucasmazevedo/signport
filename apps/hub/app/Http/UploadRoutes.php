@@ -20,6 +20,11 @@ final class UploadRoutes
 
     public const string NEXT_VERSION = '#\A/documentos/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/versoes\z#';
 
+    /** The same two operations of the public API (MVP-3), with a bearer credential instead of a session. */
+    public const string API_FIRST_VERSION = '#\A/api/v1/documents\z#';
+
+    public const string API_NEXT_VERSION = '#\A/api/v1/documents/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/versions\z#';
+
     public static function matches(Request $request): bool
     {
         if ($request->getMethod() !== 'POST') {
@@ -27,6 +32,12 @@ final class UploadRoutes
         }
         $path = $request->getPathInfo();
 
-        return preg_match(self::FIRST_VERSION, $path) === 1 || preg_match(self::NEXT_VERSION, $path) === 1;
+        foreach ([self::FIRST_VERSION, self::NEXT_VERSION, self::API_FIRST_VERSION, self::API_NEXT_VERSION] as $route) {
+            if (preg_match($route, $path) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
