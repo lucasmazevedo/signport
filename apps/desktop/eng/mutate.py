@@ -9,6 +9,8 @@ import sys
 
 VERIFIER = "src/SignPort.Security/AuthorizationVerifier.cs"
 STORE = "src/SignPort.Security/TrustStore.cs"
+SELVER = "src/SignPort.Security/SelectionAuthorizationVerifier.cs"
+SELSCH = "src/SignPort.Contracts/SelectionAuthorization.cs"
 PROVISIONER = "src/SignPort.Security/TrustProvisioner.cs"
 PIPELINE = "src/SignPort.Core/SigningPipeline.cs"
 CONSUME = "src/SignPort.Security/HttpConsumeClient.cs"
@@ -137,6 +139,19 @@ MUTANTS = [
      "Actions.GetTrustStatus => Closed(payload, [\"issuer\"], [])\n            || Matches(", "ProtocolTests"),
     ("caller policy skipped", SESSION, "if (!callerAllowed)", "if (!callerAllowed && next.Message.Length < 0)", "SessionTests"),
     # P3-D2b (ADR-0019): release gate, pin identity, format 2, anchor, migration, recovery.
+    # P3-D4 stage 2 (ADR-0022): the typed verifier of the selection authorization.
+    ("selection type not checked", SELSCH, "|| !Constant(header.GetProperty(\"typ\"), TokenType)", "|| !Constant(header.GetProperty(\"typ\"), \"signport-local-selection+jwt\") && false", "SelectionVerifierTests"),
+    ("selection purpose not constant", SELSCH, "|| !Constant(value.GetProperty(\"purpose\"), Purpose)", "|| value.GetProperty(\"purpose\").ValueKind != JsonValueKind.String", "SelectionVerifierTests"),
+    ("selection disclosure not constant", SELSCH, "|| !Constant(value.GetProperty(\"disclosure\"), Disclosure)", "|| value.GetProperty(\"disclosure\").ValueKind != JsonValueKind.String", "SelectionVerifierTests"),
+    ("selection expiry takes a skew", SELVER, "|| now >= claims.Expires)", "|| now - policy.NotBeforeSkewSeconds >= claims.Expires)", "SelectionVerifierTests"),
+    ("selection start takes no skew", SELVER, "if (now + policy.NotBeforeSkewSeconds < claims.NotBefore", "if (now < claims.NotBefore", "SelectionVerifierTests"),
+    ("selection lifetime unbounded", SELVER, "if (claims.Expires - claims.IssuedAt > policy.MaxLifetimeSeconds", "if (claims.Expires - claims.IssuedAt > long.MaxValue", "SelectionVerifierTests"),
+    ("selection origin not compared with the report", SELVER, "|| claims.Origin != origin)", "|| false)", "SelectionVerifierTests"),
+    ("selection origin not compared with the issuer", SELVER, "if (claims.Origin != claims.Issuer ||", "if (false ||", "SelectionVerifierTests"),
+    ("selection issuer and instance not compared", SELVER, "if (claims!.Issuer != instance.Issuer || claims.InstanceId != instance.InstanceId)", "if (claims!.Issuer != instance.Issuer && claims.InstanceId != instance.InstanceId)", "SelectionVerifierTests"),
+    ("selection accepted on a store without pin identity", SELVER, "if (trust.Legacy || trust.StoreId is null)", "if (false)", "SelectionVerifierTests"),
+    ("selection signature not verified", SELVER, "if (!Es256.Verify(key, Encoding.ASCII.GetBytes($\"{segments[0]}.{segments[1]}\"), signature))", "if (false)", "SelectionVerifierTests"),
+    ("selection ambiguous key accepted", SELVER, "if (matches.Count != 1)", "if (matches.Count == 0)", "SelectionVerifierTests"),
     ("release refusal ignored", PIPELINE, "ReleaseDecision decision = gate.Decide(binding, cancel);",
      "ReleaseDecision decision = gate.Decide(binding, cancel) != ReleaseDecision.Cancelled ? ReleaseDecision.Released : ReleaseDecision.Cancelled;", "RevocationTests"),
     ("gate reads without the lock", STORE, "        using (writer)\n        {\n            return decide(ReadSnapshot(until, holdsLock: true, cancel));\n        }",
