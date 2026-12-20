@@ -38,6 +38,13 @@ public sealed class CatalogSelectionProvider(ICertificateStore store, TimeProvid
     public IReadOnlyList<SelectableCertificate> Eligible()
     {
         var catalog = new CertificateCatalog(store, time);
+        // One pass over the store to index the public certificates; the catalog's own listing is the second. Never one pass per offer.
+        Dictionary<string, PublicCertificate> byHash = [];
+        foreach (PublicCertificate stored in store.WithPrivateKey())
+        {
+            byHash.TryAdd(stored.Sha256, stored);
+        }
+
         var offered = new List<SelectableCertificate>();
         foreach (CertificateSummary summary in catalog.List(includeExpired: false))
         {
@@ -46,8 +53,7 @@ public sealed class CatalogSelectionProvider(ICertificateStore store, TimeProvid
                 continue;
             }
 
-            PublicCertificate? found = catalog.Find(summary.Sha256);
-            if (found is null)
+            if (!byHash.TryGetValue(summary.Sha256, out PublicCertificate? found))
             {
                 continue;
             }
@@ -60,7 +66,7 @@ public sealed class CatalogSelectionProvider(ICertificateStore store, TimeProvid
                 summary.NotAfter,
                 summary.KeyAlgorithm,
                 found.Der,
-                SelectionChain.Intermediates(catalog.Chain(found))));
+                SelectionChain.Intermediates(store.Chain(found))));
         }
 
         return offered;

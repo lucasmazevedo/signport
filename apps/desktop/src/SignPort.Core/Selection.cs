@@ -73,7 +73,7 @@ public static class SelectionText
         return request.Purpose == SelectionPurpose.Signing
             ? $"O site {site} (a página e o servidor dela) receberá o seu certificado completo, que contém o seu nome e o seu CPF ou CNPJ, para preparar a assinatura. "
               + "Ele não recebe a sua chave privada nem a sua senha."
-            : $"O site {site} receberá apenas o tipo do certificado, a data de validade e o número do documento parcialmente oculto. "
+            : $"O site {site} receberá somente: o tipo da chave, a data de validade e o tipo do certificado com o número do documento parcialmente oculto. "
               + "Ele não recebe o seu nome, o certificado em si, a sua chave privada nem a sua senha.";
     }
 
@@ -200,7 +200,7 @@ public sealed class SelectionService(
         }
         catch (TrustStoreException exception)
         {
-            log.Write(HostEvent.TrustStoreRejected, ErrorCodes.InstanceUntrusted, exception: exception);
+            log.Write(HostEvent.TrustStoreRejected, ErrorCodes.InternalError, exception: exception);
             return Done(ErrorCodes.InternalError);
         }
 
@@ -232,8 +232,6 @@ public sealed class SelectionService(
             record = verified.Instance!;
             title = verified.Claims!.DocumentTitle;
             expires = verified.Claims.Expires;
-            TimeSpan left = TimeSpan.FromSeconds(verified.Claims.Expires - now);
-            lifetime = left < WindowLifetime ? left : WindowLifetime;
         }
         else
         {
@@ -276,6 +274,19 @@ public sealed class SelectionService(
             return Done(ErrorCodes.CertificateNotFound);
         }
 
+        // The window's time is measured from now, after the turn wait and the enumeration: never past exp, never past 120 seconds.
+        DateTimeOffset opened = time.GetUtcNow();
+        if (expires is { } limit)
+        {
+            TimeSpan left = TimeSpan.FromSeconds(limit - opened.ToUnixTimeSeconds());
+            if (left <= TimeSpan.Zero)
+            {
+                return Done(ErrorCodes.AuthorizationExpired);
+            }
+
+            lifetime = left < WindowLifetime ? left : WindowLifetime;
+        }
+
         var request = new SelectionRequest(
             command.Purpose,
             command.Origin,
@@ -297,6 +308,12 @@ public sealed class SelectionService(
         }
 
         if (chosen is null)
+        {
+            return Done(cancel.IsCancellationRequested ? ErrorCodes.NativeDisconnected : ErrorCodes.ConsentDeclined);
+        }
+
+        // A choice made after the window's time is over is not a choice (the window closes itself; this holds when it did not).
+        if (time.GetUtcNow() - opened > lifetime)
         {
             return Done(cancel.IsCancellationRequested ? ErrorCodes.NativeDisconnected : ErrorCodes.ConsentDeclined);
         }

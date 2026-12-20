@@ -262,6 +262,72 @@ public sealed class SelectionServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_choice_after_the_time_of_the_window_is_not_a_choice()
+    {
+        TrustStore store = Trusted();
+
+        SelectionOutcome late = Service(store, choose: _ => { time.Set(Vectors.Now + 121); return Leaf.Sha256; }).Select(Identify(), CancellationToken.None);
+        time.Set(Vectors.Now);
+        SelectionOutcome inTime = Service(store, choose: _ => { time.Set(Vectors.Now + 120); return Leaf.Sha256; }).Select(Identify(), CancellationToken.None);
+
+        Assert.Equal(("CONSENT_DECLINED", null), (late.Code, late.ResultJson));
+        Assert.True(inTime.Succeeded, inTime.Code);
+    }
+
+    [Fact]
+    public void The_window_time_is_measured_after_the_turn_and_the_enumeration_and_never_passes_exp()
+    {
+        TrustStore store = Trusted();
+        TimeSpan? seen = null;
+        OperationTurn slow = (_, _) => { time.Set(Vectors.Now + 50); return new Nothing(); };
+
+        _ = Service(store, turn: slow, choose: request => { seen = request.Lifetime; return null; }).Select(Signing(), CancellationToken.None);
+        Assert.Equal(TimeSpan.FromSeconds(40), seen);
+        time.Set(Vectors.Now);
+        OperationTurn over = (_, _) => { time.Set(Vectors.Now + 90); return new Nothing(); };
+        SelectionOutcome expired = Service(store, turn: over, choose: _ => Leaf.Sha256).Select(Signing(), CancellationToken.None);
+        Assert.Equal(("AUTHORIZATION_EXPIRED", null), (expired.Code, expired.ResultJson));
+    }
+
+    [Fact]
+    public void A_connection_that_ends_between_the_window_and_the_gate_discloses_nothing()
+    {
+        TrustStore store = Trusted();
+        using var disconnect = new CancellationTokenSource();
+
+        SelectionOutcome outcome = Service(store, beforeGate: disconnect.Cancel).Select(Identify(), disconnect.Token);
+
+        Assert.Equal(("NATIVE_DISCONNECTED", null), (outcome.Code, outcome.ResultJson));
+    }
+
+    [Fact]
+    public void The_record_binding_requires_the_same_store_even_with_the_same_pins()
+    {
+        TrustStore store = Trusted();
+        TrustSnapshot snapshot = store.Load();
+        TrustRecordBinding binding = TrustRecordBinding.Of(snapshot, snapshot.Instances.Single())!;
+
+        Assert.True(binding.Holds(snapshot));
+        Assert.False(binding.Holds(snapshot with { StoreId = "01936f3c-0000-7000-8000-00000000f0f0" }));
+        Assert.False(binding.Holds(snapshot with { Legacy = true }));
+        Assert.False(binding.Holds(TrustSnapshot.Empty));
+    }
+
+    [Fact]
+    public void Two_records_for_one_origin_are_never_resolved_by_guessing()
+    {
+        int windows = 0;
+        TrustStore store = Trusted();
+        using var twin = new Installation("a", "kid-twin", "01936f3c-0000-7000-8000-0000000000bb", issuer: hub.Issuer);
+        store.Update(current => new TrustSnapshot([.. current.Instances, twin.Record]));
+
+        SelectionOutcome outcome = Service(store, choose: _ => { windows++; return Leaf.Sha256; }).Select(Identify(), CancellationToken.None);
+
+        Assert.Equal(("INTERNAL_ERROR", null), (outcome.Code, outcome.ResultJson));
+        Assert.Equal(0, windows);
+    }
+
+    [Fact]
     public void The_window_lifetime_is_bounded_by_the_authorization_and_by_120_seconds()
     {
         TrustStore store = Trusted();

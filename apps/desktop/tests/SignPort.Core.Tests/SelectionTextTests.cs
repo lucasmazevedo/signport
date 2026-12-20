@@ -25,6 +25,8 @@ public sealed class SelectionTextTests
 
         Assert.Contains("https://app.example.invalid", text, StringComparison.Ordinal);
         Assert.Contains("parcialmente oculto", text, StringComparison.Ordinal);
+        Assert.Contains("tipo da chave", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("apenas", text, StringComparison.Ordinal);
         Assert.Contains("não recebe o seu nome", text, StringComparison.Ordinal);
         Assert.DoesNotContain("certificado completo", text, StringComparison.Ordinal);
     }

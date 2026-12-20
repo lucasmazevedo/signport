@@ -31,12 +31,19 @@ public sealed class DisclosureGate(TrustStore store, TimeProvider time, TimeSpan
         }
 
         bool expired = false;
+        bool cancelled = false;
         try
         {
             bool holds = store.Authorize(
                 snapshot =>
                 {
                     underLock?.Invoke(snapshot);
+                    if (cancel.IsCancellationRequested)
+                    {
+                        cancelled = true;
+                        return false;
+                    }
+
                     if (expiresUnix is { } limit && time.GetUtcNow().ToUnixTimeSeconds() >= limit)
                     {
                         expired = true;
@@ -47,7 +54,7 @@ public sealed class DisclosureGate(TrustStore store, TimeProvider time, TimeSpan
                 },
                 deadline ?? TrustReleaseGate.Deadline,
                 cancel);
-            return holds ? DisclosureDecision.Disclose : expired ? DisclosureDecision.Expired : DisclosureDecision.Refused;
+            return holds ? DisclosureDecision.Disclose : cancelled ? DisclosureDecision.Cancelled : expired ? DisclosureDecision.Expired : DisclosureDecision.Refused;
         }
         catch (OperationCanceledException)
         {
