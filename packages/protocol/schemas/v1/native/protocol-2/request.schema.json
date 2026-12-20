@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://signport.invalid/schemas/v1/native/protocol-2/request.schema.json",
   "title": "Native Messaging request, protocol 2",
-  "description": "Protocol 2 is protocol 1 plus two trust actions (plan P3 §6.2, §6.5). Protocol 1 and its schemas are unchanged; a host that implements protocol 2 keeps answering protocol 1 exactly as before. Same framing, size limit (262144 bytes) and host validation order as protocol 1 (SPEC §8.4). Negotiation never happens in protocol 2: the client first sends the frozen protocol-1 getVersion, selects 2 only if both sides list it in supportedProtocolVersions, then pins 2 for every later request on that connection. getVersion is therefore NOT a protocol 2 action. A protocol-2 action sent in a protocol-1 request is invalid in protocol 1 (INVALID_MESSAGE). getTrustStatus and removeTrust are sent only by the extension's own pages, never on behalf of a web page (plan P3 §5). Their 'issuer' is asserted by the extension and is not authenticated by the host: it only selects a stored trust record, it never proves anything. Neither action can add trust, register or replace a key, or edit any other record.",
+  "description": "Protocol 2 is protocol 1 plus two trust actions (plan P3 §6.2, §6.5). Protocol 1 and its schemas are unchanged; a host that implements protocol 2 keeps answering protocol 1 exactly as before. Same framing, size limit (262144 bytes) and host validation order as protocol 1 (SPEC §8.4). Negotiation never happens in protocol 2: the client first sends the frozen protocol-1 getVersion, selects 2 only if both sides list it in supportedProtocolVersions, then pins 2 for every later request on that connection. getVersion is therefore NOT a protocol 2 action. A protocol-2 action sent in a protocol-1 request is invalid in protocol 1 (INVALID_MESSAGE). getTrustStatus and removeTrust are sent only by the extension's own pages, never on behalf of a web page (plan P3 §5). Their 'issuer' is asserted by the extension and is not authenticated by the host: it only selects a stored trust record, it never proves anything. Neither action can add trust, register or replace a key, or edit any other record. ADR-0021 (P3-D4) adds selectCertificate: the page asks for one certificate to be selected by the user in a native window of the Desktop and never receives an inventory. A host launched by a browser refuses the protocol 1 and protocol 2 listCertificates and readCertificate (ORIGIN_DENIED, never listed in its capabilities): those two actions stay in protocol 2 for non-browser callers (shape is not authorization): only the browser-launched dispatch refuses them, and removing them from this schema would be a separate protocol change (docs/plans/P3-D4-contracts.md O-1).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -139,11 +139,30 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "selectCertificate"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/SelectCertificatePayload"
+          }
+        }
+      }
     }
   ],
   "$defs": {
     "Action": {
-      "description": "The closed action list of protocol 2: the protocol 1 actions except getVersion (negotiation stays in protocol 1), plus getTrustStatus and removeTrust. 'signBatch' stays reserved and outside protocol 2.",
+      "description": "The closed action list of protocol 2: the protocol 1 actions except getVersion (negotiation stays in protocol 1), plus getTrustStatus and removeTrust. 'signBatch' stays reserved and outside protocol 2. selectCertificate (ADR-0021) is additive and is accepted only when the host lists it in getCapabilities; an unlisted action is never emulated.",
       "type": "string",
       "enum": [
         "getCapabilities",
@@ -151,7 +170,8 @@
         "readCertificate",
         "signHash",
         "getTrustStatus",
-        "removeTrust"
+        "removeTrust",
+        "selectCertificate"
       ]
     },
     "GetTrustStatusPayload": {
@@ -181,6 +201,23 @@
         },
         "instanceId": {
           "$ref": "../../common.schema.json#/$defs/Uuid"
+        }
+      }
+    },
+    "SelectCertificatePayload": {
+      "description": "One user selection of a certificate, minimal answer only. 'origin' is the page origin that the extension took from the browser's sender information; it is asserted by the extension and is NOT authenticated by the host: it names the requester in the native window and selects the stored trust record by exact equality with its issuer (the same equality getTrustStatus uses; it settles nothing about P3-Q12), it proves nothing. 'purpose' has one value, 'identify': a selection that discloses no fingerprint, no DER and no chain. A selection that discloses them (for signing) needs a proof that this contract does not define yet (docs/plans/P3-D4-contracts.md, decision D-1): it is deliberately not expressible here, and a host refuses any other value with INVALID_MESSAGE. There is no field with which a page or an extension can ask for more.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "purpose"
+      ],
+      "properties": {
+        "origin": {
+          "$ref": "../../common.schema.json#/$defs/HttpsOrigin"
+        },
+        "purpose": {
+          "const": "identify"
         }
       }
     }
