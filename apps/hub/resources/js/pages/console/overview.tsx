@@ -1,5 +1,7 @@
 import { Link, usePage } from "@inertiajs/react";
-import { Boxes, Check, Plus, Send } from "lucide-react";
+import { Boxes, Check, Plus } from "lucide-react";
+import { RequestList } from "@/console/request-list";
+import type { SigningRequest } from "@/console/types";
 import { t } from "@/i18n/pt-BR";
 import { ConsoleLayout } from "@/layouts/console-layout";
 import { useBase } from "@/lib/paths";
@@ -12,9 +14,11 @@ type Props = {
   progress: { access: boolean; application: boolean; credential: boolean; firstCall: boolean };
   totals: { applications: number; credentials: number };
   recent: { id: string; name: string; status: string; usable_credentials: number }[];
+  recentRequests: SigningRequest[];
+  usage: number;
 };
 
-export default function Overview({ progress, totals, recent }: Props) {
+export default function Overview({ progress, totals, recent, recentRequests, usage }: Props) {
   const base = useBase();
   const { flash } = usePage<SharedProps>().props;
   const o = t.console.overview;
@@ -73,7 +77,7 @@ export default function Overview({ progress, totals, recent }: Props) {
         </>
       ) : (
         <div className="space-y-8">
-          <dl className="grid gap-4 sm:grid-cols-2">
+          <dl className="grid gap-4 sm:grid-cols-3">
             <div className="rounded-panel border border-line bg-surface p-5">
               <dt className="text-sm text-ink-muted">{o.applications}</dt>
               <dd className="mt-1 text-3xl font-semibold">{totals.applications}</dd>
@@ -81,6 +85,10 @@ export default function Overview({ progress, totals, recent }: Props) {
             <div className="rounded-panel border border-line bg-surface p-5">
               <dt className="text-sm text-ink-muted">{o.credentials}</dt>
               <dd className="mt-1 text-3xl font-semibold">{totals.credentials}</dd>
+            </div>
+            <div className="rounded-panel border border-line bg-surface p-5">
+              <dt className="text-sm text-ink-muted">{o.usage}</dt>
+              <dd className="mt-1 text-3xl font-semibold">{usage}</dd>
             </div>
           </dl>
           <section aria-labelledby="recentes">
@@ -108,19 +116,17 @@ export default function Overview({ progress, totals, recent }: Props) {
           </section>
         </div>
       )}
-      <section
-        aria-labelledby="solicitacoes"
-        className="mt-10 rounded-panel border border-dashed border-line-strong p-5"
-      >
-        <div className="flex items-start gap-3">
-          <Send aria-hidden className="mt-0.5 size-5 text-ink-faint" />
-          <div>
-            <h2 id="solicitacoes" className="text-base font-semibold">
-              {o.requestsTitle}
-            </h2>
-            <p className="mt-1 max-w-2xl text-sm text-ink-muted">{o.requestsBody}</p>
-          </div>
-        </div>
+      <section aria-labelledby="solicitacoes" className="mt-10">
+        <h2 id="solicitacoes" className="mb-3 text-base font-semibold">
+          {o.requestsTitle}
+        </h2>
+        {recentRequests.length === 0 ? (
+          <p className="rounded-panel border border-dashed border-line-strong p-5 text-sm text-ink-muted">
+            {o.requestsBody}
+          </p>
+        ) : (
+          <RequestList base={base} requests={recentRequests} />
+        )}
       </section>
       <section aria-labelledby="comecar" className="mt-10">
         <h2 id="comecar" className="mb-1 text-base font-semibold">

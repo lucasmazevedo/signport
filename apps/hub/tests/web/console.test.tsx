@@ -32,6 +32,9 @@ const { CredentialsPanel } = await import("@/console/credentials-panel");
 const { SecretReveal } = await import("@/console/secret-reveal");
 const { default: Activation } = await import("@/pages/console/activation");
 const { default: Overview } = await import("@/pages/console/overview");
+const { default: Suspended } = await import("@/pages/console/suspended");
+const { default: Requests } = await import("@/pages/console/requests/index");
+const { default: ShowRequest } = await import("@/pages/console/requests/show");
 const { default: Applications } = await import("@/pages/console/applications/index");
 const { default: NewApplication } = await import("@/pages/console/applications/new");
 const { default: ShowApplication } = await import("@/pages/console/applications/show");
@@ -330,17 +333,22 @@ describe("console pages", () => {
         progress={{ access: true, application: false, credential: false, firstCall: false }}
         totals={{ applications: 0, credentials: 0 }}
         recent={[]}
+        recentRequests={[]}
+        usage={0}
       />,
     );
     expect(screen.getByText("Nenhuma aplicação ainda")).toBeInTheDocument();
     expect(screen.queryByText("Aplicações ativas")).toBeNull();
-    expect(screen.getByText("Solicitações de assinatura")).toBeInTheDocument();
+    expect(screen.getByText("Solicitações recentes")).toBeInTheDocument();
+    expect(screen.getByText(/Nenhuma solicitação ainda/)).toBeInTheDocument();
     unmount();
     render(
       <Overview
         progress={{ access: true, application: true, credential: true, firstCall: false }}
         totals={{ applications: 2, credentials: 3 }}
         recent={[{ id: "a", name: "ERP", status: "active", usable_credentials: 1 }]}
+        recentRequests={[]}
+        usage={0}
       />,
     );
     expect(screen.getByText("Aplicações ativas").parentElement).toHaveTextContent("2");
@@ -353,6 +361,8 @@ describe("console pages", () => {
         progress={{ access: true, application: true, credential: false, firstCall: false }}
         totals={{ applications: 1, credentials: 0 }}
         recent={[{ id: "a1", name: "ERP", status: "active", usable_credentials: 0 }]}
+        recentRequests={[]}
+        usage={0}
       />,
     );
     const steps = screen.getAllByRole("listitem").filter((li) => li.textContent?.match(/concluído|pendente/));
@@ -489,5 +499,62 @@ describe("console pages", () => {
     expect(screen.queryByRole("button", { name: "Gerar credencial" })).toBeNull();
     expect(screen.queryByText("Primeira chamada")).toBeNull();
     expect(screen.getByLabelText("Nome da aplicação")).toBeDisabled();
+  });
+});
+
+const request = {
+  id: "01920000-0000-7000-8000-000000000001",
+  status: "awaiting_signer",
+  document_id: "d",
+  document_version_id: "v1",
+  purpose_code: "document_signature",
+  external_reference: "pedido:42",
+  return_url: null,
+  created_at: "2026-12-19T12:00:00Z",
+  expires_at: "2026-12-26T12:00:00Z",
+  cancelled_at: null,
+  application_id: "a",
+  application_name: "ERP",
+  type_label: "Documento",
+  version_number: 2,
+};
+
+describe("signing requests", () => {
+  it("the list names each request and its state, or says honestly that there is none", () => {
+    const { unmount } = render(<Requests requests={[]} />);
+    expect(screen.getByText("Nenhuma solicitação ainda")).toBeInTheDocument();
+    unmount();
+    render(<Requests requests={[request]} />);
+    expect(screen.getByRole("link", { name: /pedido:42/ })).toHaveAttribute("href", `/console/requests/${request.id}`);
+    expect(screen.getByText("Aguardando o signatário")).toBeInTheDocument();
+  });
+
+  it("the detail shows the recorded timeline and cancels only after a confirmation", async () => {
+    render(<ShowRequest request={{ ...request, timeline: [{ event: "created", at: request.created_at }] }} />);
+    expect(screen.getByText("Solicitação criada")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancelar solicitação…" }));
+    expect(posted).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Cancelar solicitação" }));
+    expect(posted[0]?.url).toBe(`/console/requests/${request.id}/cancel`);
+  });
+
+  it("an ended request offers no cancellation", () => {
+    render(<ShowRequest request={{ ...request, status: "expired", timeline: [] }} />);
+    expect(screen.queryByRole("button", { name: /Cancelar/ })).toBeNull();
+  });
+});
+
+describe("suspended workspace", () => {
+  it("offers only the revocation, after a confirmation", async () => {
+    render(
+      <Suspended
+        credentials={[{ id: "c1", public_id: "abc", label: "servidor", application_id: "a1", application_name: "ERP" }]}
+      />,
+    );
+    expect(screen.getByText("ERP · servidor")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Revogar…" }));
+    expect(posted).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Revogar agora" }));
+    expect(posted[0]?.url).toBe("/console/applications/a1/credentials/c1/revoke");
   });
 });
