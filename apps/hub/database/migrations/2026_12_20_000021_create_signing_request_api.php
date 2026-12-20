@@ -33,6 +33,10 @@ return new class extends Migration
                 FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)
             );
 
+            -- The one basis of an application's access to a document: never moved and never removed.
+            CREATE TRIGGER application_documents_keep BEFORE UPDATE OR DELETE ON application_documents
+                FOR EACH ROW EXECUTE FUNCTION signport_refuse();
+
             CREATE TABLE application_signing_requests (
                 request_id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
@@ -126,8 +130,9 @@ return new class extends Migration
                 operation text NOT NULL CHECK (operation IN ('documents.create', 'documents.add_version', 'signing_requests.create')),
                 idempotency_key text NOT NULL CHECK (idempotency_key ~ '^[A-Za-z0-9_-]{16,128}$'),
                 content_hmac bytea NOT NULL CHECK (octet_length(content_hmac) = 32),
+                -- Member names only: a value the contract accepts is never refused for what it happens to spell.
                 response jsonb NOT NULL CHECK (jsonb_typeof(response) = 'object' AND octet_length(response::text) <= 8192
-                    AND response::text !~ '(signing_url|signer_email|#t=|sp_sandbox_)'),
+                    AND NOT response ?| ARRAY['signing_url', 'signer_email', 'token', 'secret']),
                 created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
                 expires_at timestamptz NOT NULL,
                 PRIMARY KEY (tenant_id, application_id, operation, idempotency_key),
@@ -145,6 +150,12 @@ return new class extends Migration
                 CHECK ((state = 'reserved') = (settled_at IS NULL))
             );
             CREATE INDEX signing_usage_tenant ON signing_usage (tenant_id, state);
+            CREATE TRIGGER signing_usage_immutable BEFORE UPDATE ON signing_usage
+                FOR EACH ROW EXECUTE FUNCTION signport_immutable('request_id', 'tenant_id', 'reserved_at');
+            CREATE TRIGGER signing_usage_settled_once BEFORE UPDATE ON signing_usage
+                FOR EACH ROW EXECUTE FUNCTION signport_set_once('settled_at');
+            CREATE TRIGGER signing_usage_keep BEFORE DELETE ON signing_usage
+                FOR EACH ROW EXECUTE FUNCTION signport_refuse();
 
             -- The deployment the installation serves as, written by the first request it accepts and never changed.
             CREATE TABLE deployment_record (

@@ -29,7 +29,8 @@ tls=()
 call() {
   local credential=$1 expected=$2 status
   shift 2
-  status=$(curl -sS ${tls[@]+"${tls[@]}"} -o "$work/body" -w '%{http_code}' -H @- "$@" <<<"Authorization: Bearer $credential")
+  # -q first: no ~/.curlrc, which could trace the header. A pipe, not a here-string, which may be a temporary file.
+  status=$(printf 'Authorization: Bearer %s\n' "$credential" | curl -q -sS ${tls[@]+"${tls[@]}"} -o "$work/body" -w '%{http_code}' -H @- "$@")
   if [ "$status" != "$expected" ]; then
     printf 'FAILED: expected %s, got %s: ' "$expected" "$status" >&2
     field code >&2 || true

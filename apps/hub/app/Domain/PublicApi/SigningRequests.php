@@ -169,6 +169,15 @@ final readonly class SigningRequests
             if ($state->string('status') !== 'awaiting_signer' || $state->bool('expired')) {
                 throw DomainRefused::conflict('the request no longer waits for its signer');
             }
+            // No new way in to a document that was archived since.
+            if ($this->database->selectOne(
+                'SELECT 1 FROM signing_requests r JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id
+                 JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id
+                 WHERE r.tenant_id = ? AND r.id = ? AND d.archived_at IS NULL FOR SHARE OF d',
+                [$who->tenantId, $requestId],
+            ) === null) {
+                throw DomainRefused::conflict('the document is archived');
+            }
             $this->database->update(
                 'UPDATE signing_invitations SET revoked_at = clock_timestamp() WHERE tenant_id = ? AND request_id = ? AND revoked_at IS NULL AND claimed_at IS NULL',
                 [$who->tenantId, $requestId],

@@ -26,12 +26,13 @@ final readonly class DocumentsController
     {
         $key = ApiCaller::idempotencyKey($request);
         $label = $request->query('type_label');
-        if ($label !== null && (! is_string($label) || mb_strlen($label) < 1 || mb_strlen($label) > 200)) {
+        if ($label !== null && (! is_string($label) || ! mb_check_encoding($label, 'UTF-8') || mb_strlen($label) < 1 || mb_strlen($label) > 200)) {
             throw new UnprocessableEntityHttpException('invalid type label');
         }
+        $fileName = self::fileName($request);
         [$stream, $sha256] = self::receive($request);
 
-        return $this->intake(fn (): array => $this->documents->create(ApiCaller::identity($request), $key, $stream, $sha256, $label, self::fileName($request)));
+        return $this->intake(fn (): array => $this->documents->create(ApiCaller::identity($request), $key, $stream, $sha256, $label, $fileName));
     }
 
     public function version(Request $request, string $document): JsonResponse
@@ -107,6 +108,8 @@ final readonly class DocumentsController
             throw new UnprocessableEntityHttpException('the file name is too long');
         }
 
-        return $encoded === null ? '' : rawurldecode($encoded);
+        $name = $encoded === null ? '' : rawurldecode($encoded);
+
+        return mb_check_encoding($name, 'UTF-8') ? $name : throw new UnprocessableEntityHttpException('the file name is not UTF-8');
     }
 }

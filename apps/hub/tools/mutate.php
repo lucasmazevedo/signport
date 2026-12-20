@@ -170,6 +170,9 @@ $mutations = [
     [$entitlements, "if (\$this->usage(\$tenantId) >= config()->integer('signport.development_entitlement_credits')) {", 'if (false) {', $signingApi],
     [$signingMigration, 'FROM public.application_signing_requests WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN', 'FROM public.application_signing_requests WHERE request_id = NEW.id) THEN', $signingApi],
     [$signingMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('signer_membership_id');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('policy');", $signingApi],
+    [$signingRequests, 'WHERE r.tenant_id = ? AND r.id = ? AND d.archived_at IS NULL FOR SHARE OF d', 'WHERE r.tenant_id = ? AND r.id = ? FOR SHARE OF d', $signingApi],
+    [$signingMigration, "AND NOT response ?| ARRAY['signing_url', 'signer_email', 'token', 'secret']),", "AND response::text !~ 'signer_email'),", $signingApi],
+    [$signingMigration, 'CREATE TRIGGER application_documents_keep BEFORE UPDATE OR DELETE', 'CREATE TRIGGER application_documents_keep BEFORE DELETE', $signingApi],
     // MVP-3 Part A: developer access, application credentials and the public API guard.
     [$credentialsDomain, "if (! hash_equals(\$found->string('secret_hex'), \$computed)) {", 'if (false) {', $developerTests],
     [$credentialsDomain, "\$found->string('status') !== 'active' => CredentialRefusal::Revoked,", '', $developerTests],

@@ -406,6 +406,36 @@ it('refuses a request for an archived document', function (): void {
 
     refused(ask($this->token, apiKey('arquivado'), $mine->latest_version->id), 409, 'CONFLICT');
     expect(DB::table('signing_requests')->count())->toBe(0);
+
+    // Archived after the request exists (a document is archived once and for good).
+    $later = document($this->token, 'depois', 'depois');
+    $request = requested($this->token, $later->latest_version->id);
+    DB::update('UPDATE documents SET archived_at = clock_timestamp() WHERE id = ?', [$later->id]);
+    refused(api('POST', "signing-requests/{$request->id}/signing-url", $this->token), 409, 'CONFLICT');
+});
+
+it('accepts every value the contract accepts, whatever it spells, and refuses text that is not UTF-8', function (): void {
+    $label = 'signer_email #t= sp_sandbox_';
+    DB::insert('INSERT INTO document_type_labels (tenant_id, label) VALUES (?, ?)', [$this->context->tenantId, $label]);
+    $mine = conforms(upload($this->token, apiKey('rotulo'), pdfBytes(), '/api/v1/documents?type_label='.rawurlencode($label))->assertCreated(), 'Document');
+    foreach (['signer_email', 'signing_url', 'sp_sandbox_42', 'token'] as $i => $reference) {
+        requested($this->token, $mine->latest_version->id, "ref$i", ['external_reference' => $reference]);
+    }
+    refused(upload($this->token, apiKey('nome'), pdfBytes(), headers: ['X-File-Name' => '%FF.pdf']), 422, 'VALIDATION_FAILED');
+    refused(upload($this->token, apiKey('tipo8'), pdfBytes(), '/api/v1/documents?type_label=%FF'), 422, 'VALIDATION_FAILED');
+    expect(DB::table('documents')->count())->toBe(1);
+});
+
+it('never moves or removes the link of an application to a document, nor reopens a settled use', function (): void {
+    $version = document($this->token)->latest_version->id;
+    $request = requested($this->token, $version);
+    api('POST', "signing-requests/{$request->id}/cancel", $this->token)->assertOk();
+    foreach ([
+        'UPDATE application_documents SET created_at = clock_timestamp()', 'DELETE FROM application_documents',
+        "UPDATE signing_usage SET state = 'reserved', settled_at = NULL", 'DELETE FROM signing_usage',
+    ] as $statement) {
+        expect(fn () => DB::transaction(fn () => DB::statement($statement)))->toThrow(QueryException::class);
+    }
 });
 
 it('leaves no partial document when the link to the application fails', function (): void {
