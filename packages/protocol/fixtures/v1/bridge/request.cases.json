@@ -41,6 +41,19 @@
           "authorization": "eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZQ"
         }
       }
+    },
+    {
+      "name": "selectCertificate with the Hub's selection authorization",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "request",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "selectCertificate",
+        "payload": {
+          "authorization": "eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZS1ub3QtdmFsaWQ"
+        }
+      }
     }
   ],
   "invalid": [
@@ -340,6 +353,93 @@
         }
       ],
       "reason": "the page cannot name a certificate"
+    },
+    {
+      "name": "page supplies an origin",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/origin",
+          "value": "https://app.example.invalid"
+        }
+      ],
+      "reason": "the page never supplies an origin"
+    },
+    {
+      "name": "page supplies a purpose",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/purpose",
+          "value": "select-signing-certificate"
+        }
+      ],
+      "reason": "the worker derives the purpose"
+    },
+    {
+      "name": "page asks for the DER",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/includeDer",
+          "value": true
+        }
+      ],
+      "reason": "nothing asks for more"
+    },
+    {
+      "name": "page names a certificate",
+      "base": 3,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/certificateSha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "no named certificate"
+    },
+    {
+      "name": "authorization is not a JWS",
+      "base": 3,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/authorization",
+          "value": "nope"
+        }
+      ],
+      "reason": "compact JWS form"
+    },
+    {
+      "name": "empty authorization",
+      "base": 3,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/authorization",
+          "value": ""
+        }
+      ],
+      "reason": "non empty"
+    },
+    {
+      "name": "authorization with an empty payload member",
+      "base": 3,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload",
+          "value": {
+            "authorization": "eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZS1ub3QtdmFsaWQ",
+            "extra": 1
+          }
+        }
+      ],
+      "reason": "closed payload"
     }
   ]
 }

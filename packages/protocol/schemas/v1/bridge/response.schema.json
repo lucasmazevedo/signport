@@ -106,7 +106,7 @@
       }
     },
     {
-      "description": "A successful selectCertificate carries exactly the minimal result and nothing the worker could add.",
+      "description": "A successful selectCertificate carries exactly one of the two closed selection results and nothing the worker could add.",
       "if": {
         "properties": {
           "operation": {
@@ -124,7 +124,7 @@
       "then": {
         "properties": {
           "result": {
-            "$ref": "results.schema.json#/$defs/SelectCertificateResult"
+            "$ref": "results.schema.json#/$defs/SelectCertificateAnyResult"
           }
         }
       }
