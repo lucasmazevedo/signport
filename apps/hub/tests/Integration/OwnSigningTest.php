@@ -82,19 +82,19 @@ it('lets the database refuse a second open request of the same version and signe
     try {
         DB::table('signing_requests')->insert([
             'tenant_id' => $this->a->tenant, 'document_version_id' => $this->doc->version->id, 'signer_membership_id' => $this->a->membership,
-            'purpose_code' => 'document_signature', 'policy' => 'icpbr-pades-rb', 'status' => 'open',
+            'purpose_code' => 'document_signature', 'policy' => 'icpbr-pades-rb', 'status' => 'open', 'self_requested' => true,
         ]);
         $state = 'inserted';
     } catch (QueryException $problem) {
-        $state = $problem->errorInfo[0].' '.(int) str_contains($problem->getMessage(), 'signing_requests_one_open_per_signer');
+        $state = $problem->errorInfo[0].' '.(int) str_contains($problem->getMessage(), 'signing_requests_one_open_own_per_signer');
     }
     expect($state)->toBe('23505 1');
 });
 
 it('refuses a second open request for the same version and signer, whatever the purpose, as a conflict', function (): void {
     $workflow = app(SigningWorkflow::class);
-    $workflow->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::DocumentSignature);
-    expect(ownRefusal(fn () => $workflow->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::ReportSignature)))->toBe(Refusal::Conflict)
+    $workflow->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::DocumentSignature, selfRequested: true);
+    expect(ownRefusal(fn () => $workflow->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::ReportSignature, selfRequested: true)))->toBe(Refusal::Conflict)
         ->and(DB::table('signing_requests')->count())->toBe(1);
 });
 
@@ -105,7 +105,16 @@ it('refuses a request on an archived document inside the request transaction', f
 });
 
 it('does not hand back an open request made for another purpose', function (): void {
-    app(SigningWorkflow::class)->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::ReportSignature);
+    app(SigningWorkflow::class)->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::ReportSignature, selfRequested: true);
     expect(ownRefusal(fn () => app(OwnSigning::class)->start($this->a->actor(), $this->doc->documentId, 1)))->toBe(Refusal::Conflict)
         ->and(DB::table('signing_requests')->count())->toBe(1);
+});
+
+it('limits only the requests of the person\'s own: another creator may hold several, and none is handed back', function (): void {
+    $workflow = app(SigningWorkflow::class);
+    $first = $workflow->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::DocumentSignature);
+    $second = $workflow->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::DocumentSignature);
+    $own = app(OwnSigning::class)->start($this->a->actor(), $this->doc->documentId, 1);
+    expect([$first, $second])->not->toContain($own)->and(DB::table('signing_requests')->count())->toBe(3);
+    expect(fn () => DB::table('signing_requests')->where('id', $own)->update(['self_requested' => false]))->toThrow(QueryException::class);
 });

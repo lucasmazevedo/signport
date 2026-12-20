@@ -45,6 +45,19 @@ final readonly class SignerAccess
         private SigningWorkflow $workflow,
     ) {}
 
+    /** How many open requests wait for this person, counted and not limited by the length of the list. */
+    public function pendingCount(string $userId): int
+    {
+        return Row::of($this->database->selectOne(
+            'SELECT count(*)::int AS n FROM signing_requests r '
+            ."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
+            ."JOIN tenant_memberships m ON m.tenant_id = r.tenant_id AND m.id = r.signer_membership_id AND m.status = 'active' "
+            ."JOIN users u ON u.id = m.user_id AND u.status = 'active' "
+            ."WHERE m.user_id = ? AND r.status = 'open'",
+            [$userId],
+        ))->int('n');
+    }
+
     /**
      * Every request bound to this person, newest first, in any tenant: the person's own and those they were invited to.
      *

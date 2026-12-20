@@ -37,7 +37,7 @@ final readonly class OwnSigning
             return $found;
         }
         try {
-            return $this->workflow->createRequest($actor, $versionId, $membershipId, $purpose);
+            return $this->workflow->createRequest($actor, $versionId, $membershipId, $purpose, selfRequested: true);
         } catch (DomainRefused $refused) {
             // The other submission won the race (one open request per version and signer): its request is the one.
             $winner = $refused->refusal === Refusal::Conflict ? $this->open($actor->tenantId, $versionId, $membershipId, $purpose) : null;
@@ -70,7 +70,7 @@ final readonly class OwnSigning
     private function open(string $tenantId, string $versionId, string $membershipId, Purpose $purpose): ?string
     {
         $row = $this->database->selectOne(
-            "SELECT id FROM signing_requests WHERE tenant_id = ? AND document_version_id = ? AND signer_membership_id = ? AND purpose_code = ? AND status = 'open'",
+            "SELECT id FROM signing_requests WHERE tenant_id = ? AND document_version_id = ? AND signer_membership_id = ? AND purpose_code = ? AND status = 'open' AND self_requested",
             [$tenantId, $versionId, $membershipId, $purpose->value],
         );
 

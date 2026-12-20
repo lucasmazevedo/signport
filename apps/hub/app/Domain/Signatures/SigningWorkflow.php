@@ -36,14 +36,14 @@ final readonly class SigningWorkflow
     ) {}
 
     /** @return string the request id */
-    public function createRequest(Actor $actor, string $versionId, string $signerMembershipId, Purpose $purpose): string
+    public function createRequest(Actor $actor, string $versionId, string $signerMembershipId, Purpose $purpose, bool $selfRequested = false): string
     {
         $refusal = $this->operatingMode->modeRefusalReason();
         if ($refusal !== null) {
             throw DomainRefused::unavailable($refusal);
         }
 
-        return Locks::decision($this->database, function () use ($actor, $versionId, $signerMembershipId, $purpose): string {
+        return Locks::decision($this->database, function () use ($actor, $versionId, $signerMembershipId, $purpose, $selfRequested): string {
             $this->tenancy->requireAdministrator($actor);
             $signer = $this->database->selectOne(
                 'SELECT 1 FROM tenant_memberships m JOIN users u ON u.id = m.user_id '
@@ -64,16 +64,16 @@ final readonly class SigningWorkflow
                 throw DomainRefused::conflict('the document is archived');
             }
             $id = (string) Str::uuid7();
-            // One open request per version and signer (migration 000030): a refusal a person can act on. Only that index is
-            // answered this way; any other violation stays the error it is.
+            // One open request of the person's own per version (migration 000030): a refusal they can act on. Only that
+            // index is answered this way; any other violation stays the error it is.
             $inserted = $this->database->affectingStatement(
-                'INSERT INTO signing_requests (id, tenant_id, document_version_id, signer_membership_id, purpose_code, policy, status) '
-                ."VALUES (?, ?, ?, ?, ?, 'icpbr-pades-rb', 'open') "
-                ."ON CONFLICT (tenant_id, document_version_id, signer_membership_id) WHERE status = 'open' DO NOTHING",
-                [$id, $actor->tenantId, $versionId, $signerMembershipId, $purpose->value],
+                'INSERT INTO signing_requests (id, tenant_id, document_version_id, signer_membership_id, purpose_code, policy, status, self_requested) '
+                ."VALUES (?, ?, ?, ?, ?, 'icpbr-pades-rb', 'open', ?) "
+                ."ON CONFLICT (tenant_id, document_version_id, signer_membership_id) WHERE status = 'open' AND self_requested DO NOTHING",
+                [$id, $actor->tenantId, $versionId, $signerMembershipId, $purpose->value, $selfRequested ? 'true' : 'false'],
             );
             if ($inserted !== 1) {
-                throw DomainRefused::conflict('this version already has an open request for this signer');
+                throw DomainRefused::conflict('this version already has an open request of your own');
             }
             $this->audit->record(AuditEvent::SigningRequestCreated, ActorType::User, $id, [], $actor->userId, $actor->tenantId);
 
