@@ -13,6 +13,7 @@ use App\Domain\Audit\AuditRecorder;
 use App\Domain\Documents\FileName;
 use App\Domain\Documents\VersionContent;
 use App\Domain\DomainRefused;
+use App\Domain\Tenancy\Actor;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use App\Infrastructure\Storage\OriginalStorage;
@@ -40,6 +41,7 @@ final readonly class SignerAccess
         private Connection $database,
         private OriginalStorage $storage,
         private AuditRecorder $audit,
+        private SigningWorkflow $workflow,
     ) {}
 
     /**
@@ -89,6 +91,36 @@ final readonly class SignerAccess
 
             return new VersionContent($bytes, $version->string('sha256'), $version->int('version_number'), FileName::download($version->string('file_name'), $version->int('version_number')));
         });
+    }
+
+    /**
+     * What the domain recorded about the request, in time order. Only recorded events are listed: a state with no event
+     * of its own (a cancelled request) is shown by its state, never by an invented moment.
+     *
+     * @return list<array{kind: string, at: string}>
+     */
+    public function timeline(string $userId, string $requestId): array
+    {
+        return Locks::decision($this->database, function () use ($userId, $requestId): array {
+            $this->lockedRow($userId, $requestId);
+            $events = [];
+            foreach ($this->database->select(
+                "SELECT event_type, occurred_at FROM audit_events WHERE target_id = ? AND event_type = 'signing_request.created' ORDER BY occurred_at, id",
+                [$requestId],
+            ) as $event) {
+                $found = Row::of($event);
+                $events[] = ['kind' => 'created', 'at' => (new DateTimeImmutable($found->string('occurred_at')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.v\Z')];
+            }
+
+            return $events;
+        });
+    }
+
+    /** The signer withdraws from the request: it is cancelled by the signing domain, as that person. */
+    public function cancel(string $userId, string $requestId): void
+    {
+        $tenantId = Locks::decision($this->database, fn (): string => Row::of($this->lockedRow($userId, $requestId))->string('tenant_id'));
+        $this->workflow->cancelRequest(new Actor($tenantId, $userId), $requestId);
     }
 
     /**

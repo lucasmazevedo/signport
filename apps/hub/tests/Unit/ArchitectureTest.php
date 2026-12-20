@@ -83,9 +83,16 @@ it('has one writer for authorizations and one for the audit log', function (): v
 });
 
 // The status enum is the one read model the signer's status page may show; nothing else of these namespaces.
+// The only classes of the signing domain the HTTP layer may name: a display enum and the narrow entry points of MVP-4a
+// (a signer's own request, and the owner's "sign this document"). Everything that creates, starts or revokes stays out.
+const HTTP_SIGNATURE_ENTRY_POINTS = [
+    'App\Domain\Signatures\AttemptStatus', 'App\Domain\Signatures\AssignedRequest',
+    'App\Domain\Signatures\SignerAccess', 'App\Domain\Signatures\OwnSigning',
+];
+
 foreach (['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'] as $subject) {
     arch("request creation, Engine work and authorization writes stay out of the HTTP layer: $subject")
-        ->expect($subject)->not->toBeUsedIn('App\Http')->ignoring('App\Domain\Signatures\AttemptStatus');
+        ->expect($subject)->not->toBeUsedIn('App\Http')->ignoring(HTTP_SIGNATURE_ENTRY_POINTS);
 }
 // Independent of the arch engine: scans the HTTP sources for imports of the forbidden namespaces.
 function httpImportsOf(string $source, array $namespaces, array $allowed): array
@@ -109,7 +116,7 @@ it('has a scan that sees a forbidden import in the HTTP layer', function (): voi
 it('keeps the forbidden namespaces out of the HTTP sources', function (): void {
     $found = [];
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2).'/app/Http', FilesystemIterator::SKIP_DOTS)) as $file) {
-        $hits = httpImportsOf((string) file_get_contents((string) $file), ['App\\Domain\\Engine', 'App\\Domain\\Reconciliation', 'App\\Domain\\Signatures', 'App\\Domain\\LocalAuthorization\\AuthorizationRevocation'], ['App\\Domain\\Signatures\\AttemptStatus']);
+        $hits = httpImportsOf((string) file_get_contents((string) $file), ['App\\Domain\\Engine', 'App\\Domain\\Reconciliation', 'App\\Domain\\Signatures', 'App\\Domain\\LocalAuthorization\\AuthorizationRevocation'], HTTP_SIGNATURE_ENTRY_POINTS);
         if ($hits !== []) {
             $found[(string) $file] = $hits;
         }
@@ -242,6 +249,17 @@ it('keeps the document routes behind one guard and pins their paths', function (
             'POST /documentos/{document}/versoes',
             'GET /documentos/{document}/versoes/{number}/arquivo', 'GET /documentos/{document}/versoes/{number}/visualizar',
             'GET /pdfjs-worker/{version}.js',
+        ]);
+});
+
+it('keeps the signature routes behind the same guard and pins their paths', function (): void {
+    $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/signatures.php');
+    preg_match_all("/(?:Route::|->)(get|post|put|patch|delete)\\('([^']+)'/", $source, $found, PREG_SET_ORDER);
+    expect($source)->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf', 'signport.web-user'])->group(")
+        ->and(preg_match_all('/^Route::/m', $source))->toBe(1)
+        ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
+            'GET /assinaturas', 'GET /assinaturas/{signing}', 'GET /assinaturas/{signing}/documento',
+            'POST /assinaturas/{signing}/cancelar', 'POST /documentos/{document}/versoes/{number}/assinatura',
         ]);
 });
 
