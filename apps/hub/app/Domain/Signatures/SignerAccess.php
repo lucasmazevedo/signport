@@ -1,0 +1,129 @@
+<?php
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Lucas Azevedo
+
+declare(strict_types=1);
+
+namespace App\Domain\Signatures;
+
+use App\Domain\Audit\ActorType;
+use App\Domain\Audit\AuditEvent;
+use App\Domain\Audit\AuditRecorder;
+use App\Domain\Documents\FileName;
+use App\Domain\Documents\VersionContent;
+use App\Domain\DomainRefused;
+use App\Infrastructure\Database\Locks;
+use App\Infrastructure\Database\Row;
+use App\Infrastructure\Storage\OriginalStorage;
+use DateTimeImmutable;
+use DateTimeZone;
+use Illuminate\Database\Connection;
+
+/**
+ * The only way a person reaches a tenant's document as a signer (MVP-4a). It is keyed by the signed-in user, not by a
+ * tenant chosen by the caller: the request names its own tenant, and the person must hold an active membership there
+ * that the request is bound to. It gives the request, the exact immutable version bound to it and nothing else of the
+ * tenant. Every refusal, whatever its cause, is "not found": a request of someone else is not told apart from one that
+ * does not exist.
+ */
+final readonly class SignerAccess
+{
+    private const string ASSIGNED = 'SELECT r.id, r.tenant_id, r.status, r.purpose_code, v.version_number, v.size_bytes, v.immutable_at, d.file_name, '
+        .'(m.role = \'admin\') AS own '
+        .'FROM signing_requests r '
+        .'JOIN tenant_memberships m ON m.tenant_id = r.tenant_id AND m.id = r.signer_membership_id '
+        .'JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
+        .'JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id ';
+
+    public function __construct(
+        private Connection $database,
+        private OriginalStorage $storage,
+        private AuditRecorder $audit,
+    ) {}
+
+    /**
+     * Every request bound to this person, newest first, in any tenant: the person's own and those they were invited to.
+     *
+     * @return list<AssignedRequest>
+     */
+    public function assigned(string $userId, int $limit = 100): array
+    {
+        return Locks::decision($this->database, function () use ($userId, $limit): array {
+            $this->requireActiveUser($userId);
+            $rows = $this->database->select(
+                self::ASSIGNED."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
+                ."WHERE m.user_id = ? AND m.status = 'active' ORDER BY r.id DESC LIMIT ".max(1, min(200, $limit)),
+                [$userId],
+            );
+
+            return array_values(array_map($this->assignedRow(...), $rows));
+        });
+    }
+
+    /** One request of this person. */
+    public function find(string $userId, string $requestId): AssignedRequest
+    {
+        return Locks::decision($this->database, fn (): AssignedRequest => $this->assignedRow($this->lockedRow($userId, $requestId)));
+    }
+
+    /**
+     * The bytes of the exact version the request is bound to, while the request is open for this person. Another version
+     * of the same document is not reachable from here.
+     */
+    public function content(string $userId, string $requestId): VersionContent
+    {
+        return Locks::decision($this->database, function () use ($userId, $requestId): VersionContent {
+            $request = Row::of($this->lockedRow($userId, $requestId));
+            if ($request->string('status') !== 'open') {
+                throw DomainRefused::notFound();
+            }
+            $version = Row::of($this->database->selectOne(
+                'SELECT v.id, v.storage_ref, v.sha256, v.size_bytes, v.version_number, d.file_name '
+                .'FROM signing_requests r JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
+                .'JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id WHERE r.tenant_id = ? AND r.id = ?',
+                [$request->string('tenant_id'), $requestId],
+            ) ?? throw DomainRefused::notFound());
+            $bytes = $this->storage->read($version->string('storage_ref'), $version->string('sha256'), $version->int('size_bytes'));
+            $this->audit->record(AuditEvent::DocumentDownloaded, ActorType::User, $version->string('id'), ['kind' => 'preview'], $userId, $request->string('tenant_id'));
+
+            return new VersionContent($bytes, $version->string('sha256'), $version->int('version_number'), FileName::download($version->string('file_name'), $version->int('version_number')));
+        });
+    }
+
+    /**
+     * The request, only if user, tenant and membership are active and the request is bound to that membership. The
+     * rows are locked FOR SHARE in the order tenant, user, membership, request, as the rest of the domain does.
+     */
+    private function lockedRow(string $userId, string $requestId): mixed
+    {
+        if (preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/', $requestId) !== 1) {
+            throw DomainRefused::notFound();
+        }
+        $this->requireActiveUser($userId);
+
+        return $this->database->selectOne(
+            self::ASSIGNED."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
+            ."WHERE r.id = ? AND m.user_id = ? AND m.status = 'active' FOR SHARE OF t, m, r",
+            [$requestId, $userId],
+        ) ?? throw DomainRefused::notFound();
+    }
+
+    private function requireActiveUser(string $userId): void
+    {
+        $this->database->selectOne("SELECT 1 FROM users WHERE id = ? AND status = 'active' FOR SHARE", [$userId]) ?? throw DomainRefused::notFound();
+    }
+
+    private function assignedRow(mixed $row): AssignedRequest
+    {
+        $found = Row::of($row);
+        $purpose = Purpose::tryFrom($found->string('purpose_code'));
+
+        return new AssignedRequest(
+            $found->string('id'), $found->string('file_name'), $found->int('version_number'), $found->int('size_bytes'),
+            $purpose?->label() ?? 'Assinatura', $found->string('status'),
+            (new DateTimeImmutable($found->string('immutable_at')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.v\Z'),
+            $found->bool('own'),
+        );
+    }
+}
