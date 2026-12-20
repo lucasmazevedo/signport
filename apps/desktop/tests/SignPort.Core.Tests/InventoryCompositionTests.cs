@@ -66,7 +66,9 @@ public sealed class InventoryCompositionTests
                 Assert.DoesNotContain("InventoryAccess", text, StringComparison.Ordinal);
             }
 
-            if (relative is not "SignPort.Core/Signing.cs")
+            // The selection provider (ADR-0021) lists certificates for the native window only, after consent;
+            // it answers no browser request and nothing wires the service to the dispatcher (SelectionArchitectureTests).
+            if (relative is not ("SignPort.Core/Signing.cs" or "SignPort.Cryptography/SelectionCertificates.cs"))
             {
                 Assert.DoesNotContain("new CertificateCatalog(", text, StringComparison.Ordinal);
             }

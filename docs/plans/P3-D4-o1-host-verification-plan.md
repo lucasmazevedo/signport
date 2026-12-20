@@ -8,7 +8,7 @@ Goal: show that the executable that would ship composes no catalog and refuses t
 
 | # | Check | How | Kind |
 |---|---|---|---|
-| A1 | The host composes no `CertificateCatalog` and passes `InventoryAccess.Refused` | `InventoryCompositionTests` (source rules: only `Program.cs` builds the dispatcher, only `Signing.cs` builds a catalog, the token appears only in two files) | automated, every CI run |
+| A1 | The host composes no `CertificateCatalog` and passes `InventoryAccess.Refused` | `InventoryCompositionTests` (source rules: only `Program.cs` builds the dispatcher, only `Signing.cs` and the selection provider `SelectionCertificates.cs` (the native window of ADR-0021, unreachable from the dispatcher) build a catalog, the token appears only in two files) | automated, every CI run |
 | A2 | `listCertificates` and `readCertificate` are answered `ORIGIN_DENIED` in protocol 1 and 2, and are listed in no capability list | `InventoryRefusalTests` (Core) | automated |
 | A3 | The same through the real process | `NativeHostTests` on the Windows job against the CI build output | automated, Windows CI only; **build output, not a signed artifact** |
 | A4 | The session stays open after the refusal and serves the next request | A3 plus `InventoryRefusalTests` | automated |
