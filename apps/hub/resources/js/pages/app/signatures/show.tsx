@@ -90,7 +90,7 @@ export default function SignatureShow({ request, timeline }: Props) {
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-w-0 space-y-6">
           {open ? (
-            <PdfViewer previewHref={`${path}/documento`} downloadHref={`${path}/documento`} name={request.name} />
+            <PdfViewer previewHref={`${path}/documento`} downloadHref={`${path}/arquivo`} name={request.name} />
           ) : null}
           {open ? (
             <section aria-labelledby="metodos">

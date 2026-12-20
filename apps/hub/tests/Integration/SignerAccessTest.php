@@ -107,7 +107,15 @@ it('treats a malformed or unknown request id as not found', function (string $id
         ->and(sigRefusal(fn () => sigAccess()->content($this->signer, $id)))->toBe(Refusal::NotFound);
 })->with(['not-a-uuid', '01A29147-FC86-7D78-B43C-1AECBF552072', '01a29147-fc86-7d78-b43c-1aecbf552072', "'; DROP TABLE users; --"]);
 
+it('does not call a request of an administrator in a tenant that is not theirs their own', function (): void {
+    $admin = Domain::user('other-admin@example.test');
+    $membership = Domain::member($this->a->tenant, $admin, 'admin');
+    $request = app(SigningWorkflow::class)->createRequest($this->a->actor(), $this->other->version->id, $membership, Purpose::DocumentSignature);
+    expect(sigAccess()->find($admin, $request)->ownDocument)->toBeFalse();
+});
+
 it('lists the person own signing of their own document as their own', function (): void {
+    DB::table('tenants')->where('id', $this->a->tenant)->update(['kind' => 'personal', 'owner_user_id' => $this->a->user]);
     $own = app(SigningWorkflow::class)->createRequest($this->a->actor(), $this->other->version->id, $this->a->membership, Purpose::ReportSignature);
     $mine = sigAccess()->assigned($this->a->user);
     expect($mine)->toHaveCount(1)
@@ -118,10 +126,12 @@ it('lists the person own signing of their own document as their own', function (
 });
 
 it('records the preview of the bound version in the audit without a file name, as the signer', function (): void {
-    sigAccess()->content($this->signer, $this->request);
+    sigAccess()->content($this->signer, $this->request, 'preview');
     $event = DB::table('audit_events')->where('event_type', 'document.downloaded')->orderByDesc('id')->first();
     expect($event->actor_id)->toBe($this->signer)
         ->and($event->actor_type)->toBe('user')
         ->and($event->tenant_id)->toBe($this->a->tenant)
+        ->and($event->target_id)->toBe($this->doc->version->id)
+        ->and(json_decode((string) $event->details, true)['kind'])->toBe('preview')
         ->and(json_encode($event))->not->toContain('contrato');
 });

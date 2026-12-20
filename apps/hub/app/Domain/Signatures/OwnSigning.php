@@ -8,12 +8,12 @@ declare(strict_types=1);
 namespace App\Domain\Signatures;
 
 use App\Domain\DomainRefused;
+use App\Domain\Refusal;
 use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\TenantContext;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use Illuminate\Database\Connection;
-use Illuminate\Database\QueryException;
 
 /**
  * "Assinar este documento": the owner of a document asks to sign one exact version themselves. It reuses the request
@@ -38,11 +38,11 @@ final readonly class OwnSigning
         }
         try {
             return $this->workflow->createRequest($actor, $versionId, $membershipId, $purpose);
-        } catch (QueryException $problem) {
-            // The other submission won the race: its request is the one.
-            $winner = ($problem->errorInfo[0] ?? null) === '23505' ? $this->open($actor->tenantId, $versionId, $membershipId) : null;
+        } catch (DomainRefused $refused) {
+            // The other submission won the race (one open request per version and signer): its request is the one.
+            $winner = $refused->refusal === Refusal::Conflict ? $this->open($actor->tenantId, $versionId, $membershipId) : null;
 
-            return $winner ?? throw $problem;
+            return $winner ?? throw $refused;
         }
     }
 

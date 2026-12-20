@@ -104,6 +104,11 @@ $fileController = 'app/Http/Controllers/Web/Documents/DocumentFileController.php
 $pagesController = 'app/Http/Controllers/Web/Documents/DocumentsController.php';
 $homeController = 'app/Http/Controllers/Web/Account/HomeController.php';
 $workerController = 'app/Http/Controllers/Web/Documents/PdfWorkerController.php';
+$tenantContext = 'app/Domain/Tenancy/TenantContext.php';
+$signerAccess = 'app/Domain/Signatures/SignerAccess.php';
+// OwnSigning::resolve repeats the administrator and archived checks that SigningWorkflow::createRequest makes again under
+// its own lock; mutating the first only re-raises the refusal of the second, so no mutant of it is kept (equivalent).
+$signerTests = ['tests/Integration/SignerAccessTest.php', 'tests/Integration/DocumentIntakeTest.php', 'tests/Integration/OwnSigningTest.php', 'tests/Integration/SignaturesHttpTest.php'];
 $postSize = 'app/Http/Middleware/ValidatePostSizeExceptUploads.php';
 $access = 'app/Domain/Documents/DocumentAccess.php';
 $denyPolicy = 'app/Domain/Documents/DenyApplicationDocuments.php';
@@ -423,6 +428,10 @@ $mutations = [
     [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
     // MVP-2 documents: ownership and tenant, authorization, limits, integrity and immutability.
+    [$tenantContext, "return \$membership->role === 'admin' ? \$membership : throw DomainRefused::notFound();", 'return $membership;', $signerTests],
+    [$signerAccess, "if (\$request->string('status') !== 'open') {\n                throw DomainRefused::notFound();", "if (false) {\n                throw DomainRefused::notFound();", $signerTests],
+    [$signerAccess, "WHERE r.id = ? AND m.user_id = ? AND m.status = 'active' FOR SHARE OF t, m, r", "WHERE r.id = ? AND ? IS NOT NULL AND m.status = 'active' FOR SHARE OF t, m, r", $signerTests],
+    [$signerAccess, "t.status = 'active' \"", 't.status IS NOT NULL "', $signerTests],
     [$intake, '$this->access->authorize($actor, DocumentOperation::Create);', '$this->access->authorize($actor, DocumentOperation::Read);', $documentTests],
     [$intake, "if (\$row->nullableString('archived_at') !== null) {\n            throw DomainRefused::conflict('the document is archived');", "if (false) {\n            throw DomainRefused::conflict('the document is archived');", $documentTests],
     [$intake, 'if ($declaredBytes !== null && $declaredBytes !== $stored->sizeBytes) {', 'if (false) {', $documentTests],

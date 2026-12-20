@@ -19,6 +19,7 @@ use App\Domain\Tenancy\TenantContext;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Str;
 
 /**
@@ -50,19 +51,32 @@ final readonly class SigningWorkflow
                 ."WHERE m.tenant_id = ? AND m.id = ? AND m.status = 'active' AND u.status = 'active' FOR SHARE OF m, u",
                 [$actor->tenantId, $signerMembershipId],
             );
+            // The document is held FOR SHARE while the request is written, so that archiving (which takes it FOR NO KEY
+            // UPDATE and looks for open requests) cannot slip between this check and the insert.
             $version = $this->database->selectOne(
-                'SELECT 1 FROM document_versions WHERE tenant_id = ? AND id = ? AND immutable_at IS NOT NULL',
+                'SELECT d.archived_at FROM document_versions v JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id '
+                .'WHERE v.tenant_id = ? AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d',
                 [$actor->tenantId, $versionId],
             );
             if ($signer === null || $version === null) {
                 throw DomainRefused::notFound();
             }
+            if (Row::of($version)->nullableString('archived_at') !== null) {
+                throw DomainRefused::conflict('the document is archived');
+            }
             $id = (string) Str::uuid7();
-            $this->database->insert(
-                'INSERT INTO signing_requests (id, tenant_id, document_version_id, signer_membership_id, purpose_code, policy, status) '
-                ."VALUES (?, ?, ?, ?, ?, 'icpbr-pades-rb', 'open')",
-                [$id, $actor->tenantId, $versionId, $signerMembershipId, $purpose->value],
-            );
+            try {
+                $this->database->insert(
+                    'INSERT INTO signing_requests (id, tenant_id, document_version_id, signer_membership_id, purpose_code, policy, status) '
+                    ."VALUES (?, ?, ?, ?, ?, 'icpbr-pades-rb', 'open')",
+                    [$id, $actor->tenantId, $versionId, $signerMembershipId, $purpose->value],
+                );
+            } catch (QueryException $problem) {
+                // One open request per version and signer (migration 000030): a refusal a person can act on, not a 500.
+                throw ($problem->errorInfo[0] ?? null) === '23505'
+                    ? DomainRefused::conflict('this version already has an open request for this signer')
+                    : $problem;
+            }
             $this->audit->record(AuditEvent::SigningRequestCreated, ActorType::User, $id, [], $actor->userId, $actor->tenantId);
 
             return $id;

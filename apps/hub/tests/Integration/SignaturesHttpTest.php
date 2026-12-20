@@ -135,7 +135,8 @@ it('lets an invited signer open its request and the bound version, and nothing e
     // The page props carry no tenant, no other document and no other person.
     $json = json_encode($props);
     expect($json)->not->toContain('Segredo')->not->toContain($this->anaActor->tenantId)->not->toContain('ana@example.test');
-    // Every direct request for the library of that tenant is a miss; the person's own workspace is untouched.
+    // The web routes always act in the person's own workspace, so these are misses by construction; the library of the
+    // inviting tenant is closed to a signer at the domain level (SignerAccessTest, DocumentIntakeTest).
     foreach (["/documentos/{$this->doc->documentId}", "/documentos/{$this->other->documentId}",
         "/documentos/{$this->doc->documentId}/versoes/1/arquivo", "/documentos/{$this->doc->documentId}/versoes/1/visualizar"] as $path) {
         expect(sg('GET', $path)->getStatusCode())->toBe(404);
@@ -163,6 +164,25 @@ it('lets the signer withdraw, and stops serving the document afterwards', functi
         ->and(sg('GET', "/assinaturas/$request/documento")->getStatusCode())->toBe(404);
     // Withdrawing again changes nothing and is not an error page.
     expect(sg('POST', "/assinaturas/$request/cancelar")->getStatusCode())->toBe(303);
+});
+
+it('never says a request was cancelled when it had already been closed', function (): void {
+    $request = sgInvite();
+    sgSignIn('bia@example.test');
+    DB::table('signing_requests')->where('id', $request)->update(['status' => 'closed']);
+    $response = sg('POST', "/assinaturas/$request/cancelar");
+    expect($response->getStatusCode())->toBe(303)
+        ->and(DB::table('signing_requests')->where('id', $request)->value('status'))->toBe('closed')
+        ->and(session('status'))->not->toBe('Solicitação cancelada.');
+});
+
+it('serves the bound version as a download too, and tells the audit which of the two it was', function (): void {
+    $request = sgInvite();
+    sgSignIn('bia@example.test');
+    expect(sg('GET', "/assinaturas/$request/documento")->getStatusCode())->toBe(200)
+        ->and(sg('GET', "/assinaturas/$request/arquivo")->getStatusCode())->toBe(200);
+    $kinds = DB::table('audit_events')->where('event_type', 'document.downloaded')->orderBy('id')->pluck('details')->map(fn ($m) => json_decode((string) $m, true)['kind'] ?? null)->all();
+    expect($kinds)->toBe(['preview', 'download']);
 });
 
 it('refuses asking to sign without a session, with a missing version and for someone else document', function (): void {

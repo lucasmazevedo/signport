@@ -14,6 +14,7 @@ Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', '
     Route::whereUuid(['signing', 'document'])->group(function (): void {
         Route::get('/assinaturas/{signing}', [SignaturesController::class, 'show']);
         Route::get('/assinaturas/{signing}/documento', [SignaturesController::class, 'preview']);
+        Route::get('/assinaturas/{signing}/arquivo', [SignaturesController::class, 'download']);
         Route::post('/assinaturas/{signing}/cancelar', [SignaturesController::class, 'cancel']);
         Route::post('/documentos/{document}/versoes/{number}/assinatura', [SignaturesController::class, 'store'])->whereNumber('number');
     });

@@ -65,12 +65,22 @@ final readonly class SignaturesController
 
     public function preview(Request $request, string $signing): HttpResponse
     {
+        return $this->deliver($request, $signing, 'preview');
+    }
+
+    private function deliver(Request $request, string $signing, string $kind): HttpResponse
+    {
         try {
-            return DocumentFileController::response($this->signer->content(RequireWebUser::profile($request)['id'], $signing));
+            return DocumentFileController::response($this->signer->content(RequireWebUser::profile($request)['id'], $signing, $kind));
         } catch (StorageProblem $problem) {
             report($problem);
             throw new HttpException(503);
         }
+    }
+
+    public function download(Request $request, string $signing): HttpResponse
+    {
+        return $this->deliver($request, $signing, 'download');
     }
 
     public function cancel(Request $request, string $signing): RedirectResponse
@@ -82,7 +92,9 @@ final readonly class SignaturesController
             if ($refused->refusal !== Refusal::Conflict) {
                 throw $refused;
             }
-            // Already closed or cancelled by someone else: the page shows the state it has now.
+
+            // Not open any more (closed, or cancelled by someone else): say only that, and let the page show its state.
+            return redirect("/assinaturas/$signing", 303)->with('status', 'Esta solicitação já não estava aberta. A situação exibida é a atual.');
         }
 
         return redirect("/assinaturas/$signing", 303)->with('status', 'Solicitação cancelada.');

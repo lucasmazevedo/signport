@@ -31,8 +31,9 @@ use Illuminate\Database\Connection;
 final readonly class SignerAccess
 {
     private const string ASSIGNED = 'SELECT r.id, r.tenant_id, r.status, r.purpose_code, v.version_number, v.size_bytes, v.immutable_at, d.file_name, '
-        .'(m.role = \'admin\') AS own '
+        .'COALESCE(t.owner_user_id = m.user_id, false) AS own '
         .'FROM signing_requests r '
+        ."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
         .'JOIN tenant_memberships m ON m.tenant_id = r.tenant_id AND m.id = r.signer_membership_id '
         .'JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
         .'JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id ';
@@ -49,13 +50,13 @@ final readonly class SignerAccess
      *
      * @return list<AssignedRequest>
      */
-    public function assigned(string $userId, int $limit = 100): array
+    public function assigned(string $userId, int $limit = 200): array
     {
         return Locks::decision($this->database, function () use ($userId, $limit): array {
             $this->requireActiveUser($userId);
             $rows = $this->database->select(
-                self::ASSIGNED."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
-                ."WHERE m.user_id = ? AND m.status = 'active' ORDER BY r.id DESC LIMIT ".max(1, min(200, $limit)),
+                // Open requests first: a long history never pushes a pending one out of the page.
+                self::ASSIGNED."WHERE m.user_id = ? AND m.status = 'active' ORDER BY (r.status = 'open') DESC, r.id DESC LIMIT ".max(1, min(500, $limit)),
                 [$userId],
             );
 
@@ -73,9 +74,13 @@ final readonly class SignerAccess
      * The bytes of the exact version the request is bound to, while the request is open for this person. Another version
      * of the same document is not reachable from here.
      */
-    public function content(string $userId, string $requestId): VersionContent
+    public function content(string $userId, string $requestId, string $kind = 'download'): VersionContent
     {
-        return Locks::decision($this->database, function () use ($userId, $requestId): VersionContent {
+        if (! in_array($kind, ['download', 'preview'], true)) {
+            throw new \InvalidArgumentException('unknown kind of read');
+        }
+
+        return Locks::decision($this->database, function () use ($userId, $requestId, $kind): VersionContent {
             $request = Row::of($this->lockedRow($userId, $requestId));
             if ($request->string('status') !== 'open') {
                 throw DomainRefused::notFound();
@@ -87,7 +92,7 @@ final readonly class SignerAccess
                 [$request->string('tenant_id'), $requestId],
             ) ?? throw DomainRefused::notFound());
             $bytes = $this->storage->read($version->string('storage_ref'), $version->string('sha256'), $version->int('size_bytes'));
-            $this->audit->record(AuditEvent::DocumentDownloaded, ActorType::User, $version->string('id'), ['kind' => 'preview'], $userId, $request->string('tenant_id'));
+            $this->audit->record(AuditEvent::DocumentDownloaded, ActorType::User, $version->string('id'), ['kind' => $kind], $userId, $request->string('tenant_id'));
 
             return new VersionContent($bytes, $version->string('sha256'), $version->int('version_number'), FileName::download($version->string('file_name'), $version->int('version_number')));
         });
@@ -132,11 +137,14 @@ final readonly class SignerAccess
         if (preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/', $requestId) !== 1) {
             throw DomainRefused::notFound();
         }
+        // Tenant, then user, then membership and request: the order the rest of the domain locks in. The tenant is
+        // read first without a lock only to know which row to lock; the joined read below re-checks it.
+        $tenant = $this->database->selectOne('SELECT tenant_id FROM signing_requests WHERE id = ?', [$requestId]) ?? throw DomainRefused::notFound();
+        $this->database->selectOne("SELECT 1 FROM tenants WHERE id = ? AND status = 'active' FOR SHARE", [Row::of($tenant)->string('tenant_id')]) ?? throw DomainRefused::notFound();
         $this->requireActiveUser($userId);
 
         return $this->database->selectOne(
-            self::ASSIGNED."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
-            ."WHERE r.id = ? AND m.user_id = ? AND m.status = 'active' FOR SHARE OF t, m, r",
+            self::ASSIGNED."WHERE r.id = ? AND m.user_id = ? AND m.status = 'active' FOR SHARE OF t, m, r",
             [$requestId, $userId],
         ) ?? throw DomainRefused::notFound();
     }

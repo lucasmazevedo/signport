@@ -84,7 +84,9 @@ it('has one writer for authorizations and one for the audit log', function (): v
 
 // The status enum is the one read model the signer's status page may show; nothing else of these namespaces.
 // The only classes of the signing domain the HTTP layer may name: a display enum and the narrow entry points of MVP-4a
-// (a signer's own request, and the owner's "sign this document"). Everything that creates, starts or revokes stays out.
+// (a signer's own request, and the owner's "sign this document"). They are facades: the one request they create is the
+// person's own, and the one thing they cancel is the person's own request. Starting an attempt, the Engine and the
+// authorization writes are reached by no other class of the signing domain from the HTTP layer.
 const HTTP_SIGNATURE_ENTRY_POINTS = [
     'App\Domain\Signatures\AttemptStatus', 'App\Domain\Signatures\AssignedRequest',
     'App\Domain\Signatures\SignerAccess', 'App\Domain\Signatures\OwnSigning',
@@ -258,7 +260,7 @@ it('keeps the signature routes behind the same guard and pins their paths', func
     expect($source)->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf', 'signport.web-user'])->group(")
         ->and(preg_match_all('/^Route::/m', $source))->toBe(1)
         ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
-            'GET /assinaturas', 'GET /assinaturas/{signing}', 'GET /assinaturas/{signing}/documento',
+            'GET /assinaturas', 'GET /assinaturas/{signing}', 'GET /assinaturas/{signing}/documento', 'GET /assinaturas/{signing}/arquivo',
             'POST /assinaturas/{signing}/cancelar', 'POST /documentos/{document}/versoes/{number}/assinatura',
         ]);
 });
