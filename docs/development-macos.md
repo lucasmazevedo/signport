@@ -44,6 +44,7 @@ Valores de desenvolvimento (sem segredos reais; o `.env` está no `.gitignore`):
 | `SIGNPORT_CONSOLE_ORIGIN` | `https://console.signport.test` | vazio = Console em `/console` do mesmo host |
 | `SIGNPORT_API_ORIGIN` | `https://api.signport.test` | API pública (`/api/v1`, só bearer); hoje `GET /api/v1/application` |
 | `SIGNPORT_REGISTRATION` | `open` | `closed` (padrão) ou `open` |
+| `SIGNPORT_DEPLOYMENT` | `self_hosted` | sem padrão; `self_hosted` ou `cloud`, gravado na inicialização |
 | `SIGNPORT_DEVELOPMENT_NOTICE` | `true` | faixa "Ambiente de desenvolvimento" |
 | `DB_*` | saída de `pg18.sh env` | |
 | `MAIL_HOST` / `MAIL_PORT` | `127.0.0.1` / `1025` | Mailpit |
@@ -53,6 +54,16 @@ Valores de desenvolvimento (sem segredos reais; o `.env` está no `.gitignore`):
 mkdir -p -m 700 ~/.local/share/signport-dev/{keyring,recovery,sealing,hmac,documents}
 php artisan migrate && php artisan signport:installation:init
 ```
+
+`signport:installation:init` grava o deployment. Sem `SIGNPORT_DEPLOYMENT` válido ele se recusa a rodar, e o Hub responde `503` a toda requisição enquanto o valor configurado não for o gravado. Instalação de desenvolvimento criada antes dessa gravação (uma vez, com `SIGNPORT_DEPLOYMENT=self_hosted` no `.env`):
+
+```sh
+php artisan migrate && php artisan signport:installation:record-deployment self_hosted
+```
+
+O valor gravado não muda. Para trocar, recrie o banco de desenvolvimento.
+
+Banco que já rodou uma versão anterior da migração `2026_12_20_000021` (criado a partir do branch do MVP-3 antes do merge) não recebe os gatilhos novos com `migrate`: recrie-o com `php artisan migrate:fresh && php artisan signport:installation:init` (apaga os dados sintéticos; limpe também os diretórios de chaves e de estado de recuperação dessa instalação).
 
 ## 5. Domínios (Valet)
 ```sh

@@ -28,6 +28,7 @@ use App\Console\Commands\Keys\RotateKey;
 use App\Console\Commands\PruneAudit;
 use App\Console\Commands\PurgeCompromisedSecrets;
 use App\Console\Commands\Reconcile;
+use App\Console\Commands\RecordDeployment;
 use App\Console\Commands\RecoverAfterRestore;
 use App\Console\Commands\RotateSecret;
 use App\Console\Commands\ShowInstallation;
@@ -48,6 +49,7 @@ use App\Http\Middleware\RequireAuthorizationAction;
 use App\Http\Middleware\RequireCsrfToken;
 use App\Http\Middleware\RequireDeveloperAccess;
 use App\Http\Middleware\RequireIssuerHost;
+use App\Http\Middleware\RequireRecordedDeployment;
 use App\Http\Middleware\RequireScope;
 use App\Http\Middleware\RequireSession;
 use App\Http\Middleware\RequireWebUser;
@@ -84,6 +86,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
         ($configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]))->group(__DIR__.'/../routes/documents.php');
         // The signatures of the App (MVP-4a).
         ($configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]))->group(__DIR__.'/../routes/signatures.php');
+        // The hosted signing link: the address of MVP-3 (`/sign/{request}`).
+        ($configured ? Route::domain($surfaces->appHostname()) : Route::middleware([]))->group(__DIR__.'/../routes/sign.php');
         $consoleRoutes = $configured ? Route::domain($surfaces->consoleHostname())->prefix($surfaces->consolePrefix()) : Route::prefix('/console');
         $consoleRoutes->group(__DIR__.'/../routes/console-surface.php');
         // The public API has its own host (or the issuer's), and its own guard on top of the route's domain.
@@ -119,6 +123,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
         SuspendAuthority::class,
         CreateAccount::class,
         RunOutbox::class,
+        RecordDeployment::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         // Explicit global stack. No input trimming or null conversion (signed bytes must not be altered),
@@ -129,6 +134,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
             ValidatePostSizeExceptUploads::class,
             LimitRequestBody::class,
             RefuseMethodOverride::class,
+            RequireRecordedDeployment::class,
         ]);
         $middleware->group('signport.session', [EncryptCookies::class, AddQueuedCookiesToResponse::class, StartMinimalSession::class]);
         // The React surfaces: their headers, then the Inertia page protocol. Run after the session has started.

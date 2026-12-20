@@ -429,10 +429,12 @@ it('reads access again under locks: a suspension, deactivation or removal that l
     }
     lockedWaiters(count($children));
     $this->other->exec('COMMIT');
+    // Suspension is the one that leaves revocation to the owner; nothing else gets through it.
+    $revokes = $change === 'workspace';
     foreach ($children as $action => $child) {
-        expect($child->line())->toBe('ok forbidden', $action);
+        expect($child->line())->toBe($revokes && $action === 'revoke' ? 'ok done' : 'ok forbidden', $action);
     }
-    expect(DB::table('application_credentials')->where('status', 'active')->count())->toBe(1)
+    expect(DB::table('application_credentials')->where('status', 'active')->count())->toBe($revokes ? 0 : 1)
         ->and(DB::table('applications')->count())->toBe(1)
         ->and(DB::table('applications')->value('status'))->toBe('active');
 })->with(['developer access', 'membership', 'workspace', 'account']);

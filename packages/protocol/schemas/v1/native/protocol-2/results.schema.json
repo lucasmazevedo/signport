@@ -110,7 +110,7 @@
       "$ref": "../results.schema.json#/$defs/SignHashResult"
     },
     "SelectCertificateResult": {
-      "description": "The user selected one certificate. Minimal disclosure by construction: nothing here identifies the holder beyond a masked label, and there is no fingerprint, DER, chain, serial number, issuer or holder name member (the schema is closed). 'selectionId' is a random correlation handle created in the host process that showed the window: it is NOT a credential, authorizes no signature and proves no identity, and no component validates it later. The label is a display text with the document number masked by the host; the schema only refuses digit runs of seven or more and a formatted CPF as a backstop, it cannot check that masking was applied (that is runtime behavior). Failures use existing codes and change nothing: CONSENT_DECLINED (cancel, close or expiry of the window, at most 120 seconds), NATIVE_DISCONNECTED (the connection ended first), INSTANCE_UNTRUSTED (no trust record for the origin, or it was removed or replaced before the answer was released), CERT_NOT_FOUND (no eligible certificate to offer), INVALID_MESSAGE (a request outside this contract), INTERNAL_ERROR (store or provider failure, or another native window already being shown: retry is the user's decision).",
+      "description": "Identify purpose only (ADR-0021). The user selected one certificate. Minimal disclosure by construction: nothing here identifies the holder beyond a masked label, and there is no fingerprint, DER, chain, serial number, issuer or holder name member (the schema is closed). 'selectionId' is a random correlation handle created in the host process that showed the window: it is NOT a credential, authorizes no signature and proves no identity, and no component validates it later. The label is a display text with the document number masked by the host; the schema only refuses digit runs of seven or more and a formatted CPF as a backstop, it cannot check that masking was applied (that is runtime behavior). Failures use existing codes and change nothing: CONSENT_DECLINED (cancel, close or expiry of the window, at most 120 seconds), NATIVE_DISCONNECTED (the connection ended first), INSTANCE_UNTRUSTED (no trust record for the origin, or it was removed or replaced before the answer was released), CERT_NOT_FOUND (no eligible certificate to offer), INVALID_MESSAGE (a request outside this contract), INTERNAL_ERROR (store or provider failure, or another native window already being shown: retry is the user's decision).",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -153,6 +153,27 @@
               }
             ]
           }
+        }
+      }
+    },
+    "SelectSigningCertificateResult": {
+      "description": "The user selected one certificate for an authorized signing request and consented to release it (ADR-0022). Only the leaf DER, the intermediates and a correlation handle: no fingerprint or certificate hash (the Hub derives it and never trusts a supplied one), no label, no serial, issuer or holder fields outside the DER, no inventory. The DER contains personal data and allows correlation; nothing here is anonymized. The intermediates are at most 10 and never a self-signed root (omitting a root is runtime behavior; the schema bounds the count and the size). Trust in this material is decided by the Hub and the Engine, which treat it as untrusted; possession of the private key is established only by the later signature verification. Failures use existing codes and disclose nothing: CONSENT_DECLINED, NATIVE_DISCONNECTED, INSTANCE_UNTRUSTED, AUTHORIZATION_INVALID, AUTHORIZATION_EXPIRED, ORIGIN_DENIED, CERT_NOT_FOUND, INVALID_MESSAGE, INTERNAL_ERROR (which a UI must not read as definitely busy). Which of the two select results applies is decided by the request purpose, not by this schema.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selectionId",
+        "certificateDerB64",
+        "chainDerB64"
+      ],
+      "properties": {
+        "selectionId": {
+          "$ref": "../../common.schema.json#/$defs/Uuid"
+        },
+        "certificateDerB64": {
+          "$ref": "../../common.schema.json#/$defs/DerBase64"
+        },
+        "chainDerB64": {
+          "$ref": "../../common.schema.json#/$defs/CertificateChain"
         }
       }
     }

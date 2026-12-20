@@ -10,9 +10,8 @@ info:
     internal Engine API (`engine.v1.yaml`) and **not** the local authorization API
     (`hub-authorization.v1.yaml`): nothing here reaches the Engine, the native host or a certificate.
 
-    **Availability.** Every operation carries `x-signport-availability`: `implemented` (served by this release) or
-    `planned-part-b` (specified here so that integrations can be designed; the Hub answers 404 until it ships).
-    Do not call a planned operation in production code.
+    **Availability.** Every operation carries `x-signport-availability`; every one of this version is `implemented`.
+    A signing request can be created, read and cancelled; signing itself by the invited person is not available yet.
 
     **Authentication.** `Authorization: Bearer sp_sandbox_<credential_id>_<secret>`. The secret has 256 random bits,
     is shown once when the credential is created in the Console and is stored only as a SHA-256. A credential
@@ -115,7 +114,7 @@ paths:
         when a request is prepared, and a refusal there is shown as "document cannot be signed"). The file name is
         private metadata and is never part of a consent manifest, a webhook or a log.
         Intake is done by the shared document service of the App; this operation adds no storage of its own.
-      x-signport-availability: planned-part-b
+      x-signport-availability: implemented
       x-signport-scope: documents:write
       security:
         - applicationCredential: []
@@ -170,7 +169,7 @@ paths:
       operationId: getDocument
       summary: Read a document created by this application
       description: An application sees only documents it created. Any other document is 404.
-      x-signport-availability: planned-part-b
+      x-signport-availability: implemented
       x-signport-scope: documents:read
       parameters:
         - $ref: '#/components/parameters/CorrelationId'
@@ -197,7 +196,7 @@ paths:
       operationId: addDocumentVersion
       summary: Add an immutable version to a document
       description: Same body rules as `createDocument`. Earlier versions never change; a request names one version.
-      x-signport-availability: planned-part-b
+      x-signport-availability: implemented
       x-signport-scope: documents:write
       parameters:
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
@@ -249,7 +248,7 @@ paths:
         signing URL leads to a page that says so.
         An entitlement check runs before creation; an installation that has no usable entitlement provider refuses
         new requests with 503 `SERVICE_UNAVAILABLE`. Entitlement is never a security check.
-      x-signport-availability: planned-part-b
+      x-signport-availability: implemented
       x-signport-scope: requests:write
       parameters:
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
@@ -297,7 +296,7 @@ paths:
       operationId: getSigningRequest
       summary: Read a signing request created by this application
       description: Never returns the signing URL, the invitation token or the intended e-mail address.
-      x-signport-availability: planned-part-b
+      x-signport-availability: implemented
       x-signport-scope: requests:read
       parameters:
         - $ref: '#/components/parameters/CorrelationId'
@@ -327,7 +326,7 @@ paths:
         Idempotent: cancelling a request that is already `cancelled` answers 200 with the current state. A request
         in a terminal state other than `cancelled` answers 409 `CONFLICT`. A request that is being signed right now
         cannot be cancelled by the application (409 `CONFLICT`); it ends by itself.
-      x-signport-availability: planned-part-b
+      x-signport-availability: implemented
       x-signport-scope: requests:write
       parameters:
         - $ref: '#/components/parameters/CorrelationId'
@@ -361,7 +360,7 @@ paths:
         is unsure whether a call succeeded calls it again and uses the URL with the greatest `issued_at` (the Hub
         serializes the calls on the request, so `issued_at` orders them; a slow earlier call can never end a later one). It needs the `requests:write` scope and
         a request of the credential's own application. A replay of the creation never calls it for you.
-      x-signport-availability: planned-part-b
+      x-signport-availability: implemented
       x-signport-scope: requests:write
       parameters:
         - $ref: '#/components/parameters/CorrelationId'
