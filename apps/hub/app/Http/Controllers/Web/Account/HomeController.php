@@ -10,7 +10,6 @@ namespace App\Http\Controllers\Web\Account;
 use App\Domain\Documents\DocumentLibrary;
 use App\Domain\DomainRefused;
 use App\Domain\Refusal;
-use App\Domain\Signatures\AssignedRequest;
 use App\Domain\Signatures\SignerAccess;
 use App\Http\Controllers\Web\Documents\ActingUser;
 use App\Http\Controllers\Web\Documents\DocumentsController;
@@ -41,7 +40,7 @@ final readonly class HomeController
             $counts = ['open' => 0, 'archived' => 0];
         }
 
-        $pending = count(array_filter($this->signer->assigned(RequireWebUser::profile($request)['id']), static fn (AssignedRequest $r): bool => $r->status === 'open'));
+        $pending = $this->signer->pendingCount(RequireWebUser::profile($request)['id']);
 
         return Inertia::render('app/home', ['recent' => $recent, 'counts' => $counts, 'pendingSignatures' => $pending, 'limits' => DocumentsController::limits()]);
     }

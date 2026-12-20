@@ -101,3 +101,14 @@ it('does not give a caller the request of another signer, and does not hide a re
     expect(raceSign($this->hub, $this->a, $this->docA->documentId, 2)->line())->toBe('refused conflict')
         ->and(DB::table('signing_requests')->count())->toBe(2);
 });
+
+it('passes on the refusal of a document archived after it was first read', function (): void {
+    $this->other->beginTransaction();
+    $this->other->prepare('UPDATE documents SET archived_at = clock_timestamp() WHERE id = ?')->execute([$this->docA->documentId]);
+    $child = raceSign($this->hub, $this->a, $this->docA->documentId, 1);
+    raceWaiting(1);
+    $this->other->commit();
+    expect($child->line())->toBe('refused conflict')
+        ->and(DB::table('signing_requests')->count())->toBe(0)
+        ->and(DB::table('audit_events')->where('event_type', 'signing_request.created')->count())->toBe(0);
+});

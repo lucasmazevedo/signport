@@ -113,9 +113,11 @@ function httpReferencesOf(string $source): array
         explode(',', $m[2]),
     )), $source);
     preg_match_all('/App\\\\Domain\\\\[A-Za-z0-9_\\\\]*[A-Za-z0-9_]/i', $source, $found);
+    // Importing a parent of a forbidden namespace would let the rest of the name be written in pieces.
+    preg_match_all('/^use\s+\\\\?(App(?:\\\\Domain(?:\\\\LocalAuthorization)?)?)\s*(?:as\s+\w+\s*)?;/mi', $source, $parents);
     $allowed = array_map(strtolower(...), HTTP_SIGNATURE_ENTRY_POINTS);
 
-    return array_values(array_unique(array_filter($found[0], static function (string $name) use ($allowed): bool {
+    return array_values(array_unique([...$parents[1], ...array_filter($found[0], static function (string $name) use ($allowed): bool {
         $lower = strtolower($name);
         foreach (HTTP_FORBIDDEN_NAMESPACES as $namespace) {
             $namespace = strtolower($namespace);
@@ -125,7 +127,7 @@ function httpReferencesOf(string $source): array
         }
 
         return false;
-    })));
+    })]));
 }
 
 /** @return iterable<string> */
@@ -151,6 +153,9 @@ it('sees a forbidden reference in every way of writing it', function (string $so
     'same prefix' => ['app(\\App\\Domain\\Signatures\\OwnSigningAdmin::class);', 'App\\Domain\\Signatures\\OwnSigningAdmin'],
     'namespace' => ['use App\\Domain\\Signatures;', 'App\\Domain\\Signatures'],
     'engine' => ['new \\App\\Domain\\Engine\\StartAttempt;', 'App\\Domain\\Engine\\StartAttempt'],
+    'parent alias' => ['use App\\Domain as D;', 'App\\Domain'],
+    'parent' => ['use App\\Domain;', 'App\\Domain'],
+    'root alias' => ['use App as A;', 'App'],
 ]);
 
 it('lets the named entry points through', function (): void {
@@ -178,17 +183,26 @@ it('has no domain class whose name only starts like an entry point', function ()
     }
 });
 
-// Who acts is established by authentication: the HTTP layer builds an Actor in these three places only, each from the
-// session's user and a tenant read from the server's records.
-it('builds a domain actor in the HTTP layer only where the signed-in user is resolved', function (): void {
-    $builders = [];
+// Who acts is established by authentication: the HTTP layer names the domain Actor in these three places only, each of
+// which takes the user from the session and the tenant from the server's records.
+it('names the domain actor in the HTTP layer only where the signed-in user is resolved', function (): void {
+    $root = dirname(__DIR__, 2).'/';
+    $naming = [];
     foreach (httpSources() as $file) {
-        if (preg_match('/new\s+\\\\?(App\\\\Domain\\\\Tenancy\\\\)?Actor\s*\(/', (string) file_get_contents($file)) === 1) {
-            $builders[] = basename($file);
+        $source = (string) preg_replace('/\\\\+/', '\\', (string) file_get_contents($file));
+        if (preg_match('/Tenancy\\\\Actor\b|Domain\\\\Tenancy\s*(;|\\\\\{| as )/i', $source) === 1) {
+            $naming[] = substr($file, strlen($root));
         }
     }
-    sort($builders);
-    expect($builders)->toBe(['ActingUser.php', 'AttemptStatusController.php', 'ConsentController.php']);
+    sort($naming);
+    expect($naming)->toBe([
+        'app/Http/Controllers/Web/AttemptStatusController.php',
+        'app/Http/Controllers/Web/ConsentController.php',
+        'app/Http/Controllers/Web/Documents/ActingUser.php',
+        // Receives the Actor built by ActingUser, as a type only.
+        'app/Http/Controllers/Web/Documents/DocumentUploadController.php',
+    ]);
+    expect((string) file_get_contents($root.'app/Http/Controllers/Web/Documents/DocumentUploadController.php'))->not->toMatch('/new\s+\\\\?[A-Za-z0-9_\\\\]*Actor\s*\(/');
 });
 
 // Only the dispatcher and the observation path use the preparation client in the domain.
