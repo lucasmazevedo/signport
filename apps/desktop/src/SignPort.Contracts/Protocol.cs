@@ -31,6 +31,12 @@ public static class Actions
 
     /// <summary>Protocol 2 only.</summary>
     public const string RemoveTrust = "removeTrust";
+
+    /// <summary>
+    /// Protocol 2 only (ADR-0021). Its request is validated for conformance with the contract, but this host does not
+    /// implement it yet: it never lists it in its capabilities and answers it DRIVER_UNAVAILABLE.
+    /// </summary>
+    public const string SelectCertificate = "selectCertificate";
 }
 
 /// <summary>The codes of errors.schema.json that this host can emit so far.</summary>

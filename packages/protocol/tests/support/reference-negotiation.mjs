@@ -16,12 +16,13 @@ const RESULTS = {
     getCapabilities: `${S}protocol-2/results.schema.json#/$defs/GetCapabilitiesResult`,
     getTrustStatus: `${S}protocol-2/results.schema.json#/$defs/GetTrustStatusResult`,
     removeTrust: `${S}protocol-2/results.schema.json#/$defs/RemoveTrustResult`,
+    selectCertificate: `${S}protocol-2/results.schema.json#/$defs/SelectCertificateResult`,
   },
 };
 /** Actions each version defines. getVersion exists only in protocol 1. */
 export const ACTIONS = {
   1: ['getVersion', 'getCapabilities', 'listCertificates', 'readCertificate', 'signHash'],
-  2: ['getCapabilities', 'listCertificates', 'readCertificate', 'signHash', 'getTrustStatus', 'removeTrust'],
+  2: ['getCapabilities', 'listCertificates', 'readCertificate', 'signHash', 'getTrustStatus', 'removeTrust', 'selectCertificate'],
 };
 
 const fail = (code, extra = {}) => ({ ok: false, code, close: true, retry: false, ...extra });

@@ -1,0 +1,253 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/native/protocol-2/results.schema.json#/$defs/SelectCertificateResult",
+  "description": "Minimal answer of a user selection (ADR-0021). No fingerprint, DER, chain, serial number, issuer or holder name member exists.",
+  "valid": [
+    {
+      "name": "minimal answer",
+      "data": {
+        "selectionId": "01936f3c-0000-7000-8000-00000000000d",
+        "keyAlgorithm": "RSA",
+        "expiresOn": "2027-06-30",
+        "label": "e-CPF ***.***.789-**"
+      }
+    },
+    {
+      "name": "EC key, label without a number",
+      "data": {
+        "selectionId": "01936f3c-0000-7000-8000-00000000000d",
+        "keyAlgorithm": "EC",
+        "expiresOn": "2027-01-01",
+        "label": "e-CNPJ **.***.***/****-**"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "fingerprint in the answer",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificateSha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "closed result: no fingerprint by default"
+    },
+    {
+      "name": "DER in the answer",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificateDerB64",
+          "value": "MIIBAAAAAAAA"
+        }
+      ],
+      "reason": "closed result: no DER in the minimal answer"
+    },
+    {
+      "name": "chain in the answer",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/chainDerB64",
+          "value": []
+        }
+      ],
+      "reason": "closed result: no chain"
+    },
+    {
+      "name": "serial number in the answer",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/serialNumberHex",
+          "value": "01"
+        }
+      ],
+      "reason": "closed result"
+    },
+    {
+      "name": "issuer in the answer",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/issuer",
+          "value": "AC SINTETICA"
+        }
+      ],
+      "reason": "closed result"
+    },
+    {
+      "name": "holder name in the answer",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/subject",
+          "value": "TITULAR SINTETICO"
+        }
+      ],
+      "reason": "closed result"
+    },
+    {
+      "name": "inventory in the answer",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/certificates",
+          "value": []
+        }
+      ],
+      "reason": "a page never receives an inventory"
+    },
+    {
+      "name": "missing selection id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/selectionId"
+        }
+      ],
+      "reason": "required"
+    },
+    {
+      "name": "selection id not a uuid",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/selectionId",
+          "value": "1"
+        }
+      ],
+      "reason": "canonical UUID"
+    },
+    {
+      "name": "expiry with a time of day",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/expiresOn",
+          "value": "2027-06-30T12:00:00Z"
+        }
+      ],
+      "reason": "date only"
+    },
+    {
+      "name": "expiry impossible month",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/expiresOn",
+          "value": "2027-13-01"
+        }
+      ],
+      "reason": "valid calendar month"
+    },
+    {
+      "name": "label with a run of digits",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": "TITULAR 12345678901"
+        }
+      ],
+      "reason": "an unmasked CPF digit run (backstop; masking itself is runtime behavior)"
+    },
+    {
+      "name": "label with a formatted CPF",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": "TITULAR 123.456.789-09"
+        }
+      ],
+      "reason": "a formatted CPF (backstop)"
+    },
+    {
+      "name": "label with a control character",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": "TITULAR\u0007"
+        }
+      ],
+      "reason": "no control characters"
+    },
+    {
+      "name": "empty label",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": ""
+        }
+      ],
+      "reason": "non empty"
+    },
+    {
+      "name": "label too long",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "reason": "at most 64 characters"
+    },
+    {
+      "name": "unknown key algorithm",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/keyAlgorithm",
+          "value": "DSA"
+        }
+      ],
+      "reason": "closed enum"
+    },
+    {
+      "name": "label with a formatted CNPJ",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": "e-CNPJ 12.345.678/0001-90"
+        }
+      ],
+      "reason": "a formatted CNPJ (backstop)"
+    },
+    {
+      "name": "label with digit groups split by spaces",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": "e-CPF 123 456 789 01"
+        }
+      ],
+      "reason": "a digit run split to evade the backstop"
+    }
+  ]
+}
