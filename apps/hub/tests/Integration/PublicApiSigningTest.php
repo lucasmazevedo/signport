@@ -506,7 +506,9 @@ it('serves no request unless the configured deployment is the recorded one', fun
     foreach ([null, '', 'saas', 'cloud'] as $deployment) {
         config()->set('signport.deployment', $deployment);
         refused(api('GET', 'application', $this->token), 503, 'SERVICE_UNAVAILABLE');
-        expect(test()->get(Hub::ORIGIN.'/.well-known/signport-jwks.json')->getStatusCode())->toBe(503);
+        expect(test()->get(Hub::ORIGIN.'/.well-known/jwks.json')->getStatusCode())->toBe(503);
+        // What matches no route keeps its own answer.
+        expect(test()->get(Hub::ORIGIN.'/nao-existe')->getStatusCode())->toBe(404);
     }
     config()->set('signport.deployment', 'self_hosted');
     api('GET', 'application', $this->token)->assertOk();

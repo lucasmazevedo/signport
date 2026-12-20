@@ -11,21 +11,30 @@ use App\Domain\DomainRefused;
 use App\Domain\Installation\Deployment;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Router;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 use Throwable;
 
 /**
- * No request is served unless the configured deployment is the recorded one; unreadable counts as not recorded. Only
- * HTTP passes here: migration, initialization and recovery are commands.
+ * No route is served unless the configured deployment is the recorded one; unreadable counts as not recorded. A request
+ * that matches no route keeps its 404 or 405: it reaches no application code. Only HTTP passes here: migration,
+ * initialization and recovery are commands.
  */
 final readonly class RequireRecordedDeployment
 {
-    public function __construct(private Deployment $deployment) {}
+    public function __construct(private Deployment $deployment, private Router $router) {}
 
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next): Response
     {
+        try {
+            $this->router->getRoutes()->match($request);
+        } catch (NotFoundHttpException|MethodNotAllowedHttpException) {
+            return $next($request);
+        }
         try {
             $this->deployment->serving();
         } catch (DomainRefused $refused) {
