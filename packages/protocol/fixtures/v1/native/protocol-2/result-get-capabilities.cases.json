@@ -38,6 +38,26 @@
           "futureAction"
         ]
       }
+    },
+    {
+      "name": "browser-launched host (selectCertificate listed, enumeration not listed)",
+      "data": {
+        "digestAlgorithms": [
+          "SHA-256"
+        ],
+        "signatureAlgorithms": [
+          "RSA_PKCS1_V1_5"
+        ],
+        "keyProviders": [],
+        "maxMessageBytes": 262144,
+        "capabilities": [
+          "getCapabilities",
+          "getTrustStatus",
+          "removeTrust",
+          "selectCertificate",
+          "signHash"
+        ]
+      }
     }
   ],
   "invalid": [

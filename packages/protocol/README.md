@@ -89,3 +89,5 @@ Dev dependencies are not distributed with the contracts. `lightningcss` (MPL-2.0
 `tests/support/reference-host-verifier.mjs` and `tests/support/strict-json.mjs` are an executable specification of the native-host authorization checks (including the strict parsing profile and the replay identity) for tests only; they are not the Desktop implementation and perform no online consumption.
 
 `pnpm run fixtures:crypto -- strict` regenerates only the strict-profile vectors; the P0 vector sets are kept byte-for-byte unless explicitly selected (`authorization`, `rsa`, `jcs`).
+
+P3-D4 (ADR-0021): protocol 2 gains `selectCertificate` and the page bridge offers `detect`, `selectCertificate` and `signHash`; `listCertificates` and `readCertificate` are no page operations. A browser-launched host refuses the two enumeration actions with `ORIGIN_DENIED` (behavior, not schema; the v1 files are unchanged). `tests/select-certificate.test.mjs` fixes what the schemas guarantee; `docs/plans/P3-D4-contracts.md` lists what only the runtime can.

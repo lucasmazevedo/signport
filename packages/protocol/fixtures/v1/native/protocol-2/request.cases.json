@@ -1,6 +1,6 @@
 {
   "schema": "https://signport.invalid/schemas/v1/native/protocol-2/request.schema.json",
-  "description": "Protocol 2 requests: protocol 1 actions except getVersion, plus getTrustStatus and removeTrust.",
+  "description": "Protocol 2 requests: protocol 1 actions except getVersion, plus getTrustStatus and removeTrust. selectCertificate (ADR-0021) has one closed payload; the schema decides only what is well formed, never whether the origin is allowed.",
   "valid": [
     {
       "name": "getCapabilities",
@@ -81,6 +81,30 @@
         "action": "getTrustStatus",
         "payload": {
           "issuer": "https://hub.example.invalid:8443"
+        }
+      }
+    },
+    {
+      "name": "selectCertificate",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "selectCertificate",
+        "payload": {
+          "origin": "https://app.example.invalid",
+          "purpose": "identify"
+        }
+      }
+    },
+    {
+      "name": "selectCertificate with an explicit port",
+      "data": {
+        "protocol": 2,
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "action": "selectCertificate",
+        "payload": {
+          "origin": "https://app.example.invalid:8443",
+          "purpose": "identify"
         }
       }
     }
@@ -407,6 +431,148 @@
         }
       ],
       "reason": "closed envelope"
+    },
+    {
+      "name": "selectCertificate asks for the DER",
+      "base": 7,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/includeDer",
+          "value": true
+        }
+      ],
+      "reason": "no member asks for more than the minimal answer: a page cannot send includeDer=true"
+    },
+    {
+      "name": "selectCertificate asks for the fingerprint",
+      "base": 7,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/includeFingerprint",
+          "value": true
+        }
+      ],
+      "reason": "closed payload"
+    },
+    {
+      "name": "selectCertificate purpose sign",
+      "base": 7,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/purpose",
+          "value": "sign"
+        }
+      ],
+      "reason": "a selection that discloses the fingerprint or DER needs a proof not defined yet (decision D-1); not expressible"
+    },
+    {
+      "name": "selectCertificate without purpose",
+      "base": 7,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/purpose"
+        }
+      ],
+      "reason": "purpose is required"
+    },
+    {
+      "name": "selectCertificate without origin",
+      "base": 7,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/origin"
+        }
+      ],
+      "reason": "the extension always names the requester"
+    },
+    {
+      "name": "selectCertificate origin with default port",
+      "base": 7,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/origin",
+          "value": "https://app.example.invalid:443"
+        }
+      ],
+      "reason": "canonical origin only"
+    },
+    {
+      "name": "selectCertificate wildcard origin",
+      "base": 7,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/origin",
+          "value": "https://*.example.invalid"
+        }
+      ],
+      "reason": "no wildcard"
+    },
+    {
+      "name": "selectCertificate http origin",
+      "base": 7,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/origin",
+          "value": "http://app.example.invalid"
+        }
+      ],
+      "reason": "https only"
+    },
+    {
+      "name": "selectCertificate origin with path",
+      "base": 7,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/origin",
+          "value": "https://app.example.invalid/x"
+        }
+      ],
+      "reason": "origin only"
+    },
+    {
+      "name": "selectCertificate with a fingerprint filter",
+      "base": 7,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/certificateSha256",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "reason": "the page cannot name the certificate it wants: that would be an enumeration oracle"
+    },
+    {
+      "name": "selectCertificate with a selection id",
+      "base": 7,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/selectionId",
+          "value": "01936f3c-0000-7000-8000-00000000000b"
+        }
+      ],
+      "reason": "a selection id is never an input"
+    },
+    {
+      "name": "selectCertificate in protocol 1 envelope",
+      "base": 7,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/protocol",
+          "value": 1
+        }
+      ],
+      "reason": "protocol 1 has its own schema and no selectCertificate"
     }
   ]
 }
