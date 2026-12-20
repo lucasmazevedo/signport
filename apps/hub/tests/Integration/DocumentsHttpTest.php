@@ -310,7 +310,8 @@ it('ties the exception to the routes that exist: every registered upload route i
         }
     }
     sort($found);
-    expect($found)->toBe(['POST /documentos', 'POST /documentos/{document}/versoes']);
+    // The two of the App and the two of the public API (MVP-3); nothing else gets the upload limit.
+    expect($found)->toBe(['POST /api/v1/documents', 'POST /api/v1/documents/{document}/versions', 'POST /documentos', 'POST /documentos/{document}/versoes']);
 });
 
 it('answers 429 when one person uploads too often', function (): void {

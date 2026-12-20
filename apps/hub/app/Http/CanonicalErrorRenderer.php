@@ -12,6 +12,7 @@ use App\Domain\Installation\ActionRefused;
 use App\Domain\Installation\IdentityUnavailable;
 use App\Domain\LocalAuthorization\ConsumeRefused;
 use App\Domain\LocalAuthorization\IssuanceRefused;
+use App\Domain\PublicApi\RequestInvalid;
 use App\Domain\Refusal;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\RequireApiHost;
@@ -89,7 +90,7 @@ final class CanonicalErrorRenderer
     {
         return match (true) {
             $e instanceof ActionRefused, $e instanceof IdentityUnavailable, $e instanceof KeyringUnavailable => ErrorCode::ServiceUnavailable,
-            $e instanceof ValidationException => ErrorCode::ValidationFailed,
+            $e instanceof ValidationException, $e instanceof RequestInvalid => ErrorCode::ValidationFailed,
             // Uniform: the reason never reaches the response (plan §12.1).
             $e instanceof JwsRejected => ErrorCode::AuthorizationInvalid,
             $e instanceof AuthenticationException => ErrorCode::Unauthenticated,

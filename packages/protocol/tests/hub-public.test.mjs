@@ -43,16 +43,16 @@ describe('Hub public API contract (MVP-3)', () => {
     );
   });
 
-  it('states for each operation whether it is implemented or planned, and which single scope it needs', () => {
+  it('states that each operation is implemented, and which single scope it needs', () => {
     const expected = {
       'GET /api/v1/application': ['implemented', null],
-      'POST /api/v1/documents': ['planned-part-b', 'documents:write'],
-      'GET /api/v1/documents/{document_id}': ['planned-part-b', 'documents:read'],
-      'POST /api/v1/documents/{document_id}/versions': ['planned-part-b', 'documents:write'],
-      'POST /api/v1/signing-requests': ['planned-part-b', 'requests:write'],
-      'GET /api/v1/signing-requests/{request_id}': ['planned-part-b', 'requests:read'],
-      'POST /api/v1/signing-requests/{request_id}/cancel': ['planned-part-b', 'requests:write'],
-      'POST /api/v1/signing-requests/{request_id}/signing-url': ['planned-part-b', 'requests:write'],
+      'POST /api/v1/documents': ['implemented', 'documents:write'],
+      'GET /api/v1/documents/{document_id}': ['implemented', 'documents:read'],
+      'POST /api/v1/documents/{document_id}/versions': ['implemented', 'documents:write'],
+      'POST /api/v1/signing-requests': ['implemented', 'requests:write'],
+      'GET /api/v1/signing-requests/{request_id}': ['implemented', 'requests:read'],
+      'POST /api/v1/signing-requests/{request_id}/cancel': ['implemented', 'requests:write'],
+      'POST /api/v1/signing-requests/{request_id}/signing-url': ['implemented', 'requests:write'],
     };
     const scopes = readJson(join(ROOT, 'schemas/v1/hub/public-api.schema.json')).$defs.Scope.enum;
     for (const o of ops) {

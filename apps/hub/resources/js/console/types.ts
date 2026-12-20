@@ -27,3 +27,20 @@ export type Credential = {
 };
 
 export type QuickStartExample = { id: string; title: string; command: string };
+
+export type SigningRequest = {
+  id: string;
+  status: string;
+  document_id: string;
+  document_version_id: string;
+  purpose_code: string;
+  external_reference: string | null;
+  return_url: string | null;
+  created_at: string;
+  expires_at: string;
+  cancelled_at: string | null;
+  application_id: string;
+  application_name: string;
+  type_label: string;
+  version_number: number;
+};
