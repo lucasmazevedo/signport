@@ -160,7 +160,7 @@ MUTANTS = [
     # P3-D4 stage 3 (ADR-0021, ADR-0022): the selection service, the disclosure gate and the record binding.
     ("disclosure gate skips the binding", SELGATE, "return binding.Holds(snapshot);", "return true;", "SelectionServiceTests"),
     ("disclosure gate expiry takes a skew", SELGATE, "time.GetUtcNow().ToUnixTimeSeconds() >= limit", "time.GetUtcNow().ToUnixTimeSeconds() > limit", "SelectionServiceTests"),
-    ("disclosure gate expiry ignored", SELGATE, "if (expiresUnix is { } limit && time.GetUtcNow().ToUnixTimeSeconds() >= limit)", "if (expiresUnix is { } limit && limit < 0)", "SelectionServiceTests"),
+    ("disclosure gate expiry ignored", SELGATE, "if (expiresUnix is { } limit && time.GetUtcNow().ToUnixTimeSeconds() >= limit)", "if (expiresUnix is { } limit && time.GetUtcNow().ToUnixTimeSeconds() >= limit + 3600)", "SelectionServiceTests"),
     ("selection gate not run", SELCORE, "DisclosureDecision decision = gate.Decide(binding, expires, cancel);", "DisclosureDecision decision = DisclosureDecision.Disclose;", "SelectionServiceTests"),
     ("selection answers with an unoffered certificate", SELCORE, "string.Equals(o.Sha256, chosen, StringComparison.Ordinal)", "true", "SelectionServiceTests"),
     ("selection window opens with nothing to offer", SELCORE, "if (offers.Count == 0)", "if (offers.Count < 0)", "SelectionServiceTests"),
