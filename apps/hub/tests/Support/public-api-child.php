@@ -38,7 +38,7 @@ try {
         $create();
         fwrite(STDOUT, "ok dying\n");
         fflush(STDOUT);
-        posix_kill(getmypid(), SIGKILL);
+        posix_kill(getmypid(), 9); // SIGKILL, without needing pcntl for its name
     }
     $answer = match ($action) {
         'create' => $create()['replayed'] ? 'replayed' : 'created',

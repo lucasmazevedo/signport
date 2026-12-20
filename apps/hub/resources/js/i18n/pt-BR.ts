@@ -145,7 +145,12 @@ export const t = {
       requests: "Solicitações de assinatura",
       requestsEmpty: "Nenhuma solicitação de assinatura para este documento.",
       requestRow: (version: number, status: string) => `Versão ${version} · ${status}`,
-      requestStatus: { awaiting_signer: "Convite por link", open: "Em andamento", cancelled: "Cancelada", closed: "Encerrada" } as Record<string, string>,
+      requestStatus: {
+        awaiting_signer: "Convite por link",
+        open: "Em andamento",
+        cancelled: "Cancelada",
+        closed: "Encerrada",
+      } as Record<string, string>,
       sign: "Assinar",
       signUnavailableTitle: "Assinatura ainda não disponível",
       signUnavailableBody:

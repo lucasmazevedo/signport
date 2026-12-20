@@ -314,7 +314,7 @@ it('answers at once, with a conflict, while the first call with a key is still r
 it('leaves nothing when the process dies before the commit, and repeats without the link when the answer is lost after it', function (): void {
     $version = document($this->token)->latest_version->id;
     $crashed = apiChild($this, 'crash', apiKey('queda'), $version);
-    expect($crashed->line())->toBe('ok dying')->and($crashed->wait())->toBe(128 + SIGKILL)
+    expect($crashed->line())->toBe('ok dying')->and($crashed->wait())->toBe(128 + 9)
         ->and(DB::table('signing_requests')->count())->toBe(0)
         ->and(DB::table('signing_usage')->count())->toBe(0)
         ->and(DB::table('api_idempotency_records')->where('operation', 'signing_requests.create')->count())->toBe(0);
