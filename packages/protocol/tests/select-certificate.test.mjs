@@ -15,7 +15,7 @@ import { ROOT, applyPatch, readJson, schemaFiles, validatorFor } from './support
 const S = 'https://signport.invalid/schemas/v1/';
 const N = `${S}native/`;
 const RID = '01936f3c-0000-7000-8000-00000000000b';
-const SELECTION = { selectionId: '01936f3c-0000-7000-8000-00000000000d', keyAlgorithm: 'RSA', expiresOn: '2027-06-30', label: 'TITULAR SINTETICO (***.456.789-**)' };
+const SELECTION = { selectionId: '01936f3c-0000-7000-8000-00000000000d', keyAlgorithm: 'RSA', expiresOn: '2027-06-30', label: 'e-CPF ***.***.789-**' };
 const ok2 = (result) => ({ protocol: 2, requestId: RID, success: true, result });
 const fail2 = (code) => ({ protocol: 2, requestId: RID, success: false, error: { code, message: 'Fixed text.', retryable: false } });
 const NEW = { versions: [1, 2], actions: [...new Set([...ACTIONS[1], ...ACTIONS[2]])] };
@@ -82,7 +82,7 @@ describe('negotiation and compatibility (the new action is additive)', () => {
   it('a protocol 1 client never gets it: protocol 1 has no such action', () => {
     expect(sendable(OLD, 1, ACTIONS[1], 'selectCertificate')).toMatchObject({ ok: false });
   });
-  it('a host launched by a browser does not list the enumeration actions, so no client enables them', () => {
+  it('a host launched by a browser does not list the enumeration actions, so no client enables them (client side only: the host refusal is runtime behavior)', () => {
     expect(enabled(NEW, 2, BROWSER_HOST)).not.toContain('listCertificates');
     expect(enabled(NEW, 2, BROWSER_HOST)).not.toContain('readCertificate');
     for (const action of ['listCertificates', 'readCertificate']) expect(sendable(NEW, 2, BROWSER_HOST, action)).toMatchObject({ ok: false, code: 'DRIVER_UNAVAILABLE' });
@@ -188,6 +188,13 @@ describe('mutants of the contracts are detected by the fixtures', () => {
     'a DER member is added to the result': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.certificateDerB64 = { type: 'string' }; }],
     'the label no longer refuses a digit run': [RESULTS2, (j) => { delete j.$defs.SelectCertificateResult.properties.label.not; }],
     'the expiry accepts a time of day': [RESULTS2, (j) => { delete j.$defs.SelectCertificateResult.properties.expiresOn.pattern; }],
+    // The formatted-CPF branch overlaps the split-groups branch (equivalent alone), so both go together.
+    'the label no longer refuses a formatted CPF or split digit groups': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('[.][0-9]{3}[.][0-9]{3}-') && !x.pattern.includes('[ .-]')); }],
+    'the label no longer refuses a formatted CNPJ': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('/')); }],
+    'the label no longer refuses split digit groups of a number that is not formatted as a CPF': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('[ .-]') && !x.pattern.includes('[.][0-9]{3}[.][0-9]{3}-')); }],
+    'the label accepts control characters': [RESULTS2, (j) => { delete j.$defs.SelectCertificateResult.properties.label.pattern; }],
+    'the purpose is no longer required': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.required = ['origin']; }],
+    'the bridge offers a read of a certificate again': [BRIDGE, (j) => { j.$defs.Operation.enum.push('readCertificate'); }],
     'the label length limit is removed': [RESULTS2, (j) => { delete j.$defs.SelectCertificateResult.properties.label.maxLength; }],
     'the selection id is no longer required': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.required = j.$defs.SelectCertificateResult.required.filter((n) => n !== 'selectionId'); }],
     'the request payload becomes open': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.additionalProperties = true; }],

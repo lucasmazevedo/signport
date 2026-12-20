@@ -132,7 +132,7 @@
           "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
         },
         "label": {
-          "description": "Minimized display label chosen by the host. At most 64 characters, no control characters, and never a run of seven or more digits or a formatted CPF.",
+          "description": "Minimized display label chosen by the host: the kind of certificate and the document number masked so that at most three digits are visible (CPF: ***.***.789-**; CNPJ: **.***.***/****-**), and never the holder name (the name is shown only in the native window, which the user sees and the page does not). At most 64 characters, no C0 control characters or DEL. The schema refuses a run of seven or more digits, a formatted CPF or CNPJ and digit groups separated by space, dot or hyphen as a backstop only: it cannot check that the mask was applied, and it does not see bidirectional, format or non-ASCII digit characters (runtime behavior).",
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
@@ -144,6 +144,12 @@
               },
               {
                 "pattern": "^[^\\x00-\\x1F\\x7F]*[0-9]{3}[.][0-9]{3}[.][0-9]{3}-[0-9]{2}[^\\x00-\\x1F\\x7F]*$"
+              },
+              {
+                "pattern": "^[^\\x00-\\x1F\\x7F]*[0-9]{2}[.][0-9]{3}[.][0-9]{3}/[0-9]{4}-[0-9]{2}[^\\x00-\\x1F\\x7F]*$"
+              },
+              {
+                "pattern": "^[^\\x00-\\x1F\\x7F]*[0-9]{3}[ .-][0-9]{3}[ .-][0-9]{3}[^\\x00-\\x1F\\x7F]*$"
               }
             ]
           }

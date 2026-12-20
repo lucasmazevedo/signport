@@ -8,7 +8,7 @@
         "selectionId": "01936f3c-0000-7000-8000-00000000000d",
         "keyAlgorithm": "RSA",
         "expiresOn": "2027-06-30",
-        "label": "TITULAR SINTETICO (***.456.789-**)"
+        "label": "e-CPF ***.***.789-**"
       }
     },
     {
@@ -17,7 +17,7 @@
         "selectionId": "01936f3c-0000-7000-8000-00000000000d",
         "keyAlgorithm": "EC",
         "expiresOn": "2027-01-01",
-        "label": "TITULAR SINTETICO"
+        "label": "e-CNPJ **.***.***/****-**"
       }
     }
   ],
@@ -224,6 +224,30 @@
         }
       ],
       "reason": "closed enum"
+    },
+    {
+      "name": "label with a formatted CNPJ",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": "e-CNPJ 12.345.678/0001-90"
+        }
+      ],
+      "reason": "a formatted CNPJ (backstop)"
+    },
+    {
+      "name": "label with digit groups split by spaces",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/label",
+          "value": "e-CPF 123 456 789 01"
+        }
+      ],
+      "reason": "a digit run split to evade the backstop"
     }
   ]
 }

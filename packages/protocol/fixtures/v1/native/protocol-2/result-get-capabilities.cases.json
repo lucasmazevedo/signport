@@ -40,7 +40,7 @@
       }
     },
     {
-      "name": "selectCertificate listed",
+      "name": "browser-launched host (selectCertificate listed, enumeration not listed)",
       "data": {
         "digestAlgorithms": [
           "SHA-256"
@@ -53,10 +53,9 @@
         "capabilities": [
           "getCapabilities",
           "getTrustStatus",
-          "listCertificates",
-          "readCertificate",
           "removeTrust",
-          "selectCertificate"
+          "selectCertificate",
+          "signHash"
         ]
       }
     }

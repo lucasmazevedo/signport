@@ -28,6 +28,8 @@ Details, tables and tests: `docs/plans/P3-D4-contracts.md`. The contracts are in
 - **Disclosure gate (replaces "a selection releases nothing").** Returning a label, fingerprint or DER is a disclosure, so its final decision is serialized against a concurrent removal through `trust.lock`, with a short critical section that re-verifies the record and its `pin_id` set, and no lock during interaction, hardware, PIN, network or the pipe write. It is separate from G1 and does not change it. Delivered bytes are not recalled.
 - **`selectionId`**: a correlation handle with a worker-side lifetime of at most 5 minutes; not a credential; its states are in the record.
 
+**Supersession.** Where the contract maps outcomes to existing codes (cancel and timeout are both `CONSENT_DECLINED`; a host-side busy is `INTERNAL_ERROR`; there is no code for "not permitted for this origin" other than `ORIGIN_DENIED`), points 7 and 9 below are superseded on that detail. The frozen v1 error enum cannot gain a code, so `INTERNAL_ERROR` covers both a transient busy and a store failure; separating them is decision D-2 and needs a deliberate registry decision. Point 13 and the record keep `listCertificates` and `readCertificate` in the protocol 2 schema (shape is not authorization): only the browser-launched dispatch refuses them.
+
 ## Alternatives
 - Expose `listCertificates` to the page with minimum fields: the page gets an inventory, correlatable identifiers and a selection UI it controls; rejected by the maintainer's direction.
 - A selection UI owned by the extension: weaker trust (a page-influenced context), not a native trusted surface, and the extension would need the inventory.
