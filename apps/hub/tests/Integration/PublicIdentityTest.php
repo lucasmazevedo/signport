@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Middleware\RequireRecordedDeployment;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Json\JsonProfile;
 use App\Infrastructure\Cryptography\Json\StrictJson;
@@ -77,6 +78,10 @@ it('answers 503 when the database is unreachable', function (): void {
     config()->set('database.connections.pgsql.port', 1);
     DB::purge();
     try {
+        $this->get(JWKS)->assertStatus(503);
+        $this->get(INSTANCE)->assertStatus(503)->assertJsonPath('code', 'SERVICE_UNAVAILABLE');
+        // The deployment check answers first; past it, the identity itself still reports the database as unavailable.
+        $this->withoutMiddleware(RequireRecordedDeployment::class);
         $this->get(JWKS)->assertStatus(503);
         $this->get(INSTANCE)->assertStatus(503)->assertJsonPath('code', 'SERVICE_UNAVAILABLE');
     } finally {

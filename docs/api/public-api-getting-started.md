@@ -8,12 +8,7 @@ Contrato canônico: [`packages/protocol/openapi/hub-public.v1.yaml`](../../packa
 
 ## O que existe hoje
 
-| Situação | Operações |
-|---|---|
-| **Implementado (Parte A)** | `GET /api/v1/application` (confirma a credencial) e o Console (aplicações e credenciais) |
-| **Planejado (Parte B, ainda não existe)** | documentos, versões, solicitações de assinatura, cancelamento e novo link de assinatura |
-
-As operações planejadas aparecem no contrato com `x-signport-availability: planned-part-b`. Não chame uma delas esperando funcionar: ainda não há rota.
+Todas as operações do contrato estão implementadas: confirmar a credencial, enviar documentos e versões, criar, consultar e cancelar solicitações de assinatura e gerar um novo link. **Ainda não é possível assinar**: a página aberta pelo link avisa que a assinatura chega em uma próxima entrega e não consome o link.
 
 ## Conceitos
 
@@ -32,7 +27,7 @@ As operações planejadas aparecem no contrato com `x-signport-availability: pla
 2. Em "Credenciais", dê um nome, escolha as **permissões** estritamente necessárias e, se quiser, uma validade.
 3. O segredo aparece **uma única vez**. O SignPort guarda apenas uma impressão digital (SHA-256) e não consegue mostrá-lo de novo. Copie e guarde em um cofre de segredos ou em variável de ambiente do servidor; nunca em código, repositório, chamado de suporte ou mensagem.
 
-Permissões: `documents:read`, `documents:write`, `requests:read`, `requests:write`. Elas controlam operações da Parte B; `GET /api/v1/application` não exige nenhuma.
+Permissões: `documents:read`, `documents:write`, `requests:read`, `requests:write`. `GET /api/v1/application` não exige nenhuma.
 
 ## Primeira chamada
 
@@ -47,13 +42,63 @@ O cabeçalho vai pela entrada padrão do `curl` (`-H @-`): o segredo não aparec
 
 Resposta `200`: nome e identificador da aplicação, ambiente `sandbox`, o identificador público da credencial e as permissões dela. Nunca traz o segredo. A resposta é `Cache-Control: no-store`.
 
+## Jornada completa
+
+Pré-requisitos: acesso de desenvolvedor ativado, uma aplicação de sandbox e uma credencial com as quatro permissões. Os exemplos usam a função abaixo, que envia o cabeçalho com o segredo pela entrada padrão do `curl`:
+
+```sh
+API=https://api.SEU-DOMINIO/api/v1
+printf 'Cole a credencial e tecle Enter: '; read -rs SIGNPORT_API_TOKEN; echo
+signport() { curl -sS --fail-with-body -H @- "$@" <<<"Authorization: Bearer $SIGNPORT_API_TOKEN"; }
+```
+
+Confirme a credencial, envie o PDF (o corpo é o próprio arquivo, até 20 MiB; o nome vai codificado em `X-File-Name` e é um dado privado) e guarde `latest_version.id` da resposta:
+
+```sh
+signport "$API/application"
+signport "$API/documents" -H 'Idempotency-Key: pedido-42-documento' \
+  -H 'Content-Type: application/pdf' -H 'X-File-Name: exemplo.pdf' --data-binary @exemplo.pdf
+```
+
+Crie a solicitação para uma versão imutável. Uma versão nova do documento não muda uma solicitação já criada:
+
+```sh
+signport "$API/signing-requests" -H 'Idempotency-Key: pedido-42-assinatura' -H 'Content-Type: application/json' -d '{
+  "document_version_id": "ID_DA_VERSAO",
+  "signer_email": "assinante@example.test",
+  "purpose_code": "document_signature",
+  "policy": "icpbr-pades-rb",
+  "external_reference": "pedido:42"
+}'
+```
+
+A resposta `201` traz o `signing_url` para você entregar ao signatário. Consulte o estado, e, quando precisar, gere um novo link ou cancele:
+
+```sh
+signport "$API/signing-requests/ID_DA_SOLICITACAO"
+signport -X POST "$API/signing-requests/ID_DA_SOLICITACAO/signing-url"
+signport -X POST "$API/signing-requests/ID_DA_SOLICITACAO/cancel"
+```
+
+**Resposta perdida:** repita a criação com a mesma `Idempotency-Key` e o mesmo conteúdo para recuperar o `id` (`200`, sem link) e peça um novo link com `signing-url`.
+
+Sem `return_url` registrado na aplicação, omita o campo; quando informado, precisa ser idêntico a um endereço registrado. O prazo (`expires_in_seconds`) vai de 3600 a 2592000; o padrão é 7 dias. Expirada ou cancelada, a solicitação não reabre.
+
+## Estados
+
+`awaiting_signer` (aguarda o signatário), `cancelled` e `expired` são os que uma integração vê hoje. Os demais do contrato pertencem à assinatura, que ainda não existe. O cancelamento é repetível; uma solicitação encerrada de outra forma ou em assinatura responde `409 CONFLICT`.
+
+Em um Hub de desenvolvimento, [`tools/dev/demo-api.sh`](../../tools/dev/demo-api.sh) percorre essa jornada com dados sintéticos, sem escrever credenciais ou links.
+
 ## Erros
 
 Todo erro é JSON no formato canônico (`code`, `message`, `correlation_id`). Guarde o `correlation_id` ao pedir suporte.
 
 - `401 UNAUTHENTICATED`: credencial ausente, malformada, desconhecida, errada, expirada ou revogada, ou aplicação desativada. A resposta é igual para todos esses casos e traz `WWW-Authenticate: Bearer`.
 - `403 FORBIDDEN`: a credencial é válida, mas não tem a permissão da rota.
-- `404 NOT_FOUND`: rota, host ou objeto inexistente ou de outra aplicação ou espaço (nunca se distingue).
+- `404 NOT_FOUND`: rota, host ou objeto inexistente ou de outra aplicação ou espaço (nunca se distingue). Documentos que uma pessoa enviou pelo App não são visíveis para aplicações.
+- `413`, `422`: arquivo grande demais, corpo que não é PDF ou campo fora do contrato.
+- `503 SERVICE_UNAVAILABLE`: instalação sem `SIGNPORT_DEPLOYMENT` válido, sem provedor de entitlement (Cloud) ou armazenamento indisponível.
 - `429 RATE_LIMITED`: limite por credencial, por espaço ou por rede; espere `Retry-After` segundos.
 
 ## Expiração, rotação e revogação
@@ -63,9 +108,9 @@ Todo erro é JSON no formato canônico (`code`, `message`, `correlation_id`). Gu
 - **Revogação** é imediata e definitiva. Se suspeitar de vazamento, revogue primeiro e gere outra depois.
 - Desativar a aplicação revoga todas as credenciais e não pode ser desfeito.
 
-## Idempotência (contrato da Parte B)
+## Idempotência
 
-Toda operação que **cria** algo exigirá o cabeçalho `Idempotency-Key` (16 a 128 caracteres `A-Za-z0-9_-`, por exemplo um UUID aleatório), válido por 24 horas e restrito ao espaço, à aplicação e à operação.
+Toda operação que **cria** algo exige o cabeçalho `Idempotency-Key` (16 a 128 caracteres `A-Za-z0-9_-`, por exemplo um UUID aleatório), válido por 24 horas e restrito ao espaço, à aplicação e à operação.
 
 - Primeira criação com sucesso: `201 Created`.
 - Mesma chave e mesmo conteúdo: `200 OK` com `Idempotent-Replay: true`. Nunca cria outro recurso, executa de novo ou gera consumo duplicado. Uma repetição também é autenticada: credencial expirada, revogada ou sem permissão recebe 401 ou 403, nunca a resposta guardada.

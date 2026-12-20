@@ -36,6 +36,22 @@ final readonly class DeveloperAccess
         return $row === null ? null : new DeveloperContext(Row::of($row)->string('id'), $userId);
     }
 
+    /**
+     * The one thing a suspended workspace's owner still does: take credentials away. Same person, same membership and
+     * developer access; only the workspace's suspension is tolerated, and nothing but revocation accepts this context.
+     */
+    public function revocationContextOf(string $userId): ?DeveloperContext
+    {
+        $row = $this->database->selectOne(
+            "SELECT t.id FROM tenants t JOIN tenant_memberships m ON m.tenant_id = t.id AND m.user_id = t.owner_user_id
+             WHERE t.owner_user_id = ? AND t.kind = 'personal' AND t.status IN ('active', 'suspended')
+               AND m.role = 'admin' AND m.status = 'active' AND m.developer_access",
+            [$userId],
+        );
+
+        return $row === null ? null : new DeveloperContext(Row::of($row)->string('id'), $userId);
+    }
+
     /** Whether the user may switch developer access on: the administrator of an active personal workspace. */
     public function mayActivate(string $userId): bool
     {
@@ -50,15 +66,15 @@ final readonly class DeveloperAccess
      * Inside the transaction of a change that was allowed by contextOf(): reads again, under row locks in the order
      * tenant, user, membership, everything it relied on, so that a suspension, a deactivation or the removal of developer
      * access either waits for this change or is seen by it. $serializeWorkspace takes the tenant row for update, for a
-     * change that must count the workspace's rows.
+     * change that must count the workspace's rows. $evenSuspended is for revocation only.
      *
      * @throws DomainRefused forbidden
      */
-    public function requireStill(DeveloperContext $context, bool $serializeWorkspace = false): void
+    public function requireStill(DeveloperContext $context, bool $serializeWorkspace = false, bool $evenSuspended = false): void
     {
         $tenant = $this->database->selectOne(
-            "SELECT 1 FROM tenants WHERE id = ? AND owner_user_id = ? AND kind = 'personal' AND status = 'active' ".($serializeWorkspace ? 'FOR NO KEY UPDATE' : 'FOR SHARE'),
-            [$context->tenantId, $context->userId],
+            "SELECT 1 FROM tenants WHERE id = ? AND owner_user_id = ? AND kind = 'personal' AND status IN ('active', ?) ".($serializeWorkspace ? 'FOR NO KEY UPDATE' : 'FOR SHARE'),
+            [$context->tenantId, $context->userId, $evenSuspended ? 'suspended' : 'active'],
         );
         $user = $this->database->selectOne("SELECT 1 FROM users WHERE id = ? AND status = 'active' FOR SHARE", [$context->userId]);
         $membership = $this->database->selectOne(

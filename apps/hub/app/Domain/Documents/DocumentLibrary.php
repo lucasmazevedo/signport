@@ -164,8 +164,9 @@ final readonly class DocumentLibrary
     }
 
     /**
-     * Hides a document from the default listing, once. Archiving again changes nothing. A document with a signing
-     * request still open is not archived: that work is not finished.
+     * Hides a document from the default listing, once. Archiving again changes nothing. A document that a signing
+     * request still needs is not archived: one open, or one waiting for its invited signer. An invitation request past
+     * its expiry with no attempt under way no longer needs it.
      *
      * @throws DomainRefused not found, forbidden (not an administrator) or conflict (an open request)
      */
@@ -181,7 +182,10 @@ final readonly class DocumentLibrary
                 return;
             }
             $open = $this->database->selectOne(
-                "SELECT 1 FROM signing_requests r JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id WHERE r.tenant_id = ? AND v.document_id = ? AND r.status = 'open' LIMIT 1",
+                "SELECT 1 FROM signing_requests r JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id WHERE r.tenant_id = ? AND v.document_id = ? AND r.status IN ('open', 'awaiting_signer') "
+                .'AND NOT EXISTS (SELECT 1 FROM application_signing_requests a WHERE a.request_id = r.id AND a.expires_at <= clock_timestamp() '
+                .'AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id '
+                ."AND s.status NOT IN ('failed', 'cancelled', 'expired'))) LIMIT 1",
                 [$actor->tenantId, $documentId],
             );
             if ($open !== null) {
