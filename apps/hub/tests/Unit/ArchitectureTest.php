@@ -232,12 +232,16 @@ it('lets only the document domain write documents and versions', function (): vo
 
 it('keeps the document routes behind one guard and pins their paths', function (): void {
     $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/documents.php');
-    preg_match_all("/Route::(get|post|put|patch|delete)\\('([^']+)'/", $source, $found, PREG_SET_ORDER);
+    preg_match_all("/(?:Route::|->)(get|post|put|patch|delete)\\('([^']+)'/", $source, $found, PREG_SET_ORDER);
     expect($source)->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf', 'signport.web-user'])->group(")
-        ->and(preg_match_all('/^Route::/m', $source))->toBe(1)
+        // The one route outside the guard is public code: the viewer's worker, on the App origin only, without a session.
+        ->and(preg_match_all('/^Route::/m', $source))->toBe(2)
+        ->and($source)->toContain("Route::middleware('signport.surface:app')->get('/pdfjs-worker/{version}.js', PdfWorkerController::class)")
         ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
-            'POST /documentos', 'POST /documentos/{document}/versoes',
+            'GET /documentos', 'POST /documentos', 'GET /documentos/{document}', 'POST /documentos/{document}/arquivar',
+            'POST /documentos/{document}/versoes',
             'GET /documentos/{document}/versoes/{number}/arquivo', 'GET /documentos/{document}/versoes/{number}/visualizar',
+            'GET /pdfjs-worker/{version}.js',
         ]);
 });
 

@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 use App\Domain\Accounts\AccountService;
 use App\Domain\Documents\DocumentLibrary;
+use App\Domain\Signatures\Purpose;
+use App\Domain\Signatures\SigningWorkflow;
 use App\Domain\Tenancy\Actor;
 use App\Http\Controllers\Web\Documents\DocumentFileController;
 use App\Http\Middleware\HandleInertiaRequests;
@@ -353,4 +355,183 @@ it('keeps the private name out of the application log and the audit log', functi
     }
     expect($logs)->not->toContain('Nome-Privado')
         ->and(json_encode(DB::table('audit_events')->get()->all()))->not->toContain('Nome-Privado')->not->toContain('9876');
+});
+
+/** @return array{component: string, props: array<string, mixed>, url: string} the Inertia page a signed-in GET answers */
+function dwPage(string $path): array
+{
+    $response = dw('GET', $path, ['HTTP_X_INERTIA' => 'true', 'HTTP_X_INERTIA_VERSION' => app(HandleInertiaRequests::class)->version(request()) ?? '']);
+    expect($response->getStatusCode())->toBe(200);
+    $page = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+    expect($page)->toBeArray()->toHaveKeys(['component', 'props', 'url']);
+
+    return $page;
+}
+
+/** @return list<string> the names of the documents a list page shows */
+function dwNames(array $page): array
+{
+    return array_map(static fn (array $d): string => $d['name'], $page['props']['documents']);
+}
+
+it('lists only the signed-in person\'s documents, newest first, with real counts', function (): void {
+    dwSignIn('ana@example.test');
+    foreach (['Um.pdf', 'Dois.pdf', 'Três.pdf'] as $i => $name) {
+        dw('POST', '/documentos', dwPdf($name), Streams::pdf(1_000 + $i, "list$i"));
+    }
+    dwSignIn('bia@example.test');
+    dw('POST', '/documentos', dwPdf('Da Bia.pdf'), Streams::pdf(1_000, 'bia'));
+
+    dwSignIn('ana@example.test');
+    $page = dwPage('/documentos');
+    expect($page['component'])->toBe('app/documents/index')
+        ->and(dwNames($page))->toBe(['Três.pdf', 'Dois.pdf', 'Um.pdf'])
+        ->and($page['props']['counts'])->toBe(['open' => 3, 'archived' => 0])
+        ->and($page['props']['limits'])->toBe(['maxBytes' => 20 * 1024 * 1024])
+        ->and($page['props']['filters'])->toBe(['q' => '', 'estado' => 'ativos', 'cursor' => null])
+        ->and(array_keys($page['props']['documents'][0]))->toBe(['id', 'name', 'typeLabel', 'createdAt', 'archivedAt', 'version', 'sizeBytes', 'updatedAt'])
+        ->and(json_encode($page))->not->toContain('storage_ref')->not->toContain('originals/')->not->toContain('Da Bia');
+});
+
+it('searches by part of the name and ignores wildcard characters', function (): void {
+    dwSignIn('ana@example.test');
+    foreach (['Laudo 100%.pdf', 'Laudo final.pdf', 'Contrato.pdf'] as $i => $name) {
+        dw('POST', '/documentos', dwPdf($name), Streams::pdf(1_000 + $i, "q$i"));
+    }
+    expect(dwNames(dwPage('/documentos?q=laudo')))->toBe(['Laudo final.pdf', 'Laudo 100%.pdf'])
+        ->and(dwNames(dwPage('/documentos?q='.rawurlencode('%'))))->toBe(['Laudo 100%.pdf'])
+        ->and(dwNames(dwPage('/documentos?q='.rawurlencode('_'))))->toBe([])
+        ->and(dwPage('/documentos?q=laudo')['props']['filters']['q'])->toBe('laudo');
+});
+
+it('serves the viewer worker with its own policy, on the App origin, and nothing else from that path', function (): void {
+    $public = $this->hub->path('public');
+    mkdir("$public/build/pdfjs/6.5.438", 0700, true);
+    file_put_contents("$public/build/pdfjs/6.5.438/pdf.worker.min.js", 'self.synthetic = true;');
+    app()->usePublicPath($public);
+    $data = Hub::ORIGIN.'/build/pdfjs/6.5.438/';
+    $response = test()->get(Hub::ORIGIN.'/pdfjs-worker/6.5.438.js');
+    expect($response->getStatusCode())->toBe(200)
+        ->and($response->getContent())->toBe('self.synthetic = true;')
+        ->and($response->headers->get('Content-Security-Policy'))->toBe("default-src 'none'; script-src $data; connect-src $data")
+        ->and($response->headers->get('Cross-Origin-Resource-Policy'))->toBe('same-origin')
+        ->and($response->headers->get('Cache-Control'))->toContain('private')->toContain('immutable')->not->toContain('public')
+        ->and($response->headers->get('Content-Type'))->toStartWith('text/javascript')
+        ->and($response->headers->get('X-Content-Type-Options'))->toBe('nosniff')
+        ->and($response->headers->getCookies())->toBe([]);
+    foreach (['/pdfjs-worker/6.5.439.js', '/pdfjs-worker/6.5.438', '/pdfjs-worker/..%2f..%2findex.js'] as $path) {
+        expect(test()->get(Hub::ORIGIN.$path)->getStatusCode())->toBe(404);
+    }
+    expect(test()->get('https://other.example.test/pdfjs-worker/6.5.438.js')->getStatusCode())->toBe(404);
+    // An empty file (a build in progress) is not a worker to keep for a year.
+    file_put_contents("$public/build/pdfjs/6.5.438/pdf.worker.min.js", '');
+    $empty = test()->get(Hub::ORIGIN.'/pdfjs-worker/6.5.438.js');
+    expect($empty->getStatusCode())->toBe(503)->and($empty->headers->get('Cache-Control'))->toContain('no-store')->not->toContain('immutable');
+});
+
+it('treats a search that is not valid UTF-8 as an empty search, not as an error', function (): void {
+    dwSignIn('ana@example.test');
+    dw('POST', '/documentos', dwPdf('Laudo.pdf'), Streams::pdf(1_000, 'enc'));
+    expect(dwNames(dwPage('/documentos?q=%C3')))->toHaveCount(1);
+});
+
+it('pages through a long list by cursor and falls back to the first page for a cursor that is not ours', function (): void {
+    dwSignIn('ana@example.test');
+    foreach (range(1, 22) as $i) {
+        dw('POST', '/documentos', dwPdf(sprintf('Doc %02d.pdf', $i)), Streams::pdf(500 + $i, "p$i"));
+    }
+    $first = dwPage('/documentos');
+    expect($first['props']['documents'])->toHaveCount(20)->and($first['props']['nextCursor'])->toBeString();
+    $second = dwPage('/documentos?cursor='.$first['props']['nextCursor']);
+    expect(dwNames($second))->toBe(['Doc 02.pdf', 'Doc 01.pdf'])->and($second['props']['nextCursor'])->toBeNull()
+        ->and($second['props']['filters']['cursor'])->toBe($first['props']['nextCursor']);
+    $stale = dwPage('/documentos?cursor=nao-e-um-cursor');
+    expect($stale['props']['documents'])->toHaveCount(20)->and($stale['props']['filters']['cursor'])->toBeNull();
+});
+
+it('shows one document with its versions, the chosen version and the recorded requests', function (): void {
+    dwSignIn('ana@example.test');
+    $id = dw('POST', '/documentos', dwPdf('Exame.pdf'), Streams::pdf(1_000, 'a'))->json('document_id');
+    dw('POST', "/documentos/$id/versoes", dwPdf(), Streams::pdf(1_200, 'b'));
+    $page = dwPage("/documentos/$id");
+    expect($page['component'])->toBe('app/documents/show')
+        ->and($page['props']['viewing'])->toBe(2)
+        ->and($page['props']['canArchive'])->toBeTrue()
+        ->and(array_column($page['props']['document']['versions'], 'number'))->toBe([2, 1])
+        ->and($page['props']['document']['name'])->toBe('Exame.pdf')
+        ->and($page['props']['document']['requests'])->toBe([])
+        ->and(dwPage("/documentos/$id?versao=1")['props']['viewing'])->toBe(1)
+        ->and(dwPage("/documentos/$id?versao=9")['props']['viewing'])->toBe(2)
+        ->and(dwPage("/documentos/$id?versao=abc")['props']['viewing'])->toBe(2)
+        ->and(json_encode($page))->not->toContain('storage_ref')->not->toContain('originals/');
+    $membership = (string) DB::table('tenant_memberships')->where('user_id', $this->ana)->value('id');
+    $version = (string) DB::table('document_versions')->where('document_id', $id)->where('version_number', 1)->value('id');
+    app(SigningWorkflow::class)->createRequest(dwActor($this->ana), $version, $membership, Purpose::ReportSignature);
+    expect(dwPage("/documentos/$id")['props']['document']['requests'])->toBe([['version' => 1, 'status' => 'open']]);
+});
+
+it('does not show another person\'s document, nor an unknown one, as anything but not found', function (): void {
+    dwSignIn('bia@example.test');
+    $bia = dw('POST', '/documentos', dwPdf('Da Bia.pdf'), Streams::pdf(1_000, 'bia'))->json('document_id');
+    dwSignIn('ana@example.test');
+    foreach (["/documentos/$bia", '/documentos/0190a000-0000-7000-8000-000000000999', '/documentos/abc'] as $path) {
+        expect(dw('GET', $path, ['HTTP_X_INERTIA' => 'true', 'HTTP_X_INERTIA_VERSION' => app(HandleInertiaRequests::class)->version(request()) ?? ''])->getStatusCode())->toBe(404);
+    }
+    expect(dw('POST', "/documentos/$bia/arquivar")->getStatusCode())->toBe(404)
+        ->and(DB::table('documents')->where('id', $bia)->value('archived_at'))->toBeNull();
+});
+
+it('archives from the page, moves the document to the archived list and records one event', function (): void {
+    dwSignIn('ana@example.test');
+    $id = dw('POST', '/documentos', dwPdf('Velho.pdf'), Streams::pdf(1_000, 'old'))->json('document_id');
+    $response = dw('POST', "/documentos/$id/arquivar", ['HTTP_X_INERTIA' => 'true']);
+    expect($response->getStatusCode())->toBe(303)->and($response->headers->get('Location'))->toEndWith('/documentos')
+        ->and(dwNames(dwPage('/documentos')))->toBe([])
+        ->and(dwNames(dwPage('/documentos?estado=arquivados')))->toBe(['Velho.pdf'])
+        ->and(dwPage('/documentos')['props']['counts'])->toBe(['open' => 0, 'archived' => 1])
+        ->and(dwPage("/documentos/$id")['props']['document']['archivedAt'])->not->toBeNull();
+    dw('POST', "/documentos/$id/arquivar", ['HTTP_X_INERTIA' => 'true']);
+    expect(DB::table('audit_events')->where('event_type', 'document.archived')->count())->toBe(1);
+});
+
+it('explains why a document with an open signing request is not archived, and leaves it as it was', function (): void {
+    dwSignIn('ana@example.test');
+    $id = dw('POST', '/documentos', dwPdf('Em uso.pdf'), Streams::pdf(1_000, 'use'))->json('document_id');
+    $membership = (string) DB::table('tenant_memberships')->where('user_id', $this->ana)->value('id');
+    $version = (string) DB::table('document_versions')->where('document_id', $id)->value('id');
+    app(SigningWorkflow::class)->createRequest(dwActor($this->ana), $version, $membership, Purpose::ReportSignature);
+    $response = dw('POST', "/documentos/$id/arquivar", ['HTTP_X_INERTIA' => 'true', 'HTTP_X_INERTIA_VERSION' => app(HandleInertiaRequests::class)->version(request()) ?? '']);
+    $page = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+    expect($response->getStatusCode())->toBe(200)->and($page['component'])->toBe('app/documents/show')
+        ->and($page['props']['errors']['archive'])->toContain('em andamento')
+        ->and(DB::table('documents')->where('id', $id)->value('archived_at'))->toBeNull();
+});
+
+it('needs the session and the token for the pages, and archiving is a state change', function (): void {
+    dwSignIn('ana@example.test');
+    $id = dw('POST', '/documentos', dwPdf(), Streams::pdf(1_000, 'csrf'))->json('document_id');
+    $token = DocumentsBrowser::$csrf;
+    DocumentsBrowser::$csrf = 'wrong';
+    expect(dw('POST', "/documentos/$id/arquivar")->getStatusCode())->toBe(403)
+        ->and(DB::table('documents')->where('id', $id)->value('archived_at'))->toBeNull();
+    DocumentsBrowser::$csrf = $token;
+    DocumentsBrowser::$cookies = [];
+    DocumentsBrowser::$csrf = null;
+    foreach (['/documentos', "/documentos/$id"] as $path) {
+        expect(dw('GET', $path)->getStatusCode())->toBeIn([302, 303, 401])
+            ->and(dw('GET', $path)->getContent())->not->toContain('laudo');
+    }
+});
+
+it('shows the start page with the five most recent documents and the real counts', function (): void {
+    dwSignIn('bia@example.test');
+    $page = dwPage('/');
+    expect($page['component'])->toBe('app/home')->and($page['props']['recent'])->toBe([])
+        ->and($page['props']['counts'])->toBe(['open' => 0, 'archived' => 0]);
+    foreach (range(1, 7) as $i) {
+        dw('POST', '/documentos', dwPdf("R$i.pdf"), Streams::pdf(500 + $i, "r$i"));
+    }
+    $page = dwPage('/');
+    expect(array_column($page['props']['recent'], 'name'))->toBe(['R7.pdf', 'R6.pdf', 'R5.pdf', 'R4.pdf', 'R3.pdf'])
+        ->and($page['props']['counts'])->toBe(['open' => 7, 'archived' => 0]);
 });

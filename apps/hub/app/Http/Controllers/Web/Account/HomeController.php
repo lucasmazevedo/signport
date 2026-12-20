@@ -7,14 +7,37 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Web\Account;
 
+use App\Domain\Documents\DocumentLibrary;
+use App\Domain\DomainRefused;
+use App\Domain\Refusal;
+use App\Http\Controllers\Web\Documents\ActingUser;
+use App\Http\Controllers\Web\Documents\DocumentsController;
+use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
 
-/** The App's start page. It shows only what exists: no document or signature is invented before those features are built. */
+/** The App's start page: the person's most recent documents and real counts. Nothing is shown that does not exist. */
 final readonly class HomeController
 {
-    public function __invoke(): Response
+    private const int RECENT = 5;
+
+    public function __construct(private DocumentLibrary $library, private ActingUser $acting) {}
+
+    public function __invoke(Request $request): Response
     {
-        return Inertia::render('app/home');
+        try {
+            $actor = $this->acting->of($request);
+            $recent = array_map(DocumentsController::summary(...), $this->library->list($actor, false, null, null, self::RECENT)->items);
+            $counts = $this->library->counts($actor);
+        } catch (DomainRefused $refused) {
+            // A person without a workspace has no documents yet; the start page says so instead of failing.
+            if ($refused->refusal !== Refusal::NotFound) {
+                throw $refused;
+            }
+            $recent = [];
+            $counts = ['open' => 0, 'archived' => 0];
+        }
+
+        return Inertia::render('app/home', ['recent' => $recent, 'counts' => $counts, 'limits' => DocumentsController::limits()]);
     }
 }

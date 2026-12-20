@@ -101,6 +101,10 @@ $library = 'app/Domain/Documents/DocumentLibrary.php';
 $uploadRoutes = 'app/Http/UploadRoutes.php';
 $uploadController = 'app/Http/Controllers/Web/Documents/DocumentUploadController.php';
 $fileController = 'app/Http/Controllers/Web/Documents/DocumentFileController.php';
+$pagesController = 'app/Http/Controllers/Web/Documents/DocumentsController.php';
+$homeController = 'app/Http/Controllers/Web/Account/HomeController.php';
+$workerController = 'app/Http/Controllers/Web/Documents/PdfWorkerController.php';
+$postSize = 'app/Http/Middleware/ValidatePostSizeExceptUploads.php';
 $access = 'app/Domain/Documents/DocumentAccess.php';
 $denyPolicy = 'app/Domain/Documents/DenyApplicationDocuments.php';
 $applicationTests = ['tests/Integration/DocumentApplicationAccessTest.php'];
@@ -451,6 +455,14 @@ $mutations = [
     [$documentMigration, "'id', 'tenant_id', 'type_label_id', 'display_label', 'file_name', 'created_by_user_id', 'created_at');", "'id', 'tenant_id', 'type_label_id', 'display_label', 'created_by_user_id', 'created_at');", $documentTests],
     [$documentMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('archived_at');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('nothing');", $documentTests],
     [$documentMigration, 'FOR EACH ROW EXECUTE FUNCTION document_versions_archived_guard();', 'FOR EACH ROW WHEN (false) EXECUTE FUNCTION document_versions_archived_guard();', $documentTests],
+    [$postSize, '&& UploadRoutes::matches($request) ?', '&& true ?', ['tests/Unit/ValidatePostSizeTest.php']],
+    [$postSize, ': parent::handle($request, $next);', ': $next($request);', ['tests/Unit/ValidatePostSizeTest.php']],
+    [$library, '! mb_check_encoding($search, \'UTF-8\')', 'false', $documentTests],
+    [$pagesController, "&& mb_check_encoding(\$value, 'UTF-8') ? \$value : null;", '? $value : null;', $documentTests],
+    // MVP-2 part B: what the pages show and archive.
+    [$pagesController, "\$archived = \$request->query('estado') === 'arquivados';", '$archived = false;', $documentTests],
+    [$pagesController, "'viewing' => in_array(\$viewing, \$numbers, true) ? \$viewing : (\$numbers[0] ?? 1),", "'viewing' => \$viewing,", $documentTests],
+    [$homeController, 'private const int RECENT = 5;', 'private const int RECENT = 50;', $documentTests],
     // The identity of the writer: an application is never a person and is refused unless the policy allows it.
     [$access, '$this->applications->authorize($this->database, $who, $operation, $documentId);', '', $applicationTests],
     [$access, '$this->applications->created($this->database, $who, $documentId);', '', $applicationTests],
@@ -462,6 +474,10 @@ $mutations = [
     [$denyPolicy, "?string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "?string \$documentId): void\n    {\n        return;", $applicationTests],
     [$denyPolicy, "ApplicationIdentity \$application, string \$documentId): void\n    {\n        throw DomainRefused::forbidden();", "ApplicationIdentity \$application, string \$documentId): void\n    {\n        return;", $applicationTests],
     [$intake, "\$documentId) !== 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", "\$documentId) === 1) {\n            throw DomainRefused::notFound();\n        }\n        Locks::decision", $applicationTests],
+    [$workerController, 'script-src $data; connect-src $data', "script-src 'self'; connect-src 'self'", $documentTests],
+    [$workerController, "'Cross-Origin-Resource-Policy' => 'same-origin',", '', $documentTests],
+    [$workerController, "'private, max-age=31536000, immutable'", "'public, max-age=31536000, immutable'", $documentTests],
+    [$workerController, "\$code === false || \$code === ''", '$code === false', $documentTests],
     // AC-24: no database exception reaches a log or a console as it is.
     ['bootstrap/app.php', '$app->singleton(ExceptionHandler::class, SanitizedExceptionHandler::class);', '', $issuanceHttp],
     [$sanitized, 'if ($current instanceof PDOException) {', 'if ($current instanceof PDOException && $current === $e) {'],

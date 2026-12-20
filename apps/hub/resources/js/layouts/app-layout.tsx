@@ -6,7 +6,7 @@ import { type NavItem, Shell } from "./shell";
 
 const nav: NavItem[] = [
   { label: t.nav.home, href: "/", icon: House },
-  { label: t.nav.documents, href: "/documents", icon: FileText, soon: true },
+  { label: t.nav.documents, href: "/documentos", icon: FileText },
   { label: t.nav.settings, href: "/configuracoes", icon: Settings },
 ];
 
