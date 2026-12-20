@@ -19,4 +19,8 @@ Decision O-1 (ADR-0021, accepted): the distribution host does not serve the lega
 | A3 / PKCS#11 | none (allow-list empty) | none |
 | Extension harness (D1, D3) | uses the synthetic host | none |
 
-Runtime integration of the page-side flow (the extension sending `selectCertificate`) is a separate stage; until then no browser path enumerates or selects certificates.
+**Scope.** The refusal applies to the distribution host. The separate hardware acceptance host is itself started by a browser extension (the acceptance extension) and keeps enumerating; it is a test harness that is never part of a distribution artifact. Until the page-side flow exists, no browser path of a **distribution** artifact enumerates or selects certificates.
+
+**`ORIGIN_DENIED` here and elsewhere.** Until now an `ORIGIN_DENIED` from the host meant that the caller policy refused the caller and ended the session (exit code 77). The inventory refusal is an answer of the dispatcher: the session stays open and other requests are served. A client must not read this `ORIGIN_DENIED` as "the host closed".
+
+**Not automated end to end.** The shipped binary's behavior is checked through source rules and Core unit tests; the real-process test (`NativeHostTests`) needs the host registered for the current user and is skipped in CI, so its capability assertion is evidence only when that test is run on a prepared machine.

@@ -54,6 +54,35 @@ public sealed class InventoryCompositionTests
     }
 
     [Fact]
+    public void Only_the_distribution_host_builds_a_dispatcher_and_only_the_signing_services_build_a_catalog()
+    {
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(Desktop, "src"), "*.cs", SearchOption.AllDirectories))
+        {
+            string relative = Path.GetRelativePath(Path.Combine(Desktop, "src"), file).Replace('\\', '/');
+            string text = File.ReadAllText(file);
+            if (relative is not ("SignPort.NativeHost/Program.cs" or "SignPort.Core/Dispatcher.cs"))
+            {
+                Assert.DoesNotContain("new Dispatcher(", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("InventoryAccess", text, StringComparison.Ordinal);
+            }
+
+            if (relative is not "SignPort.Core/Signing.cs")
+            {
+                Assert.DoesNotContain("new CertificateCatalog(", text, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    [Fact]
+    public void The_hardware_acceptance_host_still_composes_a_catalog_and_never_names_the_refusal()
+    {
+        string harness = Source("tests", "SignPort.HardwareHost", "Program.cs");
+
+        Assert.Contains("new CertificateCatalog(", harness, StringComparison.Ordinal);
+        Assert.DoesNotContain("InventoryAccess", harness, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Only_the_native_host_executable_composes_the_refusal()
     {
         foreach (string file in Directory.EnumerateFiles(Path.Combine(Desktop, "src"), "*.cs", SearchOption.AllDirectories))
