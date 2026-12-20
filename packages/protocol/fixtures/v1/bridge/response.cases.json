@@ -118,6 +118,23 @@
           ]
         }
       }
+    },
+    {
+      "name": "selectCertificate minimal result",
+      "data": {
+        "channel": "signport",
+        "version": 1,
+        "direction": "response",
+        "requestId": "01936f3c-0000-7000-8000-00000000000b",
+        "operation": "selectCertificate",
+        "success": true,
+        "result": {
+          "selectionId": "01936f3c-0000-7000-8000-00000000000d",
+          "keyAlgorithm": "RSA",
+          "expiresOn": "2027-06-30",
+          "label": "e-CPF ***.***.789-**"
+        }
+      }
     }
   ],
   "invalid": [
@@ -293,6 +310,30 @@
         }
       ],
       "reason": "display text"
+    },
+    {
+      "name": "selectCertificate result with a DER",
+      "base": 7,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/result/certificateDerB64",
+          "value": "MIIBAAAAAAAA"
+        }
+      ],
+      "reason": "the envelope checks the selection result: no DER"
+    },
+    {
+      "name": "selectCertificate result with an inventory",
+      "base": 7,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/result/certificates",
+          "value": []
+        }
+      ],
+      "reason": "no inventory"
     }
   ]
 }

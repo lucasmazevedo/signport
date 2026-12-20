@@ -191,7 +191,7 @@ describe('mutants of the contracts are detected by the fixtures', () => {
     // The formatted-CPF branch overlaps the split-groups branch (equivalent alone), so both go together.
     'the label no longer refuses a formatted CPF or split digit groups': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('[.][0-9]{3}[.][0-9]{3}-') && !x.pattern.includes('[ .-]')); }],
     'the label no longer refuses a formatted CNPJ': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('/')); }],
-    'the label no longer refuses split digit groups of a number that is not formatted as a CPF': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('[ .-]') && !x.pattern.includes('[.][0-9]{3}[.][0-9]{3}-')); }],
+    'the label no longer refuses split digit groups (the formatted-CPF branch stays)': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('[ .-]')); }],
     'the label accepts control characters': [RESULTS2, (j) => { delete j.$defs.SelectCertificateResult.properties.label.pattern; }],
     'the purpose is no longer required': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.required = ['origin']; }],
     'the bridge offers a read of a certificate again': [BRIDGE, (j) => { j.$defs.Operation.enum.push('readCertificate'); }],
