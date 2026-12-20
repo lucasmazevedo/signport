@@ -1,0 +1,129 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/authorization/selection-jws-header.schema.json",
+  "description": "Selection authorization header (synthetic). Only the typ differs from the signing authorization header.",
+  "valid": [
+    {
+      "name": "ES256 selection typed",
+      "data": {
+        "alg": "ES256",
+        "typ": "signport-local-selection+jwt",
+        "kid": "2026-11-a"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "signing authorization typ",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/typ",
+          "value": "signport-local-authz+jwt"
+        }
+      ],
+      "reason": "a signing authorization is not a selection authorization (typ is a constant)"
+    },
+    {
+      "name": "generic JWT type",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/typ",
+          "value": "JWT"
+        }
+      ],
+      "reason": "explicit typing only"
+    },
+    {
+      "name": "alg none",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/alg",
+          "value": "none"
+        }
+      ],
+      "reason": "ES256 only"
+    },
+    {
+      "name": "HS256",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/alg",
+          "value": "HS256"
+        }
+      ],
+      "reason": "ES256 only"
+    },
+    {
+      "name": "embedded jwk",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/jwk",
+          "value": {
+            "kty": "EC"
+          }
+        }
+      ],
+      "reason": "keys come only from the local trusted store"
+    },
+    {
+      "name": "jku",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/jku",
+          "value": "https://example.invalid/keys"
+        }
+      ],
+      "reason": "no key-carrying member"
+    },
+    {
+      "name": "x5c",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/x5c",
+          "value": [
+            "MII"
+          ]
+        }
+      ],
+      "reason": "no key-carrying member"
+    },
+    {
+      "name": "crit",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/crit",
+          "value": [
+            "exp"
+          ]
+        }
+      ],
+      "reason": "closed header"
+    },
+    {
+      "name": "missing kid",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/kid"
+        }
+      ],
+      "reason": "kid is required"
+    }
+  ]
+}

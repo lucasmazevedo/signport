@@ -28,10 +28,30 @@ public static class RequestValidator2
         Actions.RemoveTrust => Closed(payload, ["issuer", "instanceId"], [])
             && Matches(payload.GetProperty("issuer"), Patterns.HttpsOrigin(), maxLength: 255)
             && RequestValidator.IsUuid(payload.GetProperty("instanceId")),
-        Actions.SelectCertificate => Closed(payload, ["origin", "purpose"], [])
-            && Matches(payload.GetProperty("origin"), Patterns.HttpsOrigin(), maxLength: 255)
-            && payload.GetProperty("purpose") is { ValueKind: JsonValueKind.String } purpose
-            && purpose.GetString() == "identify",
+        Actions.SelectCertificate => IsValidSelection(payload),
         _ => false,
     };
+
+    /// <summary>
+    /// The two closed shapes of selectCertificate (ADR-0021, ADR-0022). Structural only: whether an authorization is a valid
+    /// selection authorization, and every disclosure decision, are not decided here and the host does not implement the action.
+    /// </summary>
+    private static bool IsValidSelection(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("purpose", out JsonElement purpose)
+            || purpose.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        return purpose.GetString() switch
+        {
+            "identify" => Closed(payload, ["origin", "purpose"], [])
+                && Matches(payload.GetProperty("origin"), Patterns.HttpsOrigin(), maxLength: 255),
+            "select-signing-certificate" => Closed(payload, ["origin", "purpose", "authorization"], [])
+                && Matches(payload.GetProperty("origin"), Patterns.HttpsOrigin(), maxLength: 255)
+                && Matches(payload.GetProperty("authorization"), Patterns.CompactJws(), maxLength: 8192, minLength: 16),
+            _ => false,
+        };
+    }
 }

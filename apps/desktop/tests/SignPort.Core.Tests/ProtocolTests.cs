@@ -134,7 +134,19 @@ public sealed class ProtocolTests
     {
         using var world = new TrustWorld();
         Dispatcher dual = world.Dispatcher();
-        string request = """{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","action":"selectCertificate","payload":{"origin":"https://app.example.invalid","purpose":"identify"}}""";
+        foreach (string payload in new[]
+        {
+            """{"origin":"https://app.example.invalid","purpose":"identify"}""",
+            """{"origin":"https://app.example.invalid","purpose":"select-signing-certificate","authorization":"eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZS1ub3QtdmFsaWQ"}""",
+        })
+        {
+            AssertUnavailable(dual, payload);
+        }
+    }
+
+    private static void AssertUnavailable(Dispatcher dual, string payload)
+    {
+        string request = """{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","action":"selectCertificate","payload":""" + payload + "}";
         string capabilities = """{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","action":"getCapabilities","payload":{}}""";
 
         string answer = Encoding.UTF8.GetString(dual.Handle(Encoding.UTF8.GetBytes(request)));

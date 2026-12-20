@@ -23,7 +23,7 @@ const NEW = { versions: [1, 2], actions: [...new Set([...ACTIONS[1], ...ACTIONS[
 const PREVIOUS = { versions: [1, 2], actions: NEW.actions.filter((a) => a !== 'selectCertificate') };
 const OLD = { versions: [1], actions: ACTIONS[1] };
 const BROWSER_HOST = ['getCapabilities', 'signHash', 'getTrustStatus', 'removeTrust', 'selectCertificate'];
-const read2 = (result) => read(NEW, 2, RID, 'selectCertificate', ok2(result));
+const read2 = (result) => read(NEW, 2, RID, 'selectCertificate', ok2(result), { purpose: 'identify' });
 
 describe('the closed answer (what the schema can guarantee)', () => {
   const members = readJson(join(ROOT, 'schemas/v1/native/protocol-2/results.schema.json')).$defs.SelectCertificateResult;
@@ -50,7 +50,7 @@ describe('the request: no member lets the requester ask for more', () => {
   const request = (payload) => ({ protocol: 2, requestId: RID, action: 'selectCertificate', payload });
   it('has two members, an origin and the only purpose defined', () => {
     expect(v2(request({ origin: 'https://app.example.invalid', purpose: 'identify' }))).toBe(true);
-    const payload = readJson(join(ROOT, 'schemas/v1/native/protocol-2/request.schema.json')).$defs.SelectCertificatePayload;
+    const payload = readJson(join(ROOT, 'schemas/v1/native/protocol-2/request.schema.json')).$defs.SelectCertificatePayload.oneOf[0];
     expect(Object.keys(payload.properties).sort()).toEqual(['origin', 'purpose']);
     expect(payload.properties.purpose).toEqual({ const: 'identify' });
   });
@@ -101,18 +101,18 @@ describe('refusals use existing codes only (protocol 2 adds no error code)', () 
   it.each(['CONSENT_DECLINED', 'NATIVE_DISCONNECTED', 'INSTANCE_UNTRUSTED', 'CERT_NOT_FOUND', 'INVALID_MESSAGE', 'ORIGIN_DENIED', 'INTERNAL_ERROR'])('%s is a known native code and a protocol 2 envelope carrying it is valid', (code) => {
     expect(codes).toContain(code);
     expect(validatorFor(`${N}protocol-2/response.schema.json`)(fail2(code))).toBe(true);
-    expect(read(NEW, 2, RID, 'selectCertificate', fail2(code))).toMatchObject({ ok: false, code });
+    expect(read(NEW, 2, RID, 'selectCertificate', fail2(code), { purpose: 'identify' })).toMatchObject({ ok: false, code });
   });
   it('the legacy enumeration refusal of a browser-launched host is ORIGIN_DENIED in a protocol 1 envelope too', () => {
     const refusal = { protocol: 1, requestId: RID, success: false, error: { code: 'ORIGIN_DENIED', message: 'Not available to this caller.', retryable: false } };
     expect(validatorFor(`${N}response.schema.json`)(refusal)).toBe(true);
   });
   it('a success carrying an error, or a failure carrying a result, is refused', () => {
-    expect(read(NEW, 2, RID, 'selectCertificate', { ...ok2(SELECTION), error: fail2('INTERNAL_ERROR').error })).toMatchObject({ ok: false, code: 'INVALID_MESSAGE' });
-    expect(read(NEW, 2, RID, 'selectCertificate', { ...fail2('CONSENT_DECLINED'), result: SELECTION })).toMatchObject({ ok: false, code: 'INVALID_MESSAGE' });
+    expect(read(NEW, 2, RID, 'selectCertificate', { ...ok2(SELECTION), error: fail2('INTERNAL_ERROR').error }, { purpose: 'identify' })).toMatchObject({ ok: false, code: 'INVALID_MESSAGE' });
+    expect(read(NEW, 2, RID, 'selectCertificate', { ...fail2('CONSENT_DECLINED'), result: SELECTION }, { purpose: 'identify' })).toMatchObject({ ok: false, code: 'INVALID_MESSAGE' });
   });
   it('a wrong request id is refused', () => {
-    expect(read(NEW, 2, RID, 'selectCertificate', { ...ok2(SELECTION), requestId: '01936f3c-0000-7000-8000-00000000000c' })).toMatchObject({ ok: false, code: 'INVALID_MESSAGE' });
+    expect(read(NEW, 2, RID, 'selectCertificate', { ...ok2(SELECTION), requestId: '01936f3c-0000-7000-8000-00000000000c' }, { purpose: 'identify' })).toMatchObject({ ok: false, code: 'INVALID_MESSAGE' });
   });
 });
 
@@ -193,14 +193,14 @@ describe('mutants of the contracts are detected by the fixtures', () => {
     'the label no longer refuses a formatted CNPJ': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('/')); }],
     'the label no longer refuses split digit groups (the formatted-CPF branch stays)': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.properties.label.not.anyOf = j.$defs.SelectCertificateResult.properties.label.not.anyOf.filter((x) => !x.pattern.includes('[ .-]')); }],
     'the label accepts control characters': [RESULTS2, (j) => { delete j.$defs.SelectCertificateResult.properties.label.pattern; }],
-    'the purpose is no longer required': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.required = ['origin']; }],
+    'the purpose is no longer required': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.oneOf[0].required = ['origin']; }],
     'the bridge offers a read of a certificate again': [BRIDGE, (j) => { j.$defs.Operation.enum.push('readCertificate'); }],
     'the label length limit is removed': [RESULTS2, (j) => { delete j.$defs.SelectCertificateResult.properties.label.maxLength; }],
     'the selection id is no longer required': [RESULTS2, (j) => { j.$defs.SelectCertificateResult.required = j.$defs.SelectCertificateResult.required.filter((n) => n !== 'selectionId'); }],
-    'the request payload becomes open': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.additionalProperties = true; }],
-    'the signing purpose becomes expressible': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.properties.purpose = { enum: ['identify', 'sign'] }; }],
-    'the origin is no longer required': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.required = ['purpose']; }],
-    'the origin accepts any string': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.properties.origin = { type: 'string' }; }],
+    'the request payload becomes open': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.oneOf[0].additionalProperties = true; }],
+    'the signing purpose becomes expressible': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.oneOf[0].properties.purpose = { enum: ['identify', 'sign'] }; }],
+    'the origin is no longer required': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.oneOf[0].required = ['purpose']; }],
+    'the origin accepts any string': [REQUEST2, (j) => { j.$defs.SelectCertificatePayload.oneOf[0].properties.origin = { type: 'string' }; }],
     'the action is not dispatched to its payload': [REQUEST2, (j) => { j.allOf = j.allOf.filter((c) => c.if.properties.action.const !== 'selectCertificate'); }],
     'the bridge offers the enumeration again': [BRIDGE, (j) => { j.$defs.Operation.enum.push('listCertificates'); }],
     'the bridge payload of a selection becomes open': [BRIDGE, (j) => {

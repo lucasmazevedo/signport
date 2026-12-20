@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signport.invalid/schemas/v1/authorization/selection-jws-header.schema.json",
+  "title": "Selection authorization JWS protected header v1",
+  "description": "Header of the Hub-issued selection authorization of a signing selection (ADR-0022). Distinct from the signing authorization header: its typ is signport-local-selection+jwt, so a signing authorization is not a selection authorization and the reverse (a verifier checks typ as a constant before it reads any claim). Same profile otherwise: ES256 only, never negotiated from the header; 'jwk', 'jku', 'x5u', 'x5c', 'crit' and any key-carrying member are rejected; the key is taken only from the locally trusted store (kid to an installation). The schema states what is well formed; it verifies nothing and authorizes nothing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "alg",
+    "typ",
+    "kid"
+  ],
+  "properties": {
+    "alg": {
+      "const": "ES256"
+    },
+    "typ": {
+      "const": "signport-local-selection+jwt"
+    },
+    "kid": {
+      "$ref": "jwks.schema.json#/$defs/KeyId"
+    }
+  }
+}
