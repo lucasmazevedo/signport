@@ -249,3 +249,24 @@ Este procedimento é para instalações de desenvolvimento. O cluster de recuper
 Os testes de restore usam um segundo PostgreSQL descartável, sem listener TCP, exposto por um socket Unix independente. A suíte exige `SIGNPORT_RECOVERY_TEST_SOCKET` e `SIGNPORT_RECOVERY_TEST_PASSWORD`, com o papel `signport_recovery_owner`. Ela cria, restaura e descarta bancos do fixture. A configuração do job `hub` no CI provisiona o cluster com a imagem fixada.
 
 Backlog desta entrega: automatizar o inventário externo confiável de revogações, que permanece opcional no §14.6, e agendar retenção seletiva de observações fora do caminho de detecção. A política de chave nova é o padrão do restore.
+
+## Assinaturas e isolamento do signatário (MVP-4a, primeiro corte)
+
+- **Papéis.** `tenant_memberships.role = 'signer'` é um convite para um pedido, não uma vaga no tenant. A biblioteca (listar,
+  contar, buscar, ler, baixar, versões, pedidos) exige `TenantContext::requireLibraryAccess` (administrador) e responde ao
+  signatário como a um estranho (não encontrado). Escrever e arquivar seguem exigindo administrador (proibido).
+- **Caminho do signatário.** `SignerAccess` é indexado pelo usuário da sessão e pelo id do pedido, nunca por tenant escolhido
+  pelo chamador: lista os pedidos ligados à pessoa, mostra um, entrega os bytes **da versão ligada** (somente com o pedido
+  aberto e usuário, tenant e membership ativos), expõe a linha do tempo registrada e permite desistir. Todo outro caso é "não
+  encontrado".
+- **Assinar o próprio documento.** `OwnSigning` resolve a versão em exibição e reutiliza `SigningWorkflow::createRequest`. Um pedido
+  aberto por versão e signatário (índice parcial único, migração `000030`): clicar duas vezes encontra o mesmo pedido. O pedido não
+  é criado em documento arquivado (o documento é travado FOR SHARE na mesma transação).
+- **Rotas** (`routes/signatures.php`, mesmo grupo guardado dos documentos): `GET /assinaturas`, `GET /assinaturas/{id}`,
+  `GET /assinaturas/{id}/documento` (visualização), `GET /assinaturas/{id}/arquivo` (download), `POST /assinaturas/{id}/cancelar`,
+  `POST /documentos/{id}/versoes/{n}/assinatura`.
+- **Ainda não existe** (depende do MVP-3 B, PR #98): convite por e-mail, `/sign/{pedido}`, claim atômico, pedido para outra pessoa.
+  **Nunca simulado:** nenhuma página mostra assinatura concluída; os métodos A1, A3 e nuvem aparecem como indisponíveis; nada pede
+  arquivo de certificado, chave ou PIN.
+- Pendências conhecidas desta rodada: o cancelamento de um pedido sem tentativa não grava evento de auditoria (exigiria estender o
+  catálogo de auditoria; decisão do mantenedor).
