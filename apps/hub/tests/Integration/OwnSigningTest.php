@@ -9,6 +9,7 @@ use App\Domain\Documents\DocumentIntake;
 use App\Domain\DomainRefused;
 use App\Domain\Refusal;
 use App\Domain\Signatures\OwnSigning;
+use App\Domain\Signatures\Purpose;
 use App\Domain\Signatures\SigningWorkflow;
 use App\Domain\Tenancy\Actor;
 use Illuminate\Database\QueryException;
@@ -78,8 +79,27 @@ it('refuses a version that does not exist, another tenant document, an archived 
 
 it('lets the database refuse a second open request of the same version and signer', function (): void {
     app(OwnSigning::class)->start($this->a->actor(), $this->doc->documentId, 1);
-    expect(fn () => DB::table('signing_requests')->insert([
-        'tenant_id' => $this->a->tenant, 'document_version_id' => $this->doc->version->id, 'signer_membership_id' => $this->a->membership,
-        'purpose_code' => 'document_signature', 'policy' => 'icpbr-pades-rb', 'status' => 'open',
-    ]))->toThrow(QueryException::class);
+    try {
+        DB::table('signing_requests')->insert([
+            'tenant_id' => $this->a->tenant, 'document_version_id' => $this->doc->version->id, 'signer_membership_id' => $this->a->membership,
+            'purpose_code' => 'document_signature', 'policy' => 'icpbr-pades-rb', 'status' => 'open',
+        ]);
+        $state = 'inserted';
+    } catch (QueryException $problem) {
+        $state = $problem->errorInfo[0].' '.(int) str_contains($problem->getMessage(), 'signing_requests_one_open_per_signer');
+    }
+    expect($state)->toBe('23505 1');
+});
+
+it('refuses a second open request for the same version and signer, whatever the purpose, as a conflict', function (): void {
+    $workflow = app(SigningWorkflow::class);
+    $workflow->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::DocumentSignature);
+    expect(ownRefusal(fn () => $workflow->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::ReportSignature)))->toBe(Refusal::Conflict)
+        ->and(DB::table('signing_requests')->count())->toBe(1);
+});
+
+it('refuses a request on an archived document inside the request transaction', function (): void {
+    DB::table('documents')->where('id', $this->doc->documentId)->update(['archived_at' => DB::raw('clock_timestamp()')]);
+    expect(ownRefusal(fn () => app(SigningWorkflow::class)->createRequest($this->a->actor(), $this->doc->version->id, $this->a->membership, Purpose::DocumentSignature)))->toBe(Refusal::Conflict)
+        ->and(DB::table('signing_requests')->count())->toBe(0);
 });
