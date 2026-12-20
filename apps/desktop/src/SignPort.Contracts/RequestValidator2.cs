@@ -28,6 +28,10 @@ public static class RequestValidator2
         Actions.RemoveTrust => Closed(payload, ["issuer", "instanceId"], [])
             && Matches(payload.GetProperty("issuer"), Patterns.HttpsOrigin(), maxLength: 255)
             && RequestValidator.IsUuid(payload.GetProperty("instanceId")),
+        Actions.SelectCertificate => Closed(payload, ["origin", "purpose"], [])
+            && Matches(payload.GetProperty("origin"), Patterns.HttpsOrigin(), maxLength: 255)
+            && payload.GetProperty("purpose") is { ValueKind: JsonValueKind.String } purpose
+            && purpose.GetString() == "identify",
         _ => false,
     };
 }

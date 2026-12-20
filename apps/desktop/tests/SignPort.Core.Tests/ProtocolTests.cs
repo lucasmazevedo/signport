@@ -91,7 +91,7 @@ public sealed class ProtocolTests
             {
                 // The same request as protocol 1: valid exactly when its action is a protocol 1 action.
                 using JsonDocument asFirst = JsonDocument.Parse(json.Replace("\"protocol\":2", "\"protocol\":1", StringComparison.Ordinal));
-                bool trustAction = document.RootElement.GetProperty("action").GetString() is Actions.GetTrustStatus or Actions.RemoveTrust;
+                bool trustAction = document.RootElement.GetProperty("action").GetString() is Actions.GetTrustStatus or Actions.RemoveTrust or Actions.SelectCertificate;
                 Assert.True(RequestValidator.IsValid(asFirst.RootElement) == !trustAction, name);
             }
         }
@@ -123,6 +123,25 @@ public sealed class ProtocolTests
                 : before.Replace("\"supportedProtocolVersions\":[1]", "\"supportedProtocolVersions\":[1,2]", StringComparison.Ordinal);
             Assert.Equal(expected, after);
         }
+    }
+
+    /// <summary>
+    /// selectCertificate (ADR-0021) is validated for conformance with the contract, but this host does not implement it yet: a
+    /// valid request is answered DRIVER_UNAVAILABLE and the host never lists it. Nothing is enumerated or disclosed.
+    /// </summary>
+    [Fact]
+    public void A_valid_selectCertificate_request_is_unavailable_and_never_listed()
+    {
+        using var world = new TrustWorld();
+        Dispatcher dual = world.Dispatcher();
+        string request = """{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","action":"selectCertificate","payload":{"origin":"https://app.example.invalid","purpose":"identify"}}""";
+        string capabilities = """{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","action":"getCapabilities","payload":{}}""";
+
+        string answer = Encoding.UTF8.GetString(dual.Handle(Encoding.UTF8.GetBytes(request)));
+        string listed = Encoding.UTF8.GetString(dual.Handle(Encoding.UTF8.GetBytes(capabilities)));
+
+        Assert.Contains("\"code\":\"DRIVER_UNAVAILABLE\"", answer, StringComparison.Ordinal);
+        Assert.DoesNotContain("selectCertificate", listed, StringComparison.Ordinal);
     }
 
     /// <summary>
