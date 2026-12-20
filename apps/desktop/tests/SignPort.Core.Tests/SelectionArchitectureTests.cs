@@ -39,6 +39,18 @@ public sealed class SelectionArchitectureTests
     }
 
     [Fact]
+    public void The_disclosure_gate_is_the_only_other_reader_of_the_store_under_its_lock_and_never_writes()
+    {
+        string gate = Source("SignPort.Core", "DisclosureGate.cs");
+
+        Assert.Equal(1, gate.Split(".Authorize(").Length - 1);
+        foreach (string write in new[] { ".Update(", ".Migrate(", ".Recover(", "File.", "WriteAnchor(", "WriteStore(" })
+        {
+            Assert.DoesNotContain(write, gate, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void The_dispatcher_still_does_not_list_the_selection_action()
     {
         Assert.DoesNotContain("selectCertificate", Source("SignPort.Core", "Dispatcher.cs"), StringComparison.Ordinal);

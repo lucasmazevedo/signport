@@ -257,6 +257,7 @@ public sealed class SelectionServiceTests : IDisposable
         Assert.Equal("AUTHORIZATION_EXPIRED", outcome.Code);
         Assert.Null(outcome.ResultJson);
         // One second before exp the same flow discloses.
+        time.Set(Vectors.Now);
         Assert.True(Service(store, beforeGate: () => time.Set(Vectors.Now + 89)).Select(Signing(), CancellationToken.None).Succeeded);
     }
 
