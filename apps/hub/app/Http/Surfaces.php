@@ -75,9 +75,39 @@ final readonly class Surfaces
         return substr($origin, strlen('https://'));
     }
 
+    /**
+     * The API's own origin, or null when it is served from the issuer origin (single-domain profile).
+     *
+     * @throws \UnexpectedValueException when it shares a host name with another surface under a different origin
+     */
     public function apiOrigin(): ?string
     {
-        return self::configured('signport.api_origin', 'SIGNPORT_API_ORIGIN');
+        $api = self::configured('signport.api_origin', 'SIGNPORT_API_ORIGIN');
+        if ($api === null || $api === $this->appOrigin()) {
+            return $api;
+        }
+        $hostname = explode(':', self::host($api))[0];
+        if ($hostname === $this->appHostname() || ($this->consoleOrigin() !== $this->appOrigin() && $hostname === $this->consoleHostname())) {
+            throw new \UnexpectedValueException('SIGNPORT_API_ORIGIN must have its own host name, or be unset or equal to SIGNPORT_ISSUER_ORIGIN');
+        }
+
+        return $api;
+    }
+
+    /** Where the public API answers: its own origin, or the issuer origin. */
+    public function apiServedOrigin(): string
+    {
+        return $this->apiOrigin() ?? $this->appOrigin();
+    }
+
+    public function apiHost(): string
+    {
+        return self::host($this->apiServedOrigin());
+    }
+
+    public function apiHostname(): string
+    {
+        return explode(':', $this->apiHost())[0];
     }
 
     /** @return string|null null when not set; an exception when set to something that is not an https origin */

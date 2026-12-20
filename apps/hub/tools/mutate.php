@@ -111,9 +111,48 @@ $dispatchCrash = ['tests/Integration/EngineDispatchCrashTest.php'];
 $observationTests = ['tests/Integration/EngineObservationTest.php'];
 $recoveryTests = ['tests/Integration/RestoreRecoveryTest.php'];
 
+$credentialsDomain = 'app/Domain/Applications/ApplicationCredentials.php';
+$applicationsDomain = 'app/Domain/Applications/Applications.php';
+$developerAccess = 'app/Domain/Applications/DeveloperAccess.php';
+$applicationAuth = 'app/Http/Middleware/AuthenticateApplication.php';
+$apiHost = 'app/Http/Middleware/RequireApiHost.php';
+$consoleHttp = ['tests/Integration/AccountsHttpTest.php'];
+$applicationsMigration = 'database/migrations/2026_12_20_000020_create_applications_and_credentials.php';
+$throttle = 'app/Http/Middleware/ThrottleConsoleMutation.php';
+$quickStart = 'app/Http/Controllers/Web/Console/QuickStart.php';
+$developerTests = ['tests/Integration/DeveloperAccessTest.php', 'tests/Integration/PublicApiAuthTest.php'];
+
 $sanitized = 'app/Exceptions/SanitizedExceptionHandler.php';
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
+/** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
 $mutations = [
+    // MVP-3 Part A hardening: Console throttle, rotation integrity, SQLSTATE of the limit, honest progress, safe example.
+    [$throttle, 'if ($this->limiter->hit($key, $limit[\'seconds\']) > $limit[\'attempts\']) {', 'if (false) {', $consoleHttp],
+    [$throttle, 'if ($bucket === self::EMERGENCY) {', 'if (false) {', $consoleHttp],
+    [$throttle, 'return $found === null ? \'unknown\' : ', 'return ', $consoleHttp],
+    ['app/Domain/Applications/DeveloperAccess.php', 'if ($tenant === null || $user === null || $membership === null) {', 'if (false) {', $developerTests],
+    ['app/Domain/Applications/DeveloperAccess.php', "status = 'active' AND developer_access FOR SHARE\"", "status = 'active' AND developer_access\"", $developerTests],
+    [$credentialsDomain, '$reason === CredentialRefusal::Secret ? null : $found->string(\'application_id\')', '$found->string(\'application_id\')', ['tests/Integration/PublicApiAuthTest.php']],
+    [$throttle, '"console|$bucket|".User::profile($request)[\'id\']', '"console|$bucket"', $consoleHttp],
+    [$credentialsDomain, 'count(last_used_at) > 0 AS used', 'count(*) > 0 AS used', $consoleHttp],
+    [$quickStart, 'read -rs ', 'read -r ', $consoleHttp],
+    [$applicationsMigration, 'FOREIGN KEY (tenant_id, application_id, rotated_from_id) REFERENCES application_credentials (tenant_id, application_id, id)', 'FOREIGN KEY (tenant_id, rotated_from_id) REFERENCES application_credentials (tenant_id, id)', $developerTests],
+    [$applicationsMigration, "USING ERRCODE = 'SP001'", "USING ERRCODE = 'check_violation'", $developerTests],
+    // MVP-3 Part A: developer access, application credentials and the public API guard.
+    [$credentialsDomain, "if (! hash_equals(\$found->string('secret_hex'), \$computed)) {", 'if (false) {', $developerTests],
+    [$credentialsDomain, "\$found->string('status') !== 'active' => CredentialRefusal::Revoked,", '', $developerTests],
+    [$credentialsDomain, "\$found->bool('expired') => CredentialRefusal::Expired,", '', $developerTests],
+    [$credentialsDomain, "\$found->string('application_status') !== 'active', ", '', $developerTests],
+    [$credentialsDomain, "\$found->string('user_status') !== 'active', ", '', $developerTests],
+    [$credentialsDomain, "AND m.status = \\'active\\' AND m.developer_access) AS developer_access", ') AS developer_access', $developerTests],
+    [$credentialsDomain, "if (Row::of(\$row)->string('status') === 'revoked') {\n                return;\n            }\n            \$this->database->update(", '$this->database->update(', $developerTests],
+    [$applicationsDomain, "AND status = 'active'\",\n                [\$context->userId, \$context->tenantId, \$applicationId],", "\",\n                [\$context->userId, \$context->tenantId, \$applicationId],", $developerTests],
+    [$developerAccess, "AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "AND m.status = 'active' AND m.developer_access\",", $developerTests],
+    [$developerAccess, "AND m.role = 'admin' AND m.status = 'active' AND m.developer_access\",", "AND m.role = 'admin' AND m.status = 'active'\",", $developerTests],
+    [$applicationAuth, '$this->limiter->hit($failures, 60) >', '0 >', $developerTests],
+    [$applicationAuth, "\$this->limit('api-credential|'.\$principal->credentialId, config()->integer('signport.public_api_requests_per_minute_per_credential'));", '', $developerTests],
+    [$applicationAuth, "\$this->limit('api-tenant|'.\$principal->tenantId, config()->integer('signport.public_api_requests_per_minute_per_tenant'));", '', $developerTests],
+    [$apiHost, '!== ', '=== ', $developerTests],
     [$guard, "if (\$this->runtimeEnvironment === 'production' || \$this->configuredEnvironment === 'production') {", 'if (false) {'],
     [$guard, " || \$this->configuredEnvironment === 'production') {", ') {'],
     [$guard, " && \$this->configuredEnvironment === 'testing'", ''],

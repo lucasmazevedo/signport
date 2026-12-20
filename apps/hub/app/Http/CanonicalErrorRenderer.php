@@ -14,6 +14,7 @@ use App\Domain\LocalAuthorization\ConsumeRefused;
 use App\Domain\LocalAuthorization\IssuanceRefused;
 use App\Domain\Refusal;
 use App\Http\Middleware\CorrelationId;
+use App\Http\Middleware\RequireApiHost;
 use App\Http\Middleware\SelectSurface;
 use App\Infrastructure\Cryptography\Jws\JwsRejected;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
@@ -46,6 +47,11 @@ final class CanonicalErrorRenderer
         if ($code === ErrorCode::RateLimited) {
             $retryAfter = $e instanceof HttpExceptionInterface ? ($e->getHeaders()['Retry-After'] ?? null) : null;
             $headers['Retry-After'] = (string) max(1, is_numeric($retryAfter) ? (int) $retryAfter : 1);
+        }
+
+        // A refused bearer token says which scheme would work (RFC 6750); the body stays the one canonical error.
+        if ($code === ErrorCode::Unauthenticated && RequireApiHost::applies($request)) {
+            $headers['WWW-Authenticate'] = 'Bearer';
         }
 
         // The web surfaces answer a person with a page; every other route answers with the canonical error.

@@ -155,7 +155,7 @@ it('keeps every state-changing web route behind its surface, session and CSRF mi
     }
 });
 
-it('pins the paths of the web surfaces and keeps the public API empty until it has its own guard', function (): void {
+it('pins the paths of the web surfaces and of the public API, which has its own guard', function (): void {
     $paths = static function (string $file): array {
         preg_match_all("/Route::(get|post|put|patch|delete)\\('([^']+)'/", (string) file_get_contents(dirname(__DIR__, 2).'/'.$file), $found, PREG_SET_ORDER);
 
@@ -167,8 +167,17 @@ it('pins the paths of the web surfaces and keeps the public API empty until it h
         'GET /redefinir-senha', 'POST /redefinir-senha', 'GET /', 'GET /configuracoes', 'PUT /configuracoes/perfil',
         'PUT /configuracoes/senha', 'POST /sair', 'POST /sair/todos',
     ])
-        ->and($paths('routes/console-surface.php'))->toBe(['GET /entrar', 'POST /entrar', 'GET /', 'POST /sair'])
-        ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/public-api.php'))->not->toContain('Route::');
+        ->and($paths('routes/console-surface.php'))->toBe([
+            'GET /entrar', 'POST /entrar', 'GET /', 'POST /sair', 'POST /developer-access', 'GET /applications', 'GET /applications/new',
+            'POST /applications', 'GET /applications/{application}', 'PUT /applications/{application}',
+            'POST /applications/{application}/disable', 'POST /applications/{application}/credentials',
+            'POST /applications/{application}/credentials/{credential}/rotate', 'POST /applications/{application}/credentials/{credential}/revoke',
+        ])
+        // The public API: bearer-only, behind its host guard and the application authentication, nothing else.
+        ->and($paths('routes/public-api.php'))->toBe(['GET /api/v1/application'])
+        ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/public-api.php'))
+        ->toContain("Route::middleware(['signport.api', 'signport.application'])")
+        ->not->toContain('signport.session')->not->toContain('signport.web')->not->toContain('signport.csrf');
 });
 
 it('lets only the account domain write users, memberships and account tokens', function (): void {
@@ -190,7 +199,7 @@ it('lets only the account domain write users, memberships and account tokens', f
     }, $writers))->toBe([
         'account_tokens' => ['Domain/Accounts/AccountTokens.php', 'Domain/Installation/RestoreRecovery.php'],
         'outbox_events' => ['Infrastructure/Outbox/Outbox.php'],
-        'tenant_memberships' => ['Domain/Accounts/Workspaces.php'],
+        'tenant_memberships' => ['Domain/Accounts/Workspaces.php', 'Domain/Applications/DeveloperAccess.php'],
         'tenants' => ['Domain/Accounts/Workspaces.php'],
         'users' => ['Domain/Accounts/AccountService.php'],
     ]);

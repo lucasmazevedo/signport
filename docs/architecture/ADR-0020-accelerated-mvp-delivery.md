@@ -22,6 +22,8 @@ The Hub already has identity, tenancy, immutable document versions, signing requ
 ## Maintainer decisions (19/12/2026)
 MD-01 this ADR. MD-02 App is the issuer and signing origin, `/api/v1` kept, configurable domains and a single-domain profile, no Cloud domain chosen. MD-03 invited signers register and verify the invited address; the requesting application pays. MD-04 the direct frontend dependency list of Prompt 40 for development, exact versions, final graph approved by the maintainer before merge. MD-05 `awaiting_signer`. MD-06 dedicated credential table, no Sanctum. MD-07 PostgreSQL outbox. MD-08 name, brand and legal review stay pending; SignPort is the working name, with branding centralized for rebranding. MD-09 expected-holder verification is required before operational signing. MD-10 archiving only; deletion and retention before real data. MD-11 pre-alpha risk assessment before outside real users. P3-Q13 DNS names only in distributed builds.
 
+Amendment A1 (19/12/2026), public API contract: A1-1 `GET /api/v1/application` is accepted; idempotent creation is `201` then `200` with `Idempotent-Replay`; `signing_url` is disclosed once (the token exists only as SHA-256) and a replay returns the request identity without it; a new link only by `POST /signing-requests/{id}/signing-url`. Details in `docs/plans/MVP-product-architecture.md`.
+
 ## Alternatives
 - Keep the sequence: no new risk, but no usable product until hardware campaigns end.
 - A separate web product with its own domain model: rejected, because it duplicates tenancy, documents and authorization.

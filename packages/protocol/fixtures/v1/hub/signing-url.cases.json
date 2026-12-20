@@ -1,0 +1,52 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/SigningUrl",
+  "description": "POST /signing-requests/{id}/signing-url response.",
+  "valid": [
+    {
+      "name": "fragment token",
+      "data": {
+        "signing_url": "https://app.example.test/sign/0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02#t=PLACEHOLDER",
+        "expires_at": "2026-12-26T12:00:00Z",
+        "issued_at": "2026-12-19T12:00:00Z"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "https only",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/signing_url",
+          "value": "http://app.example.test/sign/x"
+        }
+      ],
+      "reason": "https only"
+    },
+    {
+      "name": "absolute URL",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/signing_url",
+          "value": "/sign/x"
+        }
+      ],
+      "reason": "absolute URL"
+    },
+    {
+      "name": "extra /token",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/token",
+          "value": "x"
+        }
+      ],
+      "reason": "the token travels only in the URL fragment"
+    }
+  ]
+}

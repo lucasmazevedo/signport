@@ -7,14 +7,37 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Web\Account;
 
+use App\Domain\Applications\ApplicationCredentials;
+use App\Domain\Applications\Applications;
+use App\Domain\Applications\DeveloperAccess;
+use App\Http\Middleware\RequireWebUser;
+use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
 
-/** The Console's start page. Developer access has no way to be switched on yet, so this is always the "not active" state. */
+/** The Console's start page: the activation of developer access, or the overview once it is on. */
 final readonly class ConsoleController
 {
-    public function __invoke(): Response
+    public function __construct(private DeveloperAccess $access, private Applications $applications, private ApplicationCredentials $credentials) {}
+
+    public function __invoke(Request $request): Response
     {
-        return Inertia::render('console/not-active');
+        $userId = RequireWebUser::profile($request)['id'];
+        $context = $this->access->contextOf($userId);
+        if ($context === null) {
+            return Inertia::render('console/activation', ['mayActivate' => $this->access->mayActivate($userId)]);
+        }
+        $applications = $this->applications->list($context->tenantId);
+
+        $done = $this->credentials->progress($context->tenantId);
+
+        return Inertia::render('console/overview', [
+            'progress' => ['access' => true, 'application' => $applications !== [], 'credential' => $done['credential'], 'firstCall' => $done['first_call']],
+            'totals' => [
+                'applications' => count(array_filter($applications, static fn (array $a): bool => $a['status'] === 'active')),
+                'credentials' => array_sum(array_map(static fn (array $a): int => $a['usable_credentials'], $applications)),
+            ],
+            'recent' => array_slice(array_map(static fn (array $a): array => ['id' => $a['id'], 'name' => $a['name'], 'status' => $a['status'], 'usable_credentials' => $a['usable_credentials']], $applications), 0, 5),
+        ]);
     }
 }

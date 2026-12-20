@@ -13,3 +13,7 @@ Estado: A1, A3a, A2a (identidade, keyring, JWKS) e A2b (persistência de domíni
 Observações de integridade usam L1 NKU e a sequência PostgreSQL por época. O restore controlado usa F0 X, o papel `signport_recovery`, os marcadores transacionais e o journal externo. Siga o runbook do README para manter o cluster inacessível ao runtime durante `--begin` e `--finish`. Use a restrição de autenticação SCRAM no reopen.
 
 MVP-2 (ADR-0020): `Domain/Documents`, `OriginalStorage`, `UploadRoutes`/`LimitRequestBody` e as migrations `000010`–`000019` têm um só dono; o MVP-3 só chama `DocumentIntake` e `DocumentLibrary` com um `Actor` já autorizado. Só `Domain/Documents` escreve `documents` e `document_versions` (teste de arquitetura). O nome do arquivo é privado: nunca em log, auditoria, manifesto ou autorização (`#[SensitiveParameter]`). Contrato em `README.md`, seção "Documentos".
+
+## Aplicações, credenciais e API pública (MVP-3)
+
+`app/Domain/Applications` guarda aplicações e credenciais de sandbox (migrations 000020–000029). Segredo só em SHA-256; exibido uma vez por resposta JSON do Console, nunca em props Inertia, log, auditoria, URL ou exceção. Máximo 2 credenciais usáveis por aplicação (código e trigger). A API pública autentica só por bearer, sem sessão nem cookie; o principal é `ApplicationPrincipal`, nunca `Actor`; objeto fora do contexto parece inexistente (404). Nenhuma credencial de aplicação consente, inicia tentativa, obtém ou consome autorização local, alcança o Engine, enumera certificados ou assina. Mutações em `tools/mutate.php`.

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 use App\Domain\Accounts\AccountService;
 use App\Domain\Accounts\Workspaces;
+use App\Domain\Applications\DeveloperAccess;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Infrastructure\Outbox\Outbox;
 use App\Infrastructure\Outbox\OutboxWorker;
@@ -15,7 +16,9 @@ use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\Developers;
 use Tests\Support\Hub;
 
 /** MVP-1 over HTTP, on a real PostgreSQL: accounts, sessions per surface, tokens, the outbox. Synthetic data only. */
@@ -429,10 +432,10 @@ it('refuses a password beyond the byte limit before any hashing', function (): v
         ->and(DB::table('users')->count())->toBe(0);
 });
 
-it('shows the Console as not active, because no developer access can be switched on yet', function (): void {
+it('shows the Console as not active until the administrator switches developer access on', function (): void {
     verifiedUser();
     signInWeb(prefix: '/console');
-    expect(page(web('GET', '/console/'))['component'])->toBe('console/not-active');
+    expect(page(web('GET', '/console/'))['component'])->toBe('console/activation');
     expect(DB::table('tenant_memberships')->where('developer_access', true)->count())->toBe(0);
 });
 
@@ -609,4 +612,231 @@ it('renders an error page, not JSON, on a web surface', function (): void {
     Browser::$csrf = null;
     $response = web('POST', '/sair');
     expect($response->getStatusCode())->toBe(403)->and(page($response)['component'])->toBe('error');
+});
+
+/** Signs in on the Console and, when asked, switches developer access on. */
+function consoleUser(bool $activate = true): void
+{
+    verifiedUser();
+    signInWeb(prefix: '/console');
+    open('/console/');
+    if ($activate) {
+        web('POST', '/console/developer-access')->assertRedirect();
+    }
+}
+
+it('activates developer access once, audited, and opens the pages that need it', function (): void {
+    consoleUser(activate: false);
+    $overview = page(web('GET', '/console/'));
+    expect($overview['component'])->toBe('console/activation')
+        ->and($overview['props']['mayActivate'])->toBeTrue()
+        ->and($overview['props']['developerAccess'])->toBeFalse();
+    // Without access the application pages are not offered: a redirect to the start, never data.
+    expect(web('GET', '/console/applications')->getStatusCode())->toBeIn([302, 303]);
+    web('POST', '/console/applications', ['name' => 'Sem acesso'])->assertStatus(403);
+    expect(DB::table('applications')->count())->toBe(0);
+
+    web('POST', '/console/developer-access')->assertRedirect();
+    web('POST', '/console/developer-access')->assertRedirect();
+    expect(DB::table('audit_events')->where('event_type', 'workspace.developer_access_changed')->count())->toBe(1);
+    $after = page(web('GET', '/console/'));
+    expect($after['component'])->toBe('console/overview')
+        ->and($after['props']['developerAccess'])->toBeTrue()
+        ->and($after['props']['totals'])->toBe(['applications' => 0, 'credentials' => 0])
+        ->and(page(web('GET', '/console/applications'))['component'])->toBe('console/applications/index');
+});
+
+it('does not offer developer access on the App surface', function (): void {
+    consoleUser(activate: false);
+    web('POST', '/developer-access')->assertStatus(404);
+    expect(DB::table('tenant_memberships')->where('developer_access', true)->count())->toBe(0);
+});
+
+it('creates an application and shows the secret of a credential once, in a JSON answer nothing keeps', function (): void {
+    consoleUser();
+    web('POST', '/console/applications', ['name' => 'ERP da Clínica', 'description' => '', 'return_urls' => "https://erp.example.test/retorno\nhttp://inseguro.example.test/"])
+        ->assertOk();
+    expect(DB::table('applications')->count())->toBe(0);
+    web('POST', '/console/applications', ['name' => 'ERP da Clínica', 'description' => '', 'return_urls' => 'https://erp.example.test/retorno'])->assertRedirect();
+    $id = (string) DB::table('applications')->value('id');
+    $show = page(web('GET', "/console/applications/$id"));
+    expect($show['component'])->toBe('console/applications/show')
+        ->and($show['props']['application']['return_urls'])->toBe(['https://erp.example.test/retorno'])
+        ->and($show['props']['credentials'])->toBe([])
+        ->and($show['props']['limits'])->toBe(['usableCredentials' => 2, 'maxUrls' => 10]);
+
+    $created = web('POST', "/console/applications/$id/credentials", ['label' => 'Servidor', 'scopes' => ['documents:read', 'requests:write'], 'expires_in_days' => 30], ['Accept' => 'application/json']);
+    $created->assertStatus(201);
+    expect($created->headers->get('Cache-Control'))->toContain('no-store')->toContain('private')
+        ->and($created->headers->get('X-Inertia'))->toBeNull();
+    $json = (array) json_decode((string) $created->getContent(), true);
+    $token = (string) $json['token'];
+    expect($token)->toMatch('/\Asp_sandbox_[a-z0-9]{16}_[A-Za-z0-9_-]{43}\z/')
+        ->and(array_keys($json))->toBe(['credential', 'token'])
+        ->and($json['credential']['scopes'])->toBe(['documents:read', 'requests:write'])
+        ->and(json_encode($json['credential']))->not->toContain(substr($token, -43));
+
+    // Nothing the Console serves afterwards carries the secret: not the page, not the list, not the overview.
+    foreach (["/console/applications/$id", '/console/applications', '/console/'] as $path) {
+        expect((string) web('GET', $path)->getContent())->not->toContain(substr($token, -43));
+    }
+    expect(page(web('GET', "/console/applications/$id"))['props']['credentials'][0])->not->toHaveKey('token')->not->toHaveKey('secret');
+    // The cURL example is the one thing that names a credential, and it names an environment variable.
+    $example = page(web('GET', "/console/applications/$id"))['props']['quickStart'][0]['command'];
+    expect($example)->toContain('$SIGNPORT_API_TOKEN')->not->toContain('sp_sandbox_');
+    // The secret is read at a silent prompt, never typed into the command, and the command is valid in bash and zsh.
+    expect($example)->toContain('read -rs SIGNPORT_API_TOKEN')->toContain('-H @-')->not->toContain("='")->not->toContain('history')
+        ->not->toContain('export')->not->toContain('-H "Authorization');
+    foreach (['bash', 'zsh'] as $shell) {
+        // Only the shells this machine has (the CI image has no zsh).
+        $binary = collect(['/bin', '/usr/bin', '/usr/local/bin', '/opt/homebrew/bin'])->map(fn (string $dir): string => "$dir/$shell")->first(fn (string $path): bool => is_executable($path));
+        if ($binary === null) {
+            continue;
+        }
+        $process = proc_open([$binary, '-n', '-c', $example], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        if (is_resource($process)) {
+            stream_get_contents($pipes[1]);
+            $error = stream_get_contents($pipes[2]);
+            expect(proc_close($process))->toBe(0, "$shell: $error");
+        }
+    }
+    // It works against the API, with the very token that was shown.
+    expect(Developers::call('GET', '/api/v1/application', $token)->getStatusCode())->toBe(200);
+    // And nothing wrote it down.
+    $logs = (string) @file_get_contents(storage_path('logs/laravel.log'));
+    expect($logs)->not->toContain(substr($token, -43))
+        ->and(json_encode(DB::table('audit_events')->get()))->not->toContain(substr($token, -43));
+});
+
+it('rotates and revokes from the Console, and keeps one tenant out of another one\'s application', function (): void {
+    consoleUser();
+    web('POST', '/console/applications', ['name' => 'ERP', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    $id = (string) DB::table('applications')->value('id');
+    $first = (array) json_decode((string) web('POST', "/console/applications/$id/credentials", ['label' => 'a', 'scopes' => ['requests:read']])->getContent(), true);
+    $rotated = web('POST', "/console/applications/$id/credentials/{$first['credential']['id']}/rotate", ['expires_in_days' => null]);
+    $rotated->assertStatus(201);
+    $second = (array) json_decode((string) $rotated->getContent(), true);
+    web('POST', "/console/applications/$id/credentials/{$second['credential']['id']}/rotate", [])->assertStatus(422);
+    web('POST', "/console/applications/$id/credentials", ['label' => 'c', 'scopes' => ['requests:read']])->assertStatus(422);
+    web('POST', "/console/applications/$id/credentials", ['label' => 'c', 'scopes' => ['consent:write']])->assertStatus(422);
+    web('POST', "/console/applications/$id/credentials/{$first['credential']['id']}/revoke")->assertRedirect();
+    expect(Developers::call('GET', '/api/v1/application', $first['token'])->getStatusCode())->toBe(401)
+        ->and(Developers::call('GET', '/api/v1/application', $second['token'])->getStatusCode())->toBe(200);
+
+    // Another workspace sees nothing of it: not found, never forbidden.
+    Browser::$cookies = [];
+    Browser::$csrf = null;
+    verifiedUser('outra@example.test');
+    signInWeb('outra@example.test', prefix: '/console');
+    open('/console/');
+    web('POST', '/console/developer-access')->assertRedirect();
+    web('GET', "/console/applications/$id")->assertStatus(404);
+    web('PUT', "/console/applications/$id", ['name' => 'invasor', 'description' => '', 'return_urls' => ''])->assertStatus(404);
+    web('POST', "/console/applications/$id/disable")->assertStatus(404);
+    web('POST', "/console/applications/$id/credentials", ['label' => 'x', 'scopes' => ['requests:read']])->assertStatus(404);
+    web('POST', "/console/applications/$id/credentials/{$second['credential']['id']}/revoke")->assertStatus(404);
+    expect(DB::table('applications')->where('id', $id)->value('name'))->toBe('ERP')
+        ->and(page(web('GET', '/console/applications'))['props']['applications'])->toBe([]);
+});
+
+it('requires the CSRF token on every state change of the Console, and a session for the JSON ones', function (): void {
+    consoleUser();
+    web('POST', '/console/applications', ['name' => 'ERP', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    $id = (string) DB::table('applications')->value('id');
+    $token = Browser::$csrf;
+    Browser::$csrf = null;
+    web('POST', "/console/applications/$id/credentials", ['label' => 'a', 'scopes' => ['requests:read']])->assertStatus(403);
+    Browser::$csrf = null;
+    web('POST', "/console/applications/$id/disable")->assertStatus(403);
+    expect(DB::table('applications')->where('id', $id)->value('status'))->toBe('active');
+    expect(DB::table('application_credentials')->count())->toBe(0);
+    Browser::$csrf = $token;
+    Browser::$cookies = [];
+    // A signed-out browser is sent to sign in, not given a JSON error that names anything.
+    $out = web('POST', "/console/applications/$id/credentials", ['label' => 'a', 'scopes' => ['requests:read']]);
+    expect($out->getStatusCode())->toBeIn([302, 303, 401, 403, 419])
+        ->and((string) $out->getContent())->not->toContain('sp_sandbox_');
+    expect(DB::table('application_credentials')->count())->toBe(0);
+});
+
+it('disables an application from the Console, which revokes its credentials', function (): void {
+    consoleUser();
+    web('POST', '/console/applications', ['name' => 'ERP', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    $id = (string) DB::table('applications')->value('id');
+    $issued = (array) json_decode((string) web('POST', "/console/applications/$id/credentials", ['label' => 'a', 'scopes' => ['requests:read']])->getContent(), true);
+    web('POST', "/console/applications/$id/disable")->assertRedirect();
+    expect(Developers::call('GET', '/api/v1/application', $issued['token'])->getStatusCode())->toBe(401)
+        ->and(page(web('GET', "/console/applications/$id"))['props']['application']['status'])->toBe('disabled');
+    web('POST', "/console/applications/$id/credentials", ['label' => 'b', 'scopes' => ['requests:read']])->assertStatus(404);
+});
+
+it('limits what one person changes in the Console, per kind of change, and never the emergency revocation', function (): void {
+    config()->set('signport.console_mutation_limits.application', ['attempts' => 2, 'seconds' => 3600]);
+    config()->set('signport.console_mutation_limits.credential', ['attempts' => 2, 'seconds' => 3600]);
+    config()->set('signport.console_mutation_limits.activate', ['attempts' => 2, 'seconds' => 3600]);
+    consoleUser();
+    web('POST', '/console/developer-access')->assertRedirect();
+    web('POST', '/console/developer-access')->assertStatus(429);
+    web('POST', '/console/applications', ['name' => 'Um', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    web('POST', '/console/applications', ['name' => 'Dois', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    $third = web('POST', '/console/applications', ['name' => 'Três', 'description' => '', 'return_urls' => '']);
+    expect($third->getStatusCode())->toBe(429)->and($third->headers->get('Retry-After'))->not->toBeNull()
+        ->and(DB::table('applications')->count())->toBe(2);
+    $id = (string) DB::table('applications')->orderBy('created_at')->value('id');
+    $a = (array) json_decode((string) web('POST', "/console/applications/$id/credentials", ['label' => 'a', 'scopes' => ['requests:read']])->getContent(), true);
+    web('POST', "/console/applications/$id/credentials/{$a['credential']['id']}/rotate", [])->assertStatus(201);
+    // Creating and rotating used the allowance of credentials; one more is refused ...
+    web('POST', "/console/applications/$id/credentials", ['label' => 'b', 'scopes' => ['requests:read']])->assertStatus(429);
+    // ... but revoking, which has its own allowance, still works at once.
+    web('POST', "/console/applications/$id/credentials/{$a['credential']['id']}/revoke")->assertRedirect();
+    expect(DB::table('application_credentials')->where('status', 'revoked')->count())->toBe(1);
+    // Disabling an application revokes everything, so it shares the emergency allowance, not the one of editing.
+    config()->set('signport.console_mutation_limits.edit', ['attempts' => 1, 'seconds' => 3600]);
+    web('PUT', "/console/applications/$id", ['name' => 'Renomeada', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    web('PUT', "/console/applications/$id", ['name' => 'Renomeada de novo', 'description' => '', 'return_urls' => ''])->assertStatus(429);
+    web('POST', "/console/applications/$id/disable")->assertRedirect();
+    expect(DB::table('applications')->where('id', $id)->value('status'))->toBe('disabled');
+
+    // Another person has an allowance of their own.
+    Browser::$cookies = [];
+    Browser::$csrf = null;
+    verifiedUser('outra@example.test');
+    signInWeb('outra@example.test', prefix: '/console');
+    open('/console/');
+    web('POST', '/console/developer-access')->assertRedirect();
+    web('POST', '/console/applications', ['name' => 'Outra', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    expect(DB::table('applications')->count())->toBe(3);
+});
+
+it('never lets requests aimed elsewhere hold back the revocation of a credential', function (): void {
+    consoleUser();
+    $userId = (string) DB::table('users')->value('id');
+    $context = app(DeveloperAccess::class)->contextOf($userId) ?? throw new LogicException('no developer access');
+    $application = Developers::application($context);
+    $first = Developers::credential($context, $application);
+    $second = Developers::credential($context, $application, label: 'Segunda');
+    config()->set('signport.console_mutation_limits.revoke', ['attempts' => 2, 'seconds' => 3600]);
+    // A hijacked session uses up everything it can: unknown targets and one real credential, over and over. Made-up
+    // targets share one allowance, so they are bounded however many are invented.
+    $statuses = array_map(fn (): int => web('POST', "/console/applications/$application/credentials/".Str::uuid7().'/revoke')->getStatusCode(), range(1, 5));
+    expect($statuses)->toBe([404, 404, 429, 429, 429]);
+    web('POST', '/console/applications/'.Str::uuid7().'/disable')->assertStatus(429);
+    foreach (range(1, 4) as $_) {
+        web('POST', "/console/applications/$application/credentials/{$first->credential['id']}/revoke");
+    }
+    web('POST', "/console/applications/$application/credentials/{$first->credential['id']}/revoke")->assertStatus(429);
+    web('POST', "/console/applications/$application/credentials/{$second->credential['id']}/revoke")->assertRedirect();
+    expect(DB::table('application_credentials')->where('status', 'active')->count())->toBe(0);
+});
+
+it('derives the first steps from what really happened', function (): void {
+    consoleUser();
+    expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => false, 'credential' => false, 'firstCall' => false]);
+    web('POST', '/console/applications', ['name' => 'ERP', 'description' => '', 'return_urls' => ''])->assertRedirect();
+    $id = (string) DB::table('applications')->value('id');
+    expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => true, 'credential' => false, 'firstCall' => false]);
+    $issued = (array) json_decode((string) web('POST', "/console/applications/$id/credentials", ['label' => 'a', 'scopes' => ['requests:read']])->getContent(), true);
+    expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => true, 'credential' => true, 'firstCall' => false]);
+    expect(Developers::call('GET', '/api/v1/application', $issued['token'])->getStatusCode())->toBe(200);
+    expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => true, 'credential' => true, 'firstCall' => true]);
 });

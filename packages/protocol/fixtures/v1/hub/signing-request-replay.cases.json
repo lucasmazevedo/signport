@@ -1,0 +1,117 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/SigningRequestReplay",
+  "description": "200 answer to a repeated POST /signing-requests: identity and creation-time fields only, never the signing URL, a token or the current state.",
+  "valid": [
+    {
+      "name": "replay",
+      "data": {
+        "id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "document_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c03",
+        "document_version_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c04",
+        "purpose_code": "treatment_record",
+        "policy": "icpbr-pades-rb",
+        "environment": "sandbox",
+        "external_reference": "pedido-1234",
+        "return_url": "https://erp.example.test/retorno",
+        "created_at": "2026-12-19T12:00:00Z",
+        "replayed": true
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "no signing url",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/signing_url",
+          "value": "https://app.example.test/sign/x#t=PLACEHOLDER"
+        }
+      ],
+      "reason": "a replay never carries the signing URL"
+    },
+    {
+      "name": "no token",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/token",
+          "value": "PLACEHOLDER"
+        }
+      ],
+      "reason": "a replay never carries a token"
+    },
+    {
+      "name": "no status",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/status",
+          "value": "awaiting_signer"
+        }
+      ],
+      "reason": "a replay carries no state, which may be stale"
+    },
+    {
+      "name": "no expiry",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/expires_at",
+          "value": "2026-12-26T12:00:00Z"
+        }
+      ],
+      "reason": "a replay carries no state, which may be stale"
+    },
+    {
+      "name": "no cancellation",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/cancelled_at",
+          "value": null
+        }
+      ],
+      "reason": "a replay carries no state, which may be stale"
+    },
+    {
+      "name": "replayed is required",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/replayed"
+        }
+      ],
+      "reason": "a replay says that it is one"
+    },
+    {
+      "name": "replayed is true",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/replayed",
+          "value": false
+        }
+      ],
+      "reason": "a replay says that it is one"
+    },
+    {
+      "name": "identity is required",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/id"
+        }
+      ],
+      "reason": "the identity is the point of a replay"
+    }
+  ]
+}
