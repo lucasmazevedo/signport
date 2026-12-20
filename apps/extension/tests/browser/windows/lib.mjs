@@ -2,7 +2,7 @@
 // Pure helpers of the assisted Windows campaign (level B of P3-D3): everything that decides something is here, so it is tested
 // on any machine; the parts that touch Windows (registry, processes, the browser) live in campaign.mjs and call these.
 import { INSTANCE, OTHER, SITE, SITE_PORT, SUBDOMAIN } from "../d3-scenarios.mjs";
-import { MATRIX } from "./matrix.mjs";
+import { MATRIX, STEP } from "./matrix.mjs";
 
 export const HOST_NAME = "org.signport.extensiontest";
 /** The real Desktop's host: read for the record, never written, never removed. */
@@ -40,16 +40,31 @@ export function registrationPlan(browser, existing) {
   return { ok: true, key, reason: "absent: it will be created for this test and removed by the cleanup" };
 }
 
-/** What the cleanup may remove: only a key this campaign recorded as created, and only while it still points at its own manifest. */
+/**
+ * What the cleanup may remove: only a key this campaign recorded (as created, or as intended before the write, which covers an
+ * interruption between the write and its persistence), only under the test host's own key, and only while it still holds this
+ * campaign's own manifest path. The real Desktop host's key is never removable.
+ */
 export function removalPlan(recorded, current) {
-  if (!recorded?.created) return { remove: false, reason: "this campaign did not create the registration" };
+  if (!recorded?.created && !recorded?.pending)
+    return { remove: false, reason: "this campaign did not create the registration" };
+  if (!Object.values(REGISTRY).includes(recorded.key))
+    return { remove: false, reason: "the recorded key is not the test host's key: not touched" };
   if (current === null || current === undefined) return { remove: false, reason: "already absent" };
   if (current !== recorded.manifest)
     return { remove: false, reason: "the registration no longer points at this campaign's manifest: not touched" };
-  return { remove: true, reason: "created by this campaign and unchanged" };
+  return {
+    remove: true,
+    reason: recorded.created
+      ? "created by this campaign and unchanged"
+      : "intended by this campaign (interrupted write) and unchanged",
+  };
 }
 
 export function nativeManifest({ extensionId, wrapper }) {
+  // Exactly one origin, and only a well-formed id: an empty, wildcard or list value never reaches a registration.
+  if (!/^[a-p]{32}$/.test(String(extensionId)))
+    throw new Error("the extension id is not a verified browser identifier");
   return {
     name: HOST_NAME,
     description: "SignPort extension test host (synthetic data only)",
@@ -94,6 +109,15 @@ export function sanitize(text, { home = "", user = "", work = "" } = {}) {
 }
 
 /**
+ * W01 (the installation) counts only with the record the discovery wrote after verifying the extension: a "passed" result without
+ * it (evidence of the first draft of the tool, or an incomplete run) is not a pass.
+ */
+export function installVerified(data) {
+  const record = data?.install;
+  return record?.verified === true && typeof record.extensionId === "string" && record.extensionId === data.extensionId;
+}
+
+/**
  * The status of one matrix row for one browser. `results` maps an id to { status: "passed" | "failed" | "unavailable", failures },
  * `answers` maps an id to { status: "PASS" | "FAIL", note }. A row is PASS only if every id it names is PASS: a missing id is
  * NOT_RUN (or HUMAN_REQUIRED when it is waiting for a person), never PASS, and one FAIL fails the row.
@@ -119,17 +143,21 @@ export function worst(statuses) {
   return STATUS.PASS;
 }
 
+const withoutInstall = (results = {}) =>
+  Object.fromEntries(Object.entries(results).filter(([id]) => id !== STEP.install));
+
 /** The report of the campaign for both browsers. It never says "accepted": that is a verdict for people. */
 export function buildReport({ candidate, browsers, matrix = MATRIX }) {
   const out = { candidate, browsers: {}, stopCondition: null, overall: STATUS.PASS };
   const all = [];
   for (const name of BROWSERS) {
     const data = browsers[name];
+    const results = data && !installVerified(data) ? withoutInstall(data.results) : data?.results;
     const rows = matrix.map((row) => ({
       row: row.row,
       title: row.title,
       kind: row.kind,
-      status: data ? rowStatus(row, data.results, data.answers) : STATUS.NOT_RUN,
+      status: data ? rowStatus(row, results, data.answers) : STATUS.NOT_RUN,
     }));
     all.push(...rows.map((item) => item.status));
     out.browsers[name] = {

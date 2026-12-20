@@ -62,11 +62,11 @@ describe("the registration", () => {
     for (const [browser, key] of Object.entries(REAL_REGISTRY)) expect(key).not.toBe(REGISTRY[browser]);
   });
   it("removes only what this campaign created and what is still its own", () => {
-    const recorded = { created: true, manifest: "M" };
+    const recorded = { created: true, key: REGISTRY.chrome, manifest: "M" };
     expect(removalPlan(recorded, "M").remove).toBe(true);
     expect(removalPlan(recorded, "other").remove).toBe(false);
     expect(removalPlan(recorded, null).remove).toBe(false);
-    expect(removalPlan({ created: false, manifest: "M" }, "M").remove).toBe(false);
+    expect(removalPlan({ created: false, key: REGISTRY.chrome, manifest: "M" }, "M").remove).toBe(false);
     expect(removalPlan(undefined, "M").remove).toBe(false);
   });
   it("allows exactly the extension under test, and the wrapper keeps the stream clean", () => {
@@ -127,6 +127,7 @@ describe("the report", () => {
   const full = () => ({
     version: "1",
     extensionId: "x",
+    install: { verified: true, extensionId: "x" },
     results: Object.assign({}, ...MATRIX.map(passing)),
     answers: Object.fromEntries(
       MATRIX.filter((row) => row.kind === "observe").flatMap((row) => row.ids.map((id) => [id, { status: "PASS" }])),

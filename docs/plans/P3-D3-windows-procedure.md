@@ -35,7 +35,7 @@ authorized campaign. A reload is not a version update: a true update is not simu
 ```
 node tests/browser/windows/campaign.mjs preflight --candidate <CANDIDATE_SHA>
 node tests/browser/windows/campaign.mjs prepare   --candidate <CANDIDATE_SHA>
-node tests/browser/windows/campaign.mjs start     --work W --browser chrome   (person: Load unpacked, when asked)
+node tests/browser/windows/campaign.mjs start     --work W --browser chrome   (person: Load unpacked, when asked) [--confirm-extension-id <id>]
 node tests/browser/windows/campaign.mjs run       --work W --browser chrome   (person: clicks the native prompts, when asked)
 node tests/browser/windows/campaign.mjs answer    --work W --browser chrome --id keyboard --status pass|fail [--note "..."]
 node tests/browser/windows/campaign.mjs stop      --work W --browser chrome
@@ -45,6 +45,24 @@ node tests/browser/windows/campaign.mjs report    --evidence E   (E is printed b
 node tests/browser/windows/campaign.mjs status    [--work W]
 ```
 Evidence goes to a new `%USERPROFILE%\signport-d3-evidence\<sha8>-<nonce>` directory (outside the repository; `prepare` refuses a non-empty one and every file carries the campaign nonce, so evidence of another campaign is never reused). Results are append-only for failures: a later `run` can add passes but never erase an earlier FAIL or stop condition. Messages are sanitized (no user name, no paths). `prepare` may create `node_modules` and `.output` (both ignored by git) in the candidate checkout; nothing tracked is written.
+
+## How `start` finds the extension (correction of the first Windows run)
+The first physical run took the first `chrome-extension` service worker the browser listed: Chrome's built-in Hangouts. The host was
+registered for it, W01 was recorded as passed and every later result was invalid as product evidence. `start` now registers nothing
+until it has verified, in this order: (1) it reads the built `manifest.json` and service worker script from the artifact folder;
+(2) it looks at every candidate id the browser lists, the profile's Preferences mention, or the folder implies (a sleeping worker has
+no target, so it is also found through the files and the record); (3) a candidate has an **identity** only if the browser serves the
+very bytes of that manifest and script (or, if it cannot serve them, its own record declares the same name and version) and a **binding**
+only if the browser's record loads that id from this exact folder, or the id equals the identifier the browser derives from the folder.
+A contradiction (other bytes, another folder, a worker running another script) refuses the candidate whatever else matches; two
+candidates that pass are refused as ambiguous; name or version alone never passes. It waits for a late or sleeping candidate and, on
+timeout, prints what it saw, why each was set aside and what to check. The Preferences are written lazily and the id derivation is an
+assumption about the browser (UNVERIFIED on Windows until the next run): when the binding cannot be observed, `start` prints the id
+and the maintainer reruns it with `--confirm-extension-id <id>` after checking that id on the extensions page; the identity and
+contradiction checks still apply and a confirmation never overrides them. The registration is then written in a fixed order: manifest for
+exactly that id, intent recorded in `state.json`, key written (never over an existing one), the same id verified again, registration
+recorded, and only then W01 (a failure rolls back the key this call wrote). A `passed` W01 without the verification record is not a
+pass in the report. Attempts that did not verify are kept in `attempts` of the evidence file.
 
 ## Acceptance matrix
 Status per row and browser: `PASS`, `FAIL`, `HUMAN_REQUIRED` (waiting for a person's answer), `NOT_RUN`. A row is PASS only when every
@@ -110,7 +128,7 @@ set by the scenario, one origin at a time; the presets in the work directory (`d
 `other-host-only`, `none`) never approve every origin, and the permission is requested separately from the trust.
 
 ## Cleanup
-`cleanup` stops the browsers it started, removes only the registration it created, deletes the work directory (profiles, manifests,
+`cleanup` stops the browsers it started, removes only the registration it created or had recorded as intended before writing it (an interrupted `start`), only while the key is the test host's own and still holds this campaign's manifest path, deletes the work directory (profiles, manifests,
 wrapper) and verifies: no work directory, no test host key for either browser, the real host keys untouched. A failed verification
 is reported, never ignored.
 
@@ -134,6 +152,9 @@ file edit, no administrative elevation: stop and ask if any step seems to need o
 5. For chrome, then for edge:
    a. node tests/browser/windows/campaign.mjs start --work <W> --browser <b>
       Tell the maintainer, in one sentence, to use "Load unpacked" in the window that opened and pick the folder the script prints.
+      The command exits 0 only with "ok": true and an extensionId it verified. If it prints diagnostics (not verified, ambiguous,
+      folder not confirmed), report them verbatim and stop: do not pick an id yourself. If it asks for --confirm-extension-id, show the
+      id to the maintainer, who confirms it on the browser's extensions page (name SignPort, the same id); only then rerun with it.
    b. node tests/browser/windows/campaign.mjs run --work <W> --browser <b>
       The script prints lines starting with "ACTION REQUIRED:". Relay each one to the maintainer in one short sentence (which window,
       which button, Allow or Deny). The native prompt is outside the page: if you can take a screenshot of the screen, save it in

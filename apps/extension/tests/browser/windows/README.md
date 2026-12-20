@@ -11,3 +11,4 @@ matrix and the prompt for the Claude Code of the Windows machine.
 
 PowerShell wrappers were not added: they would duplicate `campaign.mjs`, and Node is already a requirement of the extension. Not run on
 Windows yet. It writes nothing tracked in the repository (`prepare` may create the ignored `node_modules` and `.output`); evidence goes to `%USERPROFILE%\signport-d3-evidence\<sha8>-<nonce>`.
+- `discovery.mjs`: how `start` identifies the extension the person loaded (identity, binding to the artifact folder, contradictions, ambiguity) and the order of the registration; decisions only, through injected ports, tested in `tests/unit/windows-discovery.test.mjs`.

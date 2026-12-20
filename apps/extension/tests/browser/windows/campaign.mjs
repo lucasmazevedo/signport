@@ -9,8 +9,8 @@
 // that weakens a protection is used: the page origins are answered inside the browser by request interception (d3-driver.mjs),
 // so no hosts-file entry, no certificate and no local web server are needed.
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { homedir, version as osVersion, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -20,6 +20,7 @@ import { createKit } from "../d3-driver.mjs";
 import { runD3 } from "../d3-run.mjs";
 import { D3_AUTO, D3_GRANTED } from "../d3-scenarios.mjs";
 import { createSystem } from "../system.mjs";
+import { artifactMatchesPrepared, EXTENSION_ID, expectedArtifact, installExtension } from "./discovery.mjs";
 import {
   acceptEvidence,
   BROWSERS,
@@ -62,8 +63,14 @@ export function regDefault(key) {
   const match = /REG_SZ\s+(.*)$/m.exec(out.stdout);
   return match ? match[1].trim() : "";
 }
-const regAdd = (key, value) => run("reg", ["add", key, "/ve", "/t", "REG_SZ", "/d", value]).status === 0; // no /f: a key created since the check fails here instead of being overwritten
-const regDelete = (key) => run("reg", ["delete", key, "/f"]).status === 0;
+// Only the test host's own keys can be written or removed: the real Desktop host (org.signport.nativehost) can never reach reg.
+const ownKey = (key) => {
+  if (!Object.values(REGISTRY).includes(key) || Object.values(REAL_REGISTRY).includes(key))
+    throw new Error("refusing to touch a registry key that is not the campaign's test host key");
+  return key;
+};
+const regAdd = (key, value) => run("reg", ["add", ownKey(key), "/ve", "/t", "REG_SZ", "/d", value]).status === 0; // no /f: a key created since the check fails here instead of being overwritten
+const regDelete = (key) => run("reg", ["delete", ownKey(key), "/f"]).status === 0;
 const alive = (pid) => run("tasklist", ["/FI", `PID eq ${pid}`, "/NH"]).stdout.includes(String(pid));
 /** Image path and start time of a process, or null: a pid alone can be reused by another process after ours ended. */
 function identityOf(pid) {
@@ -104,7 +111,12 @@ const arg = (name, fallback) => {
 };
 const statePath = (work) => join(work, "state.json");
 const loadState = (work) => JSON.parse(readFileSync(statePath(work), "utf8"));
-const saveState = (work, state) => writeFileSync(statePath(work), JSON.stringify(state, null, 2));
+/** Written beside and renamed over: an interruption leaves the previous complete state, never half of one. */
+const writeAtomic = (file, text) => {
+  writeFileSync(`${file}.tmp`, text);
+  renameSync(`${file}.tmp`, file);
+};
+const saveState = (work, state) => writeAtomic(statePath(work), JSON.stringify(state, null, 2));
 const out = (value) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 const ownedWork = (work) => dirname(resolve(work)) === resolve(tmpdir()) && basename(work).startsWith(WORK_PREFIX);
 const clean = (work, state) => ({ home: homedir(), user: userInfo().username, work: state?.work ?? work });
@@ -189,8 +201,8 @@ function prepare() {
   const artifacts = {};
   for (const name of BROWSERS) {
     const dir = join(EXTENSION, ".output/synthetic", `${name}-mv3`);
-    const manifest = readFileSync(join(dir, "manifest.json"));
-    artifacts[name] = { dir, manifestSha256: createHash("sha256").update(manifest).digest("hex") };
+    const built = expectedArtifact({ dir, readFile: (path) => readFileSync(path) });
+    artifacts[name] = { dir, manifestSha256: built.manifestSha256, workerSha256: built.workerSha256 };
   }
   writeFileSync(
     join(work, "host.cmd"),
@@ -210,6 +222,7 @@ function prepare() {
     work,
     evidence,
     artifacts,
+    installs: {},
     registrations: {},
     processes: {},
     ids: {},
@@ -261,63 +274,170 @@ function launch(state, name) {
   return child.pid;
 }
 
+/** Reads and updates one browser's evidence file: always through the nonce check, written whole and renamed into place. */
+function updateEvidence(state, name, change) {
+  const file = join(state.evidence, `results-${name}.json`);
+  const earlier = existsSync(file) ? acceptEvidence(JSON.parse(readFileSync(file, "utf8")), state.nonce) : null;
+  const next = change({ nonce: state.nonce, answers: {}, results: {}, attempts: [], ...earlier });
+  writeAtomic(file, JSON.stringify(next, null, 2));
+}
+
+/** The browser's own record of what it loaded: both preference files of the disposable profile, settings merged. */
+function readPreferences(state, name) {
+  const settings = {};
+  for (const file of ["Preferences", "Secure Preferences"]) {
+    try {
+      const parsed = JSON.parse(readFileSync(join(state.work, "profiles", name, "Default", file), "utf8"));
+      Object.assign(settings, parsed?.extensions?.settings ?? {});
+    } catch {
+      /* written lazily by the browser: absent or half written is "not yet", never an error */
+    }
+  }
+  return { extensions: { settings } };
+}
+
+/**
+ * What the browser serves for a file of an extension, read without running anything of that extension: a page opened on the
+ * file's URL. Null when the browser does not serve it (not installed, not readable).
+ */
+function fileReader(name) {
+  let connection = null;
+  const read = async (id, relative) => {
+    if (!EXTENSION_ID.test(id) || relative.includes("..")) return null;
+    connection ??= await chromium.connectOverCDP(`http://127.0.0.1:${PORTS[name]}`);
+    const context = connection.contexts()[0];
+    if (!context) return null;
+    const page = await context.newPage();
+    try {
+      const response = await page.goto(`chrome-extension://${id}/${relative}`, { timeout: 10_000 });
+      return response?.ok() ? await response.body() : null;
+    } catch {
+      return null;
+    } finally {
+      await page.close().catch(() => {});
+    }
+  };
+  return { read, close: () => connection?.close().catch(() => {}) };
+}
+
 async function start() {
   const work = arg("work");
   const name = arg("browser");
   if (!BROWSERS.includes(name)) throw new Error("--browser chrome|edge");
+  const confirmId = arg("confirm-extension-id");
+  if (confirmId !== undefined && !EXTENSION_ID.test(confirmId))
+    throw new Error("--confirm-extension-id must be the 32-letter id shown on the extensions page");
   const state = loadState(work);
+  state.installs ??= {};
+  if (state.installs[name]?.verified) {
+    // An interruption after the state was saved and before the evidence was: record what the state already proves.
+    updateEvidence(state, name, (data) =>
+      data.install?.verified
+        ? data
+        : {
+            ...data,
+            extensionId: state.ids[name],
+            install: { verified: true, extensionId: state.ids[name], recovered: true },
+            results: { ...data.results, [STEP.install]: { status: "passed", failures: [] } },
+          },
+    );
+    out({ ok: true, browser: name, extensionId: state.ids[name], note: "already installed and verified" });
+    return 0;
+  }
+  if (state.registrations[name])
+    throw new Error("an earlier start left a registration that is not verified: run cleanup, then prepare again");
   const plan = registrationPlan(name, regDefault(REGISTRY[name]));
   if (!plan.ok) throw new Error(plan.reason);
-  launch(state, name);
-  saveState(work, state);
-  if (!(await waitFor(() => targets(PORTS[name]), 30_000)))
-    throw new Error("the browser did not open its debugging port");
-  state.processes[name].identity = identityOf(state.processes[name].pid);
-  saveState(work, state);
+  // The artifact verified is the one prepare built: a folder rebuilt or edited since is refused before anything starts.
+  const expected = expectedArtifact({ dir: state.artifacts[name].dir, readFile: (path) => readFileSync(path) });
+  if (!artifactMatchesPrepared(expected, state.artifacts[name]))
+    throw new Error("the artifact folder is not the one prepare built (hash differs): run prepare again");
+  const earlier = state.processes[name];
+  if (earlier && alive(earlier.pid)) {
+    // A rerun (for example with --confirm-extension-id) reuses the browser this campaign started; it never starts a second one
+    // on the same profile, which would lose the record of the first.
+    if (!ownsProcess(earlier.identity, identityOf(earlier.pid)))
+      throw new Error("a process recorded for this browser is alive but is not the one this campaign started");
+  } else {
+    launch(state, name);
+    saveState(work, state);
+    if (!(await waitFor(() => targets(PORTS[name]), 30_000)))
+      throw new Error("the browser did not open its debugging port");
+    state.processes[name].identity = identityOf(state.processes[name].pid);
+    saveState(work, state);
+  }
   say(
     `in the ${name} window that opened (a disposable profile): open the extensions page, turn on Developer mode, click "Load unpacked" and choose ${state.artifacts[name].dir}`,
   );
-  const found = await waitFor(
-    async () => {
-      const list = (await targets(PORTS[name])) ?? [];
-      return list.find(
-        (target) => /^chrome-extension:\/\/[a-p]{32}\//.test(target.url) && target.type === "service_worker",
-      );
-    },
-    WAIT_MS,
-    1000,
-  );
-  if (!found)
-    throw new Error("no extension appeared within the wait; load it and run start's check again with: status");
-  const id = /^chrome-extension:\/\/([a-p]{32})\//.exec(found.url)[1];
-  const wrapper = join(state.work, "host.cmd");
+  const reader = fileReader(name);
   const manifestPath = join(state.work, "manifests", `${name}.json`);
-  writeFileSync(manifestPath, JSON.stringify(nativeManifest({ extensionId: id, wrapper }), null, 2));
-  // Checked again right before the write: the plan is not a promise about a registry that may have changed.
-  const again = registrationPlan(name, regDefault(REGISTRY[name]));
-  if (!again.ok) throw new Error(again.reason);
-  if (!regAdd(REGISTRY[name], manifestPath)) throw new Error("the registration could not be written");
-  state.registrations[name] = { created: true, key: REGISTRY[name], manifest: manifestPath };
-  state.ids[name] = id;
-  saveState(work, state);
-  const first = join(state.evidence, `results-${name}.json`);
-  const earlier = existsSync(first) ? acceptEvidence(JSON.parse(readFileSync(first, "utf8")), state.nonce) : null;
-  writeFileSync(
-    first,
-    JSON.stringify(
-      {
-        nonce: state.nonce,
-        answers: {},
-        ...earlier,
-        extensionId: id,
+  const ports = {
+    listTargets: () => targets(PORTS[name]),
+    readPreferences: () => readPreferences(state, name),
+    readExtensionFile: reader.read,
+    registryDefault: (key) => regDefault(key),
+    registryAdd: (key, value) => regAdd(key, value),
+    registryDelete: (key) => regDelete(key),
+    writeNativeManifest: (id) => {
+      writeFileSync(
+        manifestPath,
+        JSON.stringify(nativeManifest({ extensionId: id, wrapper: join(state.work, "host.cmd") }), null, 2),
+      );
+      return manifestPath;
+    },
+    saveState: (latest) => saveState(work, latest),
+    recordAttempt: (attempt) =>
+      updateEvidence(state, name, (data) => ({
+        ...data,
+        attempts: [
+          ...data.attempts,
+          {
+            at: new Date().toISOString(),
+            ...attempt,
+            diagnostics: (attempt.diagnostics ?? []).map((line) => sanitize(line, clean(work, state))),
+          },
+        ],
+      })),
+    recordInstall: (install) =>
+      updateEvidence(state, name, (data) => ({
+        ...data,
+        extensionId: install.extensionId,
         version: state.processes[name].version,
-        results: { ...earlier?.results, [STEP.install]: { status: "passed", failures: [] } },
-      },
-      null,
-      2,
-    ),
-  );
-  out({ ok: true, browser: name, extensionId: id, registration: REGISTRY[name] });
+        install: { verified: true, ...install },
+        results: { ...data.results, [STEP.install]: { status: "passed", failures: [] } },
+      })),
+  };
+  let result;
+  try {
+    result = await installExtension({
+      ports,
+      state,
+      name,
+      expected,
+      confirmId,
+      timeoutMs: WAIT_MS,
+      keys: { test: REGISTRY[name] },
+    });
+  } finally {
+    await reader.close();
+  }
+  if (!result.ok) {
+    out({
+      ok: false,
+      browser: name,
+      stage: result.stage,
+      diagnostics: result.diagnostics.map((line) => sanitize(line, clean(work, state))),
+    });
+    return 1;
+  }
+  out({
+    ok: true,
+    browser: name,
+    extensionId: result.extensionId,
+    evidence: result.signals,
+    registration: REGISTRY[name],
+  });
+  return 0;
 }
 
 function stopBrowser(state, name) {
@@ -331,6 +451,8 @@ async function runCampaign() {
   const work = arg("work");
   const name = arg("browser");
   const state = loadState(work);
+  if (!state.installs?.[name]?.verified || state.installs[name].extensionId !== state.ids[name])
+    throw new Error("the extension of this browser was not verified by start: run start first");
   const evidenceFile = join(state.evidence, `results-${name}.json`);
   process.env.SIGNPORT_D3_PROMPT_WAIT_MS = String(WAIT_MS);
   process.env.SIGNPORT_D3_EVIDENCE = join(state.evidence, "shots");
@@ -409,13 +531,15 @@ async function runCampaign() {
     nonce: state.nonce,
     version: state.processes[name]?.version ?? null,
     extensionId: state.ids[name],
+    install: previous?.install,
+    attempts: previous?.attempts ?? [],
     grant: before.grant,
     observations: before.observations,
     results,
     answers: previous?.answers ?? {},
     stopCondition,
   };
-  writeFileSync(evidenceFile, JSON.stringify(mergeRun(previous, data), null, 2));
+  writeAtomic(evidenceFile, JSON.stringify(mergeRun(previous, data), null, 2));
   if (stopCondition)
     say(
       `STOP CONDITION: ${stopCondition.scenario}: ${stopCondition.detail}. Do not mitigate; report this to the maintainer.`,
@@ -455,7 +579,7 @@ function answer() {
     ...data.answers,
     [id]: { status: verdict, note: sanitize(arg("note", ""), clean(arg("work"), state)) },
   };
-  writeFileSync(file, JSON.stringify(data, null, 2));
+  writeAtomic(file, JSON.stringify(data, null, 2));
   out({ recorded: id, status: verdict });
 }
 
@@ -530,6 +654,7 @@ function cleanup() {
   const work = arg("work");
   if (!ownedWork(work)) throw new Error("refusing to clean a directory this campaign does not own");
   const state = existsSync(statePath(work)) ? loadState(work) : { registrations: {}, processes: {}, evidence: null };
+  state.registrations ??= {};
   const steps = [];
   for (const name of BROWSERS) {
     steps.push({ step: `stop ${name}`, ok: stopBrowser(state, name) });
@@ -540,11 +665,17 @@ function cleanup() {
       action: plan.reason,
       ok: plan.remove ? regDelete(REGISTRY[name]) : true,
     });
-    steps.push({ step: `registration ${name} gone`, ok: !recorded?.created || regDefault(REGISTRY[name]) === null });
+    steps.push({
+      step: `registration ${name} gone`,
+      ok: !(recorded?.created || recorded?.pending) || regDefault(REGISTRY[name]) === null,
+    });
   }
-  // Give the browser a moment to release its profile files, then remove the work directory (profiles, manifests, wrapper).
-  rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-  steps.push({ step: "work directory removed", ok: !existsSync(work) });
+  // The work directory holds the state that proves what this campaign owns: it stays while a registration could not be removed.
+  if (steps.every((item) => item.ok)) {
+    // Give the browser a moment to release its profile files, then remove the work directory (profiles, manifests, wrapper).
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    steps.push({ step: "work directory removed", ok: !existsSync(work) });
+  } else steps.push({ step: "work directory kept: a registration is still to be removed", ok: false });
   const residue = {
     workDirectories: readdirSync(tmpdir()).filter((entry) => entry.startsWith(WORK_PREFIX)),
     testHostKeys: Object.fromEntries(
