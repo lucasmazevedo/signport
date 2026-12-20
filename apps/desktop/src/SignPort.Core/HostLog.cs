@@ -22,6 +22,7 @@ public enum HostEvent
     TrustRemoval = 1012,
     TrustMigration = 1013,
     TrustRecovery = 1014,
+    Selection = 1015,
 }
 
 /// <summary>
