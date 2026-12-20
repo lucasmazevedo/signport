@@ -9,6 +9,7 @@ namespace App\Http\Controllers\Web\Console;
 
 use App\Domain\Applications\ApplicationCredentials;
 use App\Domain\Applications\ApplicationInvalid;
+use App\Domain\Applications\DeveloperAccess;
 use App\Domain\Applications\IssuedCredential;
 use App\Domain\Applications\Scope;
 use App\Domain\DomainRefused;
@@ -26,7 +27,7 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
  */
 final readonly class CredentialsController
 {
-    public function __construct(private ApplicationCredentials $credentials, private Surfaces $surfaces) {}
+    public function __construct(private ApplicationCredentials $credentials, private Surfaces $surfaces, private DeveloperAccess $access) {}
 
     public function store(Request $request, string $application): JsonResponse
     {
@@ -72,7 +73,11 @@ final readonly class CredentialsController
             throw new NotFoundHttpException;
         }
 
-        return redirect($this->surfaces->consolePrefix().'/applications/'.$application, 303)->with('status', 'Credencial revogada. Ela deixou de funcionar agora.');
+        // A suspended workspace has no application pages: back to the start, which lists what is left to revoke.
+        $context = RequireDeveloperAccess::context($request);
+        $page = $this->access->contextOf($context->userId) === null ? '/' : '/applications/'.$application;
+
+        return redirect($this->surfaces->consolePrefix().$page, 303)->with('status', 'Credencial revogada. Ela deixou de funcionar agora.');
     }
 
     private function issued(IssuedCredential $issued): JsonResponse

@@ -43,6 +43,8 @@ enum AuditEvent: string
     case DocumentArchived = 'document.archived';
     case DocumentDownloaded = 'document.downloaded';
     case SigningRequestCreated = 'signing_request.created';
+    case SigningRequestCancelled = 'signing_request.cancelled';
+    case SigningRequestLinkIssued = 'signing_request.link_issued';
     case AttemptCancelled = 'attempt.cancelled';
     case AttemptFailed = 'attempt.failed';
     case AttemptExpired = 'attempt.expired';
@@ -95,7 +97,7 @@ enum AuditEvent: string
             str_starts_with($this->value, 'credential.') => 'credential',
             $this === self::OutboxEventFailed => 'outbox',
             str_starts_with($this->value, 'account.') => 'user',
-            $this === self::SigningRequestCreated => 'signing_request',
+            str_starts_with($this->value, 'signing_request.') => 'signing_request',
             str_starts_with($this->value, 'engine.incident_') => 'incident',
             str_starts_with($this->value, 'key.'), str_starts_with($this->value, 'secret.') => 'key',
             default => 'attempt',

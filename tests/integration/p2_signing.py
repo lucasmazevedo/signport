@@ -733,7 +733,7 @@ def hub_process(work: Path) -> Lines:
     return Lines([
         "docker", "run", "-i", "--rm", "--network", "host", "--cap-drop", "ALL", "--security-opt",
         "no-new-privileges", "--user", uid, "-v", f"{ROOT}:/repo", "-v", f"{work}:{work}", "-w", "/repo/apps/hub",
-        "-e", "HOME=/tmp", "-e", "APP_ENV=testing", "-e", "SIGNPORT_OPERATING_MODE=testing",
+        "-e", "HOME=/tmp", "-e", "APP_ENV=testing", "-e", "SIGNPORT_OPERATING_MODE=testing", "-e", "SIGNPORT_DEPLOYMENT=self_hosted",
         "-e", "SIGNPORT_TEST_PG_EPHEMERAL=1", "-e", "LOG_LEVEL=emergency", "-e", "DB_HOST=127.0.0.1",
         "-e", "DB_PORT", "-e", "DB_USERNAME", "-e", "DB_DATABASE", "-e", "DB_PASSWORD",
         os.environ["SIGNPORT_PHP_IMAGE"], "sh", "-ec",

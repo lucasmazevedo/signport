@@ -7,10 +7,10 @@ import type { SharedProps } from "@/lib/types";
 import { type NavItem, Shell } from "./shell";
 
 const overview: NavItem = { label: t.nav.consoleOverview, href: "/", icon: LayoutDashboard };
-// Applications exist only with developer access; requests arrive with the next delivery.
+// Applications and requests exist only with developer access.
 const restricted: NavItem[] = [
   { label: t.nav.consoleApplications, href: "/applications", icon: Boxes },
-  { label: t.nav.consoleRequests, href: "/requests", icon: Send, soon: true },
+  { label: t.nav.consoleRequests, href: "/requests", icon: Send },
 ];
 
 export function ConsoleLayout({ title, children }: { title: string; children: ReactNode }) {
