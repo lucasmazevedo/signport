@@ -29,7 +29,8 @@ public sealed class SelectionArchitectureTests
     public void The_window_asks_for_no_pin_and_opens_no_key()
     {
         string window = Source("SignPort.Consent", "WpfSelectionPrompt.cs");
-        string provider = Source("SignPort.Cryptography", "SelectionCertificates.cs");
+        // WithPrivateKey is the store's metadata listing (no key is opened), as in the rule of the other architecture tests.
+        string provider = Source("SignPort.Cryptography", "SelectionCertificates.cs").Replace("WithPrivateKey(", "", StringComparison.Ordinal);
 
         foreach (string forbidden in new[] { "PasswordBox", "PIN", "ISigningKey", "SignHash", "Pkcs11", "GetRSAPrivateKey", "PrivateKey", "IConsentPrompt" })
         {

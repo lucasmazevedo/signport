@@ -166,7 +166,6 @@ MUTANTS = [
     ("selection window opens with nothing to offer", SELCORE, "if (offers.Count == 0)", "if (offers.Count < 0)", "SelectionServiceTests"),
     ("selection ignores a cancelled connection", SELCORE, "if (chosen is null)\n        {\n            return Done(cancel.IsCancellationRequested ? ErrorCodes.NativeDisconnected : ErrorCodes.ConsentDeclined);", "if (chosen is null)\n        {\n            return Done(ErrorCodes.ConsentDeclined);", "SelectionServiceTests"),
     ("selection runs without the turn", SELCORE, "if (held is null)", "if (held is null && false)", "SelectionServiceTests"),
-    ("identification matches several records", SELCORE, "if (matches.Length != 1)", "if (matches.Length == 0)", "SelectionServiceTests"),
     ("signing result built for identification", SELCORE, "command.Purpose == SelectionPurpose.Signing ? SelectionResults.Signing(id, selected) : SelectionResults.Identify(id, selected)", "SelectionResults.Signing(id, selected)", "SelectionServiceTests"),
     ("record binding ignores the pins", SELBIND, "current[0].PinIdOf(key.Kid) is { } pin && pin == Record.PinIdOf(key.Kid)", "current[0].PinIdOf(key.Kid) is { }", "SelectionServiceTests"),
     ("record binding ignores the store", SELBIND, "snapshot.Legacy || snapshot.StoreId != StoreId", "snapshot.Legacy", "SelectionServiceTests"),

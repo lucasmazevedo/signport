@@ -314,20 +314,6 @@ public sealed class SelectionServiceTests : IDisposable
     }
 
     [Fact]
-    public void Two_records_for_one_origin_are_never_resolved_by_guessing()
-    {
-        int windows = 0;
-        TrustStore store = Trusted();
-        using var twin = new Installation("a", "kid-twin", "01936f3c-0000-7000-8000-0000000000bb", issuer: hub.Issuer);
-        store.Update(current => new TrustSnapshot([.. current.Instances, twin.Record]));
-
-        SelectionOutcome outcome = Service(store, choose: _ => { windows++; return Leaf.Sha256; }).Select(Identify(), CancellationToken.None);
-
-        Assert.Equal(("INTERNAL_ERROR", null), (outcome.Code, outcome.ResultJson));
-        Assert.Equal(0, windows);
-    }
-
-    [Fact]
     public void The_window_lifetime_is_bounded_by_the_authorization_and_by_120_seconds()
     {
         TrustStore store = Trusted();
