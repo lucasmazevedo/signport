@@ -61,7 +61,7 @@ final readonly class DocumentLibrary
         // Text that is not valid UTF-8 matches nothing the database could hold: it is an empty search, not a database error.
         $search = $search === null || ! mb_check_encoding($search, 'UTF-8') ? '' : trim(mb_substr($search, 0, self::MAX_QUERY));
         $rows = Locks::decision($this->database, function () use ($actor, $archived, $search, $cursor, $limit): array {
-            $this->tenancy->requireActiveMembership($actor);
+            $this->tenancy->requireLibraryAccess($actor);
             $conditions = ['d.tenant_id = ?', $archived ? 'd.archived_at IS NOT NULL' : 'd.archived_at IS NULL'];
             $bindings = [$actor->tenantId];
             if ($search !== '') {
@@ -90,7 +90,7 @@ final readonly class DocumentLibrary
     public function counts(Actor $actor): array
     {
         $row = Locks::decision($this->database, function () use ($actor): Row {
-            $this->tenancy->requireActiveMembership($actor);
+            $this->tenancy->requireLibraryAccess($actor);
 
             return Row::of($this->database->selectOne(
                 'SELECT count(*) FILTER (WHERE archived_at IS NULL) AS open, count(*) FILTER (WHERE archived_at IS NOT NULL) AS archived '
