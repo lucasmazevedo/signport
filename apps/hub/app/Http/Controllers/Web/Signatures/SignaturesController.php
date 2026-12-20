@@ -7,10 +7,12 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Web\Signatures;
 
+use App\Domain\Accounts\Workspaces;
 use App\Domain\DomainRefused;
 use App\Domain\Refusal;
 use App\Domain\Signatures\AssignedRequest;
 use App\Domain\Signatures\OwnSigning;
+use App\Domain\Signatures\SentRequests;
 use App\Domain\Signatures\SignerAccess;
 use App\Http\Controllers\Web\Documents\ActingUser;
 use App\Http\Controllers\Web\Documents\DocumentFileController;
@@ -25,7 +27,7 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 /**
  * The signatures of the signed-in person (MVP-4a): the requests bound to them, one request, the bytes of the exact
- * version bound to it, and the two things a person can do about it from here: ask to sign a version of their own
+ * version bound to it, the invitations they sent, and the two things a person can do about it from here: ask to sign a version of their own
  * document, and withdraw. The user is always the server's record of the session. A request that is not the person's
  * is "not found", the answer of a request that does not exist.
  *
@@ -38,17 +40,23 @@ final readonly class SignaturesController
         private SignerAccess $signer,
         private OwnSigning $own,
         private ActingUser $acting,
+        private SentRequests $sent,
+        private Workspaces $workspaces,
     ) {}
 
     public function index(Request $request): Response
     {
-        $assigned = $this->signer->assigned(RequireWebUser::profile($request)['id']);
+        $userId = RequireWebUser::profile($request)['id'];
+        $assigned = $this->signer->assigned($userId);
         $pending = array_values(array_filter($assigned, static fn (AssignedRequest $r): bool => $r->status === 'open'));
         $history = array_values(array_filter($assigned, static fn (AssignedRequest $r): bool => $r->status !== 'open'));
 
         return Inertia::render('app/signatures/index', [
             'pending' => array_map(self::row(...), $pending),
             'history' => array_map(self::row(...), $history),
+            // A person who only signs for others has no workspace of their own and has sent nothing.
+            'sent' => $this->workspaces->personalOf($userId) === null
+                ? [] : array_map(SentRequestsController::row(...), $this->sent->all($this->acting->of($request))),
         ]);
     }
 
@@ -114,6 +122,8 @@ final readonly class SignaturesController
         return [
             'id' => $r->id, 'name' => $r->fileName, 'version' => $r->versionNumber, 'sizeBytes' => $r->sizeBytes,
             'purpose' => $r->purpose, 'status' => $r->status, 'own' => $r->ownDocument, 'versionAt' => $r->versionAt,
+            'expiresAt' => $r->expiresAt, 'attempt' => $r->attempt, 'attemptId' => $r->attemptId,
+            'resultReceived' => $r->resultReceived, 'returnUrl' => $r->returnUrl,
         ];
     }
 }

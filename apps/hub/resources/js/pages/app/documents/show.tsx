@@ -79,9 +79,11 @@ export default function DocumentShow({ document: doc, viewing, canArchive, limit
               {signing ? d.signing : d.sign}
             </Button>
           ) : null}
-          <Button variant="secondary" disabled aria-describedby="solicitar-info">
-            {d.requestSign}
-          </Button>
+          {shown && !archived ? (
+            <Button asChild variant="secondary">
+              <Link href={`${path}/versoes/${shown.number}/convite`}>{d.requestSign}</Link>
+            </Button>
+          ) : null}
           {canArchive && !archived ? (
             <Button variant="danger" onClick={() => setConfirming(true)} disabled={confirming}>
               <Archive aria-hidden className="size-4" />
@@ -120,11 +122,8 @@ export default function DocumentShow({ document: doc, viewing, canArchive, limit
         </div>
       ) : null}
 
-      <p id="assinar-info" className="mb-1 rounded-control bg-canvas px-3 py-2 text-sm text-ink-muted">
+      <p id="assinar-info" className="mb-6 rounded-control bg-canvas px-3 py-2 text-sm text-ink-muted">
         {d.signNote}
-      </p>
-      <p id="solicitar-info" className="mb-6 px-3 text-xs text-ink-muted">
-        {d.requestSignSoon}
       </p>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">

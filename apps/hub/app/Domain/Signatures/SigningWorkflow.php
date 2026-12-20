@@ -18,6 +18,7 @@ use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\TenantContext;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
+use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
 
@@ -36,14 +37,14 @@ final readonly class SigningWorkflow
     ) {}
 
     /** @return string the request id */
-    public function createRequest(Actor $actor, string $versionId, string $signerMembershipId, Purpose $purpose, bool $selfRequested = false): string
+    public function createRequest(Actor $actor, string $versionId, string $signerMembershipId, Purpose $purpose, bool $selfRequested = false, ?Closure $commit = null): string
     {
         $refusal = $this->operatingMode->modeRefusalReason();
         if ($refusal !== null) {
             throw DomainRefused::unavailable($refusal);
         }
 
-        return Locks::decision($this->database, function () use ($actor, $versionId, $signerMembershipId, $purpose, $selfRequested): string {
+        return Locks::decision($this->database, function () use ($actor, $versionId, $signerMembershipId, $purpose, $selfRequested, $commit): string {
             $this->tenancy->requireAdministrator($actor);
             $signer = $this->database->selectOne(
                 'SELECT 1 FROM tenant_memberships m JOIN users u ON u.id = m.user_id '
@@ -76,6 +77,9 @@ final readonly class SigningWorkflow
                 throw DomainRefused::conflict('this version already has an open request of your own');
             }
             $this->audit->record(AuditEvent::SigningRequestCreated, ActorType::User, $id, [], $actor->userId, $actor->tenantId);
+            if ($commit !== null) {
+                $commit($id);
+            }
 
             return $id;
         });
@@ -93,6 +97,7 @@ final readonly class SigningWorkflow
             if ($request->string('status') !== 'open') {
                 throw DomainRefused::conflict('the signing request is not open');
             }
+            $this->requireCancellable($actor->tenantId, $requestId);
             $attempts = $this->database->select(
                 'SELECT id FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? '
                 ."AND status NOT IN ('failed', 'cancelled', 'expired') ORDER BY id FOR NO KEY UPDATE",
@@ -101,8 +106,37 @@ final readonly class SigningWorkflow
             foreach ($attempts as $attempt) {
                 $this->cancelLocked($actor, Row::of($attempt)->string('id'), null);
             }
+            // The database dates an invitation's cancellation, ends its link and releases its use, once.
             $this->database->update("UPDATE signing_requests SET status = 'cancelled' WHERE tenant_id = ? AND id = ?", [$actor->tenantId, $requestId]);
+            $this->audit->record(AuditEvent::SigningRequestCancelled, ActorType::User, $requestId, [], $actor->userId, $actor->tenantId);
         });
+    }
+
+    /**
+     * Two states the signer may not cancel: an invitation whose deadline passed with nothing under way (it has ended),
+     * and a request whose use is reserved while the outcome of a consumed authorization is unknown, since cancelling
+     * would release that use before anyone knows what happened.
+     */
+    private function requireCancellable(string $tenantId, string $requestId): void
+    {
+        $state = Row::of($this->database->selectOne(
+            "SELECT EXISTS (SELECT 1 FROM application_signing_requests i WHERE i.tenant_id = r.tenant_id AND i.request_id = r.id
+                    AND i.expires_at <= clock_timestamp()) AS expired,
+                EXISTS (SELECT 1 FROM signing_attempts a WHERE a.tenant_id = r.tenant_id AND a.signing_request_id = r.id
+                    AND a.status NOT IN ('failed', 'cancelled', 'expired')) AS active,
+                EXISTS (SELECT 1 FROM signing_usage u JOIN signing_attempts a ON a.tenant_id = u.tenant_id AND a.signing_request_id = u.request_id
+                    JOIN local_authorizations l ON l.tenant_id = a.tenant_id AND l.attempt_id = a.id AND l.status = 'consumed'
+                    WHERE u.tenant_id = r.tenant_id AND u.request_id = r.id AND u.state = 'reserved'
+                    AND a.status IN ('signing', 'reconciliation_required')) AS ambiguous
+             FROM signing_requests r WHERE r.tenant_id = ? AND r.id = ?",
+            [$tenantId, $requestId],
+        ));
+        if ($state->bool('expired') && ! $state->bool('active')) {
+            throw DomainRefused::conflict('the request has already ended');
+        }
+        if ($state->bool('ambiguous')) {
+            throw DomainRefused::conflict('the outcome of a signature is still being verified');
+        }
     }
 
     /** By the bound signer. A consumed attempt may be cancelled too; refusing its signature is a P5 obligation. */

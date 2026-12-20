@@ -84,12 +84,16 @@ it('has one writer for authorizations and one for the audit log', function (): v
 
 // The status enum is the one read model the signer's status page may show; nothing else of these namespaces.
 // The only classes of the signing domain the HTTP layer may name: a display enum and the narrow entry points of MVP-4a
-// (a signer's own request, and the owner's "sign this document"). They are facades: the one request they create is the
-// person's own, and the one thing they cancel is the person's own request. Starting an attempt, the Engine and the
+// (the signer's own requests, "sign this document", invitations sent and accepted). They are facades: each creates and
+// cancels only what the signed-in person asked for or was asked to sign. Starting an attempt, the Engine and the
 // authorization writes are reached by no other class of the signing domain from the HTTP layer.
 const HTTP_SIGNATURE_ENTRY_POINTS = [
     'App\Domain\Signatures\AttemptStatus', 'App\Domain\Signatures\AssignedRequest',
     'App\Domain\Signatures\SignerAccess', 'App\Domain\Signatures\OwnSigning',
+    // MVP-4a: the invited person's side of a signing link and the invitations a person sent. Each decides its own
+    // authorization under locks; accepting binds one membership to one request and starts nothing.
+    'App\Domain\Signatures\HostedInvitation', 'App\Domain\Signatures\SentRequests', 'App\Domain\Signatures\OutgoingRequest',
+    'App\Domain\Signatures\Purpose',
 ];
 
 foreach (['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'] as $subject) {
@@ -268,8 +272,15 @@ it('pins the paths of the web surfaces and of the public API, which has its own 
             'POST /api/v1/documents/{document}/versions', 'GET /api/v1/signing-requests/{signingRequest}',
             'POST /api/v1/signing-requests/{signingRequest}/cancel', 'POST /api/v1/signing-requests/{signingRequest}/signing-url',
         ])
-        // The signing link has no session, so it only ever reads nothing and changes nothing.
-        ->and($paths('routes/sign.php'))->toBe(['GET /sign/{signingRequest}'])
+        // The signing link: the landing has no session; the rest has CSRF, and accepting needs a signed-in person.
+        ->and($paths('routes/sign.php'))->toBe([
+            'GET /sign/{signingRequest}', 'GET /sign/{signingRequest}/sessao', 'POST /sign/{signingRequest}/convite',
+            'GET /sign/{signingRequest}/revisar', 'POST /sign/{signingRequest}/aceitar',
+        ])
+        ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/sign.php'))
+        ->toContain("Route::get('/sign/{signingRequest}', SignEntryController::class)->middleware('signport.surface:app')->where(")
+        ->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf'])")
+        ->toContain("'accept'])->middleware('signport.web-user')")
         ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/public-api.php'))
         ->toContain("Route::middleware(['signport.api', 'signport.application'])")
         ->not->toContain('signport.session')->not->toContain('signport.web')->not->toContain('signport.csrf');
@@ -294,7 +305,8 @@ it('lets only the account domain write users, memberships and account tokens', f
     }, $writers))->toBe([
         'account_tokens' => ['Domain/Accounts/AccountTokens.php', 'Domain/Installation/RestoreRecovery.php'],
         'outbox_events' => ['Infrastructure/Outbox/Outbox.php'],
-        'tenant_memberships' => ['Domain/Accounts/Workspaces.php', 'Domain/Applications/DeveloperAccess.php'],
+        // An accepted invitation gives a new person a seat that only signs (never an update of an existing one).
+        'tenant_memberships' => ['Domain/Accounts/Workspaces.php', 'Domain/Applications/DeveloperAccess.php', 'Domain/Signatures/HostedInvitation.php'],
         'tenants' => ['Domain/Accounts/Workspaces.php'],
         'users' => ['Domain/Accounts/AccountService.php'],
     ]);
@@ -348,6 +360,9 @@ it('keeps the signature routes behind the same guard and pins their paths', func
         ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
             'GET /assinaturas', 'GET /assinaturas/{signing}', 'GET /assinaturas/{signing}/documento', 'GET /assinaturas/{signing}/arquivo',
             'POST /assinaturas/{signing}/cancelar', 'POST /documentos/{document}/versoes/{number}/assinatura',
+            'GET /documentos/{document}/versoes/{number}/convite', 'POST /documentos/{document}/versoes/{number}/convite',
+            'GET /assinaturas/enviadas/{signing}', 'POST /assinaturas/enviadas/{signing}/cancelar',
+            'POST /assinaturas/enviadas/{signing}/reenviar',
         ]);
 });
 
@@ -378,3 +393,7 @@ it('keeps an application apart from a person in the document services and refuse
     expect((string) file_get_contents("$root/DocumentIntake.php"))->not->toContain('ActorType::')
         ->and(substr_count((string) file_get_contents("$root/DocumentLibrary.php"), 'ActorType::'))->toBe(1);
 });
+
+arch('the link of an App invitation is made for the e-mail worker alone')
+    ->expect('App\Domain\Signatures\InvitationDelivery')
+    ->toOnlyBeUsedIn('App\Infrastructure\Mail\InvitationMailHandler');

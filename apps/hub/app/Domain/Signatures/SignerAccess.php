@@ -31,12 +31,23 @@ use Illuminate\Database\Connection;
 final readonly class SignerAccess
 {
     private const string ASSIGNED = 'SELECT r.id, r.tenant_id, r.status, r.purpose_code, v.version_number, v.size_bytes, v.immutable_at, d.file_name, '
-        .'COALESCE(t.owner_user_id = m.user_id, false) AS own '
+        .'COALESCE(t.owner_user_id = m.user_id, false) AS own, COALESCE(i.expires_at <= clock_timestamp(), false) AS expired, i.return_url, '
+        ."to_char(i.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at, s.id AS attempt_id, "
+        ."CASE WHEN s.status IN ('preparing', 'awaiting_consent', 'awaiting_signature') AND s.expires_at <= clock_timestamp() THEN 'expired' ELSE s.status END AS attempt_status, "
+        .'EXISTS (SELECT 1 FROM signing_results g WHERE g.attempt_id = s.id) AS result_received '
         .'FROM signing_requests r '
         ."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
         .'JOIN tenant_memberships m ON m.tenant_id = r.tenant_id AND m.id = r.signer_membership_id '
         .'JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
-        .'JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id ';
+        .'JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id '
+        .'LEFT JOIN application_signing_requests i ON i.tenant_id = r.tenant_id AND i.request_id = r.id '
+        .'LEFT JOIN LATERAL (SELECT id, status, expires_at FROM signing_attempts WHERE tenant_id = r.tenant_id AND signing_request_id = r.id '
+        .'ORDER BY id DESC LIMIT 1) s ON true ';
+
+    /** An invitation past its deadline with nothing under way: it has ended, whatever the stored state still says. */
+    private const string LAPSED = 'EXISTS (SELECT 1 FROM application_signing_requests i WHERE i.tenant_id = r.tenant_id AND i.request_id = r.id '
+        .'AND i.expires_at <= clock_timestamp()) AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = r.tenant_id '
+        ."AND s.signing_request_id = r.id AND s.status NOT IN ('failed', 'cancelled', 'expired'))";
 
     public function __construct(
         private Connection $database,
@@ -53,7 +64,7 @@ final readonly class SignerAccess
             ."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
             ."JOIN tenant_memberships m ON m.tenant_id = r.tenant_id AND m.id = r.signer_membership_id AND m.status = 'active' "
             ."JOIN users u ON u.id = m.user_id AND u.status = 'active' "
-            ."WHERE m.user_id = ? AND r.status = 'open'",
+            ."WHERE m.user_id = ? AND r.status = 'open' AND NOT (".self::LAPSED.')',
             [$userId],
         ))->int('n');
     }
@@ -95,7 +106,7 @@ final readonly class SignerAccess
 
         return Locks::decision($this->database, function () use ($userId, $requestId, $kind): VersionContent {
             $request = Row::of($this->lockedRow($userId, $requestId));
-            if ($request->string('status') !== 'open') {
+            if ($request->string('status') !== 'open' || $request->bool('expired')) {
                 throw DomainRefused::notFound();
             }
             $version = Row::of($this->database->selectOne(
@@ -113,7 +124,7 @@ final readonly class SignerAccess
 
     /**
      * What the domain recorded about the request, in time order. Only recorded events are listed: a state with no event
-     * of its own (a cancelled request) is shown by its state, never by an invented moment.
+     * of its own (an expiry) is shown by its state, never by an invented moment.
      *
      * @return list<array{kind: string, at: string}>
      */
@@ -124,11 +135,11 @@ final readonly class SignerAccess
             $events = [];
             foreach ($this->database->select(
                 "SELECT event_type, occurred_at FROM audit_events WHERE tenant_id = ? AND target_type = 'signing_request' AND target_id = ? "
-                ."AND event_type = 'signing_request.created' ORDER BY occurred_at, id",
+                ."AND event_type IN ('signing_request.created', 'signing_request.signer_claimed', 'signing_request.cancelled') ORDER BY occurred_at, id",
                 [$tenantId, $requestId],
             ) as $event) {
                 $found = Row::of($event);
-                $events[] = ['kind' => 'created', 'at' => (new DateTimeImmutable($found->string('occurred_at')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.v\Z')];
+                $events[] = ['kind' => substr($found->string('event_type'), strlen('signing_request.')), 'at' => (new DateTimeImmutable($found->string('occurred_at')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.v\Z')];
             }
 
             return $events;
@@ -175,12 +186,18 @@ final readonly class SignerAccess
     {
         $found = Row::of($row);
         $purpose = Purpose::tryFrom($found->string('purpose_code'));
+        $status = $found->string('status');
+        $attempt = $found->nullableString('attempt_status');
+        if ($status === 'open' && $found->bool('expired') && in_array($attempt, [null, 'failed', 'cancelled', 'expired'], true)) {
+            $status = 'expired';
+        }
 
         return new AssignedRequest(
             $found->string('id'), $found->string('file_name'), $found->int('version_number'), $found->int('size_bytes'),
-            $purpose?->label() ?? 'Assinatura', $found->string('status'),
+            $purpose?->label() ?? 'Assinatura', $status,
             (new DateTimeImmutable($found->string('immutable_at')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.v\Z'),
-            $found->bool('own'),
+            $found->bool('own'), $found->nullableString('expires_at'), $attempt, $found->nullableString('attempt_id'),
+            $found->bool('result_received'), $found->nullableString('return_url'),
         );
     }
 }

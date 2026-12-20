@@ -33,6 +33,11 @@ const row = (over: Partial<SignatureRow> = {}): SignatureRow => ({
   status: "open",
   own: true,
   versionAt: "2026-12-19T12:00:00Z",
+  expiresAt: null,
+  attempt: null,
+  attemptId: null,
+  resultReceived: false,
+  returnUrl: null,
   ...over,
 });
 
@@ -54,13 +59,13 @@ afterEach(() => {
 
 describe("signatures list", () => {
   it("says honestly that there is nothing to sign and no history", () => {
-    render(<Index pending={[]} history={[]} />);
+    render(<Index pending={[]} history={[]} sent={[]} />);
     expect(screen.getByText("Nada para assinar agora")).toBeInTheDocument();
     expect(screen.getByText("Ainda não há assinaturas encerradas ou canceladas.")).toBeInTheDocument();
   });
 
   it("offers the way to start: choosing a document", () => {
-    render(<Index pending={[]} history={[]} />);
+    render(<Index pending={[]} history={[]} sent={[]} />);
     expect(screen.getByRole("link", { name: "Escolher um documento para assinar" })).toHaveAttribute(
       "href",
       "/documentos",
@@ -69,7 +74,11 @@ describe("signatures list", () => {
 
   it("separates what waits for the person from the history, with the real state", () => {
     render(
-      <Index pending={[row()]} history={[row({ id: "x", status: "cancelled", name: "antigo.pdf", own: false })]} />,
+      <Index
+        pending={[row()]}
+        history={[row({ id: "x", status: "cancelled", name: "antigo.pdf", own: false })]}
+        sent={[]}
+      />,
     );
     expect(screen.getByText("1 documento aguarda a sua assinatura")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /contrato\.pdf/ })).toHaveAttribute("href", `/assinaturas/${ID}`);

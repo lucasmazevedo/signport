@@ -45,6 +45,9 @@ enum AuditEvent: string
     case SigningRequestCreated = 'signing_request.created';
     case SigningRequestCancelled = 'signing_request.cancelled';
     case SigningRequestLinkIssued = 'signing_request.link_issued';
+    case SigningRequestSignerClaimed = 'signing_request.signer_claimed';
+    case SignatureResultReceived = 'signature.result_received';
+    case SignatureResultRefused = 'signature.result_refused';
     case AttemptCancelled = 'attempt.cancelled';
     case AttemptFailed = 'attempt.failed';
     case AttemptExpired = 'attempt.expired';

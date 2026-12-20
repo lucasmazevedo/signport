@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace App\Domain\Signatures;
 
 use App\Domain\DomainRefused;
+use App\Domain\PublicApi\Entitlements;
 use App\Domain\Refusal;
 use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\TenantContext;
@@ -26,6 +27,7 @@ final readonly class OwnSigning
         private Connection $database,
         private TenantContext $tenancy,
         private SigningWorkflow $workflow,
+        private Entitlements $entitlements,
     ) {}
 
     /** @return string the id of the open request for this version, new or already there */
@@ -37,7 +39,8 @@ final readonly class OwnSigning
             return $found;
         }
         try {
-            return $this->workflow->createRequest($actor, $versionId, $membershipId, $purpose, selfRequested: true);
+            return $this->workflow->createRequest($actor, $versionId, $membershipId, $purpose, selfRequested: true,
+                commit: fn (string $id) => $this->entitlements->reserve($actor->tenantId, $id));
         } catch (DomainRefused $refused) {
             // The other submission won the race (one open request per version and signer): its request is the one.
             $winner = $refused->refusal === Refusal::Conflict ? $this->open($actor->tenantId, $versionId, $membershipId, $purpose) : null;

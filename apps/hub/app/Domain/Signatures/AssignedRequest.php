@@ -9,7 +9,7 @@ namespace App\Domain\Signatures;
 
 /**
  * What a signer may know of a request assigned to them: the file name of the exact version bound to it, the number of
- * that version, the purpose and the state. Nothing of the tenant, of its other documents or of other requests.
+ * that version, the purpose, the state, the deadline and how far the latest attempt got. Nothing of the tenant, of its other documents or of other requests.
  */
 final readonly class AssignedRequest
 {
@@ -22,5 +22,10 @@ final readonly class AssignedRequest
         public string $status,
         public string $versionAt,
         public bool $ownDocument,
+        public ?string $expiresAt,
+        public ?string $attempt,
+        public ?string $attemptId,
+        public bool $resultReceived,
+        public ?string $returnUrl,
     ) {}
 }

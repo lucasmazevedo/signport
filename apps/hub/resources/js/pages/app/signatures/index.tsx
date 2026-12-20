@@ -1,7 +1,7 @@
 import { Link } from "@inertiajs/react";
-import { FileSignature } from "lucide-react";
+import { FileSignature, Send } from "lucide-react";
 import { formatDate } from "@/documents/format";
-import type { SignatureRow } from "@/documents/types";
+import type { SentRow, SignatureRow } from "@/documents/types";
 import { t } from "@/i18n/pt-BR";
 import { AppLayout } from "@/layouts/app-layout";
 import { cn } from "@/lib/cn";
@@ -9,9 +9,15 @@ import { useBase } from "@/lib/paths";
 import { Button } from "@/ui/button";
 import { EmptyState } from "@/ui/empty-state";
 
-type Props = { pending: SignatureRow[]; history: SignatureRow[] };
+type Props = { pending: SignatureRow[]; history: SignatureRow[]; sent: SentRow[] };
 
-export function StatusPill({ status }: { status: string }) {
+export function StatusPill({
+  status,
+  labels = t.signatures.status,
+}: {
+  status: string;
+  labels?: Record<string, string>;
+}) {
   const tone =
     status === "open"
       ? "bg-brand-soft text-brand-strong"
@@ -20,7 +26,7 @@ export function StatusPill({ status }: { status: string }) {
         : "bg-canvas text-ink-muted";
   return (
     <span className={cn("inline-flex rounded-full px-2 py-0.5 text-xs font-medium", tone)}>
-      {t.signatures.status[status] ?? status}
+      {labels[status] ?? status}
     </span>
   );
 }
@@ -48,7 +54,32 @@ function Rows({ rows }: { rows: SignatureRow[] }) {
   );
 }
 
-export default function SignaturesIndex({ pending, history }: Props) {
+function Sent({ rows }: { rows: SentRow[] }) {
+  const base = useBase();
+  return (
+    <ul className="divide-y divide-line rounded-panel border border-line bg-surface">
+      {rows.map((row) => (
+        <li key={row.id}>
+          <Link
+            href={`${base}/assinaturas/enviadas/${row.id}`}
+            className="flex items-center gap-3 px-4 py-3 hover:bg-canvas/60"
+          >
+            <Send aria-hidden className="size-5 shrink-0 text-ink-muted" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{row.name}</span>
+              <span className="block truncate text-xs text-ink-muted">
+                {t.signatures.sentMeta(row.version, row.signerEmail)} · {formatDate(row.createdAt)}
+              </span>
+            </span>
+            <StatusPill status={row.status} labels={t.signatures.sentStatus} />
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export default function SignaturesIndex({ pending, history, sent }: Props) {
   const s = t.signatures;
   const base = useBase();
   return (
@@ -71,6 +102,12 @@ export default function SignaturesIndex({ pending, history }: Props) {
         ) : (
           <Rows rows={pending} />
         )}
+      </section>
+      <section aria-labelledby="enviadas" className="mb-10">
+        <h2 id="enviadas" className="mb-3 text-base font-semibold">
+          {s.sentTitle}
+        </h2>
+        {sent.length === 0 ? <p className="text-sm text-ink-muted">{s.sentEmpty}</p> : <Sent rows={sent} />}
       </section>
       <section aria-labelledby="historico">
         <h2 id="historico" className="mb-3 text-base font-semibold">

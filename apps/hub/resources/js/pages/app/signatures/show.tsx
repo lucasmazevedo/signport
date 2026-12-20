@@ -1,6 +1,6 @@
-import { Link, router, usePage } from "@inertiajs/react";
-import { ArrowLeft, Ban, Cloud, HardDrive, KeyRound } from "lucide-react";
-import { useRef, useState } from "react";
+import { Link, usePage } from "@inertiajs/react";
+import { ArrowLeft, Cloud, HardDrive, KeyRound } from "lucide-react";
+import { ConfirmCancel } from "@/documents/confirm-cancel";
 import { formatBytes, formatDateTime } from "@/documents/format";
 import { PdfViewer } from "@/documents/pdf-viewer";
 import type { SignatureRow } from "@/documents/types";
@@ -9,7 +9,6 @@ import { AppLayout } from "@/layouts/app-layout";
 import { useBase } from "@/lib/paths";
 import type { SharedProps } from "@/lib/types";
 import { Alert } from "@/ui/alert";
-import { Button } from "@/ui/button";
 import { StatusPill } from "./index";
 
 type Props = { request: SignatureRow; timeline: { kind: string; at: string }[] };
@@ -23,26 +22,19 @@ const methods = [
 export default function SignatureShow({ request, timeline }: Props) {
   const base = useBase();
   const d = t.signatures.detail;
-  const [confirming, setConfirming] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
   const { flash } = usePage<SharedProps>().props;
-  const opener = useRef<HTMLButtonElement>(null);
   const path = `${base}/assinaturas/${request.id}`;
   const open = request.status === "open";
-
-  const cancel = () => {
-    if (cancelling) return;
-    router.post(`${path}/cancelar`, {}, { onStart: () => setCancelling(true), onFinish: () => setCancelling(false) });
-  };
-
-  const dismiss = () => {
-    if (cancelling) return;
-    setConfirming(false);
-    // The opener is disabled while the question is up; it takes the focus back on the next frame.
-    setTimeout(() => opener.current?.focus(), 0);
-  };
-
-  const next = open ? d.nextOpen : request.status === "cancelled" ? d.nextCancelled : d.nextClosed;
+  const attempt = request.attempt === "signing" && request.resultReceived ? "received" : request.attempt;
+  const next = !open
+    ? request.status === "cancelled"
+      ? d.nextCancelled
+      : request.status === "expired"
+        ? d.nextExpired
+        : d.nextClosed
+    : attempt
+      ? (d.attempt[attempt] ?? d.nextOpen)
+      : d.nextOpen;
 
   return (
     <AppLayout title={request.name}>
@@ -61,41 +53,13 @@ export default function SignatureShow({ request, timeline }: Props) {
             {t.documents.version(request.version)} · {request.purpose}
           </p>
         </div>
-        {open ? (
-          <Button ref={opener} variant="danger" onClick={() => setConfirming(true)} disabled={confirming}>
-            <Ban aria-hidden className="size-4" />
-            {d.cancel}
-          </Button>
-        ) : null}
       </header>
 
-      {/* Only while open: after the cancellation the same component stays mounted with the new request. */}
-      {confirming && open ? (
-        <div
-          role="alertdialog"
-          aria-labelledby="cancelar-titulo"
-          aria-describedby="cancelar-corpo"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") dismiss();
-          }}
-          className="mb-6 rounded-panel border border-danger/30 bg-danger-soft p-4"
-        >
-          <h2 id="cancelar-titulo" className="font-semibold">
-            {d.cancelTitle}
-          </h2>
-          <p id="cancelar-corpo" className="mt-1 text-sm text-ink-muted">
-            {d.cancelBody}
-          </p>
-          <div className="mt-3 flex gap-2">
-            <Button variant="danger" onClick={cancel} disabled={cancelling} autoFocus>
-              {cancelling ? d.cancelling : d.cancelConfirm}
-            </Button>
-            <Button variant="secondary" onClick={dismiss} disabled={cancelling}>
-              {d.keep}
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      <ConfirmCancel
+        action={`${path}/cancelar`}
+        body={d.cancelBody}
+        open={open && request.attempt !== "signing" && request.attempt !== "reconciliation_required"}
+      />
 
       {flash.status ? (
         <Alert tone="notice" className="mb-6">
@@ -103,8 +67,25 @@ export default function SignatureShow({ request, timeline }: Props) {
         </Alert>
       ) : null}
 
-      <Alert tone={open ? "notice" : "success"} className="mb-6">
+      <Alert tone="notice" className="mb-6">
         <strong className="font-medium">{d.nextTitle}.</strong> {next}
+        {open && request.attemptId ? (
+          // Server-rendered pages outside the single-page app: a full navigation.
+          <span className="mt-2 block">
+            {request.attempt === "awaiting_consent" ? (
+              <a className="font-medium text-brand underline underline-offset-2" href={`/consent/${request.attemptId}`}>
+                {d.review}
+              </a>
+            ) : (
+              <a
+                className="font-medium text-brand underline underline-offset-2"
+                href={`/attempts/${request.attemptId}`}
+              >
+                {d.attemptStatus}
+              </a>
+            )}
+          </span>
+        ) : null}
       </Alert>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
@@ -117,6 +98,7 @@ export default function SignatureShow({ request, timeline }: Props) {
               <h2 id="metodos" className="mb-2 text-base font-semibold">
                 {d.methods}
               </h2>
+              <p className="mb-3 text-sm font-medium text-ink-muted">{d.environmentTitle}</p>
               <ul className="grid gap-3 sm:grid-cols-3">
                 {methods.map(({ icon: Icon, title, body }) => (
                   <li key={title} className="rounded-panel border border-line bg-surface p-4 text-sm">
@@ -145,6 +127,7 @@ export default function SignatureShow({ request, timeline }: Props) {
                 [d.purpose, request.purpose],
                 [d.origin, request.own ? d.originOwn : d.originInvited],
                 [d.state, t.signatures.status[request.status] ?? request.status],
+                ...(request.expiresAt ? [[d.expiresAt, formatDateTime(request.expiresAt)]] : []),
               ].map(([k, v]) => (
                 <div key={k} className="flex justify-between gap-3 px-3 py-2">
                   <dt className="text-ink-muted">{k}</dt>
@@ -160,13 +143,22 @@ export default function SignatureShow({ request, timeline }: Props) {
             <ol className="divide-y divide-line rounded-panel border border-line bg-surface text-sm">
               {timeline.map((e) => (
                 <li key={`${e.kind}-${e.at}`} className="px-3 py-2">
-                  <p className="font-medium">{d.created}</p>
+                  <p className="font-medium">{d.events[e.kind] ?? e.kind}</p>
                   <p className="text-xs text-ink-muted">{formatDateTime(e.at)}</p>
                 </li>
               ))}
             </ol>
             <p className="mt-2 text-xs text-ink-muted">{d.timelineNote}</p>
           </section>
+          {request.returnUrl ? (
+            <a
+              className="block text-sm font-medium text-brand underline underline-offset-2"
+              href={request.returnUrl}
+              rel="noreferrer"
+            >
+              {d.returnToSystem}
+            </a>
+          ) : null}
         </aside>
       </div>
     </AppLayout>

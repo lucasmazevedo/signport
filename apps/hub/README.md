@@ -162,15 +162,7 @@ Contrato: `packages/protocol/openapi/hub-public.v1.yaml`; guia: `docs/api/public
 - **Arquivamento:** documento com solicitação aberta ou aguardando o signatário (não expirada) não é arquivado.
 - **Limites de corpo:** as duas rotas de envio de PDF aceitam até 20 MiB (`UploadRoutes`); todas as outras continuam em 64 KiB.
 - **Limites de requisições:** contam antes de comparar, o que só é atômico com cache de incremento atômico (Valkey/Redis previsto para produção); com cache em arquivo ou banco, chamadas simultâneas podem passar um pouco do limite. Nunca são barreira de autorização.
-- **Não entregue:** assinatura pelo link (`/sign/{id}` só informa que ainda não existe e não lê o token), aceite do convite, webhooks.
-
-### Contrato para o MVP-4
-
-- **Aceite, numa transação sob `Locks::decision`:** conferir usuário com e-mail verificado igual ao pretendido (`signer_email_hmac`), tenant e aplicação ativos, convite utilizável pelo SHA-256 do token, prazo e documento não arquivado; travar a linha do pedido `FOR NO KEY UPDATE` **antes** de tudo (é a ordem do cancelamento); marcar `signing_invitations.claimed_at`; depois mudar o pedido para `open` com `signer_membership_id`. O banco recusa a abertura sem convite aceito, expirada ou inelegível. Mapear também `23505`: com o índice de um pedido aberto por versão e signatário (MVP-4a), aceitar um segundo convite para a mesma versão e a mesma pessoa precisa de recusa definida, ou a criação passa a recusar o segundo pedido.
-- **Prazo:** `application_signing_requests.expires_at` continua valendo depois do aceite; o aceite não o estende. Conferir antes de iniciar, emitir e consumir; o banco já recusa criar tentativa depois do prazo.
-- **Cancelamento:** basta mudar o pedido para `cancelled`: o banco grava `cancelled_at`/`cancelled_by`, libera o uso reservado uma única vez e encerra o convite.
-- **Uso:** `signing_usage` vai de `reserved` para `captured` (resultado `signed` publicado) ou `released` (falha definitiva); `Entitlements` hoje só reserva e mede: a liberação no cancelamento é feita pelo banco (desvio da interface `reserve/capture/release/usage` da arquitetura §8.2; um provedor comercial ou o ledger do §8.3 precisará liquidar as linhas `released`). Pedido aceito que expira sem assinatura continua `reserved`: o MVP-4 precisa liberá-lo.
-- **Auditoria:** `signing_request.created`, `.cancelled`, `.link_issued` e `.signer_claimed` (no catálogo, ainda não emitido).
+- **Não entregue:** webhooks. O aceite do convite e a página do link são do MVP-4a (abaixo).
 
 ## Núcleo criptográfico (A3a)
 
@@ -274,23 +266,36 @@ Os testes de restore usam um segundo PostgreSQL descartável, sem listener TCP, 
 
 Backlog desta entrega: automatizar o inventário externo confiável de revogações, que permanece opcional no §14.6, e agendar retenção seletiva de observações fora do caminho de detecção. A política de chave nova é o padrão do restore.
 
-## Assinaturas e isolamento do signatário (MVP-4a, primeiro corte)
+## Assinaturas, convites e isolamento do signatário (MVP-4a)
 
-- **Papéis.** `tenant_memberships.role = 'signer'` é um convite para um pedido, não uma vaga no tenant. A biblioteca (listar,
-  contar, buscar, ler, baixar, versões, pedidos) exige `TenantContext::requireLibraryAccess` (administrador) e responde ao
-  signatário como a um estranho (não encontrado). Escrever e arquivar seguem exigindo administrador (proibido).
-- **Caminho do signatário.** `SignerAccess` é indexado pelo usuário da sessão e pelo id do pedido, nunca por tenant escolhido
-  pelo chamador: lista os pedidos ligados à pessoa, mostra um, entrega os bytes **da versão ligada** (somente com o pedido
-  aberto e usuário, tenant e membership ativos), expõe a linha do tempo registrada e permite desistir. Todo outro caso é "não
-  encontrado".
-- **Assinar o próprio documento.** `OwnSigning` resolve a versão em exibição e reutiliza `SigningWorkflow::createRequest`. Um pedido
-  aberto por versão e signatário (índice parcial único, migração `000030`): clicar duas vezes encontra o mesmo pedido. O pedido não
-  é criado em documento arquivado (o documento é travado FOR SHARE na mesma transação).
-- **Rotas** (`routes/signatures.php`, mesmo grupo guardado dos documentos): `GET /assinaturas`, `GET /assinaturas/{id}`,
-  `GET /assinaturas/{id}/documento` (visualização), `GET /assinaturas/{id}/arquivo` (download), `POST /assinaturas/{id}/cancelar`,
-  `POST /documentos/{id}/versoes/{n}/assinatura`.
-- **Ainda não existe** (depende do MVP-3 B, PR #98): convite por e-mail, `/sign/{pedido}`, claim atômico, pedido para outra pessoa.
-  **Nunca simulado:** nenhuma página mostra assinatura concluída; os métodos A1, A3 e nuvem aparecem como indisponíveis; nada pede
-  arquivo de certificado, chave ou PIN.
-- Pendências conhecidas desta rodada: o cancelamento de um pedido sem tentativa não grava evento de auditoria (exigiria estender o
-  catálogo de auditoria; decisão do mantenedor).
+- **Papéis.** `tenant_memberships.role = 'signer'` é um assento que só assina, não uma vaga no tenant. A biblioteca e os convites
+  enviados exigem `TenantContext::requireLibraryAccess` (administrador) e respondem ao signatário como a um estranho.
+- **Signatário.** `SignerAccess` é indexado pelo usuário da sessão e pelo id do pedido: mostra o pedido, entrega os bytes **da
+  versão ligada** (só com o pedido aberto, no prazo e com usuário, tenant e membership ativos), a linha do tempo registrada e o
+  cancelamento. Todo outro caso é "não encontrado".
+- **Assinar o próprio documento.** `OwnSigning` reutiliza `SigningWorkflow::createRequest` e reserva o uso. O índice parcial da
+  `000030` limita **só** os pedidos `self_requested` (um aberto por versão e signatário); pedidos da API e convites não são
+  limitados por ele, então aceitar dois convites para a mesma versão e pessoa não colide.
+- **Convidar pelo App.** `SentRequests` é o convite do MVP-3 com uma pessoa como origem (`000031`): mesmas tabelas, link,
+  aceite, prazo e cancelamento. O link é criado só na entrega do e-mail (outbox `signing.invitation_email`); outbox e banco nunca
+  guardam o token. Cada entrega substitui o link anterior, antes do envio: se o SMTP falhar num reenvio, o link antigo já não vale e o
+  novo só chega na próxima tentativa da outbox.
+- **Link hospedado** (`routes/sign.php`). `GET /sign/{id}` é uma página estática sem sessão (a chegada de outro site não leva o
+  cookie `SameSite=Strict`, e criar sessão ali derrubaria o login). O script tira o fragmento da barra, obtém sessão e CSRF na
+  mesma origem e envia o token por POST. O servidor guarda **só o SHA-256**, num cookie próprio cifrado `__Host-` (HttpOnly,
+  Lax, 1 h), que sobrevive a cadastro, confirmação de e-mail e login.
+- **Aceite** (`HostedInvitation::claim`). Exige conta ativa com o e-mail confirmado igual ao pretendido. Ordem de travas: tenant,
+  usuário, membership, aplicação, pedido (`FOR NO KEY UPDATE`), documento, convite. Cria o assento `signer` só para quem não tem
+  nenhum; papel existente é mantido e acesso revogado não é restaurado. Aceitar não é consentir nem autorizar.
+- **Prazo.** O prazo do convite continua valendo depois do aceite e limita a expiração da tentativa (`StartAttempt`), sem mudar
+  emissão ou consumo. Pedido vencido sem tentativa em andamento é mostrado como encerrado.
+- **Cancelamento e uso.** O banco data o cancelamento, encerra o link e libera o uso reservado, uma vez
+  (gatilho `signing_requests_cancelled`); o domínio só muda o estado e audita `signing_request.cancelled`. A expiração é liberada
+  por `Entitlements::releaseExpired`, chamado a cada passada de `signport:outbox:work`; nada é liberado enquanto houver tentativa
+  não encerrada, e o signatário não cancela um pedido em reconciliação com autorização consumida.
+- **Jornada no servidor.** P1.5 sem mudanças: `StartAttempt` → despacho → consentimento (`/consent/{tentativa}`) → emissão →
+  consumo. O certificado vem do dispositivo da pessoa, que ainda não existe (MVP-4b): a página informa que o ambiente de
+  assinatura está indisponível.
+- **Admissão do resultado** (`ResultAdmission`, `000032`). Serviço interno, **sem rota**: aceita uma vez os bytes brutos (entrada
+  não confiável) só de tentativa `signing` com autorização consumida e ainda elegível. É um recibo: não verifica a assinatura,
+  não conclui, não valida e não publica (MVP-5). Exercitado apenas pelos testes, com bytes sintéticos.

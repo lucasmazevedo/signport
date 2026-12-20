@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Web\Signatures\SentRequestsController;
 use App\Http\Controllers\Web\Signatures\SignaturesController;
 use Illuminate\Support\Facades\Route;
 
@@ -17,5 +18,10 @@ Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', '
         Route::get('/assinaturas/{signing}/arquivo', [SignaturesController::class, 'download']);
         Route::post('/assinaturas/{signing}/cancelar', [SignaturesController::class, 'cancel']);
         Route::post('/documentos/{document}/versoes/{number}/assinatura', [SignaturesController::class, 'store'])->whereNumber('number');
+        Route::get('/documentos/{document}/versoes/{number}/convite', [SentRequestsController::class, 'create'])->whereNumber('number');
+        Route::post('/documentos/{document}/versoes/{number}/convite', [SentRequestsController::class, 'store'])->whereNumber('number');
+        Route::get('/assinaturas/enviadas/{signing}', [SentRequestsController::class, 'show']);
+        Route::post('/assinaturas/enviadas/{signing}/cancelar', [SentRequestsController::class, 'cancel']);
+        Route::post('/assinaturas/enviadas/{signing}/reenviar', [SentRequestsController::class, 'resend']);
     });
 });

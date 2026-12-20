@@ -25,6 +25,22 @@ export type SignatureRow = {
   status: string;
   own: boolean;
   versionAt: string;
+  expiresAt: string | null;
+  attempt: string | null;
+  attemptId: string | null;
+  resultReceived: boolean;
+  returnUrl: string | null;
+};
+
+export type SentRow = {
+  id: string;
+  name: string;
+  version: number;
+  purpose: string;
+  status: string;
+  signerEmail: string;
+  createdAt: string;
+  expiresAt: string;
 };
 
 export type Limits = { maxBytes: number };

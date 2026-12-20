@@ -6,9 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Situação da tentativa — SignPort</title>
+<style>{!! \App\Http\Middleware\PageSecurity::STYLE !!}</style>
 </head>
 <body>
 <main>
+<p><a href="/assinaturas">← Minhas assinaturas</a></p>
 <h1>Situação da tentativa</h1>
 <p>Tentativa: <code>{{ $status }}</code></p>
 @if ($reason !== null)
