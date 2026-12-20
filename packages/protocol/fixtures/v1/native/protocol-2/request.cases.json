@@ -479,7 +479,7 @@
           "value": "sign"
         }
       ],
-      "reason": "a selection that discloses the fingerprint or DER needs a proof not defined yet (decision D-1); not expressible"
+      "reason": "purposes are closed: the signing purpose is select-signing-certificate and takes an authorization"
     },
     {
       "name": "selectCertificate without purpose",
@@ -720,6 +720,66 @@
         }
       ],
       "reason": "the extension always names the requester"
+    },
+    {
+      "name": "signing selection origin with default port",
+      "base": 9,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/origin",
+          "value": "https://app.example.invalid:443"
+        }
+      ],
+      "reason": "canonical origin in both purposes"
+    },
+    {
+      "name": "signing selection origin wildcard",
+      "base": 9,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/origin",
+          "value": "https://*.example.invalid"
+        }
+      ],
+      "reason": "no wildcard in both purposes"
+    },
+    {
+      "name": "signing selection origin http",
+      "base": 9,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/origin",
+          "value": "http://app.example.invalid"
+        }
+      ],
+      "reason": "https only in both purposes"
+    },
+    {
+      "name": "signing selection origin with a path",
+      "base": 9,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/origin",
+          "value": "https://app.example.invalid/x"
+        }
+      ],
+      "reason": "origin only in both purposes"
+    },
+    {
+      "name": "signing selection authorization of 15 characters",
+      "base": 9,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/payload/authorization",
+          "value": "a.b.ccccccccccc"
+        }
+      ],
+      "reason": "at least 16 characters"
     }
   ]
 }

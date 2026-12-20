@@ -87,7 +87,7 @@ describe('selectCertificate has two purposes and each is closed', () => {
     expect(v2(request(bare))).toBe(false);
     for (const extra of [{ includeDer: true }, { certificateSha256: 'a'.repeat(64) }, { includeChain: true }, { filter: {} }]) expect(v2(request({ ...signing, ...extra })), JSON.stringify(extra)).toBe(false);
   });
-  it('is not a protocol 1 action and the frozen protocol 1 files are byte for byte what they were', () => {
+  it('is not a protocol 1 action and the frozen protocol 1 schema files are what they were (hash of the parsed JSON)', () => {
     expect(validatorFor(`${S}native/request.schema.json`)({ protocol: 1, requestId: RID, action: 'selectCertificate', payload: signing })).toBe(false);
     const pinned = {
       'schemas/v1/native/request.schema.json': '6061eccd8c680214dd542b35fe333c795b06408b69e2d082ec35365de49720cc',
@@ -197,7 +197,9 @@ describe('mutants of the signing-selection contracts are detected by the fixture
     'jti is no longer required': [CLAIMS, (j) => { j.required = j.required.filter((n) => n !== 'jti'); }],
     'the document version is no longer required': [CLAIMS, (j) => { j.properties.document.required = ['document_id']; }],
     'the key policy may be empty': [CLAIMS, (j) => { j.properties.key_policy.properties.digest_algorithms.minItems = 0; }],
-    'the title accepts control characters': [CLAIMS, (j) => { delete j.properties.consent.properties.document_title.$ref; j.properties.consent.properties.document_title.type = 'string'; }],
+    'the title accepts control characters': [CLAIMS, (j) => { j.properties.consent.properties.document_title = { type: 'string', minLength: 1, maxLength: 200 }; }],
+    'the signing selection origin is any string': [REQ2, (j) => { j.$defs.SelectCertificatePayload.oneOf[1].properties.origin = { type: 'string' }; }],
+    'the authorization may be shorter than a JWS': [REQ2, (j) => { j.$defs.SelectCertificatePayload.oneOf[1].properties.authorization = { type: 'string', pattern: '^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$', maxLength: 8192 }; }],
     'the signing selection no longer needs an authorization': [REQ2, (j) => { j.$defs.SelectCertificatePayload.oneOf[1].required = ['origin', 'purpose']; }],
     'identification takes an authorization': [REQ2, (j) => { j.$defs.SelectCertificatePayload.oneOf[0].properties.authorization = { type: 'string' }; }],
     'the signing payload becomes open': [REQ2, (j) => { j.$defs.SelectCertificatePayload.oneOf[1].additionalProperties = true; }],
@@ -214,6 +216,9 @@ describe('mutants of the signing-selection contracts are detected by the fixture
   };
   it.each(Object.entries(mutants))('%s', (_name, [file, mutate]) => {
     expect(detected(file, mutate)).toBe(true);
+  });
+  it('says in the bridge schema texts that a signing selection carries certificate material', () => {
+    expect(readJson(join(ROOT, 'schemas/v1/bridge/results.schema.json')).description).toMatch(/personal data/);
   });
   it('and the unmutated contracts are not flagged', () => {
     expect(detected(CLAIMS, () => {})).toBe(false);
