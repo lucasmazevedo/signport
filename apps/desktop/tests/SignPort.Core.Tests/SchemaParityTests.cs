@@ -14,6 +14,8 @@ public sealed class SchemaParityTests
         ["claims"] = v => AuthorizationSchemas.TryReadClaims(v, out _),
         ["consent-manifest"] = v => AuthorizationSchemas.TryReadConsent(v, out _),
         ["jwks"] = v => AuthorizationSchemas.TryReadJwks(v, out _),
+        ["selection-jws-header"] = v => SelectionSchemas.TryReadHeader(v, out _),
+        ["selection-claims"] = v => SelectionSchemas.TryReadClaims(v, out _),
         ["instance"] = v => AuthorizationSchemas.TryReadInstance(v, out _),
     };
 
@@ -23,6 +25,8 @@ public sealed class SchemaParityTests
     [InlineData("consent-manifest")]
     [InlineData("jwks")]
     [InlineData("instance")]
+    [InlineData("selection-jws-header")]
+    [InlineData("selection-claims")]
     public void Validators_agree_with_the_protocol_fixtures(string schema)
     {
         JsonNode file = JsonNode.Parse(Vectors.Fixture("authorization", schema + ".cases.json"))!;
