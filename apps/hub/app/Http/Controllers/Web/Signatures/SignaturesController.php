@@ -73,7 +73,7 @@ final readonly class SignaturesController
         }
     }
 
-    public function cancel(Request $request, string $signing): RedirectResponse|Response
+    public function cancel(Request $request, string $signing): RedirectResponse
     {
         $user = RequireWebUser::profile($request)['id'];
         try {

@@ -32,17 +32,17 @@ final readonly class OwnSigning
     public function start(Actor $actor, string $documentId, int $versionNumber, Purpose $purpose = Purpose::DocumentSignature): string
     {
         [$versionId, $membershipId] = $this->resolve($actor, $documentId, $versionNumber);
-        if (($existing = $this->open($actor->tenantId, $versionId, $membershipId)) !== null) {
-            return $existing;
+        $found = $this->open($actor->tenantId, $versionId, $membershipId);
+        if ($found !== null) {
+            return $found;
         }
         try {
             return $this->workflow->createRequest($actor, $versionId, $membershipId, $purpose);
         } catch (QueryException $problem) {
             // The other submission won the race: its request is the one.
-            if (($problem->errorInfo[0] ?? null) === '23505' && ($existing = $this->open($actor->tenantId, $versionId, $membershipId)) !== null) {
-                return $existing;
-            }
-            throw $problem;
+            $winner = ($problem->errorInfo[0] ?? null) === '23505' ? $this->open($actor->tenantId, $versionId, $membershipId) : null;
+
+            return $winner ?? throw $problem;
         }
     }
 
