@@ -24,3 +24,14 @@ Format 2 is a Desktop-internal store format (no contract, schema or protocol cha
 
 ## Validation evidence
 Design: independent security review of the design (accept with changes; all findings resolved in the document). Implementation validation is recorded by the P3-D2b stage; none is claimed here.
+
+## Amendment 20/12/2026: threat-model decision M4 (accepted for development)
+The maintainer accepted, as the development threat-model limitation of this ADR, that the following remain **outside the G1 guarantee** and that the product never claims resistance to them:
+1. malicious rollback of the trust store or `trust.anchor` by software running as the same operating-system user (it can edit the anchor as well);
+2. restoration of a complete trust directory (profile backup, file-history restore, synchronization client);
+3. machine and virtual-machine snapshots;
+4. an administrator or any process acting deliberately with the user's privileges.
+
+What G1 keeps: a removal committed before the release decision prevents the release of a result bound to the removed pin; an accidental rollback is detected through `store_id`, generation and anchor and fails closed; removal followed by re-enrollment cannot revive an old authorization or selection, because the pins change (including the disclosure gate of ADR-0021 and ADR-0022). Detection of accidental restore is a safety net, not a defense against the same user.
+
+Residual risk and the mandatory operational controls before production are listed in `docs/plans/P3-D5-prerequisites.md` (a restrictive directory ACL created and verified by the installer; Hub-side instance revocation and key rotation with a documented procedure; short authorization lifetimes and atomic online consumption; native consent per signature and no PIN storage; operator documentation that states these limits and never calls the store tamper-proof; an incident procedure; physical Windows 11 evidence; code signing and installer review). This amendment is **not** an operational risk acceptance, does not authorize production or real signing, and leaves `OperationalSigning` false and the PKCS#11 allow-list empty.

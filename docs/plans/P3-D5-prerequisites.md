@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
-# P3-D5 prerequisites: threat-model decision M4 and issuer-origin consistency (proposal, 20/12/2026)
+# P3-D5 prerequisites: threat-model decision M4 and issuer-origin consistency (M4 accepted for development, 20/12/2026)
 
-Status: **proposal for review**. It implements nothing, changes no verifier, schema, trust store format or fixture, and does not unblock D5. D5 (the first stage that carries `signHash` from a page) stays blocked until the maintainer accepts or amends sections 1 and 2 and the physical evidence of section 3 exists. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
+Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the development threat-model limitation**, recorded in ADR-0019. It is not an operational risk acceptance and authorizes neither production nor real signing. Section 2 (issuer-origin) is implemented in a separate draft PR that is not merged under this authorization. D5 stays blocked until its remaining prerequisites (section 3 and the controls of section 1) are met. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
 
 ## 1. Proposed threat-model decision for M4
 
-**Proposal.** For the initial development direction, the following remain **outside the G1 guarantee**, and the product must never claim resistance to them:
+**Decision.** For the initial development direction, the following remain **outside the G1 guarantee**, and the product must never claim resistance to them:
 1. Malicious rollback of the trust store or `trust.anchor` by software running as the same operating-system user.
 2. Restoration of a complete application directory (profile backup, file-history restore, synchronization client).
 3. Machine or virtual-machine snapshots.
@@ -26,7 +26,7 @@ G1 keeps its stated scope: a removal committed before the release decision preve
 - A reviewed incident procedure for a suspected stale or stolen record (revoke at the Hub, re-enroll, rotate).
 - Physical Windows 11 evidence and the hardware gates (section 3), code signing and the installer review.
 
-**Decision requested (maintainer):** accept this scope as the M4 threat-model decision for development, or amend it, and record it in ADR-0019. Until then D5 stays blocked.
+**Decision (maintainer, 20/12/2026):** accepted for development and recorded in ADR-0019. D5 stays blocked until the controls above and the evidence of section 3 exist.
 
 ## 2. Minimum issuer-origin consistency change (for review; not applied)
 
