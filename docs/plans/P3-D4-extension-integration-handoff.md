@@ -1,13 +1,13 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # P3-D4 stage 4 and the Desktop dispatcher wiring: consolidated implementation handoff
 
-Status: a handoff for a future authorization (20/12/2026). **It activates nothing.** The Desktop selection service (ADR-0021, ADR-0022 stages 2 and 3 plus the hardening of the PR that follows them) stays disconnected from the production dispatcher; the extension runtime is not touched (D3, PR #90, is frozen for its Windows campaign); the Hub, the public API and D5 are out of scope. Related: ADR-0021, ADR-0022, `docs/plans/P3-D4-signing-selection-contracts.md` (sections 4 and 5), `docs/plans/P3-D4-o1-host-verification-plan.md`, `docs/plans/P3-H1-holder-identity-policy.md`, `docs/plans/P3-D5-prerequisites.md`.
+Status: a handoff for a future authorization (20/12/2026). **It activates nothing.** The Desktop selection service (ADR-0021, ADR-0022 stages 2 and 3 and their hardening, all merged) stays disconnected from the production dispatcher; the extension runtime is not touched (D3, PR #90, is frozen for its Windows campaign); the Hub, the public API and D5 are out of scope. Related: ADR-0021, ADR-0022, `docs/plans/P3-D4-signing-selection-contracts.md` (sections 4 and 5), `docs/plans/P3-D4-o1-host-verification-plan.md`, `docs/plans/P3-H1-holder-identity-policy.md`, `docs/plans/P3-D5-prerequisites.md`.
 
 ## 1. Prerequisites that gate the runtime
 | Prerequisite | State | Blocks |
 |---|---|---|
 | ADR-0021, ADR-0022 accepted; contracts merged | done | none |
-| Desktop typed verifier, service, disclosure gate, native window | merged (the hardening PR is the last Desktop precondition) | the dispatcher wiring |
+| Desktop typed verifier, service, disclosure gate, native window | merged, hardening included (`f60ffe4`) | nothing further on the Desktop side except the dispatcher wiring itself |
 | D3 candidate integrated (needs the Windows human campaign of PR #90) | open | **any extension runtime** |
 | O-1 (PR #105) decided | open, separate behavior change | the extension may not call `listCertificates` or `readCertificate` once it merges |
 | H-1 technical direction | approved (`expected_cpf`), not legal approval | Hub stage 5 and any real CPF |
