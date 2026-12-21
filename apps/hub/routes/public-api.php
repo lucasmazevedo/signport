@@ -25,6 +25,9 @@ Route::middleware(['signport.api', 'signport.application'])->group(function () u
         Route::post('/api/v1/documents/{document}/versions', [DocumentsController::class, 'version'])->middleware('signport.scope:documents:write');
         Route::get('/api/v1/signing-requests/{signingRequest}', [SigningRequestsController::class, 'show'])->middleware('signport.scope:requests:read');
         Route::post('/api/v1/signing-requests/{signingRequest}/cancel', [SigningRequestsController::class, 'cancel'])->middleware('signport.scope:requests:write');
+        Route::get('/api/v1/signing-requests/{signingRequest}/result', [SigningRequestsController::class, 'result'])->middleware('signport.scope:artifacts:read');
+        Route::get('/api/v1/signing-requests/{signingRequest}/validation', [SigningRequestsController::class, 'validation'])->middleware('signport.scope:artifacts:read');
+        Route::get('/api/v1/signing-requests/{signingRequest}/signed-document', [SigningRequestsController::class, 'signedDocument'])->middleware('signport.scope:artifacts:read');
         Route::post('/api/v1/signing-requests/{signingRequest}/signing-url', [SigningRequestsController::class, 'signingUrl'])->middleware('signport.scope:requests:write');
     });
 });

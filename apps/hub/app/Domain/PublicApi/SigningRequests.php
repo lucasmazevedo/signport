@@ -133,6 +133,14 @@ final readonly class SigningRequests
         });
     }
 
+    /** The public status of a request the caller has already been shown to own. */
+    public function statusOf(string $tenantId, string $requestId): string
+    {
+        $status = $this->view($tenantId, $requestId)['status'];
+
+        return is_string($status) ? $status : throw new \LogicException('a request has a status');
+    }
+
     /** @return array<string, mixed> */
     public function cancel(ApplicationIdentity $who, string $requestId): array
     {
