@@ -1,30 +1,36 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # P3-D5 prerequisites: threat-model decision M4 and issuer-origin consistency (M4 accepted for development, 20/12/2026)
 
-Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the development threat-model limitation**, recorded in ADR-0019. It is not an operational risk acceptance and authorizes neither production nor real signing. Section 2 (issuer-origin) is implemented in a separate draft PR that is not merged under this authorization. D5 stays blocked until its remaining prerequisites (section 3 and the controls of section 1) are met. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
+Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the development threat-model limitation**, recorded in ADR-0019. It is not an operational risk acceptance and authorizes neither production nor real signing. Section 2 (issuer-origin) is implemented in a separate draft PR that is not merged under this authorization. D5 stays blocked until the controls required before D5 (section 1) and the evidence of section 3 are in place; production needs the additional controls listed there. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
 
-## 1. Proposed threat-model decision for M4
+## 1. Threat-model decision for M4 (accepted for development)
 
 **Decision.** For the initial development direction, the following remain **outside the G1 guarantee**, and the product must never claim resistance to them:
 1. Malicious rollback of the trust store or `trust.anchor` by software running as the same operating-system user.
-2. Restoration of a complete application directory (profile backup, file-history restore, synchronization client).
+2. Restoration of the complete trust directory (profile backup, file-history restore, synchronization client), deliberate or accidental: both files return together and agree.
 3. Machine or virtual-machine snapshots.
-4. An administrator or any process with the user's privileges acting deliberately.
+4. An administrator or any process acting deliberately with the user's privileges.
+5. A rollback of the store after a crash between the store rename and the anchor write (D2b design section 5).
 
-G1 keeps its stated scope: a removal committed before the release decision prevents the release of a result bound to the removed pin, and an *accidental* rollback is detected by the `store_id`, generation and anchor checks and fails closed. Detection of accidental restore is a safety net, **not** a defense against the same user, who can edit the anchor as well.
+**What is kept.** A rollback of the store file *alone* (an older `trust.json` next to the current anchor) is detected and fails closed: a safety net against accidents, not a defense against the same user. G1 keeps its stated scope: a removal committed before the release decision prevents the release of a result bound to the removed pin. Removal followed by re-enrollment: an operation (signing or selection) whose first verification came before the removal is refused afterwards because the `pin_id`s change (for selection through the disclosure gate, which is not G1). A fresh presentation of an unexpired authorization after the same key is re-enrolled is verified again and is bounded only by Hub-side single consumption (signing) or single receipt acceptance (selection). None of this holds against a same-user rollback.
 
-**Why this is bounded.** A rolled-back Desktop record can make the Desktop accept a key that the maintainer removed locally. It cannot make the Hub issue anything: every signing authorization is issued by the Hub, bound to attempt, document, certificate and digest, expires within minutes, and is consumed atomically online. So the residual is "a same-user attacker restores a stale local trust record and uses authorizations that the Hub still issues for a still-valid instance". That attacker already controls the user's session, browser and (for software keys) possibly the key store; the residual adds no capability that the Hub does not still gate.
+**Why the residual is bounded, and the limits of that argument.** For **signing, against an honest Hub**, a stale local record cannot make the Hub issue anything: every authorization is issued by the Hub, bound to attempt, document, certificate and digest, short-lived and consumed atomically online before `signHash`. The limits:
+- (a) *Selection.* A selection authorization is not consumed before disclosure (ADR-0022): a restored stale record lets the Desktop release the leaf and intermediates (name and CPF or CNPJ) to the authorized origin under a key that was removed locally. The bounds are the consent window, the 180 s lifetime and `origin == iss`; the Hub accepts one receipt only afterwards.
+- (b) *Outstanding authorizations.* Stopping issuing does not cover unexpired signing authorizations or selection authorizations already issued: revocation must also refuse their consumption and receipts, or the window (up to 300 s plus 30 s skew for signing, 180 s plus skew for selection) is the stated residual. A local removal does not inform the Hub.
+- (c) *Planted records.* A same-user attacker can write any record, including one for an issuer they control, whose consume endpoint is then their own. The Hub bound holds only for records naming the honest Hub with its domain and TLS intact and a Hub that refuses unknown or retired-`kid` tokens. Against the same user the remaining controls are native consent (which shows the browser-supplied origin) and, for tokens, the token itself; such an attacker can already write the store and use software keys without SignPort.
+- (d) *Offline use.* The argument requires that no offline or deferred consumption mode exists. That is an invariant any future change must keep.
 
-**What this decision does not say.** It is not an operational risk acceptance, not a statement about hardware tokens (the PIN prompt and the token remain the control there), and not a claim about any compliance regime.
+**What this decision does not say.** It is not an operational risk acceptance and not a statement about any compliance regime. For hardware tokens, the token's own PIN handling (a PIN-pad reader where available) bounds key use; a PIN typed on the keyboard is not a control against the same user.
 
-**Other controls required before production (none is implemented or claimed by this document):**
-- The trust directory created with a restrictive ACL (current user only) by the installer, verified by a test, and the trust CLI refusing a directory with a wider ACL.
-- The Hub able to revoke an instance (stop issuing) and to rotate the instance signing key, with a documented operator procedure, so a locally restored stale record is bounded by the Hub's side.
-- Short authorization lifetimes and atomic online consumption kept as they are, with Hub-side alerting on a consumption refused as already used.
-- Native consent for every signature, no PIN storage, and `OperationalSigning` and the PKCS#11 allow-list closed by default.
-- Operator-facing documentation that states the limits of this section in plain words and does not describe the store as tamper-proof.
-- A reviewed incident procedure for a suspected stale or stolen record (revoke at the Hub, re-enroll, rotate).
-- Physical Windows 11 evidence and the hardware gates (section 3), code signing and the installer review.
+**Controls required before D5** (a gate on the signing relay; none is implemented or claimed here):
+- The trust directory, `trust.anchor`, `trust.lock` and temporary files created with a restrictive ACL (current user only), owner checked, reparse points, junctions and symlinks refused, kept in non-roaming LocalAppData; the check runs in the browser-launched host at every read and not only in the trust CLI. An ACL protects against other users, never against the same user.
+- The Hub able to stop issuing for an instance **and** to refuse consumption and receipts for outstanding and retired-`kid` tokens, with key rotation and a documented operator procedure; the Hub signing key protected (KMS or an HSM-class control).
+- Short authorization lifetimes, atomic online consumption and no offline consumption mode, as in (d); the Hub enforces `exp` with its own clock.
+- Hub audit that is append-only or tamper-evident, with alerts for receipts on unknown or superseded `jti`, consumption under a revoked instance or retired `kid`, and "already used"; Desktop logs stay redacted.
+- Native consent for every signature, no PIN storage, `OperationalSigning` and the PKCS#11 allow-list closed by default.
+- A store that fails closed is reported to the operator as an inconsistency (possible tampering), never silently recovered.
+
+**Controls required before production** (in addition): the trust directory out of roaming profiles, folder redirection and sync clients, with a documented profile restore that requires `trust recover` and re-enrollment; a signed update channel, refusal to downgrade to host binaries built before the gate, and integrity of the native-messaging host registration (the HKCU path and `allowed_origins`, both writable by the same user); per-user store isolation on terminal servers and fast user switching, cross-referenced to the holder policy H-1; an incident procedure for a suspected stale or stolen record (revoke at the Hub, re-enroll, rotate); operator documentation that states these limits plainly and never calls the store tamper-proof; physical Windows 11 evidence and the hardware gates (section 3), code signing and the installer review.
 
 **Decision (maintainer, 20/12/2026):** accepted for development and recorded in ADR-0019. D5 stays blocked until the controls above and the evidence of section 3 exist.
 
