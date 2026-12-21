@@ -22,8 +22,10 @@ public sealed class SelectionServiceTests : IDisposable
     private readonly FixedTime time = new(DateTimeOffset.FromUnixTimeSeconds(Vectors.Now));
 
     private static readonly SelectableCertificate Leaf = new(
-        new string('a', 64), "TITULAR SINTETICO", "e-CPF ***.***.789-**", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+        new string('a', 64), "TITULAR SINTETICO", "EMISSOR SINTETICO", "e-CPF ***.***.789-**", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc), "RSA", [0x30, 0x03, 0x02, 0x01, 0x01], [[0x30, 0x03, 0x02, 0x01, 0x02]]);
+
+    private static readonly byte[] SmallDer = [0x30, 0x03, 0x02, 0x01, 0x02];
 
     private static readonly string[] IdentifyMembers = ["expiresOn", "keyAlgorithm", "label", "selectionId"];
     private static readonly string[] SigningMembers = ["certificateDerB64", "chainDerB64", "selectionId"];
@@ -407,6 +409,85 @@ public sealed class SelectionServiceTests : IDisposable
         Assert.False(Members(identify).Overlaps(Members(signing).Where(m => m != "selectionId")));
     }
 
+    [Fact]
+    public void The_window_duration_follows_the_monotonic_clock_and_not_the_wall_clock()
+    {
+        TrustStore store = Trusted();
+
+        // The wall clock does not move at all, but 130 seconds pass: the choice is late.
+        SelectionOutcome late = Service(store, choose: _ => { time.Pass(TimeSpan.FromSeconds(130)); return Leaf.Sha256; }).Select(Identify(), CancellationToken.None);
+        // The wall clock is stepped back by an hour while 10 seconds pass: the choice is in time.
+        SelectionOutcome stepped = Service(store, choose: _ => { time.Set(Vectors.Now - 3600); time.Pass(TimeSpan.FromSeconds(10)); return Leaf.Sha256; }).Select(Identify(), CancellationToken.None);
+
+        Assert.Equal(("CONSENT_DECLINED", null), (late.Code, late.ResultJson));
+        Assert.True(stepped.Succeeded, stepped.Code);
+    }
+
+    [Fact]
+    public void The_authorization_expiry_stays_absolute_on_the_wall_clock_whatever_the_monotonic_clock_says()
+    {
+        TrustStore store = Trusted();
+
+        // Only the monotonic clock moves (the window is not over, 20 of 90 seconds): the strict wall-clock expiry is not reached.
+        SelectionOutcome open = Service(store, beforeGate: () => time.Pass(TimeSpan.FromSeconds(20))).Select(Signing(), CancellationToken.None);
+        time.Set(Vectors.Now);
+        // The wall clock reaches exp at the gate: refused, however little monotonic time passed.
+        SelectionOutcome over = Service(store, beforeGate: () => time.Set(Vectors.Now + 90)).Select(Signing(), CancellationToken.None);
+
+        Assert.True(open.Succeeded, open.Code);
+        Assert.Equal(("AUTHORIZATION_EXPIRED", null), (over.Code, over.ResultJson));
+    }
+
+    [Fact]
+    public void A_connection_that_ends_while_the_gate_holds_the_lock_discloses_nothing()
+    {
+        TrustStore store = Trusted();
+        using var disconnect = new CancellationTokenSource();
+
+        // The cancellation arrives inside the critical section, after the gate's early check: the check under the lock decides.
+        SelectionOutcome outcome = Service(store, underLock: _ => disconnect.Cancel()).Select(Signing(), disconnect.Token);
+
+        Assert.Equal(("NATIVE_DISCONNECTED", null), (outcome.Code, outcome.ResultJson));
+    }
+
+    [Fact]
+    public void A_certificate_over_the_size_limits_of_the_result_schema_is_never_offered_nor_written()
+    {
+        SelectableCertificate bigLeaf = Leaf with { Sha256 = new string('b', 64), Der = new byte[SelectionLimits.MaxDerBytes + 1] };
+        SelectableCertificate bigChain = Leaf with { Sha256 = new string('c', 64), Intermediates = [new byte[SelectionLimits.MaxDerBytes + 1]] };
+        SelectableCertificate longChain = Leaf with { Sha256 = new string('d', 64), Intermediates = [.. Enumerable.Repeat(SmallDer, SelectionLimits.MaxIntermediates + 1)] };
+        SelectableCertificate atLimit = Leaf with { Sha256 = new string('e', 64), Der = new byte[SelectionLimits.MaxDerBytes] };
+        int windows = 0;
+        TrustStore store = Trusted();
+
+        SelectionOutcome none = Service(store, choose: _ => { windows++; return Leaf.Sha256; }, offers: [bigLeaf, bigChain, longChain]).Select(Signing(), CancellationToken.None);
+        IReadOnlyList<SelectionOffer>? shown = null;
+        SelectionOutcome within = Service(store, choose: request => { shown = request.Offers; return atLimit.Sha256; }, offers: [bigLeaf, atLimit]).Select(Signing(), CancellationToken.None);
+
+        Assert.Equal(("CERT_NOT_FOUND", null), (none.Code, none.ResultJson));
+        Assert.Equal(0, windows);
+        Assert.True(within.Succeeded, within.Code);
+        Assert.Equal(atLimit.Sha256, Assert.Single(shown!).Sha256);
+        Assert.Throws<ArgumentException>(() => SelectionResults.Signing(Guid.NewGuid(), bigLeaf));
+        Assert.Throws<ArgumentException>(() => SelectionResults.Signing(Guid.NewGuid(), bigChain));
+        Assert.Throws<ArgumentException>(() => SelectionResults.Signing(Guid.NewGuid(), longChain));
+        // The largest result is still within the closed schema: 16384 base64 characters for the leaf.
+        Assert.Equal(16384, Convert.ToBase64String(atLimit.Der).Length);
+    }
+
+    [Fact]
+    public void The_window_is_told_the_issuer_and_the_offers_are_distinct_for_otherwise_similar_certificates()
+    {
+        SelectableCertificate twin = Leaf with { Sha256 = new string('9', 64) };
+        IReadOnlyList<SelectionOffer>? shown = null;
+
+        _ = Service(Trusted(), choose: request => { shown = request.Offers; return null; }, offers: [Leaf, twin]).Select(Identify(), CancellationToken.None);
+
+        Assert.Equal(2, shown!.Count);
+        Assert.All(shown!, offer => Assert.Equal("EMISSOR SINTETICO", offer.Issuer));
+        Assert.NotEqual(SelectionText.Offer(shown[0]), SelectionText.Offer(shown[1]));
+    }
+
     private sealed class Provider(IReadOnlyList<SelectableCertificate> offers) : ISelectionProvider
     {
         public IReadOnlyList<SelectableCertificate> Eligible() => offers;
@@ -429,11 +510,31 @@ public sealed class SelectionServiceTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// A wall clock and a monotonic clock that move only when a test says so. <c>Set</c> moves the wall clock and, when it goes
+    /// forward, the monotonic one by the same amount; <c>Pass</c> moves only the monotonic one (the wall clock did not change).
+    /// </summary>
     private sealed class FixedTime(DateTimeOffset start) : TimeProvider
     {
         private DateTimeOffset now = start;
+        private long milliseconds;
 
-        public void Set(long unix) => now = DateTimeOffset.FromUnixTimeSeconds(unix);
+        public override long TimestampFrequency => 1000;
+
+        public void Set(long unix)
+        {
+            long delta = unix - now.ToUnixTimeSeconds();
+            if (delta > 0)
+            {
+                milliseconds += delta * 1000;
+            }
+
+            now = DateTimeOffset.FromUnixTimeSeconds(unix);
+        }
+
+        public void Pass(TimeSpan elapsed) => milliseconds += (long)elapsed.TotalMilliseconds;
+
+        public override long GetTimestamp() => milliseconds;
 
         public override DateTimeOffset GetUtcNow() => now;
     }

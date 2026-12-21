@@ -8,7 +8,7 @@ public sealed class SelectionTextTests
 {
     private static SelectionRequest Request(SelectionPurpose purpose, string? title = "Contrato de teste") => new(
         purpose, "https://app.example.invalid", "https://app.example.invalid", title, TimeSpan.FromSeconds(60),
-        [new SelectionOffer(new string('a', 64), "TITULAR SINTETICO", new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc), "RSA")]);
+        [new SelectionOffer(new string('a', 64), "TITULAR SINTETICO", "EMISSOR SINTETICO", new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc), "RSA")]);
 
     [Fact]
     public void The_title_is_its_own_and_distinct_from_the_other_native_windows()
@@ -78,5 +78,34 @@ public sealed class SelectionTextTests
         string text = SelectionText.Offer(Request(SelectionPurpose.Identify).Offers[0]);
 
         Assert.Equal("TITULAR SINTETICO — válido até 30/06/2027", text);
+    }
+
+    [Fact]
+    public void An_offer_shows_the_holder_the_issuer_the_date_and_a_short_fingerprint_that_tells_twins_apart()
+    {
+        var first = new SelectionOffer("abcdef0123" + new string('0', 54), "TITULAR SINTETICO", "EMISSOR SINTETICO", new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc), "RSA");
+        SelectionOffer second = first with { Sha256 = "12345678ab" + new string('0', 54) };
+
+        string text = SelectionText.Offer(first);
+
+        Assert.Contains("TITULAR SINTETICO", text, StringComparison.Ordinal);
+        Assert.Contains("emitido por EMISSOR SINTETICO", text, StringComparison.Ordinal);
+        Assert.Contains("30/06/2027", text, StringComparison.Ordinal);
+        Assert.Contains("ABCD EF01", text, StringComparison.Ordinal);
+        Assert.NotEqual(text, SelectionText.Offer(second));
+        Assert.Equal("ABCD EF01", SelectionText.Fingerprint(first.Sha256));
+        Assert.Equal("AB", SelectionText.Fingerprint("ab"));
+        Assert.DoesNotContain(first.Sha256, text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_offer_neutralizes_a_hostile_issuer()
+    {
+        var offer = new SelectionOffer(new string('a', 64), "TITULAR", "EMISSOR\u202e\r\nFALSO", new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc), "RSA");
+
+        string text = SelectionText.Offer(offer);
+
+        Assert.DoesNotContain("\u202e", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n", text, StringComparison.Ordinal);
     }
 }
