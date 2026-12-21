@@ -33,9 +33,9 @@ final readonly class ResultController
 
     public function show(Request $request, string $signing): Response
     {
-        $result = $this->results->view($this->ref($request, $signing));
+        $ref = $this->ref($request, $signing);
 
-        return Inertia::render('app/signatures/result', ['result' => self::shape($result), 'errors' => (object) []]);
+        return Inertia::render('app/signatures/result', ['result' => self::shape($this->results->view($ref)) + ['party' => $ref->party], 'errors' => (object) []]);
     }
 
     /** The state alone, for the page that waits for it: a read, never cached, never an action. */
@@ -71,7 +71,7 @@ final readonly class ResultController
     public static function shape(SignedResult $r): array
     {
         return [
-            'id' => $r->requestId, 'name' => $r->fileName, 'version' => $r->versionNumber, 'purpose' => $r->purpose, 'state' => $r->state,
+            'id' => $r->requestId, 'documentId' => $r->documentId, 'name' => $r->fileName, 'version' => $r->versionNumber, 'purpose' => $r->purpose, 'state' => $r->state,
             'expiresAt' => $r->expiresAt, 'signedAvailable' => $r->signedAvailable, 'signedSize' => $r->signedSize, 'publishedAt' => $r->publishedAt,
             'validation' => $r->validation, 'timeline' => $r->timeline, 'environment' => $r->environment(), 'moving' => ResultState::moving($r->state),
         ];

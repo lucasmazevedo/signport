@@ -44,3 +44,32 @@ export type SentRow = {
 };
 
 export type Limits = { maxBytes: number };
+
+export type ResultValidation = {
+  decision: string | null;
+  executionStatus: string;
+  validatedAt: string;
+  signatureValid: boolean;
+  certificateBound: boolean;
+  policyPassed: boolean;
+  dimensions: Record<string, string>;
+  reasonCodes: string[];
+};
+
+export type ResultView = {
+  id: string;
+  documentId: string;
+  name: string;
+  version: number;
+  purpose: string;
+  state: string;
+  expiresAt: string | null;
+  signedAvailable: boolean;
+  signedSize: number | null;
+  publishedAt: string | null;
+  validation: ResultValidation | null;
+  timeline: { kind: string; at: string }[];
+  environment: string;
+  moving: boolean;
+  party: "signer" | "library";
+};
