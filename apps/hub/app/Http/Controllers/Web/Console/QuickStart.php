@@ -38,6 +38,12 @@ final readonly class QuickStart
             ['id' => 'request', 'title' => 'Criar a solicitação (a resposta traz o signing_url, uma única vez)',
                 'command' => $call("$api/signing-requests -H 'Idempotency-Key: exemplo-pedido-000001' -H 'Content-Type: application/json' -d '{\"document_version_id\":\"ID_DA_VERSAO\",\"signer_email\":\"assinante@example.test\",\"purpose_code\":\"document_signature\",\"policy\":\"icpbr-pades-rb\"}'")],
             ['id' => 'status', 'title' => 'Consultar o estado', 'command' => $call("$api/signing-requests/ID_DA_SOLICITACAO")],
+            ['id' => 'result', 'title' => 'Consultar o resultado (documento assinado disponível, decisão da validação; exige artifacts:read)',
+                'command' => $call("$api/signing-requests/ID_DA_SOLICITACAO/result")],
+            ['id' => 'validation', 'title' => 'Ler o resumo da validação (sem certificado, assinatura ou dados pessoais)',
+                'command' => $call("$api/signing-requests/ID_DA_SOLICITACAO/validation")],
+            ['id' => 'download', 'title' => 'Baixar o PDF assinado (só existe com estado signed; sandbox, sem valor legal)',
+                'command' => $call("-o assinado.pdf $api/signing-requests/ID_DA_SOLICITACAO/signed-document")],
             ['id' => 'link', 'title' => 'Gerar um novo link (encerra o anterior)', 'command' => $call("-X POST $api/signing-requests/ID_DA_SOLICITACAO/signing-url")],
             ['id' => 'cancel', 'title' => 'Cancelar', 'command' => $call("-X POST $api/signing-requests/ID_DA_SOLICITACAO/cancel")],
         ];

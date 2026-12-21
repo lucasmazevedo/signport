@@ -572,6 +572,18 @@ export const t = {
         signer_claimed: "Convite aceito pela pessoa convidada",
         expired: "Prazo encerrado",
       } as Record<string, string>,
+      resultTitle: "Resultado",
+      resultState: "Situação",
+      resultDecision: "Decisão da validação",
+      resultValidatedAt: "Última validação",
+      resultSigned: "Documento assinado",
+      resultSignedYes: (size: string) => `Disponível (${size})`,
+      resultSignedNo: "Não disponível",
+      resultNone: "Ainda não há resultado de validação.",
+      resultApi:
+        "Pela API, com a permissão artifacts:read: GET /signing-requests/{id}/result, /validation e /signed-document. Os exemplos estão na página da aplicação. O Console não baixa o arquivo.",
+      resultSandbox:
+        "Resultado de desenvolvimento: sem valor legal e sem conformidade ICP-Brasil ou aprovação operacional.",
       linkNote:
         "O link de assinatura só é entregue à aplicação que o pede. O Console não o mostra nem consegue reconstruí-lo.",
       cancel: "Cancelar solicitação…",

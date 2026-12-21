@@ -77,6 +77,14 @@ final readonly class SignedResults
         return new ResultRef($tenantId, $requestId, 'application', $applicationId);
     }
 
+    /** The developer of the workspace, for a request that an application of the workspace created. */
+    public function forConsole(string $tenantId, string $developerId, string $requestId): ResultRef
+    {
+        $this->database->selectOne('SELECT 1 FROM application_signing_requests WHERE tenant_id = ? AND request_id = ?', [$tenantId, $requestId]) ?? throw DomainRefused::notFound();
+
+        return new ResultRef($tenantId, $requestId, 'console', $developerId);
+    }
+
     public function view(ResultRef $ref): SignedResult
     {
         $row = $this->database->selectOne(

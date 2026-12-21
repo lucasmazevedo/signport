@@ -538,6 +538,23 @@ describe("signing requests", () => {
     expect(posted[0]?.url).toBe(`/console/requests/${request.id}/cancel`);
   });
 
+  it("shows the result as recorded, offers no download and marks it as development", () => {
+    const result = {
+      state: "signed",
+      signedAvailable: true,
+      signedSize: 4096,
+      publishedAt: "2026-12-20T12:00:00Z",
+      decision: "valid",
+      validatedAt: "2026-12-20T12:00:00Z",
+    };
+    render(<ShowRequest request={{ ...request, status: "signed", timeline: [] }} result={result} />);
+    expect(screen.getByText("Assinado e validado")).toBeInTheDocument();
+    expect(screen.getByText("Válida")).toBeInTheDocument();
+    expect(screen.getByText("Disponível (4 KB)")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /baixar/i })).toBeNull();
+    expect(screen.getByText(/sem valor legal/)).toBeInTheDocument();
+  });
+
   it("an ended request offers no cancellation", () => {
     render(<ShowRequest request={{ ...request, status: "expired", timeline: [] }} />);
     expect(screen.queryByRole("button", { name: /Cancelar/ })).toBeNull();
