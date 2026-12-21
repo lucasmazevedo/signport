@@ -747,7 +747,7 @@ $mutations = array_merge($mutations, [
     [$publication, "\$a->int('restore_epoch') !== \$installation->restoreEpoch || ", '', $finalizationTests],
     [$publication, "'reason' => 'holder_'.\$holder", "'reason' => 'holder_satisfied'", $finalizationTests],
     [$publication, 'if ($captured !== 1) {', 'if (false) {', $finalizationTests],
-    [$signedStorage, "\$bytes === false || strlen(\$bytes) !== \$size || ! hash_equals(\$sha256, hash('sha256', \$bytes))", "\$bytes === false || strlen(\$bytes) !== \$size", $signedStorageTests],
+    [$signedStorage, "\$bytes === false || strlen(\$bytes) !== \$size || ! hash_equals(\$sha256, hash('sha256', \$bytes))", '$bytes === false || strlen($bytes) !== $size', $signedStorageTests],
     [$signedStorage, 'if ($total !== $size || ! hash_equals($sha256, hash_final($hash))) {', 'if ($total !== $size) {', $signedStorageTests],
     [$signedStorage, "|| \$size < 1 || \$size > \$this->maxBytes) {\n            throw new StorageProblem('the artifact file is not available');", "|| \$size < 1) {\n            throw new StorageProblem('the artifact file is not available');", $signedStorageTests],
     ['app/Domain/Engine/AttemptOutcomes.php', 'AND f.finalization_deadline > clock_timestamp(), false) AS finalizing', 'AND f.finalization_deadline > clock_timestamp() AND false, false) AS finalizing', $finalizationTests],
