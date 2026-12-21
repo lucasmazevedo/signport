@@ -41,7 +41,7 @@ final readonly class SentRequests
         ."a.expires_at <= clock_timestamp() AS expired, to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, "
         ."to_char(a.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at, "
         .'EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id '
-        ."AND s.status NOT IN ('failed', 'cancelled', 'expired')) AS active "
+        ."AND s.status NOT IN ('failed', 'cancelled', 'expired', 'signed')) AS active "
         .'FROM application_signing_requests a '
         .'JOIN signing_requests r ON r.tenant_id = a.tenant_id AND r.id = a.request_id '
         .'JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '

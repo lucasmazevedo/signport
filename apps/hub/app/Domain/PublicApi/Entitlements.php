@@ -7,6 +7,9 @@ declare(strict_types=1);
 
 namespace App\Domain\PublicApi;
 
+use App\Domain\Audit\ActorType;
+use App\Domain\Audit\AuditEvent;
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\Deployment;
 use App\Domain\Installation\Mode;
@@ -24,7 +27,7 @@ use Illuminate\Database\Connection;
  */
 final readonly class Entitlements
 {
-    public function __construct(private Connection $database, private OperatingMode $operatingMode, private Deployment $deployment) {}
+    public function __construct(private Connection $database, private OperatingMode $operatingMode, private Deployment $deployment, private AuditRecorder $audit) {}
 
     /** Inside the transaction that creates the request. @throws DomainRefused unavailable */
     public function reserve(string $tenantId, string $requestId): void
@@ -37,40 +40,48 @@ final readonly class Entitlements
     }
 
     /**
-     * Gives back the use of a request whose deadline passed without a signature. The database releases a cancelled
-     * one; nothing else notices an expiry. A request with an attempt that has not ended keeps its use: its outcome may
-     * still be unknown.
+     * Ends the requests whose deadline passed with nothing in flight (D2): the request becomes `expired` and the database
+     * releases its reserved use in that very statement, once; this code never writes a release. A request with an
+     * attempt that has not ended keeps its use (the outcome may still be unknown), and the database refuses the
+     * transition then, so a stale view changes nothing. Returns how many requests ended.
      */
     public function releaseExpired(int $limit = 100): int
     {
         $candidates = $this->database->select(
-            "SELECT u.request_id, u.tenant_id FROM signing_usage u
-             JOIN application_signing_requests a ON a.request_id = u.request_id
-             WHERE u.state = 'reserved' AND a.expires_at <= clock_timestamp()
-               AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.signing_request_id = u.request_id
+            "SELECT r.id, r.tenant_id FROM signing_requests r JOIN application_signing_requests a ON a.tenant_id = r.tenant_id AND a.request_id = r.id
+             WHERE r.status IN ('awaiting_signer', 'open') AND a.expires_at <= clock_timestamp()
+               AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id
                    AND s.status NOT IN ('failed', 'cancelled', 'expired'))
-             ORDER BY u.request_id LIMIT ?",
+             ORDER BY r.id LIMIT ?",
             [$limit],
         );
-        $released = 0;
+        $ended = 0;
         foreach ($candidates as $candidate) {
             $found = Row::of($candidate);
-            $released += Locks::decision($this->database, function () use ($found): int {
-                $scope = [$found->string('tenant_id'), $found->string('request_id')];
-                // The row lock waits for an attempt that was being created; the next statement then sees it.
+            $ended += Locks::decision($this->database, function () use ($found): int {
+                $scope = [$found->string('tenant_id'), $found->string('id')];
+                // The row lock waits for an attempt that was being created; the guard then sees it.
                 $this->database->select('SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE', $scope);
-
-                return $this->database->update(
-                    "UPDATE signing_usage u SET state = 'released', settled_at = clock_timestamp()
-                     WHERE u.tenant_id = ? AND u.request_id = ? AND u.state = 'reserved'
-                       AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = u.tenant_id AND s.signing_request_id = u.request_id
-                           AND s.status NOT IN ('failed', 'cancelled', 'expired'))",
+                $held = $this->database->selectOne(
+                    "SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? AND status NOT IN ('failed', 'cancelled', 'expired') LIMIT 1",
                     $scope,
                 );
+                if ($held !== null) {
+                    return 0;
+                }
+                $changed = $this->database->update(
+                    "UPDATE signing_requests SET status = 'expired' WHERE tenant_id = ? AND id = ? AND status IN ('awaiting_signer', 'open')",
+                    $scope,
+                );
+                if ($changed === 1) {
+                    $this->audit->record(AuditEvent::SigningRequestExpired, ActorType::System, $found->string('id'), [], null, $found->string('tenant_id'));
+                }
+
+                return $changed;
             });
         }
 
-        return $released;
+        return $ended;
     }
 
     /** What the workspace really uses: open reservations (an expired invitation no longer counts) and captured ones. */

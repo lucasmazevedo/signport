@@ -55,7 +55,7 @@ it('scopes every tenant-owned table and every reference between them by tenant',
     $owned = array_column(DB::select(
         "SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'tenant_id' AND is_nullable = 'NO'"
     ), 'table_name');
-    expect($owned)->toHaveCount(22);
+    expect($owned)->toHaveCount(25);
     $foreign = DB::select(<<<'SQL'
         SELECT c.conname, c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent,
             EXISTS (SELECT 1 FROM unnest(c.conkey) k JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k
@@ -150,16 +150,18 @@ it('allows exactly the transitions of plan §10', function (): void {
         'preparing' => ['awaiting_consent', 'failed', 'expired', 'reconciliation_required', 'cancelled'],
         'awaiting_consent' => ['awaiting_signature', 'reconciliation_required', 'cancelled', 'expired'],
         'awaiting_signature' => ['cancelled', 'signing', 'reconciliation_required', 'expired'],
-        'signing' => ['reconciliation_required', 'cancelled', 'expired'],
+        'signing' => ['reconciliation_required', 'cancelled', 'expired', 'failed'],
         'reconciliation_required' => ['failed', 'cancelled'],
-        'failed' => [], 'cancelled' => [], 'expired' => [],
+        // `signing -> signed` exists, but only through a published artifact (FinalizationSchemaTest): bare, it is refused.
+        'failed' => [], 'cancelled' => [], 'expired' => [], 'signed' => [],
     ];
     $states = array_keys($allowed);
     $attempt = $this->a->attempt();
     $move = fn (string $to) => fn () => DB::update(
         'UPDATE signing_attempts SET status = ?, state_version = state_version + 1, integrity_hold = integrity_hold OR ?, '
-        ."cancelled_at = CASE WHEN ? = 'cancelled' THEN clock_timestamp() ELSE cancelled_at END WHERE id = ?",
-        [$to, $to === 'reconciliation_required' ? 'true' : 'false', $to, $attempt]);
+        ."cancelled_at = CASE WHEN ? = 'cancelled' THEN clock_timestamp() ELSE cancelled_at END, "
+        ."failure_code = CASE WHEN ? = 'failed' THEN coalesce(failure_code, 'refused') ELSE failure_code END WHERE id = ?",
+        [$to, $to === 'reconciliation_required' ? 'true' : 'false', $to, $to, $attempt]);
 
     foreach ($states as $from) {
         // Placed in the state without the guard, to try every way out of it.

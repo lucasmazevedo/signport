@@ -227,7 +227,7 @@ final readonly class RestoreRecovery
         if ($this->database->selectOne(
             "SELECT 1 FROM local_authorizations WHERE status = 'issued' OR sealed_response IS NOT NULL
              UNION ALL SELECT 1 FROM signing_attempts WHERE
-                 restore_epoch >= ? OR (status NOT IN ('failed', 'cancelled', 'expired') AND (status <> 'reconciliation_required' OR NOT integrity_hold))
+                 restore_epoch >= ? OR (status NOT IN ('failed', 'cancelled', 'expired', 'signed') AND (status <> 'reconciliation_required' OR NOT integrity_hold))
              UNION ALL SELECT 1 FROM engine_preparations WHERE restore_epoch < ? AND request_state IN ('reserved', 'unresolved')
              UNION ALL SELECT 1 FROM engine_dispatches d JOIN engine_preparations p ON p.tenant_id = d.tenant_id AND p.attempt_id = d.attempt_id
                  WHERE d.outcome = 'pending' AND p.restore_epoch < ?

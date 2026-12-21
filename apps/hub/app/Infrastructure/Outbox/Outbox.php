@@ -31,6 +31,23 @@ final readonly class Outbox
         );
     }
 
+    /**
+     * An event that is durable with its cause but not yet deliverable: it waits (`available_at` infinity) until the
+     * delivery that owns its kind exists (webhooks, a later milestone) and makes it due. Nothing claims it before.
+     *
+     * @param  array<string, string|int>  $payload  ids and codes only
+     */
+    public function enqueueHeld(string $kind, string $dedupeKey, array $payload): void
+    {
+        if ($this->database->transactionLevel() === 0) {
+            throw new LogicException('an outbox event is written in the transaction of its cause');
+        }
+        $this->database->insert(
+            "INSERT INTO outbox_events (kind, dedupe_key, payload, available_at) VALUES (?, ?, ?::jsonb, 'infinity') ON CONFLICT (dedupe_key) DO NOTHING",
+            [$kind, $dedupeKey, json_encode((object) $payload, JSON_THROW_ON_ERROR)],
+        );
+    }
+
     /** @return list<array{id: string, kind: string, payload: array<array-key, mixed>, attempts: int}> */
     public function claim(int $limit, int $leaseSeconds): array
     {

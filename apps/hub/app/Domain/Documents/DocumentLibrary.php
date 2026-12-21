@@ -185,7 +185,7 @@ final readonly class DocumentLibrary
                 "SELECT 1 FROM signing_requests r JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id WHERE r.tenant_id = ? AND v.document_id = ? AND r.status IN ('open', 'awaiting_signer') "
                 .'AND NOT EXISTS (SELECT 1 FROM application_signing_requests a WHERE a.request_id = r.id AND a.expires_at <= clock_timestamp() '
                 .'AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id '
-                ."AND s.status NOT IN ('failed', 'cancelled', 'expired'))) LIMIT 1",
+                ."AND s.status NOT IN ('failed', 'cancelled', 'expired', 'signed'))) LIMIT 1",
                 [$actor->tenantId, $documentId],
             );
             if ($open !== null) {
