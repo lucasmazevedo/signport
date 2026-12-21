@@ -30,6 +30,7 @@ export type SignatureRow = {
   attemptId: string | null;
   resultReceived: boolean;
   returnUrl: string | null;
+  resultState: string;
 };
 
 export type SentRow = {
@@ -41,6 +42,7 @@ export type SentRow = {
   signerEmail: string;
   createdAt: string;
   expiresAt: string;
+  resultState: string;
 };
 
 export type Limits = { maxBytes: number };

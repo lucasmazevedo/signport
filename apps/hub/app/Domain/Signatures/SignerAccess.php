@@ -13,6 +13,7 @@ use App\Domain\Audit\AuditRecorder;
 use App\Domain\Documents\FileName;
 use App\Domain\Documents\VersionContent;
 use App\Domain\DomainRefused;
+use App\Domain\Finalization\ResultState;
 use App\Domain\Tenancy\Actor;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
@@ -34,15 +35,16 @@ final readonly class SignerAccess
         .'COALESCE(t.owner_user_id = m.user_id, false) AS own, COALESCE(i.expires_at <= clock_timestamp(), false) AS expired, i.return_url, '
         ."to_char(i.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at, s.id AS attempt_id, "
         ."CASE WHEN s.status IN ('preparing', 'awaiting_consent', 'awaiting_signature') AND s.expires_at <= clock_timestamp() THEN 'expired' ELSE s.status END AS attempt_status, "
-        .'EXISTS (SELECT 1 FROM signing_results g WHERE g.attempt_id = s.id) AS result_received '
+        .'EXISTS (SELECT 1 FROM signing_results g WHERE g.attempt_id = s.id) AS result_received, f.state AS finalization, s.failure_code AS attempt_failure, s.status AS attempt_raw '
         .'FROM signing_requests r '
         ."JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' "
         .'JOIN tenant_memberships m ON m.tenant_id = r.tenant_id AND m.id = r.signer_membership_id '
         .'JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
         .'JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id '
         .'LEFT JOIN application_signing_requests i ON i.tenant_id = r.tenant_id AND i.request_id = r.id '
-        .'LEFT JOIN LATERAL (SELECT id, status, expires_at FROM signing_attempts WHERE tenant_id = r.tenant_id AND signing_request_id = r.id '
-        .'ORDER BY id DESC LIMIT 1) s ON true ';
+        .'LEFT JOIN LATERAL (SELECT id, status, expires_at, failure_code FROM signing_attempts WHERE tenant_id = r.tenant_id AND signing_request_id = r.id '
+        .'ORDER BY id DESC LIMIT 1) s ON true '
+        .'LEFT JOIN signing_finalizations f ON f.tenant_id = r.tenant_id AND f.attempt_id = s.id ';
 
     /** An invitation past its deadline with nothing under way: it has ended, whatever the stored state still says. */
     private const string LAPSED = 'EXISTS (SELECT 1 FROM application_signing_requests i WHERE i.tenant_id = r.tenant_id AND i.request_id = r.id '
@@ -198,6 +200,7 @@ final readonly class SignerAccess
             (new DateTimeImmutable($found->string('immutable_at')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.v\Z'),
             $found->bool('own'), $found->nullableString('expires_at'), $attempt, $found->nullableString('attempt_id'),
             $found->bool('result_received'), $found->nullableString('return_url'),
+            ResultState::of($found->string('status'), $status === 'expired', $found->nullableString('attempt_raw'), $found->nullableString('attempt_failure'), $found->nullableString('finalization')),
         );
     }
 }
