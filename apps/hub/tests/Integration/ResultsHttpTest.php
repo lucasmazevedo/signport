@@ -6,8 +6,11 @@
 declare(strict_types=1);
 
 use App\Domain\Accounts\AccountService;
+use App\Domain\DomainRefused;
 use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Finalization\FinalizationEngine;
+use App\Domain\Finalization\ResultState;
+use App\Domain\Finalization\SignedResults;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
@@ -198,4 +201,44 @@ it('lists the result state of each signature, and the signed one under Concluíd
     expect(array_column([...$props['pending'], ...$props['history']], 'resultState'))->toBe(['signed']);
     rsSignIn('ana@example.test');
     expect(array_column(rsPage('/assinaturas')['sent'], 'resultState'))->toBe(['signed']);
+});
+
+it('sends no byte while the installation recovers', function (): void {
+    Finalized::published();
+    rsSignIn('bia@example.test');
+    expect(rs('GET', "/assinaturas/{$this->request}/assinado")->getStatusCode())->toBe(200);
+
+    DB::unprepared('SET session_replication_role = replica');
+    DB::update("UPDATE installation SET service_state = 'recovering', recovery_id = uuidv7()");
+    DB::unprepared('SET session_replication_role = origin');
+
+    expect(rs('GET', "/assinaturas/{$this->request}/assinado")->getStatusCode())->toBe(503);
+});
+
+it('does not let a member that only signs read a result through the library door', function (): void {
+    Finalized::published();
+    $results = app(SignedResults::class);
+    $owner = $this->p->owner;
+    $signerOnly = new Actor($owner->tenantId, $this->p->bia);
+
+    expect($results->forLibrary($owner, $this->request)->party)->toBe('library')
+        ->and(fn () => $results->forLibrary($signerOnly, $this->request))->toThrow(DomainRefused::class)
+        ->and(fn () => $results->forLibrary($owner, '01a29649-0000-7000-8000-000000000000'))->toThrow(DomainRefused::class);
+});
+
+it('names each state from the stored facts and never calls a closed request anything but signed', function (): void {
+    $of = ResultState::of(...);
+
+    expect($of('closed', false, 'signed', null, 'published'))->toBe('signed')
+        ->and($of('open', false, 'signing', null, 'admitted'))->toBe('received')
+        ->and($of('open', false, 'signing', null, 'completed'))->toBe('processing')
+        ->and($of('open', false, 'signing', null, 'validating'))->toBe('validating')
+        ->and($of('open', false, 'reconciliation_required', null, null))->toBe('reconciliation')
+        ->and($of('open', false, 'failed', 'validation_invalid', 'failed'))->toBe('invalid')
+        ->and($of('open', false, 'failed', 'holder_mismatch', 'failed'))->toBe('invalid')
+        ->and($of('open', false, 'failed', 'validation_indeterminate', 'failed'))->toBe('not_confirmed')
+        ->and($of('open', true, 'failed', null, null))->toBe('expired')
+        ->and($of('cancelled', false, null, null, null))->toBe('cancelled')
+        ->and($of('expired', false, null, null, null))->toBe('expired')
+        ->and($of('open', false, 'awaiting_consent', null, null))->toBe('awaiting_signature');
 });
