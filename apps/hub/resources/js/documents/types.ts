@@ -12,7 +12,7 @@ export type DocumentSummary = {
 
 export type VersionInfo = { number: number; sizeBytes: number; sha256: string; createdAt: string };
 
-export type RequestInfo = { version: number; status: string };
+export type RequestInfo = { id: string; version: number; status: string; signed: boolean };
 
 export type DocumentDetail = DocumentSummary & { versions: VersionInfo[]; requests: RequestInfo[] };
 

@@ -468,7 +468,9 @@ it('shows one document with its versions, the chosen version and the recorded re
     $membership = (string) DB::table('tenant_memberships')->where('user_id', $this->ana)->value('id');
     $version = (string) DB::table('document_versions')->where('document_id', $id)->where('version_number', 1)->value('id');
     app(SigningWorkflow::class)->createRequest(dwActor($this->ana), $version, $membership, Purpose::ReportSignature);
-    expect(dwPage("/documentos/$id")['props']['document']['requests'])->toBe([['version' => 1, 'status' => 'open']]);
+    $requests = dwPage("/documentos/$id")['props']['document']['requests'];
+    expect($requests)->toHaveCount(1)->and($requests[0])->toMatchArray(['version' => 1, 'status' => 'open', 'signed' => false])
+        ->and($requests[0]['id'])->toBe((string) DB::table('signing_requests')->value('id'));
 });
 
 it('does not show another person\'s document, nor an unknown one, as anything but not found', function (): void {

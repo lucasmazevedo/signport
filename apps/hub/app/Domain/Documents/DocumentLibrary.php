@@ -120,9 +120,10 @@ final readonly class DocumentLibrary
             $requests = array_values(array_map(static function (mixed $row): RequestInfo {
                 $found = Row::of($row);
 
-                return new RequestInfo($found->int('version_number'), $found->string('status'));
+                return new RequestInfo($found->int('version_number'), $found->string('status'), $found->string('id'), $found->bool('signed'));
             }, $this->database->select(
-                'SELECT v.version_number, r.status FROM signing_requests r JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
+                'SELECT r.id, v.version_number, r.status, EXISTS (SELECT 1 FROM signed_artifacts a WHERE a.tenant_id = r.tenant_id AND a.published_at IS NOT NULL AND a.attempt_id IN (SELECT s.id FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id AND s.status = \'signed\')) AS signed '
+                .'FROM signing_requests r JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
                 .'WHERE r.tenant_id = ? AND v.document_id = ? ORDER BY r.id DESC LIMIT 50',
                 [$actor->tenantId, $documentId],
             )));

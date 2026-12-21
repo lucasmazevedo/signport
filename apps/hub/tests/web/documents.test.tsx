@@ -337,8 +337,28 @@ describe("document detail page", () => {
   });
 
   it("lists signing requests exactly as recorded", () => {
-    render(<Show {...props} document={detail({ requests: [{ version: 1, status: "open" }] })} />);
+    render(
+      <Show {...props} document={detail({ requests: [{ id: "r1", version: 1, status: "open", signed: false }] })} />,
+    );
     expect(screen.getByText("Versão 1 · Em andamento")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Consultar validação" })).toHaveAttribute(
+      "href",
+      "/assinaturas/r1/resultado",
+    );
+    expect(screen.queryByRole("link", { name: "Baixar documento assinado" })).toBeNull();
+  });
+
+  it("offers the signed copy only for a published result, apart from the original", () => {
+    render(
+      <Show {...props} document={detail({ requests: [{ id: "r2", version: 1, status: "closed", signed: true }] })} />,
+    );
+    expect(screen.getByText("Versão 1 · Assinado e validado")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Baixar documento assinado" })).toHaveAttribute(
+      "href",
+      "/assinaturas/r2/assinado",
+    );
+    expect(screen.getByRole("link", { name: "Visualizar documento assinado" })).toBeInTheDocument();
+    expect(screen.getByText(/O original, acima, não muda/)).toBeInTheDocument();
   });
 
   it("asks before archiving, then posts once", async () => {
