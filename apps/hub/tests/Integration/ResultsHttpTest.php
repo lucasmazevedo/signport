@@ -242,3 +242,15 @@ it('names each state from the stored facts and never calls a closed request anyt
         ->and($of('expired', false, null, null, null))->toBe('expired')
         ->and($of('open', false, 'awaiting_consent', null, null))->toBe('awaiting_signature');
 });
+
+it('offers no signed file while an incident of its attempt is open, as the download refuses it', function (): void {
+    Finalized::published();
+    $results = app(SignedResults::class);
+    $ref = $results->forLibrary($this->p->owner, $this->request);
+    expect($results->view($ref)->signedAvailable)->toBeTrue();
+
+    $attempt = (string) DB::table('signing_attempts')->where('signing_request_id', $this->request)->value('id');
+    DB::transaction(fn () => app(AttemptOutcomes::class)->openIncident($this->p->owner->tenantId, $attempt, 'test_incident'));
+
+    expect($results->view($ref)->signedAvailable)->toBeFalse();
+});

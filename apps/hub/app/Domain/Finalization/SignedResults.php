@@ -105,7 +105,9 @@ final readonly class SignedResults
         ) ?? throw DomainRefused::notFound();
         $found = Row::of($row);
         $state = ResultState::of($found->string('status'), $found->bool('lapsed'), $found->nullableString('attempt_status'), $found->nullableString('attempt_failure'), $found->nullableString('finalization'));
-        $available = $state === 'signed' && $found->bool('published');
+        // The file is offered only when it can be served: an open incident of its attempt closes it, as the download does.
+        $available = $state === 'signed' && $found->bool('published')
+            && ! $this->outcomes->hasUnclearedIncident($ref->tenantId, $found->string('attempt_id'));
 
         return new SignedResult(
             $found->string('id'), $ref->tenantId, $found->string('document_id'), $found->string('file_name'), $found->int('version_number'),

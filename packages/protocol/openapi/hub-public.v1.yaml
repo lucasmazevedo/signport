@@ -436,7 +436,7 @@ paths:
         '200':
           description: The signed PDF.
           headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
+            Cache-Control: { $ref: '#/components/headers/PrivateNoStore' }
             Content-Disposition:
               description: '`attachment` with a safe file name.'
               schema: { type: string }
@@ -538,6 +538,10 @@ components:
         enum: ['true']
     NoStore:
       description: Always `no-store`.
+      schema:
+        type: string
+    PrivateNoStore:
+      description: Always `private, no-store`.
       schema:
         type: string
     WwwAuthenticate:

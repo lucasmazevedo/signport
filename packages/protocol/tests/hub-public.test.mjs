@@ -143,7 +143,7 @@ describe('Hub public API contract (MVP-3)', () => {
     for (const o of ops) {
       for (const [status, r] of Object.entries(o.op.responses)) {
         if (status === '201' || (status === '200' && o.method === 'get')) {
-          expect(r.headers?.['Cache-Control'], `${o.key} ${status}`).toEqual({ $ref: '#/components/headers/NoStore' });
+          expect(['#/components/headers/NoStore', '#/components/headers/PrivateNoStore'], `${o.key} ${status}`).toContain(r.headers?.['Cache-Control']?.$ref);
         }
       }
     }

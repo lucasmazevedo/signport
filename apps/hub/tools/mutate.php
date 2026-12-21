@@ -764,7 +764,7 @@ $mutations = array_merge($mutations, [
     [$signedResults, 'if ($this->outcomes->hasUnclearedIncident($ref->tenantId, $found->string(\'attempt_id\'))) {', 'if (false) {', $resultsTests],
     // Not mutated: `r.status = 'closed'` in SignedResults::content. The join on a signed attempt and a published artifact already implies a closed request (equivalent, defense in depth).
     ['app/Domain/PublicApi/ApiResults.php', "'signed_document' => \$status === 'signed' ? ", "'signed_document' => ", ['tests/Integration/PublicApiResultsTest.php']],
-    // Not mutated: the `statusOf(...) !== 'signed'` half of the 409 in ApiResults. `view()->signedAvailable` is true only for a signed request, so the second half decides alone (equivalent, defense in depth).
+    // Not mutated: the 409 on `statusOf(...) !== 'signed'` in ApiResults is covered by PublicApiResultsTest (a request that is not signed answers 409; an open incident of a signed one answers 503 from the download itself).
 ]);
 
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */

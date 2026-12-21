@@ -88,7 +88,7 @@ final readonly class ApiResults
         return Locks::decision($this->database, function () use ($who, $requestId): VersionContent {
             $this->access->require($who, Scope::ArtifactsRead);
             $ref = $this->results->forApplication($who->tenantId, $who->applicationId, $requestId);
-            if ($this->requests->statusOf($who->tenantId, $requestId) !== 'signed' || ! $this->results->view($ref)->signedAvailable) {
+            if ($this->requests->statusOf($who->tenantId, $requestId) !== 'signed') {
                 throw DomainRefused::conflict('the request has no signed document');
             }
 
