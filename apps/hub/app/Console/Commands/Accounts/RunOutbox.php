@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands\Accounts;
 
+use App\Domain\PublicApi\Entitlements;
 use App\Infrastructure\Outbox\OutboxWorker;
 use Illuminate\Console\Command;
 
@@ -15,12 +16,14 @@ final class RunOutbox extends Command
 {
     protected $signature = 'signport:outbox:work {--once : one pass, then exit} {--sleep=2 : seconds between passes}';
 
-    protected $description = 'Deliver pending outbox events (account e-mail).';
+    protected $description = 'Deliver pending outbox events (e-mail) and release the use of expired requests.';
 
-    public function handle(OutboxWorker $worker): int
+    public function handle(OutboxWorker $worker, Entitlements $entitlements): int
     {
         do {
             $counts = $worker->runOnce();
+            // The same periodic pass gives back the use of requests that expired unsigned.
+            $entitlements->releaseExpired();
             if ($counts['sent'] + $counts['retried'] + $counts['failed'] > 0) {
                 $this->line(sprintf('sent=%d retried=%d failed=%d', $counts['sent'], $counts['retried'], $counts['failed']));
             }

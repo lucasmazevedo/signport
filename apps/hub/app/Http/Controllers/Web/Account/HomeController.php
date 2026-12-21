@@ -10,8 +10,10 @@ namespace App\Http\Controllers\Web\Account;
 use App\Domain\Documents\DocumentLibrary;
 use App\Domain\DomainRefused;
 use App\Domain\Refusal;
+use App\Domain\Signatures\SignerAccess;
 use App\Http\Controllers\Web\Documents\ActingUser;
 use App\Http\Controllers\Web\Documents\DocumentsController;
+use App\Http\Middleware\RequireWebUser;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -21,7 +23,7 @@ final readonly class HomeController
 {
     private const int RECENT = 5;
 
-    public function __construct(private DocumentLibrary $library, private ActingUser $acting) {}
+    public function __construct(private DocumentLibrary $library, private ActingUser $acting, private SignerAccess $signer) {}
 
     public function __invoke(Request $request): Response
     {
@@ -38,6 +40,8 @@ final readonly class HomeController
             $counts = ['open' => 0, 'archived' => 0];
         }
 
-        return Inertia::render('app/home', ['recent' => $recent, 'counts' => $counts, 'limits' => DocumentsController::limits()]);
+        $pending = $this->signer->pendingCount(RequireWebUser::profile($request)['id']);
+
+        return Inertia::render('app/home', ['recent' => $recent, 'counts' => $counts, 'pendingSignatures' => $pending, 'limits' => DocumentsController::limits()]);
     }
 }

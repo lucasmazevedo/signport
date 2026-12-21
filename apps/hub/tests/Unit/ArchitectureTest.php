@@ -83,38 +83,130 @@ it('has one writer for authorizations and one for the audit log', function (): v
 });
 
 // The status enum is the one read model the signer's status page may show; nothing else of these namespaces.
+// The only classes of the signing domain the HTTP layer may name: a display enum and the narrow entry points of MVP-4a
+// (the signer's own requests, "sign this document", invitations sent and accepted). They are facades: each creates and
+// cancels only what the signed-in person asked for or was asked to sign. Starting an attempt, the Engine and the
+// authorization writes are reached by no other class of the signing domain from the HTTP layer.
+const HTTP_SIGNATURE_ENTRY_POINTS = [
+    'App\Domain\Signatures\AttemptStatus', 'App\Domain\Signatures\AssignedRequest',
+    'App\Domain\Signatures\SignerAccess', 'App\Domain\Signatures\OwnSigning',
+    // MVP-4a: the invited person's side of a signing link and the invitations a person sent. Each decides its own
+    // authorization under locks; accepting binds one membership to one request and starts nothing.
+    'App\Domain\Signatures\HostedInvitation', 'App\Domain\Signatures\SentRequests', 'App\Domain\Signatures\OutgoingRequest',
+    'App\Domain\Signatures\Purpose',
+];
+
 foreach (['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'] as $subject) {
     arch("request creation, Engine work and authorization writes stay out of the HTTP layer: $subject")
-        ->expect($subject)->not->toBeUsedIn('App\Http')->ignoring('App\Domain\Signatures\AttemptStatus');
+        ->expect($subject)->not->toBeUsedIn('App\Http')->ignoring(HTTP_SIGNATURE_ENTRY_POINTS);
 }
-// Independent of the arch engine: scans the HTTP sources for imports of the forbidden namespaces.
-function httpImportsOf(string $source, array $namespaces, array $allowed): array
-{
-    preg_match_all('/^use\s+([A-Za-z0-9_\\\\]+)/m', $source, $uses);
+// Independent of the arch engine, whose `ignoring` excuses by prefix (OwnSigningAdmin would pass as OwnSigning) and which
+// does not see route files. This reads every mention of a domain class in the HTTP sources and the routes, however it is
+// written (use, group use, fully qualified, string), and compares the whole name.
+const HTTP_FORBIDDEN_NAMESPACES = [
+    'App\\Domain\\Engine', 'App\\Domain\\Reconciliation', 'App\\Domain\\Signatures', 'App\\Domain\\LocalAuthorization\\AuthorizationRevocation',
+];
 
-    return array_values(array_filter($uses[1], static function (string $import) use ($namespaces, $allowed): bool {
-        foreach ($namespaces as $namespace) {
-            if (($import === $namespace || str_starts_with($import, $namespace.'\\')) && ! in_array($import, $allowed, true)) {
+/** @return list<string> the forbidden names a source mentions */
+function httpReferencesOf(string $source): array
+{
+    $source = (string) preg_replace('/\\\\+/', '\\', $source);
+    // `use A\B\{C, D\E}` names A\B\C and A\B\D\E.
+    $source = (string) preg_replace_callback('/\buse\s+([A-Za-z0-9_\\\\]+?)\\\\\{([^}]*)\}/', static fn (array $m): string => implode(' ', array_map(
+        static fn (string $part): string => $m[1].'\\'.trim((string) preg_replace('/\s+as\s+\w+/', '', $part)),
+        explode(',', $m[2]),
+    )), $source);
+    preg_match_all('/App\\\\Domain\\\\[A-Za-z0-9_\\\\]*[A-Za-z0-9_]/i', $source, $found);
+    // Importing a parent of a forbidden namespace would let the rest of the name be written in pieces.
+    preg_match_all('/^use\s+\\\\?(App(?:\\\\Domain(?:\\\\LocalAuthorization)?)?)\s*(?:as\s+\w+\s*)?;/mi', $source, $parents);
+    $allowed = array_map(strtolower(...), HTTP_SIGNATURE_ENTRY_POINTS);
+
+    return array_values(array_unique([...$parents[1], ...array_filter($found[0], static function (string $name) use ($allowed): bool {
+        $lower = strtolower($name);
+        foreach (HTTP_FORBIDDEN_NAMESPACES as $namespace) {
+            $namespace = strtolower($namespace);
+            if (($lower === $namespace || str_starts_with($lower, $namespace.'\\')) && ! in_array($lower, $allowed, true)) {
                 return true;
             }
         }
 
         return false;
-    }));
+    })]));
 }
-it('has a scan that sees a forbidden import in the HTTP layer', function (): void {
-    expect(httpImportsOf("use App\\Domain\\Signatures\\SigningWorkflow;\nuse App\\Domain\\Tenancy\\Actor;", ['App\\Domain\\Signatures'], []))
-        ->toBe(['App\\Domain\\Signatures\\SigningWorkflow']);
+
+/** @return iterable<string> */
+function httpSources(): iterable
+{
+    foreach (['app/Http', 'routes'] as $directory) {
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2).'/'.$directory, FilesystemIterator::SKIP_DOTS)) as $file) {
+            yield (string) $file;
+        }
+    }
+}
+
+it('sees a forbidden reference in every way of writing it', function (string $source, string $expected): void {
+    expect(httpReferencesOf($source))->toBe([$expected]);
+})->with([
+    'use' => ['use App\\Domain\\Signatures\\SigningWorkflow;', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'alias' => ['use App\\Domain\\Signatures\\SigningWorkflow as Facade;', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'group' => ['use App\\Domain\\Signatures\\{SignerAccess, SigningWorkflow};', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'outer group' => ['use App\\Domain\\{Signatures\\SigningWorkflow};', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'qualified' => ['app(\\App\\Domain\\Signatures\\SigningWorkflow::class);', 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'string' => ["app('App\\\\Domain\\\\Signatures\\\\SigningWorkflow');", 'App\\Domain\\Signatures\\SigningWorkflow'],
+    'case' => ['app(\\app\\domain\\signatures\\signingworkflow::class);', 'app\\domain\\signatures\\signingworkflow'],
+    'same prefix' => ['app(\\App\\Domain\\Signatures\\OwnSigningAdmin::class);', 'App\\Domain\\Signatures\\OwnSigningAdmin'],
+    'namespace' => ['use App\\Domain\\Signatures;', 'App\\Domain\\Signatures'],
+    'engine' => ['new \\App\\Domain\\Engine\\StartAttempt;', 'App\\Domain\\Engine\\StartAttempt'],
+    'parent alias' => ['use App\\Domain as D;', 'App\\Domain'],
+    'parent' => ['use App\\Domain;', 'App\\Domain'],
+    'root alias' => ['use App as A;', 'App'],
+]);
+
+it('lets the named entry points through', function (): void {
+    expect(httpReferencesOf("use App\\Domain\\Signatures\\{OwnSigning, SignerAccess};\nuse App\\Domain\\Tenancy\\Actor;"))->toBe([]);
 });
-it('keeps the forbidden namespaces out of the HTTP sources', function (): void {
+
+it('keeps the forbidden namespaces out of the HTTP sources and the routes', function (): void {
     $found = [];
-    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2).'/app/Http', FilesystemIterator::SKIP_DOTS)) as $file) {
-        $hits = httpImportsOf((string) file_get_contents((string) $file), ['App\\Domain\\Engine', 'App\\Domain\\Reconciliation', 'App\\Domain\\Signatures', 'App\\Domain\\LocalAuthorization\\AuthorizationRevocation'], ['App\\Domain\\Signatures\\AttemptStatus']);
+    foreach (httpSources() as $file) {
+        $hits = httpReferencesOf((string) file_get_contents($file));
         if ($hits !== []) {
-            $found[(string) $file] = $hits;
+            $found[$file] = $hits;
         }
     }
     expect($found)->toBe([]);
+});
+
+// The arch rule above excuses by prefix: no class of these namespaces may hide behind the name of an entry point.
+it('has no domain class whose name only starts like an entry point', function (): void {
+    foreach (glob(dirname(__DIR__, 2).'/app/Domain/Signatures/*.php') ?: [] as $file) {
+        $class = 'App\\Domain\\Signatures\\'.basename($file, '.php');
+        foreach (HTTP_SIGNATURE_ENTRY_POINTS as $entry) {
+            expect($class !== $entry && str_starts_with($class, $entry))->toBeFalse("$class is excused by $entry");
+        }
+    }
+});
+
+// Who acts is established by authentication: the HTTP layer names the domain Actor in these three places only, each of
+// which takes the user from the session and the tenant from the server's records.
+it('names the domain actor in the HTTP layer only where the signed-in user is resolved', function (): void {
+    $root = dirname(__DIR__, 2).'/';
+    $naming = [];
+    foreach (httpSources() as $file) {
+        $source = (string) preg_replace('/\\\\+/', '\\', (string) file_get_contents($file));
+        if (preg_match('/Tenancy\\\\Actor\b|Domain\\\\Tenancy\s*(;|\\\\\{| as )/i', $source) === 1) {
+            $naming[] = substr($file, strlen($root));
+        }
+    }
+    sort($naming);
+    expect($naming)->toBe([
+        'app/Http/Controllers/Web/AttemptStatusController.php',
+        'app/Http/Controllers/Web/ConsentController.php',
+        'app/Http/Controllers/Web/Documents/ActingUser.php',
+        // Receives the Actor built by ActingUser, as a type only.
+        'app/Http/Controllers/Web/Documents/DocumentUploadController.php',
+    ]);
+    expect((string) file_get_contents($root.'app/Http/Controllers/Web/Documents/DocumentUploadController.php'))->not->toMatch('/new\s+\\\\?[A-Za-z0-9_\\\\]*Actor\s*\(/');
 });
 
 // Only the dispatcher and the observation path use the preparation client in the domain.
@@ -180,8 +272,15 @@ it('pins the paths of the web surfaces and of the public API, which has its own 
             'POST /api/v1/documents/{document}/versions', 'GET /api/v1/signing-requests/{signingRequest}',
             'POST /api/v1/signing-requests/{signingRequest}/cancel', 'POST /api/v1/signing-requests/{signingRequest}/signing-url',
         ])
-        // The signing link has no session, so it only ever reads nothing and changes nothing.
-        ->and($paths('routes/sign.php'))->toBe(['GET /sign/{signingRequest}'])
+        // The signing link: the landing has no session; the rest has CSRF, and accepting needs a signed-in person.
+        ->and($paths('routes/sign.php'))->toBe([
+            'GET /sign/{signingRequest}', 'GET /sign/{signingRequest}/sessao', 'POST /sign/{signingRequest}/convite',
+            'GET /sign/{signingRequest}/revisar', 'POST /sign/{signingRequest}/aceitar',
+        ])
+        ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/sign.php'))
+        ->toContain("Route::get('/sign/{signingRequest}', SignEntryController::class)->middleware('signport.surface:app')->where(")
+        ->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf'])")
+        ->toContain("'accept'])->middleware('signport.web-user')")
         ->and((string) file_get_contents(dirname(__DIR__, 2).'/routes/public-api.php'))
         ->toContain("Route::middleware(['signport.api', 'signport.application'])")
         ->not->toContain('signport.session')->not->toContain('signport.web')->not->toContain('signport.csrf');
@@ -206,7 +305,8 @@ it('lets only the account domain write users, memberships and account tokens', f
     }, $writers))->toBe([
         'account_tokens' => ['Domain/Accounts/AccountTokens.php', 'Domain/Installation/RestoreRecovery.php'],
         'outbox_events' => ['Infrastructure/Outbox/Outbox.php'],
-        'tenant_memberships' => ['Domain/Accounts/Workspaces.php', 'Domain/Applications/DeveloperAccess.php'],
+        // An accepted invitation gives a new person a seat that only signs (never an update of an existing one).
+        'tenant_memberships' => ['Domain/Accounts/Workspaces.php', 'Domain/Applications/DeveloperAccess.php', 'Domain/Signatures/HostedInvitation.php'],
         'tenants' => ['Domain/Accounts/Workspaces.php'],
         'users' => ['Domain/Accounts/AccountService.php'],
     ]);
@@ -252,6 +352,20 @@ it('keeps the document routes behind one guard and pins their paths', function (
         ]);
 });
 
+it('keeps the signature routes behind the same guard and pins their paths', function (): void {
+    $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/signatures.php');
+    preg_match_all("/(?:Route::|->)(get|post|put|patch|delete)\\('([^']+)'/", $source, $found, PREG_SET_ORDER);
+    expect($source)->toContain("Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', 'signport.csrf', 'signport.web-user'])->group(")
+        ->and(preg_match_all('/^Route::/m', $source))->toBe(1)
+        ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
+            'GET /assinaturas', 'GET /assinaturas/{signing}', 'GET /assinaturas/{signing}/documento', 'GET /assinaturas/{signing}/arquivo',
+            'POST /assinaturas/{signing}/cancelar', 'POST /documentos/{document}/versoes/{number}/assinatura',
+            'GET /documentos/{document}/versoes/{number}/convite', 'POST /documentos/{document}/versoes/{number}/convite',
+            'GET /assinaturas/enviadas/{signing}', 'POST /assinaturas/enviadas/{signing}/cancelar',
+            'POST /assinaturas/enviadas/{signing}/reenviar',
+        ]);
+});
+
 it('keeps the image and the body limits consistent: post_max_size stays low, no PHP file uploads, uploads exempt only by route', function (): void {
     $docker = (string) file_get_contents(dirname(__DIR__, 2).'/docker/Dockerfile');
     $config = require dirname(__DIR__, 2).'/config/signport.php';
@@ -279,3 +393,7 @@ it('keeps an application apart from a person in the document services and refuse
     expect((string) file_get_contents("$root/DocumentIntake.php"))->not->toContain('ActorType::')
         ->and(substr_count((string) file_get_contents("$root/DocumentLibrary.php"), 'ActorType::'))->toBe(1);
 });
+
+arch('the link of an App invitation is made for the e-mail worker alone')
+    ->expect('App\Domain\Signatures\InvitationDelivery')
+    ->toOnlyBeUsedIn('App\Infrastructure\Mail\InvitationMailHandler');

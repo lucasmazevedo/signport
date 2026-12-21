@@ -48,7 +48,7 @@ final readonly class DocumentFileController
         return self::response($content);
     }
 
-    private static function response(VersionContent $content): Response
+    public static function response(VersionContent $content): Response
     {
         return new Response($content->bytes, 200, [
             'Content-Type' => 'application/pdf',

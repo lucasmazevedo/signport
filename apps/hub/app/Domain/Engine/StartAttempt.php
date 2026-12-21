@@ -32,6 +32,9 @@ use InvalidArgumentException;
  */
 final readonly class StartAttempt
 {
+    /** Below this there is no time left to consent and sign (seconds). */
+    private const int SHORTEST_LIFETIME = 60;
+
     public function __construct(
         private Connection $database,
         private TenantContext $tenancy,
@@ -99,13 +102,18 @@ final readonly class StartAttempt
         if ($this->incidents->globalGateClosed()) {
             throw DomainRefused::unavailable('an Engine integrity incident is open');
         }
-        // T0 and the deadline, in whole seconds so that the body's expires_at is exactly the stored one.
+        // T0 and the deadline, in whole seconds so that the body's expires_at is exactly the stored one. An invitation's
+        // own deadline also bounds the attempt, so nothing later (issuance, consumption, admission) outlives it.
         $times = Row::of($this->database->selectOne(
-            "WITH t AS (SELECT date_trunc('second', clock_timestamp()) AS t0) "
-            .'SELECT t0, t0 + make_interval(secs => ?) AS expires, '
-            ."to_char((t0 + make_interval(secs => ?)) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_rfc3339 FROM t",
-            [$this->timing->lifetime, $this->timing->lifetime],
+            "WITH t AS (SELECT date_trunc('second', clock_timestamp()) AS t0), e AS (SELECT t0, least(t0 + make_interval(secs => ?), "
+            ."(SELECT date_trunc('second', expires_at) FROM application_signing_requests WHERE tenant_id = ? AND request_id = ?)) AS ends FROM t) "
+            .'SELECT t0, ends AS expires, extract(epoch FROM ends - t0)::int AS lifetime, '
+            ."to_char(ends AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_rfc3339 FROM e",
+            [$this->timing->lifetime, $actor->tenantId, $requestId],
         ));
+        if ($times->int('lifetime') < min(self::SHORTEST_LIFETIME, $this->timing->lifetime)) {
+            throw DomainRefused::conflict('the signing request is about to expire');
+        }
         $attemptId = (string) Str::uuid7();
         $key = 'att-'.str_replace('-', '', $attemptId);
         $body = new CreatePreparationRequest(

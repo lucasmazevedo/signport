@@ -11,6 +11,7 @@ use App\Domain\DomainRefused;
 use App\Domain\Installation\Deployment;
 use App\Domain\Installation\Mode;
 use App\Domain\Installation\OperatingMode;
+use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use Illuminate\Database\Connection;
 
@@ -33,6 +34,43 @@ final readonly class Entitlements
             $this->requireDevelopmentCredit($tenantId);
         }
         $this->database->insert("INSERT INTO signing_usage (request_id, tenant_id, state) VALUES (?, ?, 'reserved')", [$requestId, $tenantId]);
+    }
+
+    /**
+     * Gives back the use of a request whose deadline passed without a signature. The database releases a cancelled
+     * one; nothing else notices an expiry. A request with an attempt that has not ended keeps its use: its outcome may
+     * still be unknown.
+     */
+    public function releaseExpired(int $limit = 100): int
+    {
+        $candidates = $this->database->select(
+            "SELECT u.request_id, u.tenant_id FROM signing_usage u
+             JOIN application_signing_requests a ON a.request_id = u.request_id
+             WHERE u.state = 'reserved' AND a.expires_at <= clock_timestamp()
+               AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.signing_request_id = u.request_id
+                   AND s.status NOT IN ('failed', 'cancelled', 'expired'))
+             ORDER BY u.request_id LIMIT ?",
+            [$limit],
+        );
+        $released = 0;
+        foreach ($candidates as $candidate) {
+            $found = Row::of($candidate);
+            $released += Locks::decision($this->database, function () use ($found): int {
+                $scope = [$found->string('tenant_id'), $found->string('request_id')];
+                // The row lock waits for an attempt that was being created; the next statement then sees it.
+                $this->database->select('SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE', $scope);
+
+                return $this->database->update(
+                    "UPDATE signing_usage u SET state = 'released', settled_at = clock_timestamp()
+                     WHERE u.tenant_id = ? AND u.request_id = ? AND u.state = 'reserved'
+                       AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = u.tenant_id AND s.signing_request_id = u.request_id
+                           AND s.status NOT IN ('failed', 'cancelled', 'expired'))",
+                    $scope,
+                );
+            });
+        }
+
+        return $released;
     }
 
     /** What the workspace really uses: open reservations (an expired invitation no longer counts) and captured ones. */

@@ -207,7 +207,7 @@ it('does not turn the identity of an application into a person, even when it car
     Domain::member($this->a->tenant, $member, 'signer');
     expect(appRefusal(fn () => appIntake()->createDocument(new Actor($this->a->tenant, $member), Streams::of(appPdf()), 'm.pdf')))->toBe(Refusal::Forbidden)
         ->and(appRefusal(fn () => appIntake()->createDocument($this->a->actor(), Streams::of(appPdf('h')), 'h.pdf')))->toBeNull()
-        ->and(appRefusal(fn () => appLibrary()->find(new Actor($this->a->tenant, $member), $stored->documentId)))->toBeNull();
+        ->and(appRefusal(fn () => appLibrary()->find(new Actor($this->a->tenant, $member), $stored->documentId)))->toBe(Refusal::NotFound);
 });
 
 it('refuses to authorize an application outside a transaction', function (): void {
