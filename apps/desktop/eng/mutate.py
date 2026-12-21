@@ -172,6 +172,8 @@ MUTANTS = [
     ("selection chain keeps a self-issued root", SELCRYPTO, "return certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData);", "return false;", "SelectionCertificatesTests"),
     ("selection chain unbounded", SELCRYPTO, "if (kept.Count >= MaxIntermediates)", "if (kept.Count >= MaxIntermediates * 10)", "SelectionCertificatesTests"),
     ("selection label shows the full document", SELCRYPTO, "$\"e-CPF ***.***.{digits[6..9]}-**\"", "$\"e-CPF {digits}\"", "SelectionCertificatesTests"),
+    # Issuer-origin equality of the signing authorization (ADR-0020): one signing origin per installation.
+    ("signing origin not compared with the issuer", VERIFIER, "if (claims.Origin != instance.Issuer)", "if (claims.Origin != instance.Issuer && claims.Origin.Length < 0)", "VerifierTests"),
     ("release refusal ignored", PIPELINE, "ReleaseDecision decision = gate.Decide(binding, cancel);",
      "ReleaseDecision decision = gate.Decide(binding, cancel) != ReleaseDecision.Cancelled ? ReleaseDecision.Released : ReleaseDecision.Cancelled;", "RevocationTests"),
     ("gate reads without the lock", STORE, "        using (writer)\n        {\n            return decide(ReadSnapshot(until, holdsLock: true, cancel));\n        }",

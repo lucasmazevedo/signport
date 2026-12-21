@@ -117,6 +117,15 @@ public static class AuthorizationVerifier
             return Refuse(ErrorCodes.OriginDenied, "origin");
         }
 
+        // Deployment-model restriction (ADR-0020, MD-02): one signing origin per installation, the issuer itself. A trusted key that signs
+        // for another origin (a key misuse, a Hub defect or a future multi-origin Hub) is refused before consent and before consumption.
+        // A reviewed P3-Q12 decision may replace this with a set of authorized origins from trusted configuration; no schema, store
+        // format or fixture depends on it. The claims, origin and issuer share the HttpsOrigin form, so ordinal equality is exact.
+        if (claims.Origin != instance.Issuer)
+        {
+            return Refuse(ErrorCodes.OriginDenied, "origin issuer");
+        }
+
         if (command.AttemptId != claims.AttemptId
             || command.SignedAttributesDigestB64 != claims.SignedAttributesDigestB64
             || command.DigestAlgorithm != claims.DigestAlgorithm
