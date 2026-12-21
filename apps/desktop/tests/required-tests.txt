@@ -11,3 +11,5 @@ SignPort.Core.Tests/SelectionTextTests.cs SelectionTextTests 9
 SignPort.Core.Tests/SchemaParityTests.cs SchemaParityTests 2
 SignPort.Core.Tests/RequiredTestInventoryTests.cs RequiredTestInventoryTests 4
 SignPort.Windows.Tests/SelectionWindowTests.cs SelectionWindowTests 8
+SignPort.Core.Tests/InventoryRefusalTests.cs InventoryRefusalTests 6
+SignPort.Core.Tests/InventoryCompositionTests.cs InventoryCompositionTests 6
