@@ -24,7 +24,9 @@ public sealed record Verification(string? Code, string? Detail, AuthorizationCla
 /// <summary>
 /// The host checks of claims.schema.json, in its order, mirroring the Protocol reference verifier. The
 /// record whose pinned key verifies the signature is the only one consulted afterwards; keys of other
-/// records are never tried. The page origin is what the extension asserts and is not authenticated here.
+/// records are never tried. The page origin is what the extension asserts and is not authenticated here. One check is deliberately
+/// stricter than the Protocol reference verifier: the Desktop requires the origin to be the trusted issuer (ADR-0020, MD-02); a
+/// reviewed P3-Q12 decision would add a Protocol rule and a vector, or replace it.
 /// </summary>
 public static class AuthorizationVerifier
 {

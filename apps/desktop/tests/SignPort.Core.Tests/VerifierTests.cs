@@ -117,7 +117,7 @@ public sealed class VerifierTests
         JsonNode claims = hub.Claims(Certificate);
 
         Assert.Null(Verify(hub.Command(claims), hub.Trust).Code);
-        foreach (string origin in new[] { other.Issuer, "https://app.elsewhere.example.invalid", "https://sub." + hub.Issuer["https://".Length..] })
+        foreach (string origin in new[] { other.Issuer, "https://app.elsewhere.example.invalid", "https://sub." + hub.Issuer["https://".Length..], hub.Issuer + ":8443" })
         {
             // The key is trusted, the sender reports the same origin and the manifest agrees: still not the issuer's origin.
             JsonNode forged = hub.Claims(Certificate);
