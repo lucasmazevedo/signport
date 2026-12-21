@@ -754,6 +754,19 @@ $mutations = array_merge($mutations, [
     ['app/Domain/PublicApi/RequestStatus.php', "\$request === 'closed' => 'signed',", "\$request === 'closed' => 'validating',", $finalizationTests],
 ]);
 
+// MVP-5 part B: the read side of the outcome.
+$signedResults = 'app/Domain/Finalization/SignedResults.php';
+$resultsTests = ['tests/Integration/ResultsHttpTest.php'];
+$mutations = array_merge($mutations, [
+    [$signedResults, '$this->tenancy->requireLibraryAccess($actor);', '', $resultsTests],
+    // Not mutated: `$state === 'signed' &&` in SignedResults::view. A published artifact exists only for a closed request with a signed attempt (database triggers), so `published` already implies `signed` (equivalent, defense in depth).
+    [$signedResults, 'if ($this->identity->current()->serviceState !== ServiceState::Serving) {', 'if (false) {', $resultsTests],
+    [$signedResults, 'if ($this->outcomes->hasUnclearedIncident($ref->tenantId, $found->string(\'attempt_id\'))) {', 'if (false) {', $resultsTests],
+    // Not mutated: `r.status = 'closed'` in SignedResults::content. The join on a signed attempt and a published artifact already implies a closed request (equivalent, defense in depth).
+    ['app/Domain/PublicApi/ApiResults.php', "'signed_document' => \$status === 'signed' ? ", "'signed_document' => ", ['tests/Integration/PublicApiResultsTest.php']],
+    // Not mutated: the `statusOf(...) !== 'signed'` half of the 409 in ApiResults. `view()->signedAvailable` is true only for a signed request, so the second half decides alone (equivalent, defense in depth).
+]);
+
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
 $baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown, $signingApi, $invitationTests, $journeyTests];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
