@@ -24,3 +24,20 @@ Format 2 is a Desktop-internal store format (no contract, schema or protocol cha
 
 ## Validation evidence
 Design: independent security review of the design (accept with changes; all findings resolved in the document). Implementation validation is recorded by the P3-D2b stage; none is claimed here.
+
+## Amendment 20/12/2026: threat-model decision M4 (accepted for development)
+The maintainer accepted, as the development threat-model limitation of this ADR, that the following remain **outside the G1 guarantee** and that the product never claims resistance to them:
+1. malicious rollback of the trust store or `trust.anchor` by software running as the same operating-system user (it can edit the anchor as well);
+2. restoration of the complete trust directory (profile backup, file-history restore, synchronization client), whether deliberate or accidental: `trust.json` and `trust.anchor` return together and are consistent;
+3. machine and virtual-machine snapshots;
+4. an administrator or any process acting deliberately with the user's privileges;
+5. a rollback of the store after a crash between the store rename and the anchor write (design section 5), which is likewise not detected.
+
+What is kept, and what is not:
+- **Detected:** a rollback of the store file **alone** (an older `trust.json` next to the current anchor) fails closed. This is a safety net against accidents, not a defense against the same user.
+- **G1:** a removal committed before the release decision prevents the release of a result bound to the removed pin. Bytes already delivered are not recalled.
+- **Re-enrollment, for G1 and separately for the disclosure gate (which is not G1):** an operation, signing or selection, whose first verification came before a removal is refused if the record was removed and re-enrolled since, because the `pin_id`s change. A fresh presentation of an unexpired authorization after the same key is re-enrolled is verified again and is bounded only by Hub-side single consumption (signing) or single receipt acceptance (selection). None of this holds against a same-user rollback.
+
+The limits of the bound that the Hub gives (the Hub issues every authorization, bound to attempt, document, certificate and digest, short-lived and consumed atomically online for signing) are stated in `docs/plans/P3-D5-prerequisites.md`: they apply to signing against an honest Hub; a selection authorization is not consumed before the disclosure; a planted record may name another issuer and its consume endpoint; outstanding authorizations survive a Hub-side stop of issuing unless consumption and receipts are also refused; and no offline or deferred consumption mode may exist.
+
+The mandatory operational controls before D5 and before production are listed there as well (directory and file ACLs checked at every read, no roaming or sync of the trust directory, binary and update integrity including the host manifest registration, Hub revocation and key rotation that also refuse retired `kid`s, a documented propagation bound, Hub-side tamper-evident audit and alerting, per-user isolation on shared machines, and reporting a store that fails closed as a possible tampering). This amendment is **not** an operational risk acceptance, does not authorize production or real signing, and leaves `OperationalSigning` false and the PKCS#11 allow-list empty.
