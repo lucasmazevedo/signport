@@ -20,6 +20,8 @@ const VIEW = "src/lib/options-view.ts";
 const BACKGROUND = "src/entrypoints/background.ts";
 
 const T = (name) => `tests/unit/${name}.test.ts`;
+const CAMPAIGN_BOUNDS = "tests/unit/campaign-bounds.test.mjs";
+const JOURNAL = "tests/unit/windows-journal.test.mjs";
 
 /** [name, file, original (exactly once), mutant, test files]. */
 export const MUTANTS = [
@@ -488,6 +490,126 @@ export const MUTANTS = [
     "const request = managementOperation(message, sender, own);",
     "const request = managementOperation(message, { ...sender, id: own.id, url: own.optionsUrl, origin: own.origin, frameId: 0 }, own);",
     [T("boundary")],
+  ],
+  // The campaign infrastructure (P3-D3, Windows campaign): bounds, worker identity, lifecycle, journal, watchdog
+  [
+    "bounds: an operation past its deadline is never cut off",
+    "tests/browser/bounded.mjs",
+    "          reject(error);\n        }, clamped);",
+    "          void error;\n        }, clamped);",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "bounds: a person's wait draws the automated budget",
+    "tests/browser/bounded.mjs",
+    "if (humanDepth === 0) spent += at - mark;",
+    "spent += at - mark;",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "bounds: an operation is not clamped to what is left of the scenario",
+    "tests/browser/bounded.mjs",
+    "Math.min(limitMs, budget.remainingMs())",
+    "limitMs",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "bounds: a closed scenario scope still accepts evidence",
+    "tests/browser/bounded.mjs",
+    "if (!scope.active) {",
+    "if (false) {",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "worker: the manifest's worker script is not part of the identity",
+    "tests/browser/d3-worker.mjs",
+    "return !scriptPath ||",
+    "return true ||",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "worker: the first listed worker is used",
+    "tests/browser/d3-worker.mjs",
+    "const found = matching().at(-1);",
+    "const found = context.serviceWorkers().at(0);",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "worker: the runtime id of a handle is not checked",
+    "tests/browser/d3-worker.mjs",
+    "who?.id !== extensionId ||",
+    "false ||",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "worker: the stop is taken as observed without the browser's report",
+    "tests/browser/d3-worker.mjs",
+    'history.slice(mark).some((entry) => entry.versionId === versionId && entry.status === "stopped"),',
+    "true,",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "worker: an earlier execution context counts as restarted",
+    "tests/browser/d3-worker.mjs",
+    "if (after.epoch !== null) fail(",
+    "if (false) fail(",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "run: a timed-out operation leaves its connection in use",
+    "tests/browser/d3-run.mjs",
+    "if (error instanceof InfrastructureTimeout) {",
+    "if (false) {",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "scenarios: access already held satisfies a test that needs the real gesture",
+    "tests/browser/d3-scenarios.mjs",
+    'if (held === true && (fresh || expect === "DENY"))',
+    "if (false)",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "scenarios: the person is asked although the browser already holds the access",
+    "tests/browser/d3-scenarios.mjs",
+    "if (!existingAccess) await k.operator?.beforePermission({ origin, expect });",
+    "await k.operator?.beforePermission({ origin, expect });",
+    [CAMPAIGN_BOUNDS],
+  ],
+  [
+    "journal: a line is trusted without its checksum",
+    "tests/browser/windows/journal.mjs",
+    "if (at !== 12 || checksum(body) !== line.slice(0, 12)) {",
+    "if (at !== 12) {",
+    [JOURNAL],
+  ],
+  [
+    "journal: an interrupted scenario is reconstructed as passed",
+    "tests/browser/windows/journal.mjs",
+    '        status: "failed",\n        failures: ["interrupted: the run ended before the scenario completed"],',
+    '        status: "passed",\n        failures: [],',
+    [JOURNAL],
+  ],
+  [
+    "journal: a person's PASS replaces their FAIL",
+    "tests/browser/windows/journal.mjs",
+    "if (mayAnswer(data.answers[event.id], event.status))",
+    "if (true)",
+    [JOURNAL],
+  ],
+  [
+    "watchdog: a silent campaign is not ended",
+    "tests/browser/windows/supervisor.mjs",
+    "if (silent > silenceMs)",
+    "if (false)",
+    [JOURNAL],
+  ],
+  [
+    "resume: a failure about the product is run again to look for a pass",
+    "tests/browser/windows/groups.mjs",
+    'else if (result.status === "failed" && REDO.has(result.classification)) todo.push(id);',
+    'else if (result.status === "failed") todo.push(id);',
+    [JOURNAL],
   ],
 ];
 

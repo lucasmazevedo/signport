@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A stand-in for the campaign process, for the watchdog tests only: it behaves as told by its first argument.
+const mode = process.argv[2];
+const beat = (snapshot) => process.send({ type: "heartbeat", snapshot });
+const base = { browser: "chrome", scenario: "s", operation: null, elapsedMs: 0, limitMs: null, remainingMs: null };
+if (mode === "finish") {
+  beat(base);
+  process.send({ type: "progress", line: "[Chrome] hello" });
+  process.send({ type: "finished" }, () => process.exit(0));
+} else if (mode === "blocked-loop") {
+  beat(base);
+  // A synchronous spin: no timer, no message, nothing an in-process timeout could interrupt.
+  setTimeout(() => {
+    for (;;);
+  }, 50);
+} else if (mode === "overrun") {
+  // The beats go on, the same operation is reported far past its own bound: the bound did not act.
+  let elapsed = 0;
+  setInterval(() => {
+    elapsed += 60;
+    beat({ ...base, operation: "worker.evaluate", elapsedMs: elapsed, limitMs: 100, remainingMs: 0 });
+  }, 20);
+} else if (mode === "crash") {
+  beat(base);
+  process.exit(7);
+} else if (mode === "human-wait") {
+  // A long wait for a person: reported as an operation with its own, long bound; the beats go on.
+  const started = Date.now();
+  setInterval(() => {
+    const elapsed = Date.now() - started;
+    beat({
+      ...base,
+      operation: "readiness",
+      elapsedMs: elapsed,
+      limitMs: 100_000,
+      remainingMs: 100_000 - elapsed,
+      waitingForHuman: true,
+    });
+    if (elapsed > 400) process.send({ type: "finished" }, () => process.exit(0));
+  }, 20);
+}

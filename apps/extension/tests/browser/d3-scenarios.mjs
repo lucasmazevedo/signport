@@ -16,6 +16,8 @@
 // A scenario is { id, suite, tier, world, processes, run(kit, t) }. `kit` is the driver's view of the browser (see
 // d3-driver.mjs; the tests use a fake), `t` collects the checks of one scenario.
 
+import { InfrastructureFailure } from "./bounded.mjs";
+
 export const SUITES = Object.freeze(["permissions", "onboarding", "revocation", "reconciliation"]);
 
 export const SITE = "https://a.example.invalid";
@@ -78,19 +80,50 @@ export class OperatorTimeout extends Error {
  * The click that asks the browser for access. Outcome as observed: "granted", "refused" (the page says so) or "none". With a person
  * (k.operator) the instruction is given, and acknowledged, BEFORE the click; the acknowledgement is never evidence of anything.
  */
-export async function allow(k, { origin = SITE, expect = "ALLOW" } = {}) {
-  await k.operator?.beforePermission({ origin, expect });
+export async function allow(k, { origin = SITE, expect = "ALLOW", fresh = false } = {}) {
+  // What the browser already holds is READ, not guessed. With a person present: a refusal can only be asked of a prompt, and a
+  // test that needs the real gesture cannot start on access that is already there (that is a broken precondition, not a pass).
+  // Access that is already held for a scenario that only needs it to be connected needs no gesture: the person is not asked.
+  const held = k.operator && k.worker?.contains ? await k.worker.contains(origin).catch(() => null) : null;
+  if (k.operator && held === null && (fresh || expect === "DENY"))
+    throw new InfrastructureFailure("the access the browser holds could not be read: the precondition is not proven", {
+      origin,
+      expect,
+    });
+  if (held === true && (fresh || expect === "DENY"))
+    throw new InfrastructureFailure(
+      "the browser already holds the access, so no native prompt can appear for a test that needs the gesture",
+      { origin, expect, heldBefore: true },
+    );
+  const existingAccess = held === true;
+  if (!existingAccess) await k.operator?.beforePermission({ origin, expect });
   await k.page.click("#allow");
-  const text = await k.page.waitForText(
-    "#check-result",
-    /Site conectado|não liberou o acesso|não foi conectado/,
-    k.promptWaitMs ?? AUTOMATED_PROMPT_WAIT_MS,
-  );
-  await k.operator?.afterPermission({ origin, answered: text !== null });
+  const wait = k.promptWaitMs ?? AUTOMATED_PROMPT_WAIT_MS;
+  const waiting = () =>
+    k.page.waitForText("#check-result", /Site conectado|não liberou o acesso|não foi conectado/, wait);
+  const text =
+    k.human && !existingAccess ? await k.human("native prompt", wait + 5_000, waiting, expect) : await waiting();
+  await k.operator?.afterPermission({ origin, answered: text !== null && !existingAccess });
+  const outcome =
+    text === null
+      ? "none"
+      : TEXT.connected.test(text)
+        ? "granted"
+        : TEXT.refusedByBrowser.test(text)
+          ? "refused"
+          : "approve-failed";
+  // Four different things, recorded apart: the person said they were ready (operator.mjs), a native gesture was asked for (it
+  // cannot be observed by the tool), the browser already held access, and what the browser and the product then did.
+  k.event?.("permission-observation", {
+    origin,
+    expect,
+    accessHeldBefore: held,
+    gestureRequested: !existingAccess && Boolean(k.operator),
+    outcome,
+  });
   if (text === null) return { outcome: "none", text: "" };
-  if (TEXT.connected.test(text)) return { outcome: "granted", text };
   // The browser may have granted the access and the approval then failed: that is not a refusal by the browser.
-  return { outcome: TEXT.refusedByBrowser.test(text) ? "refused" : "approve-failed", text };
+  return { outcome, text, existingAccess };
 }
 
 /** Verifies, asks for access and expects the site to be connected. Used by every granted scenario. */
@@ -331,7 +364,7 @@ const ONBOARDING = [
     ...request(diagnostic(), action(), action()),
     async run(k, t) {
       await verify(k, SITE);
-      const given = await allow(k);
+      const given = await allow(k, { fresh: true });
       // Whatever the browser does is recorded; what is never acceptable is a page that says something false.
       k.observe("permissionRequest", given.outcome);
       if (given.outcome === "none" && k.operator) t.missingHuman("no answer to the native prompt within the wait");
@@ -726,18 +759,34 @@ const GRANTED = [
     world: trusting(SITE),
     ...request(diagnostic()),
     async run(k, t) {
+      t.plan([
+        "the browser really restarted",
+        "the identity of the candidate after the restart",
+        "the decision persisted",
+      ]);
       await connect(k, t, SITE);
+      await k.sessionMarker?.set();
       await k.restartBrowser();
-      t.eq(await k.worker.contains(SITE), true, "the access is still held after the restart");
-      t.eq((await k.worker.approvals()).length, 1, "the approval is still stored");
-      t.eq((await k.worker.scripts()).length, 1, "the script is registered again or still registered");
-      const sites = await k.page.sites();
-      t.eq(
-        sites.map((site) => site.origin),
-        [SITE],
-        "the list shows the site",
-      );
-      t.match(sites[0]?.state ?? "", /^Conectado/, "the site is shown as connected");
+      await t.sub("the browser really restarted", async () => {
+        // The session storage of an extension lives in memory: it does not survive the process.
+        if (k.sessionMarker)
+          t.eq(await k.sessionMarker.present(), false, "the session marker did not survive the restart");
+      });
+      await t.sub("the identity of the candidate after the restart", async () => {
+        t.eq((await k.worker.manifest())?.name !== undefined, true, "the candidate's worker answers after the restart");
+      });
+      await t.sub("the decision persisted", async () => {
+        t.eq(await k.worker.contains(SITE), true, "the access is still held after the restart");
+        t.eq((await k.worker.approvals()).length, 1, "the approval is still stored");
+        t.eq((await k.worker.scripts()).length, 1, "the script is registered again or still registered");
+        const sites = await k.page.sites();
+        t.eq(
+          sites.map((site) => site.origin),
+          [SITE],
+          "the list shows the site",
+        );
+        t.match(sites[0]?.state ?? "", /^Conectado/, "the site is shown as connected");
+      });
     },
   },
   {
@@ -747,14 +796,45 @@ const GRANTED = [
     world: trusting(SITE),
     ...request(diagnostic()),
     async run(k, t) {
+      t.plan([
+        "the stop and the start of the candidate's worker were observed",
+        "the worker answered again in a new execution context",
+        "approval, registration and permission persisted",
+        "the extension behaves correctly after the restart",
+      ]);
       await connect(k, t, SITE);
-      await k.restartWorker();
-      t.eq(await k.worker.contains(SITE), true, "the access is still held");
-      t.eq(
-        [(await k.worker.approvals()).length, (await k.worker.scripts()).length],
-        [1, 1],
-        "approval and script remain",
-      );
+      // Throws an infrastructure failure, with diagnostics, when the lifecycle cannot be established (d3-worker.mjs).
+      const life = await k.restartWorker();
+      await t.sub("the stop and the start of the candidate's worker were observed", async () => {
+        t.eq(
+          life.transitions.includes("stopped") && life.transitions.at(-1) === "running",
+          true,
+          "the browser reported stopped, then running",
+        );
+      });
+      await t.sub("the worker answered again in a new execution context", async () => {
+        t.eq(life.epochChanged, true, "the marker of the earlier execution context is gone");
+      });
+      await t.sub("approval, registration and permission persisted", async () => {
+        t.eq(life.after, life.before, "the permissions, approvals and registered scripts are as before");
+        t.eq(await k.worker.contains(SITE), true, "the access is still held");
+        t.eq(
+          [(await k.worker.approvals()).length, (await k.worker.scripts()).length],
+          [1, 1],
+          "approval and script remain",
+        );
+      });
+      await t.sub("the extension behaves correctly after the restart", async () => {
+        await k.page.close();
+        k.page = await k.openOptions();
+        const sites = await k.page.sites();
+        t.eq(
+          sites.map((site) => site.origin),
+          [SITE],
+          "the options page lists the site",
+        );
+        t.match(sites[0]?.state ?? "", /^Conectado/, "the site is shown as connected");
+      });
     },
   },
   {
@@ -782,6 +862,11 @@ const GRANTED = [
       await connect(k, t, SITE);
       await k.removePermissionOutsideManager(SITE);
       await k.settle();
+      if ((await k.worker.contains(SITE)) !== false)
+        throw new InfrastructureFailure(
+          "the access was not removed: no native prompt can appear for the new grant",
+          {},
+        );
       await k.operator?.beforePermission({ origin: SITE, expect: "ALLOW" });
       const regranted = await k.grantOutsideManager(SITE, k.promptWaitMs);
       if (regranted === "no answer" && k.operator)

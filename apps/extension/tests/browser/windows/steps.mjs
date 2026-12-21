@@ -2,6 +2,8 @@
 // The scenarios of the assisted campaign that are not in the automated catalog because they need a person's gesture in the
 // browser's own UI. They run through the same executor as the catalog (a clean extension for each, the same recording, a
 // deadline), and each states what the person must do before it waits. Everything is MEASURED from the extension afterwards.
+
+import { monotonicMs } from "../bounded.mjs";
 import {
   action,
   allow,
@@ -22,17 +24,22 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** What the operator (and the Claude Code driving this) must read. One line, flushed. */
 export const say = (message) => process.stdout.write(`ACTION REQUIRED: ${message}\n`);
 
-async function until(check, what, timeoutMs = WAIT_MS) {
-  for (let waited = 0; waited < timeoutMs; waited += 1000) {
-    if (await check()) return true;
-    await pause(1000);
-  }
-  throw new OperatorTimeout(`timed out waiting for: ${what}`);
+/** The person's wait for a gesture in the browser's own UI: bounded by its own window, outside the automated budget. */
+async function until(k, check, what, timeoutMs = WAIT_MS) {
+  const loop = async () => {
+    const until = monotonicMs() + timeoutMs;
+    while (monotonicMs() < until) {
+      if (await check()) return true;
+      await pause(1000);
+    }
+    throw new OperatorTimeout(`timed out waiting for: ${what}`);
+  };
+  return k.human ? k.human(`gesture: ${what}`, timeoutMs + 5_000, loop, "gesture") : loop();
 }
 
 const shot = (k, name) => {
   const dir = process.env.SIGNPORT_D3_EVIDENCE;
-  return dir ? k.page.raw.screenshot({ path: `${dir}/${name}.png` }).catch(() => {}) : Promise.resolve();
+  return dir ? k.page.screenshot(`${dir}/${name}.png`) : Promise.resolve();
 };
 
 const base = { tier: "granted", world: trusting(SITE), ...request(diagnostic(), action(), action(), action()) };
@@ -63,7 +70,7 @@ export const STEP_SCENARIOS = Object.freeze([
       k.operator?.gesture(
         "agora REMOVA o acesso da extensão ao site nas configurações do navegador (página de extensões, detalhes, acesso a sites).",
       );
-      await until(async () => !(await k.worker.contains(SITE)), "the access to be removed in the browser settings");
+      await until(k, async () => !(await k.worker.contains(SITE)), "the access to be removed in the browser settings");
       await k.settle();
       await k.page.close();
       k.page = await k.openOptions();
@@ -84,13 +91,17 @@ export const STEP_SCENARIOS = Object.freeze([
     async run(k, t) {
       await connect(k, t, SITE);
       k.operator?.gesture("REMOVA o acesso ao site nas configurações do navegador.");
-      await until(async () => !(await k.worker.contains(SITE)), "the access to be removed in the browser settings");
+      await until(k, async () => !(await k.worker.contains(SITE)), "the access to be removed in the browser settings");
       await k.settle();
       await k.page.close();
       k.page = await k.openOptions();
       t.eq((await k.worker.approvals()).length, 0, "the approval is gone after the removal");
       k.operator?.gesture("agora CONCEDA de novo o acesso ao site nas configurações do navegador (não pela extensão).");
-      await until(async () => await k.worker.contains(SITE), "the access to be granted again in the browser settings");
+      await until(
+        k,
+        async () => await k.worker.contains(SITE),
+        "the access to be granted again in the browser settings",
+      );
       await k.settle();
       await k.page.close();
       k.page = await k.openOptions();
@@ -109,7 +120,7 @@ export const STEP_SCENARIOS = Object.freeze([
       await connect(k, t, SITE);
       await k.sessionMarker.set();
       k.operator?.gesture("agora clique em RECARREGAR no cartão da extensão, na página de extensões.");
-      await until(async () => !(await k.sessionMarker.present()), "the extension to be reloaded");
+      await until(k, async () => !(await k.sessionMarker.present()), "the extension to be reloaded");
       await k.settle();
       await k.page.close();
       k.page = await k.openOptions();

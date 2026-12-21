@@ -8,7 +8,7 @@
 // It never touches the real Desktop host registration, certificates, tokens, PINs or OperationalSigning, and no browser flag
 // that weakens a protection is used: the page origins are answered inside the browser by request interception (d3-driver.mjs),
 // so no hosts-file entry, no certificate and no local web server are needed.
-import { spawn, spawnSync } from "node:child_process";
+import { fork, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -16,18 +16,29 @@ import { homedir, version as osVersion, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import {
+  createBudget,
+  createOps,
+  createProgress,
+  createScope,
+  LIMITS,
+  monotonicMs,
+  withTimeout,
+  wrapKit,
+} from "../bounded.mjs";
 import { createKit } from "../d3-driver.mjs";
 import { runD3 } from "../d3-run.mjs";
 import { D3_AUTO, D3_GRANTED } from "../d3-scenarios.mjs";
 import { createSystem } from "../system.mjs";
 import { artifactMatchesPrepared, EXTENSION_ID, expectedArtifact, installExtension } from "./discovery.mjs";
+import { resumePlan, selectCatalog } from "./groups.mjs";
+import { createWriter, journalFile, readJournal, reduceJournal } from "./journal.mjs";
 import {
   acceptEvidence,
   BROWSERS,
   buildReport,
   cleanSlate,
   mayAnswer,
-  mergeRun,
   nativeManifest,
   ownsProcess,
   PRESETS,
@@ -41,8 +52,9 @@ import {
   wrapperText,
 } from "./lib.mjs";
 import { ID, OBSERVE, STEP } from "./matrix.mjs";
-import { campaignKitExtras, fileGate } from "./operator.mjs";
+import { campaignKitExtras, fileGate, rowsOf } from "./operator.mjs";
 import { STEP_SCENARIOS, say, WAIT_MS } from "./steps.mjs";
+import { createWatchdog, superviseChild } from "./supervisor.mjs";
 
 // The assisted campaign runs the catalog in the native mode (a person answers the prompt), whatever the automated plan fixes.
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -88,7 +100,7 @@ function killOwned(record) {
   if (!ownsProcess(record.identity, identityOf(record.pid))) return false;
   run("taskkill", ["/PID", String(record.pid), "/T", "/F"]);
   const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  return waitGone(() => alive(record.pid), { sleep });
+  return waitGone(() => alive(record.pid), { sleep, now: monotonicMs });
 }
 const portFree = (port) =>
   new Promise((done) => {
@@ -279,13 +291,27 @@ function launch(state, name) {
   return child.pid;
 }
 
-/** Reads and updates one browser's evidence file: always through the nonce check, written whole and renamed into place. */
-function updateEvidence(state, name, change) {
-  const file = join(state.evidence, `results-${name}.json`);
-  const earlier = existsSync(file) ? acceptEvidence(JSON.parse(readFileSync(file, "utf8")), state.nonce) : null;
-  const next = change({ nonce: state.nonce, answers: {}, results: {}, attempts: [], ...earlier });
-  writeAtomic(file, JSON.stringify(next, null, 2));
+/**
+ * The evidence of a browser is a journal (journal.mjs): every writer appends a line, nobody rewrites the file, and the state is
+ * reconstructed from the lines. `mode` "diagnostic" writes a separate journal that the report never counts as a result.
+ */
+function writerFor(state, name, { mode = "official", runId = "command" } = {}) {
+  return createWriter({
+    file: journalFile(state.evidence, name, mode),
+    nonce: state.nonce,
+    candidate: state.candidate,
+    browser: name,
+    runId,
+    mode,
+    onError: (error) =>
+      process.stderr.write(`the evidence journal could not be written: ${sanitize(error?.message ?? error)}\n`),
+  });
 }
+const reducedOf = (state, name, mode = "official") =>
+  reduceJournal(readJournal(journalFile(state.evidence, name, mode)).events, {
+    nonce: state.nonce,
+    candidate: state.candidate,
+  });
 
 /** The browser's own record of what it loaded: both preference files of the disposable profile, settings merged. */
 function readPreferences(state, name) {
@@ -307,22 +333,28 @@ function readPreferences(state, name) {
  */
 function fileReader(name) {
   let connection = null;
+  const bounded = (operation, ms, fn) => withTimeout(operation, ms, fn);
   const read = async (id, relative) => {
     if (!EXTENSION_ID.test(id) || relative.includes("..")) return null;
-    connection ??= await chromium.connectOverCDP(`http://127.0.0.1:${PORTS[name]}`);
+    connection ??= await bounded("reader.connect", LIMITS.navigation, () =>
+      chromium.connectOverCDP(`http://127.0.0.1:${PORTS[name]}`, { timeout: 25_000 }),
+    );
     const context = connection.contexts()[0];
     if (!context) return null;
-    const page = await context.newPage();
+    let page = null;
     try {
-      const response = await page.goto(`chrome-extension://${id}/${relative}`, { timeout: 10_000 });
-      return response?.ok() ? await response.body() : null;
+      page = await bounded("reader.newPage", LIMITS.navigation, () => context.newPage());
+      const response = await bounded("reader.goto", LIMITS.navigation, () =>
+        page.goto(`chrome-extension://${id}/${relative}`, { timeout: 10_000 }),
+      );
+      return response?.ok() ? await bounded("reader.body", LIMITS.operation, () => response.body()) : null;
     } catch {
       return null;
     } finally {
-      await page.close().catch(() => {});
+      if (page) await bounded("reader.close", LIMITS.operation, () => page.close()).catch(() => {});
     }
   };
-  return { read, close: () => connection?.close().catch(() => {}) };
+  return { read, close: () => bounded("reader.disconnect", 10_000, () => connection?.close()).catch(() => {}) };
 }
 
 async function start() {
@@ -336,16 +368,12 @@ async function start() {
   state.installs ??= {};
   if (state.installs[name]?.verified) {
     // An interruption after the state was saved and before the evidence was: record what the state already proves.
-    updateEvidence(state, name, (data) =>
-      data.install?.verified
-        ? data
-        : {
-            ...data,
-            extensionId: state.ids[name],
-            install: { verified: true, extensionId: state.ids[name], recovered: true },
-            results: { ...data.results, [STEP.install]: { status: "passed", failures: [] } },
-          },
-    );
+    if (!reducedOf(state, name).install?.verified)
+      writerFor(state, name, { runId: "start" }).emit("install-verified", {
+        extensionId: state.ids[name],
+        version: state.processes[name]?.version,
+        install: { recovered: true },
+      });
     out({ ok: true, browser: name, extensionId: state.ids[name], note: "already installed and verified" });
     return 0;
   }
@@ -392,25 +420,18 @@ async function start() {
     },
     saveState: (latest) => saveState(work, latest),
     recordAttempt: (attempt) =>
-      updateEvidence(state, name, (data) => ({
-        ...data,
-        attempts: [
-          ...data.attempts,
-          {
-            at: new Date().toISOString(),
-            ...attempt,
-            diagnostics: (attempt.diagnostics ?? []).map((line) => sanitize(line, clean(work, state))),
-          },
-        ],
-      })),
+      writerFor(state, name, { runId: "start" }).emit("install-attempt", {
+        info: {
+          ...attempt,
+          diagnostics: (attempt.diagnostics ?? []).map((line) => sanitize(line, clean(work, state))),
+        },
+      }),
     recordInstall: (install) =>
-      updateEvidence(state, name, (data) => ({
-        ...data,
+      writerFor(state, name, { runId: "start" }).emit("install-verified", {
         extensionId: install.extensionId,
         version: state.processes[name].version,
-        install: { verified: true, ...install },
-        results: { ...data.results, [STEP.install]: { status: "passed", failures: [] } },
-      })),
+        install,
+      }),
   };
   let result;
   try {
@@ -451,130 +472,388 @@ function stopBrowser(state, name) {
 }
 
 // ---- run ----------------------------------------------------------------------------------------------------------------
+//
+// `run` is a SUPERVISOR: it starts the real campaign (`run-worker`) as a child process and watches its heartbeat (supervisor.mjs).
+// A Promise.race inside the campaign cannot interrupt a blocked event loop or an operation that never settles; a second process
+// can. When the child is ended (or ends by itself without finishing), the supervisor records the interruption in the journal,
+// stops the browser this campaign started, and exits with an infrastructure failure. Completed evidence is never touched.
+
+const flag = (name) => process.argv.includes(`--${name}`);
+
+/** What the operator reads while the campaign works: [pattern, phase, step text]. The patterns see operation and detail. */
+const PROGRESS_LABELS = [
+  [/the stop of the candidate/, "Reiniciando service worker", "aguardando a parada do worker"],
+  [/the restart of the candidate/, "Reiniciando service worker", "aguardando novo contexto"],
+  [/the browser's report of the candidate/, "Reiniciando service worker", "aguardando o relatório do navegador"],
+  [/restartWorker|lifecycle|worker\.marker|worker\.after-restart/, "Reiniciando service worker", null],
+  [/restartBrowser|browser\.restart/, "Reiniciando o navegador", null],
+  [/connection\.recover|cdp\./, "Recuperando a conexão", null],
+  [/wake\./, "Acordando o worker do candidato", null],
+  [/candidate\.identity|worker\.identity/, "Verificando a identidade do candidato", null],
+];
+
+/**
+ * An official run starts a campaign; a second one on the same evidence must say so (--resume), and none may follow a stop
+ * condition: "stop everything, do not mitigate" is not undone by running again.
+ */
+function officialRunAllowed(state, name) {
+  const data = reducedOf(state, name);
+  if (data.stopCondition) throw new Error("the campaign stopped on a security condition: no further official run");
+  if (data.runs.length > 0 && !flag("resume"))
+    throw new Error("this browser already has an official run in the evidence: use --resume to continue it");
+}
 
 async function runCampaign() {
   const work = arg("work");
   const name = arg("browser");
   const state = loadState(work);
+  const diagnostic = flag("diagnostic");
+  const groups = arg("group", "").split(",").filter(Boolean);
+  if (groups.length > 0 && !diagnostic)
+    throw new Error("--group runs part of the matrix: it needs --diagnostic, and a diagnostic run is never acceptance");
+  if (flag("resume") && diagnostic)
+    throw new Error("--resume continues an official run; a diagnostic run starts afresh");
+  if (!diagnostic) officialRunAllowed(state, name);
+  const runId = randomBytes(4).toString("hex");
+  const writer = writerFor(state, name, { mode: diagnostic ? "diagnostic" : "official", runId });
+  const watchdog = createWatchdog({ totalBudgetMs: Number(arg("budget-minutes", diagnostic ? 60 : 420)) * 60_000 });
+  const child = fork(fileURLToPath(import.meta.url), ["run-worker", "--run-id", runId, ...process.argv.slice(3)], {
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+  });
+  child.on("error", (error) =>
+    process.stderr.write(`the campaign process could not be started: ${sanitize(error.message)}\n`),
+  );
+  const { code, finished, verdict } = await superviseChild(child, watchdog, {
+    onLine: (line) => process.stdout.write(`${line}\n`),
+  });
+  if (finished && !verdict) return code ?? 1;
+  const last = watchdog.last()?.snapshot ?? {};
+  const reason = verdict?.reason ?? `the campaign process ended without finishing (exit ${code})`;
+  writer.emit("interrupted", {
+    reason,
+    operation: verdict?.operation ?? last.operation ?? null,
+    scenario: verdict?.scenario ?? last.scenario ?? null,
+    elapsedMs: verdict?.elapsedMs ?? last.elapsedMs ?? null,
+  });
+  // Stops only the browser this campaign started (process identity checked); the evidence already written stays as written.
+  const stopped = stopBrowser(loadState(work), name);
+  writer.emit("browser-terminated", { by: "watchdog", ok: stopped });
+  process.stdout.write(
+    `INFRASTRUCTURE FAILURE [${name}]: ${reason}. Operation: ${verdict?.operation ?? last.operation ?? "unknown"}; scenario: ${verdict?.scenario ?? last.scenario ?? "unknown"}; browser ${stopped ? "stopped" : "NOT stopped (run stop, then cleanup)"}. The evidence written so far is preserved and the interrupted scenario counts as failed. Next: report, then cleanup.\n`,
+  );
+  return 3;
+}
+
+async function runWorker() {
+  if (!process.send) throw new Error("run-worker is started by `run`, which supervises it: use `run`");
+  const work = arg("work");
+  const name = arg("browser");
+  const runId = arg("run-id", "direct");
+  const state = loadState(work);
   if (!state.installs?.[name]?.verified || state.installs[name].extensionId !== state.ids[name])
     throw new Error("the extension of this browser was not verified by start: run start first");
-  const evidenceFile = join(state.evidence, `results-${name}.json`);
+  const diagnostic = flag("diagnostic");
+  const groups = arg("group", "").split(",").filter(Boolean);
+  const writer = writerFor(state, name, { mode: diagnostic ? "diagnostic" : "official", runId });
+  const send = (message) => process.send?.(message);
+  const relay = (line) => (process.send ? send({ type: "progress", line }) : process.stdout.write(`${line}\n`));
+  const progress = createProgress({
+    browser: name,
+    emit: relay,
+    beat: (snapshot) => send({ type: "heartbeat", snapshot }),
+    labels: PROGRESS_LABELS,
+  });
+  const stopProgress = progress.start();
+  const prep = createOps({ progress }); // connection, recovery, reset: bounded, with no scenario budget
+  const active = { ops: null };
+  const bound = (operation, ms, fn, options) => (active.ops ?? prep).run(operation, ms, fn, options);
+  const attempts = {};
   process.env.SIGNPORT_D3_EVIDENCE = join(state.evidence, "shots");
-  const current = { browser: null, context: null, kit: null };
-  const attach = async () => {
-    current.browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORTS[name]}`);
-    current.context = current.browser.contexts()[0];
-    current.kit = await createKit({ context: current.context, extensionId: state.ids[name] });
-  };
-  await attach();
-  // The extension under test must be the candidate's synthetic artifact, not another folder the person loaded.
-  const loaded = await current.kit.worker.manifest();
+  // The folder the browser serves must still be the one prepare built: measured now, recorded as measured.
+  const measured = expectedArtifact({ dir: state.artifacts[name].dir, readFile: (path) => readFileSync(path) });
+  if (!artifactMatchesPrepared(measured, state.artifacts[name]))
+    throw new Error("the artifact folder is not the one prepare built (hash differs): run prepare again");
+  const artifactHashes = { manifestSha256: measured.manifestSha256, workerSha256: measured.workerSha256 };
   const built = JSON.parse(readFileSync(join(state.artifacts[name].dir, "manifest.json"), "utf8"));
-  if (loaded.name !== built.name || loaded.version !== built.version)
-    throw new Error("the loaded extension is not the candidate's artifact (name or version differs)");
-  const space = { dir: work, state: join(work, "state"), registrations: join(work, "manifests") };
-  const deps = { clock: { setTimeout, clearTimeout }, fs: createSystem({ hostScript: HOST_SCRIPT }) };
-  const results = {};
-  let stopCondition = null;
-  const readyFile = join(work, "ready");
-  const operatorPorts = {
-    say,
-    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-    gate: process.argv.includes("--no-ready-gate")
-      ? null
-      : fileGate({
-          file: readyFile,
-          exists: existsSync,
-          read: (path) => readFileSync(path, "utf8"),
-          remove: (path) => rmSync(path, { force: true }),
-        }),
+  const current = { browser: null, context: null, kit: null };
+  // Only the newest attach may install a connection: an orphaned one that finishes late is closed and ignored.
+  let generation = 0;
+  const attach = async () => {
+    generation += 1;
+    const mine = generation;
+    const browser = await prep.run("cdp.connect", LIMITS.navigation, () =>
+      chromium.connectOverCDP(`http://127.0.0.1:${PORTS[name]}`, { timeout: 25_000 }),
+    );
+    if (mine !== generation) {
+      await browser.close().catch(() => {});
+      throw new Error("a newer connection superseded this one");
+    }
+    current.browser = browser;
+    current.context = current.browser.contexts()[0];
+    if (!current.context) throw new Error("the browser exposes no browser context");
+    current.kit = await createKit({
+      context: current.context,
+      extensionId: state.ids[name],
+      scriptPath: built.background?.service_worker,
+      expect: { name: built.name, version: built.version },
+      run: bound,
+      onStep: (text) => progress.detail(text),
+    });
+    // After a connection and after a restart, before anything continues: the worker answers as the verified candidate.
+    await prep.run("candidate.identity", LIMITS.workerRecovery, () => current.kit.verifyIdentity());
   };
-  const session = {};
-  const ctx = {
-    target: name,
-    label: `${name} (branded, Windows 11)`,
-    mode: "native",
-    // Bounded, and wide enough for a scenario with several gestures (each: readiness, then the answer).
-    deadlineMs: 45 * 60_000,
-    budgetMs: 6 * 3_600_000,
-    kitExtras: campaignKitExtras({ browser: name, promptWaitMs: WAIT_MS, ports: operatorPorts, session }),
-    deps,
-    catalog: { auto: SMOKE_AND_PROBE(), granted: [...D3_GRANTED, ...STEP_SCENARIOS] },
-    evidence: {},
-    open: async (label) => {
-      for (const page of current.context.pages().slice(1)) await page.close().catch(() => {});
-      const dirty = cleanSlate(await current.kit.resetExtension());
-      if (dirty.length > 0) throw new Error(`the extension was not reset between scenarios: ${dirty.join(", ")}`);
-      return { space, name: label, session: { kit: async () => current.kit, close: async () => {} } };
-    },
-    reopen: async (opened) => {
+  const disconnect = () => prep.run("cdp.disconnect", 10_000, () => current.browser?.close()).catch(() => {}); // for a CDP connection: detaches
+  const closeExtraPages = async () => {
+    for (const page of current.context?.pages().slice(1) ?? [])
+      await prep.run("page.close", LIMITS.operation, () => page.close()).catch(() => {});
+  };
+  /** A new process for the browser: only the one this campaign started is ended, then the same profile is launched again. */
+  let restarting = Promise.resolve();
+  const restart = async () => {
+    // One browser control at a time: a restart that outlived its bound is waited for, never raced.
+    await restarting.catch(() => {});
+    const own = restartBody();
+    restarting = own;
+    await own;
+  };
+  const restartBody = async () => {
+    progress.phase("Reiniciando o navegador");
+    await prep.run("browser.restart", LIMITS.browserRestart, async () => {
       const latest = loadState(work);
       if (!killOwned(latest.processes[name]))
         throw new Error("the browser process is not the one this campaign started: not killing it");
-      await current.browser.close().catch(() => {});
+      writer.emit("browser-terminated", { by: "campaign", ok: true });
+      await disconnect();
       launch(latest, name);
       saveState(work, latest);
-      await waitFor(() => targets(PORTS[name]), 30_000);
+      if (!(await waitFor(() => targets(PORTS[name]), 45_000)))
+        throw new Error("the browser did not reopen its debugging port");
       latest.processes[name].identity = identityOf(latest.processes[name].pid);
       saveState(work, latest);
       await attach();
-      opened.session = { kit: async () => current.kit, close: async () => {} };
-    },
-    registerHost: async () => {},
-    clearHost: async () => {
-      throw new Error("a scenario that unregisters the host is not part of the assisted campaign");
-    },
-    record: (entry, failures, extra = {}) => {
-      const id = entry.id.replace(/^[a-z]+: /, "");
-      results[id] = {
-        status: failures.length === 0 ? "passed" : "failed",
-        failures: failures.map((text) => sanitize(text, clean(work, state))),
-        ...(extra.classification ? { classification: extra.classification } : {}),
-        ...(extra.subchecks ? { subchecks: extra.subchecks } : {}),
+      writer.emit("browser-started", { by: "campaign", version: latest.processes[name].version });
+    });
+  };
+  /** Reconnects to the browser this campaign started; when that is not possible, restarts it (see ctx.reopen). */
+  const reconnect = async () => {
+    await restarting.catch(() => {});
+    progress.phase("Recuperando a conexão");
+    try {
+      await prep.run("connection.recover", LIMITS.workerRecovery, async () => {
+        await disconnect();
+        const record = loadState(work).processes[name];
+        if (!record || !alive(record.pid) || !ownsProcess(record.identity, identityOf(record.pid)))
+          throw new Error("the browser is gone or is not the process this campaign started");
+        await attach();
+      });
+    } catch {
+      await restart();
+    }
+  };
+  let stopCondition = null;
+  let tainted = false; // an operation of an earlier scenario never answered: its connection is not reused
+  const results = {};
+  try {
+    await attach();
+    writer.emit("artifact-verified", { name: built.name, version: built.version, extensionId: state.ids[name] });
+    const space = { dir: work, state: join(work, "state"), registrations: join(work, "manifests") };
+    const deps = { clock: { setTimeout, clearTimeout }, fs: createSystem({ hostScript: HOST_SCRIPT }) };
+    const readyFile = join(work, "ready");
+    const operatorPorts = {
+      say,
+      sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+      gate: flag("no-ready-gate")
+        ? null
+        : fileGate({
+            file: readyFile,
+            exists: existsSync,
+            read: (path) => readFileSync(path, "utf8"),
+            remove: (path) => rmSync(path, { force: true }),
+          }),
+    };
+    const full = { auto: SMOKE_AND_PROBE(), granted: [...D3_GRANTED, ...STEP_SCENARIOS] };
+    let catalog = full;
+    let initialGrant;
+    if (groups.length > 0) catalog = selectCatalog(groups, full);
+    if (flag("resume")) {
+      const earlier = reducedOf(state, name);
+      const plan = resumePlan({
+        data: earlier,
+        ids: [...full.auto, ...full.granted].map((scenario) => scenario.id),
+        identity: {
+          version: state.processes[name]?.version,
+          extensionId: state.ids[name],
+          artifacts: artifactHashes,
+        },
+      });
+      if (!plan.ok) throw new Error(`resume refused: ${plan.reason}`);
+      const todo = new Set(plan.todo);
+      catalog = { auto: full.auto.filter((s) => todo.has(s.id)), granted: full.granted.filter((s) => todo.has(s.id)) };
+      initialGrant = earlier.grant;
+    }
+    writer.emit("run-started", {
+      groups: groups.length > 0 ? groups : "all",
+      resumed: flag("resume"),
+      version: state.processes[name]?.version ?? null,
+      extensionId: state.ids[name],
+      artifacts: artifactHashes,
+      scenarios: [...catalog.auto, ...catalog.granted].map((scenario) => scenario.id),
+    });
+    const session = {};
+    const ctx = {
+      target: name,
+      label: `${name} (branded, Windows 11)`,
+      mode: "native",
+      diagnostic,
+      initialGrant,
+      // Backstop only: the real bounds are the operations and the automated budget (bounded.mjs); a person's waits are
+      // bounded where they are made. Nothing here is a sleep.
+      deadlineMs: 45 * 60_000,
+      budgetMs: 6 * 3_600_000,
+      kitExtras: campaignKitExtras({ browser: name, promptWaitMs: WAIT_MS, ports: operatorPorts, session }),
+      deps,
+      catalog,
+      evidence: {},
+      beginScenario: (scenario) => {
+        const id = scenario.id;
+        const attempt = (attempts[id] ?? 0) + 1;
+        attempts[id] = attempt;
+        const budget = createBudget({ automatedMs: LIMITS.scenarioAutomated });
+        const ops = createOps({ budget, progress });
+        const scope = createScope();
+        active.ops = ops;
+        progress.scenario(id, rowsOf(id));
+        progress.phase("Executando");
+        writer.emit("scenario-started", { scenario: id, attempt, rows: rowsOf(id) });
+        const emit = scope.guard((kind, data) => writer.emit(kind, { scenario: id, attempt, detail: data }));
+        return {
+          ops,
+          budget,
+          scope,
+          wrap: (kit) => wrapKit(kit, ops),
+          human: (label, ms, fn, action) => ops.run(label, ms, fn, { human: true, action }),
+          event: (kind, data) => emit(kind, data),
+          say: scope.guard(say),
+          // A close that hangs must not hold the campaign, and its failure is not a result.
+          closeQuietly: (fn) => withTimeout("scenario.close", LIMITS.operation, fn).catch(() => {}),
+          end: () => {
+            scope.close();
+            ops.close();
+            // An orphan may still be in flight on this connection: the next scenario reconnects first.
+            if (ops.orphans.length > 0) tainted = true;
+            active.ops = null;
+            progress.scenario(null, "");
+          },
+        };
+      },
+      open: async (label) => {
+        if (tainted) {
+          await reconnect();
+          tainted = false;
+        }
+        progress.phase("Preparando o perfil");
+        await closeExtraPages();
+        const dirty = cleanSlate(
+          await prep.run("extension.reset", LIMITS.navigation, () => current.kit.resetExtension()),
+        );
+        if (dirty.length > 0) throw new Error(`the extension was not reset between scenarios: ${dirty.join(", ")}`);
+        return {
+          space,
+          name: label,
+          session: { kit: async () => current.kit, close: closeExtraPages },
+        };
+      },
+      reopen: async (opened) => {
+        await restart();
+        opened.session = { kit: async () => current.kit, close: closeExtraPages };
+      },
+      /** After an operation that never answered: drop the connection (and the orphan with it), reconnect, check the identity. */
+      recover: async (opened) => {
+        await reconnect();
+        tainted = false;
+        opened.session = { kit: async () => current.kit, close: closeExtraPages };
+      },
+      registerHost: async () => {},
+      clearHost: async () => {
+        throw new Error("a scenario that unregisters the host is not part of the assisted campaign");
+      },
+      record: (entry, failures, extra = {}) => {
+        const id = entry.id.replace(/^[a-z]+: /, "");
+        const text = failures.map((failure) => sanitize(failure, clean(work, state)));
+        results[id] = {
+          status: failures.length === 0 ? "passed" : "failed",
+          failures: text,
+          ...(extra.classification ? { classification: extra.classification } : {}),
+          ...(extra.subchecks ? { subchecks: extra.subchecks } : {}),
+        };
+        writer.emit("scenario-completed", {
+          scenario: id,
+          attempt: attempts[id] ?? 1,
+          failures: text,
+          classification: extra.classification,
+          subchecks: extra.subchecks,
+          observations: extra.observations,
+        });
+        // The probe's answer is durable at once, so a run that is interrupted later can still be resumed with it.
+        if (id === ID.probe && extra.observations?.permissionRequest)
+          writer.emit("grant", { grant: extra.observations.permissionRequest });
+        // The stop condition: a failed assertion about the reach of a grant, or about access left after a refusal.
+        if (failures.length > 0 && stopsCampaign(id, extra.classification, STEP.refusal) && !stopCondition) {
+          stopCondition = { scenario: id, classification: extra.classification, detail: text[0] };
+          writer.emit("stop-condition", stopCondition);
+        }
+      },
+      stopped: () => stopCondition !== null,
+    };
+    const before = ctx.evidence;
+    await runD3(ctx);
+    for (const item of before.unavailable ?? []) {
+      const id = item.id.replace(/^[a-z]+: /, "");
+      results[id] = { status: "unavailable", failures: [] };
+      writer.emit("step-result", { id, status: "unavailable", failures: [] });
+    }
+    if (catalog.auto.some((scenario) => scenario.id === ID.probe)) {
+      const granted = before.grant === "granted";
+      const step = {
+        id: STEP.probeGranted,
+        status: granted ? "passed" : "failed",
+        failures: granted ? [] : [`the browser's answer to the request was ${before.grant}`],
+        ...(granted ? {} : { classification: results[ID.probe]?.classification ?? "product-assertion" }),
       };
-      // The stop condition: a failed assertion about the reach of a grant, or about access left after a refusal.
-      if (failures.length > 0 && stopsCampaign(id, extra.classification, STEP.refusal) && !stopCondition)
-        stopCondition = { scenario: id, classification: extra.classification, detail: results[id].failures[0] };
-    },
-    stopped: () => stopCondition !== null,
-  };
-  const before = ctx.evidence;
-  await runD3(ctx);
-  for (const item of before.unavailable ?? [])
-    results[item.id.replace(/^[a-z]+: /, "")] = { status: "unavailable", failures: [] };
-  results[STEP.probeGranted] = {
-    status: before.grant === "granted" ? "passed" : "failed",
-    failures: before.grant === "granted" ? [] : [`the browser's answer to the request was ${before.grant}`],
-    ...(before.grant === "granted" ? {} : { classification: results[ID.probe]?.classification ?? "product-assertion" }),
-  };
-  const previous = existsSync(evidenceFile)
-    ? acceptEvidence(JSON.parse(readFileSync(evidenceFile, "utf8")), state.nonce)
-    : null;
-  const data = {
-    nonce: state.nonce,
-    version: state.processes[name]?.version ?? null,
-    extensionId: state.ids[name],
-    install: previous?.install,
-    attempts: previous?.attempts ?? [],
-    grant: before.grant,
-    observations: before.observations,
-    results,
-    answers: previous?.answers ?? {},
-    stopCondition,
-  };
-  writeAtomic(evidenceFile, JSON.stringify(mergeRun(previous, data), null, 2));
-  if (stopCondition)
-    say(
-      `STOP CONDITION [${stopCondition.classification}]: ${stopCondition.scenario}: ${stopCondition.detail}. Do not mitigate; report this to the maintainer.`,
-    );
-  out({
-    browser: name,
-    grant: before.grant,
-    results: Object.fromEntries(Object.entries(results).map(([id, value]) => [id, value.status])),
-    stopCondition,
-  });
-  await current.browser.close().catch(() => {});
-  return stopCondition ? 1 : 0;
+      results[STEP.probeGranted] = step;
+      writer.emit("step-result", step);
+      writer.emit("grant", { grant: before.grant });
+    }
+    writer.emit("run-finished", { stopCondition, diagnostic });
+    if (stopCondition)
+      say(
+        `STOP CONDITION [${stopCondition.classification}]: ${stopCondition.scenario}: ${stopCondition.detail}. Do not mitigate; report this to the maintainer.`,
+      );
+    out({
+      browser: name,
+      mode: diagnostic ? "diagnostic (not acceptance)" : "official",
+      grant: before.grant,
+      results: Object.fromEntries(Object.entries(results).map(([id, value]) => [id, value.status])),
+      stopCondition,
+    });
+    await disconnect();
+    stopProgress();
+    const failed = Object.values(results).some((value) => value.status === "failed");
+    await new Promise((done) => (process.send ? process.send({ type: "finished" }, done) : done()));
+    return stopCondition || (diagnostic && failed) ? 1 : 0;
+  } catch (error) {
+    // A failure of the campaign itself: recorded before anything else, then reported to the supervisor as an ended run.
+    writer.emit("interrupted", {
+      reason: sanitize(String(error?.message ?? error), clean(work, state)),
+      operation: error?.operation ?? progress.snapshot().operation,
+      scenario: progress.snapshot().scenario,
+      elapsedMs: error?.elapsedMs ?? null,
+      diagnostics: error?.diagnostics,
+    });
+    stopProgress();
+    await new Promise((done) => (process.send ? process.send({ type: "finished" }, done) : done()));
+    throw error;
+  }
 }
 
 /** The three onboarding scenarios the matrix repeats in the branded browser, plus the probe. */
@@ -596,11 +875,10 @@ function answer() {
   if (!work || !existsSync(statePath(work))) return supplement(name, id, verdict);
   const state = loadState(work);
   const note = sanitize(arg("note", ""), clean(work, state));
-  updateEvidence(state, name, (data) => {
-    if (!mayAnswer(data.answers?.[id], verdict))
-      throw new Error("an earlier FAIL of this question is kept: not replaced");
-    return { ...data, answers: { ...data.answers, [id]: { status: verdict, note } } };
-  });
+  // One appended line: it can neither overwrite nor be overwritten by what `run` is writing at the same moment.
+  if (!mayAnswer(reducedOf(state, name).answers?.[id], verdict))
+    throw new Error("an earlier FAIL of this question is kept: not replaced");
+  writerFor(state, name, { runId: "answer" }).emit("answer", { id, status: verdict, note });
   out({ recorded: id, status: verdict });
 }
 
@@ -647,30 +925,65 @@ function campaignOf() {
 function report() {
   const state = campaignOf();
   const browsers = {};
+  const journals = {};
   for (const name of BROWSERS) {
-    const file = join(state.evidence, `results-${name}.json`);
-    if (!existsSync(file)) continue;
-    browsers[name] = acceptEvidence(JSON.parse(readFileSync(file, "utf8")), state.nonce);
-    if (browsers[name] === null) {
-      delete browsers[name]; // the file of another campaign is not evidence: that browser is NOT_RUN
-      continue;
-    }
+    const journal = journalFile(state.evidence, name);
+    const legacy = join(state.evidence, `results-${name}.json`);
+    if (existsSync(journal)) {
+      const { events, rejected } = readJournal(journal);
+      const data = reduceJournal(events, { nonce: state.nonce, candidate: state.candidate });
+      if (events.length === 0) continue; // nothing of this campaign: the browser is NOT_RUN
+      browsers[name] = data;
+      const diagnostic = readJournal(journalFile(state.evidence, name, "diagnostic")).events;
+      journals[name] = {
+        lines: events.length,
+        rejectedLines: rejected,
+        foreignLines: data.foreign,
+        interrupted: data.interrupted,
+        history: data.history,
+        runs: data.runs.map((run) => ({ runId: run.runId, groups: run.groups })),
+        diagnosticRuns: diagnostic.filter((event) => event.kind === "run-started").length,
+      };
+    } else if (existsSync(legacy)) {
+      // Evidence of a campaign recorded before the journal existed (a historical directory): read, never rewritten.
+      browsers[name] = acceptEvidence(JSON.parse(readFileSync(legacy, "utf8")), state.nonce);
+      if (browsers[name] === null) {
+        delete browsers[name]; // the file of another campaign is not evidence: that browser is NOT_RUN
+        continue;
+      }
+    } else continue;
     const cleanupFile = join(state.evidence, "cleanup.json");
     const cleaned = existsSync(cleanupFile) ? JSON.parse(readFileSync(cleanupFile, "utf8")) : null;
     if (cleaned?.nonce === state.nonce && cleaned.verified === true)
       browsers[name].results["step: cleanup verified"] = { status: "passed", failures: [] };
   }
   const result = buildReport({ candidate: state.candidate, browsers });
+  for (const [name, info] of Object.entries(journals)) result.browsers[name].journal = info;
+  // A diagnostic run is shown apart and never changes a row or the overall verdict.
+  const diagnostics = {};
+  for (const name of BROWSERS) {
+    const { events } = readJournal(journalFile(state.evidence, name, "diagnostic"));
+    if (events.length === 0) continue;
+    const data = reduceJournal(events, { nonce: state.nonce, candidate: state.candidate, mode: "diagnostic" });
+    diagnostics[name] = {
+      results: Object.fromEntries(Object.entries(data.results).map(([id, value]) => [id, value.status])),
+      interrupted: data.interrupted,
+    };
+  }
+  if (Object.keys(diagnostics).length > 0)
+    result.diagnostic = { note: "diagnostic runs are not acceptance: no row above depends on them", ...diagnostics };
   const notesFile = join(state.evidence, "supplemental.json");
   if (existsSync(notesFile))
     result.supplemental = JSON.parse(readFileSync(notesFile, "utf8")).filter((item) => item.nonce === state.nonce);
-  writeFileSync(join(state.evidence, "report.json"), JSON.stringify(result, null, 2));
+  writeAtomic(join(state.evidence, "report.json"), JSON.stringify(result, null, 2));
   out({
     overall: result.overall,
     stopCondition: result.stopCondition,
     rows: Object.fromEntries(
       BROWSERS.map((name) => [name, result.browsers[name].rows.map((row) => `${row.row} ${row.status}`)]),
     ),
+    interrupted: Object.fromEntries(Object.entries(journals).map(([name, info]) => [name, info.interrupted.length])),
+    diagnostic: result.diagnostic ? Object.keys(diagnostics) : [],
     file: join(state.evidence, "report.json"),
   });
   return result.overall === "PASS" ? 0 : 1;
@@ -745,11 +1058,15 @@ function cleanup() {
     steps.every((item) => item.ok) &&
     residue.workDirectories.length === 0 &&
     Object.values(residue.testHostKeys).every((value) => value === "absent");
-  if (state.evidence)
+  if (state.evidence) {
     writeFileSync(
       join(state.evidence, "cleanup.json"),
       JSON.stringify({ nonce: state.nonce, verified, steps, residue }, null, 2),
     );
+    for (const name of BROWSERS)
+      if (existsSync(journalFile(state.evidence, name)))
+        writerFor(state, name, { runId: "cleanup" }).emit("cleanup", { verified });
+  }
   out({ verified, steps, residue });
   return verified ? 0 : 1;
 }
@@ -761,6 +1078,7 @@ const COMMANDS = {
   prepare,
   start,
   run: runCampaign,
+  "run-worker": runWorker,
   answer,
   ready,
   report,

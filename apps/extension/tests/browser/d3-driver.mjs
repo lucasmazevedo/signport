@@ -12,7 +12,9 @@
 // DevTools protocol and the extension APIs of the approved Chrome for Testing, and a wrong one fails a scenario
 // with a bounded message, never a silent pass.
 
+import { LIMITS, monotonicMs, withTimeout } from "./bounded.mjs";
 import { openSynthetic } from "./d3-intercept.mjs";
+import { createWorkerAccess } from "./d3-worker.mjs";
 
 const POLL_MS = 100;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -28,31 +30,32 @@ function frameList(node) {
   return here.concat((node.childFrames ?? []).flatMap(frameList));
 }
 
-export async function createKit({ context, extensionId }) {
+/**
+ * `extensionId` is the verified identity of the candidate; `scriptPath` (the manifest's service worker) and `expect` ({ name,
+ * version } of its manifest) tighten the check of every worker handle. `run(operation, ms, fn)` bounds an operation (see
+ * bounded.mjs); without one a plain timer is used.
+ */
+export async function createKit({ context, extensionId, scriptPath, expect, run = withTimeout, onStep }) {
   const extensionOrigin = `chrome-extension://${extensionId}`;
+  const quiet = (operation, fn) => run(operation, LIMITS.operation, fn).catch(() => {});
   const wake = async () => {
-    const page = await context.newPage();
+    const page = await run("wake.newPage", LIMITS.navigation, () => context.newPage());
     try {
-      await page.goto(`${extensionOrigin}/options.html`);
-      await page.waitForSelector("body[data-done]", { timeout: 15_000 });
+      await run("wake.goto", LIMITS.navigation, () => page.goto(`${extensionOrigin}/options.html`));
+      await run("wake.ready", LIMITS.operation, () => page.waitForSelector("body[data-done]", { timeout: 12_000 }));
     } finally {
-      await page.close();
+      await quiet("wake.close", () => page.close());
     }
   };
-  const worker = async () => {
-    const found = context.serviceWorkers()[0];
-    if (found) return found;
-    const arrival = context.waitForEvent("serviceworker", { timeout: 15_000 });
-    await wake();
-    return arrival;
-  };
-  const inWorker = async (fn, arg) => (await worker()).evaluate(fn, arg);
+  const access = createWorkerAccess({ context, extensionId, scriptPath, expect, wake, run, onStep });
+  const inWorker = (fn, arg) => access.evaluate(fn, arg);
 
   function optionsPage(page) {
     const errors = [];
     page.on("console", (message) => message.type() === "error" && errors.push(message.text().slice(0, 160)));
     page.on("pageerror", (error) => errors.push(String(error.message).slice(0, 160)));
-    const text = async (selector) => ((await page.textContent(selector).catch(() => "")) ?? "").trim();
+    const text = async (selector) =>
+      ((await page.textContent(selector, { timeout: 2_000 }).catch(() => "")) ?? "").trim();
     return {
       errors,
       fill: (selector, value) => page.fill(selector, value),
@@ -61,7 +64,9 @@ export async function createKit({ context, extensionId }) {
       text,
       visible: (selector) => page.locator(selector).isVisible(),
       async waitForText(selector, pattern, timeoutMs = 10_000) {
-        for (let waited = 0; waited <= timeoutMs; waited += POLL_MS) {
+        // Real elapsed time: a read that takes long must not stretch the person's window past its outer bound.
+        const until = monotonicMs() + timeoutMs;
+        while (monotonicMs() <= until) {
           const seen = await text(selector);
           if (pattern.test(seen)) return seen;
           await pause(POLL_MS);
@@ -77,15 +82,21 @@ export async function createKit({ context, extensionId }) {
         ),
       send: (message) =>
         page.evaluate((m) => chrome.runtime.sendMessage(m), message).catch((e) => ({ error: String(e) })),
+      screenshot: (path) => page.screenshot({ path }).catch(() => {}),
       close: () => page.close(),
       raw: page,
     };
   }
 
   const openOptions = async () => {
-    const page = await context.newPage();
-    await page.goto(`${extensionOrigin}/options.html`);
-    await page.waitForSelector("body[data-done]", { timeout: 25_000 });
+    const page = await run("options.newPage", LIMITS.navigation, () => context.newPage());
+    try {
+      await run("options.goto", LIMITS.navigation, () => page.goto(`${extensionOrigin}/options.html`));
+      await run("options.ready", LIMITS.navigation, () => page.waitForSelector("body[data-done]", { timeout: 25_000 }));
+    } catch (error) {
+      await quiet("options.close", () => page.close());
+      throw error;
+    }
     return optionsPage(page);
   };
 
@@ -188,17 +199,19 @@ export async function createKit({ context, extensionId }) {
       present: async () => Boolean((await inWorker(() => chrome.storage.session.get("d3marker"))).d3marker),
     },
     async popupSend(message) {
-      const page = await context.newPage();
+      const page = await run("popup.newPage", LIMITS.navigation, () => context.newPage());
       try {
-        await page.goto(`${extensionOrigin}/popup.html`);
-        const hasRuntime = await page.evaluate(() => typeof chrome?.runtime?.sendMessage === "function");
+        await run("popup.goto", LIMITS.navigation, () => page.goto(`${extensionOrigin}/popup.html`));
+        const hasRuntime = await run("popup.runtime", LIMITS.operation, () =>
+          page.evaluate(() => typeof chrome?.runtime?.sendMessage === "function"),
+        );
         if (!hasRuntime) return { loaded: false };
-        const answer = await page
-          .evaluate((m) => chrome.runtime.sendMessage(m), message)
-          .catch((e) => ({ error: String(e) }));
+        const answer = await run("popup.send", LIMITS.operation, () =>
+          page.evaluate((m) => chrome.runtime.sendMessage(m), message).catch((e) => ({ error: String(e) })),
+        );
         return { loaded: true, answer };
       } finally {
-        await page.close();
+        await quiet("popup.close", () => page.close());
       }
     },
     settle: () => pause(1500),
@@ -206,50 +219,52 @@ export async function createKit({ context, extensionId }) {
       const page = await openOptions();
       try {
         // The browser API itself, from the options page, not the extension's own revoke path.
-        return await page.raw.evaluate(
-          (pattern) => chrome.permissions.remove({ origins: [pattern] }),
-          patternOf(origin),
+        return await run("permissions.remove", LIMITS.operation, () =>
+          page.raw.evaluate((pattern) => chrome.permissions.remove({ origins: [pattern] }), patternOf(origin)),
         );
       } finally {
-        await page.close();
+        await quiet("options.close", () => page.close());
       }
     },
     async grantOutsideManager(origin, waitMs = 20_000) {
       const page = await openOptions();
+      let cdp = null;
       try {
-        const cdp = await context.newCDPSession(page.raw);
-        const answer = await Promise.race([
-          cdp
-            .send("Runtime.evaluate", {
-              expression: `chrome.permissions.request({ origins: [${JSON.stringify(patternOf(origin))}] })`,
-              awaitPromise: true,
-              userGesture: true,
-              returnByValue: true,
-            })
-            .then((reply) => reply.result?.value ?? `error: ${reply.exceptionDetails?.text ?? "no value"}`),
-          pause(waitMs).then(() => "no answer"),
-        ]);
-        await cdp.detach().catch(() => {});
-        return answer;
+        cdp = await run("grant.cdp", LIMITS.operation, () => context.newCDPSession(page.raw));
+        // The native prompt is a person's: this wait is theirs, and it is the only one in this function that is.
+        return await run("grant.request", waitMs + 5_000, () =>
+          Promise.race([
+            cdp
+              .send("Runtime.evaluate", {
+                expression: `chrome.permissions.request({ origins: [${JSON.stringify(patternOf(origin))}] })`,
+                awaitPromise: true,
+                userGesture: true,
+                returnByValue: true,
+              })
+              .then((reply) => reply.result?.value ?? `error: ${reply.exceptionDetails?.text ?? "no value"}`),
+            pause(waitMs).then(() => "no answer"),
+          ]),
+        );
       } finally {
-        await page.close();
+        if (cdp) await quiet("grant.detach", () => cdp.detach());
+        await quiet("options.close", () => page.close());
       }
     },
-    async restartWorker() {
-      const page = await openOptions();
-      try {
-        const cdp = await context.newCDPSession(page.raw);
-        await cdp.send("ServiceWorker.enable");
-        await cdp.send("ServiceWorker.stopAllWorkers");
-        await cdp.detach().catch(() => {});
-      } finally {
-        await page.close();
-      }
-      for (let waited = 0; context.serviceWorkers().length > 0; waited += POLL_MS) {
-        if (waited >= 10_000) throw new Error("the service worker did not stop");
-        await pause(POLL_MS);
-      }
-      await wake();
-    },
+    /** Restarts the candidate's service worker and establishes the lifecycle (see d3-worker.mjs). */
+    restartWorker: () =>
+      access.lifecycle({
+        openProbe: async () => {
+          const page = await openOptions();
+          try {
+            const cdp = await run("lifecycle.cdp", LIMITS.operation, () => context.newCDPSession(page.raw));
+            return { cdp, close: () => page.close() };
+          } catch (error) {
+            await quiet("options.close", () => page.close());
+            throw error;
+          }
+        },
+      }),
+    /** The runtime identity of the candidate's worker, checked again (after a browser restart, before continuing). */
+    verifyIdentity: () => access.verifyIdentity(),
   };
 }

@@ -37,6 +37,7 @@ node tests/browser/windows/campaign.mjs preflight --candidate <CANDIDATE_SHA>
 node tests/browser/windows/campaign.mjs prepare   --candidate <CANDIDATE_SHA>
 node tests/browser/windows/campaign.mjs start     --work W --browser chrome   (person: Load unpacked, when asked) [--confirm-extension-id <id>]
 node tests/browser/windows/campaign.mjs run       --work W --browser chrome   (person: clicks the native prompts, when asked)
+    [--diagnostic --group <names>]  [--resume]  [--no-ready-gate]  [--budget-minutes N]
 node tests/browser/windows/campaign.mjs ready     --work W --step N           (the person is watching: trigger the announced action)
 node tests/browser/windows/campaign.mjs answer    --work W --browser chrome --id keyboard --status pass|fail [--note "..."]
 node tests/browser/windows/campaign.mjs stop      --work W --browser chrome
@@ -83,6 +84,67 @@ pass in the report. Attempts that did not verify are kept in `attempts` of the e
   `permissions:` scenario or of the refusal step; the class says which of the four it was.
 - **Notes.** The prompt's wording is asked for right after the first prompt. An earlier FAIL answer is not replaced by a PASS. After
   the cleanup, `answer --evidence E --nonce <campaign nonce> …` writes `supplemental.json`, listed apart in the report and never changing a row.
+
+## Worker lifecycle, bounds, watchdog and journal (correction of the fourth Windows run)
+The fourth physical run stopped making progress at the service worker restart (W19) and ran for more than two hours until the
+maintainer ended it; the scenario results, recorded only when a scenario returned, were lost. What was established about the pinned
+tools (Playwright 1.64.1, Chrome 159.0.8154.108), by reading the implementation and by `tests/browser/worker-lifecycle-check.mjs`
+in a stock Chrome with its own component extensions (not SignPort's extension):
+- **`context.serviceWorkers()[0]` is not the candidate.** A branded Chrome lists its own extension workers (three in the macOS
+  check). Every lookup is now bound to the verified extension id and the manifest's worker script (`d3-worker.mjs`); a handle also
+  has to answer with `chrome.runtime.id` and the manifest's name and version; nothing is ever read from another extension's worker.
+- **A stopped worker stays in `serviceWorkers()` and an evaluation on it never returns by itself.** `Worker.evaluate` awaits the
+  worker's execution context outside any timeout (`coreBundle.js`, class `Worker`); a worker stopped through the DevTools protocol
+  emits no `close`; when it starts again the SAME Worker object answers again, in a new execution context. The wait for
+  `serviceWorkers().length === 0` could therefore never be satisfied, and an evaluation on a dormant worker (also after the browser
+  suspends it) can stay pending without end. CONFIRMED in the stock browser. `CDPSession.send`, `Page.evaluate` and `Page.close`
+  have no bound either; which of these held the physical run is NOT established (the run cannot be reproduced on this machine).
+- **The next `serviceworker` event can be another extension's** (observed: after a stop, the first event was a component extension's
+  worker). It is never taken as proof of the candidate.
+- **The restart is now established, not assumed.** The candidate's worker is active (runtime id) and carries a marker global; the
+  browser reports a running version of the candidate's worker script (`ServiceWorker.workerVersionUpdated`); only that version is
+  stopped (`ServiceWorker.stopWorker`, never `stopAllWorkers`); the browser reports it stopped, then running again; the worker
+  answers again with the same runtime id and WITHOUT the marker (a new execution context); permissions, approvals and registered
+  scripts are as before. No sleep stands in for an observation. A transition that cannot be observed is an infrastructure failure
+  with diagnostics, never a pass. A natural suspension and an explicit stop are not assumed identical: only the explicit stop is
+  exercised. The browser restart (W20) also checks that the extension's session storage did not survive.
+- **Every automation operation is bounded** (`bounded.mjs`): 15 s an operation, 30 s navigation and connection, 60 s worker
+  recovery, 90 s browser restart, 120 s of AUTOMATED time per scenario. A person's waits (readiness 10 min, native prompt 5 min,
+  a gesture 5 min) have their own bound and are not counted in the automated time. A bound does not cancel the work, so a timeout
+  is recorded as an orphan, its late outcome is dropped, whatever it tries to write after its scenario ended is refused, and the next
+  scenario starts on a new connection (reconnect and identity check, or a restart of the browser this campaign started).
+- **A watchdog in another process.** `run` is a supervisor that starts the campaign (`run-worker`) as a child. The child reports a
+  heartbeat every 5 s with the operation it is in and how long its bound is. The supervisor ends it when the heartbeat stops for 90 s
+  (blocked loop), when one operation outlives its bound by 20 s, or when the run exceeds its total budget (7 h official, 60 min
+  diagnostic); it then records the interruption, stops only the browser this campaign started and exits with code 3
+  (`INFRASTRUCTURE FAILURE`). The child prints a progress line at least every 30 s, e.g.
+  `[Chrome][W19] Reiniciando service worker. Etapa: aguardando novo contexto. Tempo: 18 s de 60 s.` and, while waiting for a person,
+  `[Chrome][W08] Aguardando confirmação do mantenedor. Ação: negar permissão. Tempo restante: 4 min.`
+- **Incremental evidence** (`windows/journal.mjs`): one append-only `events-<browser>.jsonl` per browser; every writer (`start`, `run`,
+  `answer`, the supervisor, `cleanup`) appends checksummed lines, so `answer` and `run` can no longer overwrite each other and a torn
+  line is ignored. It records, per scenario and attempt: started, each operator instruction, each readiness acknowledgement, each
+  permission observation (access held before, gesture requested, outcome), each finished sub-check, completed; and the stop condition,
+  the browser's termination and start, the interruption and the cleanup. `report` reconstructs the state from the journal: a scenario
+  that started and never completed is an `interrupted` infrastructure FAIL, never a pass; an earlier failure is never erased; the
+  report can be built from a killed run. Evidence directories written before the journal (`results-<browser>.json`) are still read.
+- **Operator readiness, native gesture, existing access and product approval are four different things.** If the browser already
+  holds the access and the scenario only needs the site connected, the person is not asked (the click then resolves with no prompt)
+  and the observation says `accessHeldBefore: true, gestureRequested: false`. A scenario that needs the real gesture (the probe, a
+  refusal, the external re-grant) never skips it: finding the access already held there is an infrastructure failure of the
+  precondition, not a pass.
+- **Diagnostic and resume.** `run --diagnostic --group <names>` (groups: `artifact`, `onboarding`, `permission-probe`, `ports`,
+  `frames`, `worker-restart`, `browser-restart`, `lifecycle` (W19 and W20), `revocation`, `reconciliation`, `human`) writes a separate
+  `diagnostic-<browser>.jsonl`; it can never be acceptance and the report lists it apart. `run --resume` continues an official run
+  and executes only what has no usable result (missing, or failed by infrastructure or a missing person); it is refused after a stop
+  condition and when the browser version, the extension id or the artifact hashes differ from the earlier run. Chrome and Edge are run
+  independently (`--browser`).
+
+### What the Windows operator does, in two phases
+Phase A (diagnostic, short): `preflight`, `prepare`, `start --browser chrome` (Load unpacked), then
+`run --work W --browser chrome --diagnostic --group lifecycle` (two native prompts: W19 and W20), `report`, `cleanup`. It exercises the
+candidate worker lookup, the worker lifecycle, the browser restart, the watchdog and the journal on the real extension, and needs
+no other part of the matrix. Phase B (official, only after Phase A succeeded): a new `prepare` (new nonce and evidence directory) and
+the full campaign below, Chrome and then Edge.
 
 ## Acceptance matrix
 Status per row and browser: `PASS`, `FAIL`, `HUMAN_REQUIRED` (waiting for a person's answer), `NOT_RUN`. A row is PASS only when every
@@ -181,6 +243,9 @@ file edit, no administrative elevation: stop and ask if any step seems to need o
       which button, Allow or Deny). The native prompt is outside the page: if you can take a screenshot of the screen, save it in
       the evidence directory (only the browser window or the prompt, never the whole desktop; check it shows no user name); if not, ask the maintainer to read the prompt's wording and record it with the answer command.
       If the output contains "STOP CONDITION", stop everything, do not mitigate, run cleanup then report, and report it.
+      The run prints a progress line at least every 30 seconds. If it prints "INFRASTRUCTURE FAILURE" (exit code 3) the watchdog ended
+      the campaign: do not rerun anything, run stop for that browser, then report and cleanup, and tell the maintainer which operation
+      and scenario it names. Completed evidence is kept and the interrupted scenario counts as failed.
    c. Ask the maintainer the three observation questions (prompt text, keyboard navigation, accessibility), and record each with
       the answer command (--id prompt|keyboard|accessibility --status pass|fail --note "<short>").
    d. node tests/browser/windows/campaign.mjs stop --work <W> --browser <b>

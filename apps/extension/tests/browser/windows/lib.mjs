@@ -220,10 +220,14 @@ export function cleanSlate(held) {
 }
 
 /** Waits for a process that was told to end: termination is asynchronous, so one look right after the kill proves nothing. */
-export function waitGone(isAlive, { timeoutMs = 15_000, pollMs = 500, sleep }) {
-  for (let waited = 0; isAlive(); waited += pollMs) {
+export function waitGone(isAlive, { timeoutMs = 15_000, pollMs = 500, sleep, now }) {
+  // Elapsed time, not the sum of the sleeps: each look at the process list takes time of its own.
+  const began = now?.() ?? 0;
+  let waited = 0;
+  while (isAlive()) {
     if (waited >= timeoutMs) return false;
     sleep(pollMs);
+    waited = now ? now() - began : waited + pollMs;
   }
   return true;
 }

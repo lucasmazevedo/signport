@@ -2,6 +2,7 @@
 // What the person is told, and when. Every operation that may need a native gesture announces it BEFORE the browser action and,
 // with the ready gate, waits until the person says they are watching. The acknowledgement only orders the steps: it is never
 // evidence of a permission, which is measured in the browser.
+import { monotonicMs } from "../bounded.mjs";
 import { OperatorTimeout } from "../d3-scenarios.mjs";
 import { MATRIX } from "./matrix.mjs";
 
@@ -34,22 +35,38 @@ export function createOperator({
   readyWaitMs = READY_WAIT_MS,
   pollMs = 500,
 }) {
-  const announce = async (line) => {
+  const announce = async (line, meta = {}) => {
     const { gate } = ports;
     // Armed before the instruction, and numbered: an acknowledgement of an earlier instruction never answers this one.
     const step = gate?.arm();
     ports.say(
       gate ? `${line} Quando estiver pronto, confirme com: ready --step ${step} (só então a ação é disparada).` : line,
     );
+    // Durable before anything is triggered: the instruction that was given is part of the evidence.
+    ports.event?.("operator-instruction", { step: step ?? null, scenarioId, gate: Boolean(gate), ...meta });
     if (!gate) return;
-    for (let waited = 0; waited < readyWaitMs; waited += pollMs) {
-      if (await gate.acknowledged(step)) return;
-      await ports.sleep(pollMs);
-    }
-    throw new OperatorTimeout("the person did not confirm readiness within the wait: nothing was triggered");
+    const waitForPerson = async () => {
+      const until = monotonicMs() + readyWaitMs;
+      while (monotonicMs() < until) {
+        if (await gate.acknowledged(step)) {
+          ports.event?.("readiness-acknowledged", { step, scenarioId });
+          return;
+        }
+        await ports.sleep(pollMs);
+      }
+      throw new OperatorTimeout("the person did not confirm readiness within the wait: nothing was triggered");
+    };
+    // The person's time has its own window: it neither consumes the automated budget nor stops the watchdog.
+    if (ports.human) await ports.human(`readiness of step ${step}`, readyWaitMs + 5_000, waitForPerson, meta.action);
+    else await waitForPerson();
   };
   return {
-    beforePermission: ({ origin, expect }) => announce(instruction({ browser, scenarioId, origin, expect })),
+    beforePermission: ({ origin, expect }) =>
+      announce(instruction({ browser, scenarioId, origin, expect }), {
+        origin,
+        expect,
+        action: expect === "DENY" ? "negar permissão" : "permitir acesso",
+      }),
     async afterPermission({ answered }) {
       if (!answered || session.wordingAsked) return;
       session.wordingAsked = true;
@@ -64,9 +81,16 @@ export function createOperator({
 
 /** What the assisted campaign adds to the kit of one scenario: its wait for the native prompt and the person's instructions. */
 export function campaignKitExtras({ browser, promptWaitMs, ports, session }) {
-  return (scenario) => ({
+  return (scenario, run) => ({
     promptWaitMs,
-    operator: createOperator({ browser, scenarioId: scenario.id, ports, session }),
+    // `run` (the scenario's bounded executor, when there is one) supplies the person's bound and the durable events; once the
+    // scenario has ended its `say` and `event` are silent, so an orphaned operation cannot speak for a later scenario.
+    operator: createOperator({
+      browser,
+      scenarioId: scenario.id,
+      ports: { ...ports, human: run?.human, event: run?.event, say: run?.say ?? ports.say },
+      session,
+    }),
   });
 }
 
@@ -82,8 +106,10 @@ export function fileGate({ file, exists, read, remove }) {
     acknowledged(wanted) {
       if (!exists(file)) return false;
       const given = read(file).trim();
+      // Only an acknowledgement of THIS instruction is consumed: a late one for another step is left for its own.
+      if (given !== String(wanted)) return false;
       remove(file);
-      return given === String(wanted);
+      return true;
     },
   };
 }

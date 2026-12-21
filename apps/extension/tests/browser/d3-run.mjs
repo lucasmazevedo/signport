@@ -9,6 +9,7 @@
 //     scenario is listed as unavailable (with the reason) and is NOT in the passed count;
 //   - an exception inside a scenario is a failed scenario, with a bounded message;
 //   - the human tier is listed, never executed.
+import { InfrastructureTimeout, LIMITS } from "./bounded.mjs";
 import { deferredEntry, deferredScenarios, executedScenarios, GRANT_MODE } from "./d3-deferred.mjs";
 import { D3_AUTO, D3_GRANTED, HUMAN, SUITES } from "./d3-scenarios.mjs";
 
@@ -24,7 +25,7 @@ export const FAILURE_CLASSES = Object.freeze([
   "product-assertion",
 ]);
 
-export function createChecker() {
+export function createChecker({ onSub } = {}) {
   const failures = [];
   const classes = new Set();
   const subchecks = [];
@@ -84,6 +85,8 @@ export function createChecker() {
       } catch (error) {
         entry.status = "failed";
         throw error;
+      } finally {
+        onSub?.({ ...entry });
       }
     },
     classification: () => FAILURE_CLASSES.find((kind) => classes.has(kind)) ?? null,
@@ -117,7 +120,7 @@ export async function runD3(ctx) {
   const began = now();
   evidence.observations = {};
   evidence.unavailable = [];
-  evidence.grant = "unknown";
+  evidence.grant = ctx.initialGrant ?? "unknown";
   if (mode === "limited") {
     evidence.grant = "not-attempted";
     evidence.deferred = deferredScenarios(fullAuto, granted).map((scenario) => deferredEntry(ctx.target, scenario));
@@ -146,14 +149,18 @@ export async function runD3(ctx) {
   }
 
   async function runOne(scenario, opened) {
-    const t = createChecker();
+    // `run` (optional, see the campaign): the bounded executor, the automated budget and the evidence scope of this scenario.
+    const run = ctx.beginScenario?.(scenario) ?? null;
+    const t = createChecker({ onSub: (entry) => run?.event("subcheck", entry) });
     const observed = {};
     let kit = null;
     let timer;
+    let watch;
     try {
       // A scenario that hit its deadline left an unfinished body in this browser: the browser is restarted first.
       if (opened.dead) {
-        await ctx.reopen(opened);
+        // Reconnect first when the connection is all that is suspect; a restart only when that is not enough.
+        await (ctx.recover ?? ctx.reopen)(opened);
         opened.dead = false;
       }
       // Out of time for this target: the scenario is RECORDED as failed (not run), never dropped and never a success.
@@ -164,28 +171,47 @@ export async function runD3(ctx) {
       });
       if (scenario.registration === "none") await ctx.clearHost(opened);
       else await ctx.registerHost(opened);
-      const build = async () => ({
-        ...(await opened.session.kit()),
-        ...ctx.kitExtras?.(scenario),
-        host: { trace: () => deps.fs.readTrace(opened.space, scenario.id) },
-        observe: (key, value) => {
-          observed[key] = value;
-        },
-      });
+      const build = async () => {
+        const base = await opened.session.kit();
+        return {
+          ...(run ? run.wrap(base) : base),
+          ...ctx.kitExtras?.(scenario, run),
+          host: { trace: () => deps.fs.readTrace(opened.space, scenario.id) },
+          observe: (key, value) => {
+            observed[key] = value;
+          },
+          // A person's wait (a gesture, a native prompt): its own bound, never the automated budget.
+          human: (label, ms, fn, action) => (run ? run.human(label, ms, fn, action) : fn()),
+          event: (kind, data) => run?.event(kind, data),
+        };
+      };
       kit = await build();
       kit.restartBrowser = async () => {
-        await kit.page?.close().catch(() => {});
-        await ctx.reopen(opened);
-        const fresh = await build();
-        Object.assign(kit, fresh, { restartBrowser: kit.restartBrowser });
-        kit.page = await kit.openOptions();
+        const restart = async () => {
+          await kit.page?.close().catch(() => {});
+          await ctx.reopen(opened);
+          const fresh = await build();
+          Object.assign(kit, fresh, { restartBrowser: kit.restartBrowser });
+          // The browser is a new process: the candidate must answer as itself before the scenario continues.
+          await kit.verifyIdentity?.();
+          kit.page = await kit.openOptions();
+        };
+        await (run ? run.ops.run("restartBrowser", LIMITS.browserRestart, restart) : restart());
       };
       kit.page = await kit.openOptions();
       const body = scenario.run(kit, t);
       await Promise.race([
         body,
         new Promise((_resolve, reject) => {
-          timer = deps.clock.setTimeout(() => reject(new Error("scenario exceeded its deadline")), deadlineMs);
+          if (run) {
+            // Only the automated time counts: a person's wait is bounded by its own operation, not by this poll.
+            const poll = () => {
+              if (run.budget.spentMs() > run.budget.automatedMs)
+                return reject(new Error("scenario exceeded its deadline (automated time)"));
+              watch = deps.clock.setTimeout(poll, 1000);
+            };
+            watch = deps.clock.setTimeout(poll, 1000);
+          } else timer = deps.clock.setTimeout(() => reject(new Error("scenario exceeded its deadline")), deadlineMs);
         }),
       ]);
     } catch (error) {
@@ -193,6 +219,11 @@ export async function runD3(ctx) {
         `scenario error: ${String(error?.message ?? error).slice(0, 200)}`,
         error?.kind === "missing-human" ? "missing-human" : "infrastructure",
       );
+      // An operation that never answered leaves work in flight on this connection: the next scenario starts on a fresh one.
+      if (error instanceof InfrastructureTimeout) {
+        opened.dead = true;
+        await opened.session.close().catch(() => {});
+      }
       if (/exceeded its deadline/.test(String(error?.message))) {
         // The orphaned body must not touch the next scenario: close this browser now, reopen it before the next one.
         opened.dead = true;
@@ -200,7 +231,14 @@ export async function runD3(ctx) {
       }
     } finally {
       deps.clock.clearTimeout(timer);
-      await kit?.page?.close().catch(() => {});
+      deps.clock.clearTimeout(watch);
+      // Closing a page must never hold the campaign: it is bounded, and a failure to close is not a result.
+      try {
+        await (run ? run.closeQuietly(() => kit?.page?.close()) : kit?.page?.close());
+      } catch {
+        /* a page that does not close is not a result: the connection is replaced when it matters */
+      }
+      run?.end();
     }
     ctx.record(
       {
@@ -249,10 +287,12 @@ export async function runD3(ctx) {
     if (failures.length > 0 && evidence.grant === "granted") evidence.grant = "inconsistent";
   }
 
-  // 3. The granted tier: one fresh profile each, only when the access was really granted.
+  // 3. The granted tier: one fresh profile each, only when the access was really granted. A diagnostic run that did not
+  // include the probe says so ("not-probed"); every granted scenario still asserts its own grant, so nothing passes unobserved.
+  if (ctx.diagnostic && evidence.grant === "unknown") evidence.grant = "not-probed";
   for (const scenario of mode === "limited" ? [] : granted) {
     if (ctx.stopped()) break;
-    if (evidence.grant !== "granted") {
+    if (evidence.grant !== "granted" && !(ctx.diagnostic && evidence.grant === "not-probed")) {
       evidence.unavailable.push({
         id: `${ctx.target}: ${scenario.id}`,
         suite: scenario.suite,
