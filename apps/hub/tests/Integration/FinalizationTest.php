@@ -514,3 +514,51 @@ it('treats a use that is not reserved at publication as a broken invariant, not 
         DB::update("UPDATE signing_usage SET state = 'captured', settled_at = clock_timestamp()");
     }))->toThrow(LogicException::class);
 });
+
+it('does not fail a valid result when its lease ran out during the step', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid())
+        ->after('read', function () use ($attempt, &$expire): void {
+            if ($expire) {
+                DB::update("UPDATE signing_finalizations SET lease_until = clock_timestamp() - interval '1 second' WHERE attempt_id = ?", [$attempt]);
+            }
+        });
+    $expire = true;
+
+    fzRun($attempt, 1);
+
+    expect(fzState($attempt))->toMatchArray(['published' => false, 'usage' => 'reserved'])
+        ->and(DB::table('signing_finalizations')->where('attempt_id', $attempt)->value('state'))->toBe('validating')
+        ->and(DB::table('signing_finalizations')->where('attempt_id', $attempt)->value('failure_code'))->toBeNull();
+
+    $expire = false;
+    DB::update('UPDATE signing_finalizations SET lease_until = NULL, lease_token = NULL, next_run_at = clock_timestamp() WHERE attempt_id = ?', [$attempt]);
+    fzRun($attempt, 3);
+
+    expect(fzState($attempt)['published'])->toBeTrue();
+});
+
+it('holds the attempt, and keeps the worker alive, when a value the Engine reported breaks a database rule', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))
+        ->script('read', ValidationRead::decided('valid', true, false, true, [], []));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'attempt' => 'reconciliation_required', 'published' => false, 'usage' => 'reserved']);
+});
+
+it('settles nothing as failed when the attempt was held while an invalid answer came in', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))
+        ->script('read', ValidationRead::decided('invalid', false, true, true, [], []))
+        ->after('read', function () use ($attempt): void {
+            DB::update("UPDATE signing_attempts SET status = 'reconciliation_required', integrity_hold = true, state_version = state_version + 1 WHERE id = ?", [$attempt]);
+        });
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['attempt' => 'reconciliation_required', 'published' => false])
+        ->and(DB::table('signing_finalizations')->where('attempt_id', $attempt)->value('state'))->not->toBe('failed')
+        ->and(DB::table('outbox_events')->where('kind', 'signature.failed')->count())->toBe(0);
+});

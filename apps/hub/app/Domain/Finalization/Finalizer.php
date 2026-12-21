@@ -121,11 +121,21 @@ final readonly class Finalizer
 
                 return;
             }
-            $continue = match ($state->string('state')) {
-                'admitted' => $this->complete($work, $state),
-                'completed' => $this->copyAndAsk($work, $state),
-                default => $this->validate($work, $state),
-            };
+            try {
+                $continue = match ($state->string('state')) {
+                    'admitted' => $this->complete($work, $state),
+                    'completed' => $this->copyAndAsk($work, $state),
+                    default => $this->validate($work, $state),
+                };
+            } catch (QueryException $refused) {
+                // A value the Engine reported broke a database rule (a check or a trigger): the attempt is held, the worker lives.
+                if (! in_array($refused->getCode(), ['23001', '23514'], true)) {
+                    throw $refused;
+                }
+                $this->hold($work, 'engine_value_refused');
+
+                return;
+            }
             if (! $continue) {
                 $this->release($work);
 
@@ -362,7 +372,18 @@ final readonly class Finalizer
             throw $refused;
         }
 
-        return $published ? false : $this->settleIneligible($work, $this->ineligible($work) ?? 'attempt_ended');
+        if ($published) {
+            return false;
+        }
+        $reason = $this->ineligible($work);
+        if ($reason !== null) {
+            return $this->settleIneligible($work, $reason);
+        }
+        // Nothing ended the attempt: the lease ran out mid-step (try again under a fresh claim) or the stored report is not
+        // the valid one that was read (an Engine contradiction: held). A valid result is never settled as failed here.
+        $alive = $this->database->selectOne('SELECT 1 FROM signing_finalizations WHERE tenant_id = ? AND attempt_id = ? AND lease_token = ? AND lease_until > clock_timestamp()', [$work->tenantId, $work->attemptId, $work->token]);
+
+        return $alive === null ? $this->later($work, 2) : $this->hold($work, 'publication_not_eligible');
     }
 
     /** The reason this attempt can no longer be finalized, read under its lock; null while it still can. */
@@ -419,6 +440,11 @@ final readonly class Finalizer
         $this->inDecision(function () use ($work, $code, $event): void {
             $this->database->select('SELECT 1 FROM signing_requests r JOIN signing_attempts a ON a.tenant_id = r.tenant_id AND a.signing_request_id = r.id WHERE a.tenant_id = ? AND a.id = ? FOR SHARE OF r', [$work->tenantId, $work->attemptId]);
             $this->database->select('SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE', [$work->tenantId, $work->attemptId]);
+            $live = $this->database->selectOne("SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND id = ? AND status = 'signing' AND NOT integrity_hold", [$work->tenantId, $work->attemptId]);
+            if ($live === null) {
+                // Held or ended meanwhile: nothing is failed here; the next look settles it as ineligible.
+                return;
+            }
             $closed = $this->database->update(
                 "UPDATE signing_finalizations SET state = 'failed', failure_code = ?, lease_token = NULL, lease_until = NULL WHERE tenant_id = ? AND attempt_id = ? AND lease_token = ? AND state IN ('admitted', 'completed', 'validating')",
                 [$code, $work->tenantId, $work->attemptId, $work->token],
