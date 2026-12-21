@@ -64,6 +64,7 @@ export const t = {
     comingSoon: "Em breve",
   },
   home: {
+    signatures: "Suas assinaturas",
     title: "Início",
     welcome: (name: string) => `Olá, ${name}`,
     workspace: "Espaço de trabalho",

@@ -179,3 +179,23 @@ it('reads the state without changing anything, and never caches it', function ()
         ->and((string) $response->headers->get('Cache-Control'))->toContain('no-store')
         ->and([DB::table('signing_attempts')->where('id', $attempt)->value('state_version'), DB::table('audit_events')->count(), DB::table('signing_finalizations')->value('state')])->toBe($before);
 });
+
+it('counts real signatures on the start page, for the signer and for the sender', function (): void {
+    Finalized::published();
+
+    foreach (['bia@example.test', 'ana@example.test'] as $email) {
+        rsSignIn($email);
+        expect(rsPage('/')['signatureCounts'])->toBe(['pending' => 0, 'processing' => 0, 'done' => 1, 'problem' => 0]);
+    }
+    rsSignIn('caio@example.test');
+    expect(rsPage('/')['signatureCounts'])->toBe(['pending' => 0, 'processing' => 0, 'done' => 0, 'problem' => 0]);
+});
+
+it('lists the result state of each signature, and the signed one under Concluídas for both parties', function (): void {
+    Finalized::published();
+    rsSignIn('bia@example.test');
+    $props = rsPage('/assinaturas');
+    expect(array_column([...$props['pending'], ...$props['history']], 'resultState'))->toBe(['signed']);
+    rsSignIn('ana@example.test');
+    expect(array_column(rsPage('/assinaturas')['sent'], 'resultState'))->toBe(['signed']);
+});

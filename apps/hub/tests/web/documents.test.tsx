@@ -397,6 +397,28 @@ describe("home", () => {
     expect(screen.getByText("Nenhum documento ainda")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Enviar documento" })).toBeInTheDocument();
   });
+
+  it("shows signature counts only when there is something to count", () => {
+    const { rerender } = render(
+      <Home
+        recent={[]}
+        counts={{ open: 0, archived: 0 }}
+        limits={{ maxBytes: LIMIT }}
+        signatureCounts={{ pending: 0, processing: 0, done: 0, problem: 0 }}
+      />,
+    );
+    expect(screen.queryByText("Suas assinaturas")).toBeNull();
+    rerender(
+      <Home
+        recent={[]}
+        counts={{ open: 0, archived: 0 }}
+        limits={{ maxBytes: LIMIT }}
+        signatureCounts={{ pending: 1, processing: 2, done: 3, problem: 4 }}
+      />,
+    );
+    expect(screen.getByText("Suas assinaturas")).toBeInTheDocument();
+    expect(screen.getByText("Com problema").nextSibling).toHaveTextContent("4");
+  });
 });
 
 describe("pdf engine limits", () => {
