@@ -56,6 +56,7 @@ final readonly class Finalizer
         private SignedArtifactStorage $storage,
         private FinalizationEngine $engine,
         private Publication $publication,
+        private HolderPolicy $holder,
         private Outbox $outbox,
     ) {}
 
@@ -343,8 +344,16 @@ final readonly class Finalizer
         } catch (StorageProblem) {
             return $this->hold($work, 'artifact_mismatch');
         }
+        // The holder policy decides before anything becomes reachable; without its evidence nothing is published.
+        $verdict = $this->holder->evaluate($work->tenantId, $work->attemptId);
+        if ($verdict === HolderVerdict::Missing) {
+            return $this->hold($work, 'holder_policy_missing');
+        }
+        if ($verdict === HolderVerdict::Mismatch) {
+            return $this->failAttempt($work, 'holder_mismatch', AuditEvent::SignatureFailed);
+        }
         try {
-            $published = $this->publication->publish($work->tenantId, $work->attemptId, $work->token);
+            $published = $this->publication->publish($work->tenantId, $work->attemptId, $work->token, $verdict->value);
         } catch (QueryException $refused) {
             // The database refused: a condition changed after the last look. The attempt is held, not published.
             if (in_array($refused->getCode(), ['23001', '23514'], true)) {

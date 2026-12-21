@@ -14,7 +14,9 @@ use App\Domain\Documents\ApplicationDocumentPolicy;
 use App\Domain\Engine\EngineObservations;
 use App\Domain\Engine\EngineTiming;
 use App\Domain\Finalization\FinalizationEngine;
+use App\Domain\Finalization\HolderPolicy;
 use App\Domain\Finalization\UnconfiguredFinalizationEngine;
+use App\Domain\Finalization\UnimplementedHolderPolicy;
 use App\Domain\Installation\IdentityConfiguration;
 use App\Domain\Installation\IdentityUnavailable;
 use App\Domain\Installation\InstallationGate;
@@ -99,6 +101,7 @@ final class SignPortServiceProvider extends ServiceProvider
         ));
 
         $this->app->bind(FinalizationEngine::class, UnconfiguredFinalizationEngine::class);
+        $this->app->bind(HolderPolicy::class, UnimplementedHolderPolicy::class);
 
         // MVP-5: the Hub's private copy of signed artifacts. The Engine reads and writes only the shared directory; this
         // one is the Hub's alone. The Engine's exported artifacts are read from where the Engine writes them.

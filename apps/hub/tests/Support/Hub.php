@@ -32,6 +32,12 @@ final class Hub
         mkdir("$directory/signed", 0700);
         mkdir("$directory/engine", 0700);
         $hub = new self($directory);
+        // A test that forgets destroy(), or dies, still leaves nothing behind: only this fixture's own directory goes.
+        register_shutdown_function(static function () use ($hub): void {
+            if (is_dir($hub->directory)) {
+                $hub->destroy();
+            }
+        });
         foreach ($hub->settings() as $name => $value) {
             config()->set("signport.$name", $value);
         }

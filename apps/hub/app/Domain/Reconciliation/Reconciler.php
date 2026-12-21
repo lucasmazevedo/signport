@@ -225,11 +225,13 @@ final readonly class Reconciler
     {
         $due = $this->database->select(
             'SELECT p.attempt_id FROM engine_preparations p JOIN signing_attempts a ON a.tenant_id = p.tenant_id AND a.id = p.attempt_id '
-            ."WHERE p.request_material_enc IS NOT NULL AND a.status IN ('failed', 'cancelled', 'expired') "
+            ."WHERE p.request_material_enc IS NOT NULL AND a.status IN ('failed', 'cancelled', 'expired', 'signed') "
             .'AND a.expires_at <= clock_timestamp() - make_interval(days => ?) '
             ."AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.target_type = 'attempt' AND e.target_id = a.id::text "
-            ."AND e.event_type IN ('attempt.failed', 'attempt.cancelled', 'attempt.expired') "
-            .'AND e.occurred_at > clock_timestamp() - make_interval(days => ?)) ORDER BY a.expires_at LIMIT '.self::BATCH,
+            ."AND e.event_type IN ('attempt.failed', 'attempt.cancelled', 'attempt.expired', 'signature.published') "
+            .'AND e.occurred_at > clock_timestamp() - make_interval(days => ?)) '
+            // Nothing that an unresolved incident of the attempt could still need.
+            ."AND NOT EXISTS (SELECT 1 FROM engine_integrity_incidents i WHERE i.attempt_id = a.id AND i.status <> 'cleared') ORDER BY a.expires_at LIMIT ".self::BATCH,
             [self::MATERIAL_DAYS, self::MATERIAL_DAYS],
         );
         foreach ($due as $found) {

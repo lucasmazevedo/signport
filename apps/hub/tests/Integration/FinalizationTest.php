@@ -11,6 +11,9 @@ use App\Domain\Engine\StartAttempt;
 use App\Domain\Finalization\CompletionResult;
 use App\Domain\Finalization\FinalizationEngine;
 use App\Domain\Finalization\Finalizer;
+use App\Domain\Finalization\HolderPolicy;
+use App\Domain\Finalization\HolderVerdict;
+use App\Domain\Finalization\UnimplementedHolderPolicy;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
 use App\Domain\LocalAuthorization\ConsumeAuthorization;
@@ -331,10 +334,9 @@ it('refuses a result after the attempt ended and keeps the expiry from abandonin
 });
 
 it('ends an expired request and lets the database release its use, once', function (): void {
-    $other = Invited::people();
-    [$request] = $other->invite(days: 1);
+    [$request] = $this->p->invite(days: 1, email: 'cai@example.test');
     DB::unprepared('ALTER TABLE application_signing_requests DISABLE TRIGGER USER');
-    DB::update("UPDATE application_signing_requests SET expires_at = clock_timestamp() - interval '1 second' WHERE request_id = ?", [$request]);
+    DB::update("UPDATE application_signing_requests SET created_at = clock_timestamp() - interval '2 seconds', expires_at = clock_timestamp() - interval '1 second' WHERE request_id = ?", [$request]);
     DB::unprepared('ALTER TABLE application_signing_requests ENABLE TRIGGER USER');
 
     expect(app(Entitlements::class)->releaseExpired())->toBe(1)
@@ -359,9 +361,69 @@ it('ends an expired request and lets the database release its use, once', functi
 it('keeps the use of an expired request that still has an attempt in flight', function (): void {
     $attempt = fzAdmitted();
     DB::unprepared('ALTER TABLE application_signing_requests DISABLE TRIGGER USER');
-    DB::update("UPDATE application_signing_requests SET expires_at = clock_timestamp() - interval '1 second' WHERE request_id = ?", [$this->request]);
+    DB::update("UPDATE application_signing_requests SET created_at = clock_timestamp() - interval '2 seconds', expires_at = clock_timestamp() - interval '1 second' WHERE request_id = ?", [$this->request]);
     DB::unprepared('ALTER TABLE application_signing_requests ENABLE TRIGGER USER');
 
     expect(app(Entitlements::class)->releaseExpired())->toBe(0)
         ->and(fzState($attempt))->toMatchArray(['request' => 'open', 'usage' => 'reserved']);
+});
+
+it('records that the holder check did not run when a sandbox result is published', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+
+    fzRun($attempt);
+
+    $details = DB::table('audit_events')->where('event_type', 'signature.published')->where('target_id', $attempt)->value('details');
+    expect(fzState($attempt)['attempt'])->toBe('signed')
+        ->and(json_decode((string) $details, true)['reason'])->toBe('holder_sandbox_not_enforced');
+});
+
+it('does not publish without holder evidence when the policy applies, and ends the attempt on a mismatch', function (HolderVerdict $verdict, string $finalization, string $attemptStatus): void {
+    app()->instance(HolderPolicy::class, new class($verdict) implements HolderPolicy
+    {
+        public function __construct(private HolderVerdict $verdict) {}
+
+        public function evaluate(string $tenantId, string $attemptId): HolderVerdict
+        {
+            return $this->verdict;
+        }
+    });
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => $finalization, 'attempt' => $attemptStatus, 'published' => false, 'request' => 'open', 'usage' => 'reserved']);
+})->with([
+    'evidence missing' => [HolderVerdict::Missing, 'held', 'reconciliation_required'],
+    'mismatch' => [HolderVerdict::Mismatch, 'failed', 'failed'],
+]);
+
+it('answers missing outside development and testing, whatever the configuration', function (): void {
+    config(['signport.operating_mode' => 'production']);
+
+    expect(app(UnimplementedHolderPolicy::class)->evaluate($this->p->owner->tenantId, 'x'))->toBe(HolderVerdict::Missing);
+});
+
+it('lets the terminal cleanup reach a signed attempt and no other', function (): void {
+    $attempt = fzAdmitted();
+    $clean = function () use ($attempt): ?string {
+        try {
+            DB::transaction(fn () => DB::select('SELECT signport_cleanup_request_material(?)', [$attempt]));
+        } catch (QueryException $e) {
+            return (string) $e->getCode();
+        }
+
+        return null;
+    };
+    expect($clean())->toBe('23001')
+        ->and(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('request_material_enc'))->not->toBeNull();
+
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+    fzRun($attempt);
+
+    expect(fzState($attempt)['attempt'])->toBe('signed')->and($clean())->toBeNull()
+        ->and(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('request_material_enc'))->toBeNull()
+        ->and(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('preparation_id'))->not->toBeNull();
 });

@@ -40,14 +40,14 @@ final readonly class Publication
     ) {}
 
     /** @return bool false when a condition no longer holds and nothing was changed */
-    public function publish(string $tenantId, string $attemptId, string $leaseToken): bool
+    public function publish(string $tenantId, string $attemptId, string $leaseToken, string $holder): bool
     {
         $installation = $this->identity->current();
         if ($installation->serviceState !== ServiceState::Serving) {
             return false;
         }
 
-        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $leaseToken, $installation): bool {
+        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $leaseToken, $holder, $installation): bool {
             $scope = [$tenantId, $attemptId];
             $request = $this->database->selectOne(
                 'SELECT r.id, r.status, r.document_version_id FROM signing_requests r JOIN signing_attempts a ON a.tenant_id = r.tenant_id AND a.signing_request_id = r.id '
@@ -100,7 +100,7 @@ final readonly class Publication
                 throw new LogicException('a publication changes exactly its own rows');
             }
             $this->capture($tenantId, $requestRow->string('id'));
-            $this->audit->record(AuditEvent::SignaturePublished, ActorType::System, $attemptId, [], null, $tenantId);
+            $this->audit->record(AuditEvent::SignaturePublished, ActorType::System, $attemptId, ['reason' => 'holder_'.$holder], null, $tenantId);
             $this->outbox->enqueueHeld('signature.signed', 'signature.signed:'.$attemptId, [
                 'tenant_id' => $tenantId, 'request_id' => $requestRow->string('id'), 'attempt_id' => $attemptId,
             ]);
