@@ -45,6 +45,30 @@ internal sealed class Installation : IDisposable
         return $"{input}.{Base64Url.EncodeToString(signature)}";
     }
 
+    /// <summary>A selection authorization (ADR-0022) signed by this installation: its own type, and the header may be overridden.</summary>
+    public string SignSelection(JsonNode claims, string? kid = null, string typ = "signport-local-selection+jwt")
+    {
+        string header = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(
+            $$"""{"alg":"ES256","typ":"{{typ}}","kid":"{{kid ?? Jwk.Kid}}"}"""));
+        string input = $"{header}.{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(claims.ToJsonString()))}";
+        byte[] signature = key.SignData(
+            Encoding.ASCII.GetBytes(input), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        return $"{input}.{Base64Url.EncodeToString(signature)}";
+    }
+
+    /// <summary>The claims of a selection authorization of this installation, valid at <see cref="Vectors.Now"/> (120 seconds of life).</summary>
+    public JsonNode SelectionClaims()
+    {
+        JsonNode claims = JsonNode.Parse(Vectors.Fixture("authorization", "selection-claims.cases.json"))!["valid"]![0]!["data"]!.DeepClone();
+        claims["iss"] = Issuer;
+        claims["origin"] = Issuer;
+        claims["instance_id"] = InstanceId;
+        claims["iat"] = Vectors.Now - 30;
+        claims["nbf"] = Vectors.Now - 30;
+        claims["exp"] = Vectors.Now + 90;
+        return claims;
+    }
+
     /// <summary>Claims of this installation, valid at <see cref="Vectors.Now"/> for the given certificate.</summary>
     public JsonNode Claims(string certificateSha256)
     {

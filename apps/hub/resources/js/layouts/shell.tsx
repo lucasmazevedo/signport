@@ -1,7 +1,7 @@
 import { Head, Link, router, usePage } from "@inertiajs/react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, LogOut, type LucideIcon, Menu as MenuIcon, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { brand } from "@/brand";
 import { t } from "@/i18n/pt-BR";
 import { cn } from "@/lib/cn";
@@ -96,6 +96,39 @@ function UserMenu() {
   );
 }
 
+/** A visible sign that the next page is on its way. Inertia's own bar injects a style element, which the CSP refuses. */
+function Loading() {
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      clearTimeout(timer);
+      setBusy(false);
+    };
+    // Shown only when a visit takes long enough to be noticed.
+    const offStart = router.on?.("start", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setBusy(true), 200);
+    });
+    const offFinish = router.on?.("finish", stop);
+    return () => {
+      offStart?.();
+      offFinish?.();
+      clearTimeout(timer);
+    };
+  }, []);
+  return (
+    <div role="status" aria-live="polite" className={cn("fixed inset-x-0 top-0 z-50", !busy && "sr-only")}>
+      {busy ? (
+        <>
+          <span aria-hidden className="block h-1 animate-pulse bg-brand" />
+          <span className="sr-only">{t.signatures.loading}</span>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export function Shell({
   title,
   nav,
@@ -119,6 +152,7 @@ export function Shell({
       >
         {t.common.skipToContent}
       </a>
+      <Loading />
       {page.props.development ? <DevBanner /> : null}
       <div className="flex flex-1">
         <aside className="hidden w-64 shrink-0 flex-col border-r border-line bg-surface px-3 py-4 lg:flex">
