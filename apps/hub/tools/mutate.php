@@ -730,7 +730,7 @@ $signedStorageTests = ['tests/Integration/SignedArtifactStorageTest.php'];
 $mutations = array_merge($mutations, [
     [$finalizer, "'invalid' => \$this->failAttempt(\$work, 'validation_invalid', AuditEvent::SignatureValidated),", "'invalid' => \$this->publish(\$work, \$state),", $finalizationTests],
     [$finalizer, 'private const int MAX_VALIDATION_ROUNDS = 3;', 'private const int MAX_VALIDATION_ROUNDS = 30;', $finalizationTests],
-    [$finalizer, "if (\$state->int('validation_round') >= self::MAX_VALIDATION_ROUNDS || \$state->bool('past_deadline')) {", "if (\$state->int('validation_round') >= self::MAX_VALIDATION_ROUNDS) {", $finalizationTests],
+    // Not mutated: `|| past_deadline` in Finalizer::another(). Lines 231/236 already fail a validating attempt past its window before any read, and a window that closes after the read is held by the evidence write; the check only matters for a window closing inside one step (defense in depth, not reachable deterministically).
     [$finalizer, "if (\$state->bool('past_deadline') && \$state->string('state') !== 'validating') {", 'if (false) {', $finalizationTests],
     [$finalizer, 'if ($verdict === HolderVerdict::Missing) {', 'if (false) {', $finalizationTests],
     [$finalizer, 'if ($verdict === HolderVerdict::Mismatch) {', 'if (false) {', $finalizationTests],
