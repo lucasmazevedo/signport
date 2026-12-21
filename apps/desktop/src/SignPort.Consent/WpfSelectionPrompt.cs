@@ -107,12 +107,18 @@ public sealed class WpfSelectionPrompt(nint owner, TimeSpan? enableDelay = null)
         content.Children.Add(Text(SelectionText.Disclosure(request), FontWeights.Normal, new Thickness(0, 12, 0, 4)));
         content.Children.Add(Text(SelectionText.NotSigning, FontWeights.SemiBold, new Thickness(0, 4, 0, 8)));
 
-        var list = new ListBox { MinHeight = 90, MaxHeight = 180 };
+        var list = new ListBox { MinHeight = 90, MaxHeight = 180, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
         AutomationProperties.SetAutomationId(list, OffersId);
         AutomationProperties.SetName(list, SelectionText.OffersName);
         for (int index = 0; index < request.Offers.Count; index++)
         {
-            var item = new ListBoxItem { Content = SelectionText.Offer(request.Offers[index]), Tag = request.Offers[index].Sha256 };
+            // A wrapping text, so that the issuer and the short fingerprint that tell twin offers apart are never pushed off screen.
+            var item = new ListBoxItem
+            {
+                Content = new TextBlock { Text = SelectionText.Offer(request.Offers[index]), TextWrapping = TextWrapping.Wrap },
+                Tag = request.Offers[index].Sha256,
+            };
             AutomationProperties.SetAutomationId(item, OfferId(index));
             list.Items.Add(item);
         }

@@ -57,4 +57,60 @@ public sealed class SelectionArchitectureTests
         Assert.DoesNotContain("selectCertificate", Source("SignPort.Core", "Dispatcher.cs"), StringComparison.Ordinal);
         Assert.DoesNotContain("SelectCertificate", Source("SignPort.Core", "Dispatcher.cs"), StringComparison.Ordinal);
     }
+
+    private static readonly string[] SelectionTypes =
+    [
+        "SelectionService", "WpfSelectionPrompt", "ISelectionPrompt", "ISelectionProvider", "CatalogSelectionProvider", "DisclosureGate",
+        "SelectionCommand", "SelectionOutcome", "SelectionResults", "SelectionText", "SelectionOffer", "SelectionRequest",
+    ];
+
+    private static readonly string[] Owners =
+    [
+        "SignPort.Core/Selection.cs", "SignPort.Core/DisclosureGate.cs", "SignPort.Cryptography/SelectionCertificates.cs", "SignPort.Consent/WpfSelectionPrompt.cs",
+    ];
+
+    [Fact]
+    public void No_product_file_other_than_the_four_owners_names_a_selection_service_type()
+    {
+        string root = Path.Combine(TestData.RepositoryRoot, "apps", "desktop", "src");
+        int scanned = 0;
+        foreach (string file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+        {
+            scanned++;
+            string relative = Path.GetRelativePath(root, file).Replace('\\', '/');
+            if (Owners.Contains(relative))
+            {
+                continue;
+            }
+
+            string text = File.ReadAllText(file);
+            foreach (string type in SelectionTypes)
+            {
+                Assert.False(System.Text.RegularExpressions.Regex.IsMatch(text, $@"\b{type}\b"), $"{relative} names {type}");
+            }
+        }
+
+        Assert.True(scanned > 20, "the scan must cover the product sources");
+        // An owner cannot hand the types to another file through an alias or an initializer that runs at load.
+        foreach (string owner in Owners)
+        {
+            string ownerText = File.ReadAllText(Path.Combine(root, owner));
+            Assert.DoesNotContain("global using", ownerText, StringComparison.Ordinal);
+            Assert.DoesNotContain("ModuleInitializer", ownerText, StringComparison.Ordinal);
+        }
+
+        Assert.All(Owners, owner => Assert.True(File.Exists(Path.Combine(root, owner)), owner));
+    }
+
+    [Fact]
+    public void The_actions_the_dispatcher_serves_never_include_the_selection_action()
+    {
+        string root = Path.Combine(TestData.RepositoryRoot, "apps", "desktop", "src");
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(root, "SignPort.NativeHost"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+        {
+            Assert.DoesNotContain("selectCertificate", File.ReadAllText(file), StringComparison.Ordinal);
+        }
+    }
 }
