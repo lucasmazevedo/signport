@@ -550,7 +550,7 @@ it('does not limit a self-hosted installation', function (): void {
     expect(app(Entitlements::class)->usage($this->context->tenantId))->toBe(2);
 });
 
-it('shows an honest page at the signing link and reads nothing', function (): void {
+it('serves the landing of the signing link without a session and reads nothing', function (): void {
     $version = document($this->token)->latest_version->id;
     $request = requested($this->token, $version);
     DB::enableQueryLog();
@@ -558,8 +558,13 @@ it('shows an honest page at the signing link and reads nothing', function (): vo
     $response = test()->get(Hub::ORIGIN."/sign/{$request->id}");
 
     $response->assertOk()->assertHeader('Referrer-Policy', 'no-referrer');
-    expect($response->getContent())->toContain('ainda não está disponível')->not->toContain('<script')->not->toContain(SIGNER)
-        ->and($response->headers->get('Content-Security-Policy'))->toStartWith("default-src 'none'")
+    preg_match('#<script>(.*)</script>#s', (string) $response->getContent(), $script);
+    $policy = (string) $response->headers->get('Content-Security-Policy');
+    expect($response->getContent())->toContain('Convite para assinar')->not->toContain(SIGNER)->not->toContain('src=')
+        ->and($policy)->toStartWith("default-src 'none'")
+        // Exactly this one script and nothing from elsewhere; the fragment leaves the address bar before anything is sent.
+        ->toContain("script-src 'sha256-".base64_encode(hash('sha256', $script[1], true))."'")->toContain("connect-src 'self'")
+        ->and(strpos($script[1], 'history.replaceState'))->toBeLessThan(strpos($script[1], 'fetch('))
         // Only the deployment check of every request: nothing about this or any request is looked up.
         ->and(array_column(DB::getQueryLog(), 'query'))->toBe(['SELECT deployment FROM deployment_record'])
         ->and($response->headers->getCookies())->toBe([])

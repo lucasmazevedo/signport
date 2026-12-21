@@ -6,9 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Consentimento — SignPort</title>
+<style>{!! \App\Http\Middleware\PageSecurity::STYLE !!}</style>
 </head>
 <body>
 <main>
+<p><a href="/assinaturas">← Minhas assinaturas</a></p>
 <h1>Consentimento para assinatura</h1>
 <p>Instância: {{ $manifest['instance']['name'] }} ({{ $manifest['instance']['origin'] }})</p>
 <p>Finalidade: {{ $manifest['purpose'] }}</p>
