@@ -77,7 +77,7 @@ public sealed class SelectionTextTests
     {
         string text = SelectionText.Offer(Request(SelectionPurpose.Identify).Offers[0]);
 
-        Assert.Equal("TITULAR SINTETICO — válido até 30/06/2027", text);
+        Assert.Equal("TITULAR SINTETICO — emitido por EMISSOR SINTETICO — válido até 30/06/2027 — impressão digital AAAA AAAA", text);
     }
 
     [Fact]
