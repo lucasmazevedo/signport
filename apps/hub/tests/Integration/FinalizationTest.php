@@ -11,12 +11,14 @@ use App\Domain\Finalization\FinalizationEngine;
 use App\Domain\Finalization\Finalizer;
 use App\Domain\Finalization\HolderPolicy;
 use App\Domain\Finalization\HolderVerdict;
+use App\Domain\Finalization\Publication;
 use App\Domain\Finalization\UnimplementedHolderPolicy;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\PublicApi\Entitlements;
+use App\Domain\PublicApi\RequestStatus;
 use App\Domain\Signatures\HostedInvitation;
 use App\Domain\Tenancy\Actor;
 use App\Infrastructure\Storage\SignedArtifactStorage;
@@ -392,4 +394,123 @@ it('lets the terminal cleanup reach a signed attempt and no other', function ():
     expect(fzState($attempt)['attempt'])->toBe('signed')->and($clean())->toBeNull()
         ->and(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('request_material_enc'))->toBeNull()
         ->and(DB::table('engine_preparations')->where('attempt_id', $attempt)->value('preparation_id'))->not->toBeNull();
+});
+
+function fzAgeDeadline(string $attempt): void
+{
+    DB::unprepared('ALTER TABLE signing_finalizations DISABLE TRIGGER USER');
+    DB::update("UPDATE signing_finalizations SET finalization_deadline = clock_timestamp() - interval '1 second' WHERE attempt_id = ?", [$attempt]);
+    DB::unprepared('ALTER TABLE signing_finalizations ENABLE TRIGGER USER');
+}
+
+it('holds an admitted result past its window without asking the Engine anything', function (): void {
+    $attempt = fzAdmitted();
+    fzAgeDeadline($attempt);
+
+    fzRun($attempt);
+
+    expect($this->fake->count('complete'))->toBe(0)
+        ->and(fzState($attempt))->toMatchArray(['finalization' => 'held', 'attempt' => 'reconciliation_required', 'published' => false]);
+});
+
+it('stops asking for another validation round once the window is gone', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', ValidationRead::decided('indeterminate', false, true, true, [], []))
+        ->after('start', fn () => fzAgeDeadline($attempt));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'failed', 'failure' => 'validation_indeterminate', 'attempt' => 'failed', 'published' => false])
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBeLessThanOrEqual(1);
+});
+
+it('holds the attempt when the stored copy is not the bytes the Engine reported', function (): void {
+    $attempt = fzAdmitted();
+    $tenant = $this->p->owner->tenantId;
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid())
+        ->after('read', function () use ($tenant, $attempt): void {
+            $path = $this->hub->path('signed')."/signed/$tenant/$attempt.pdf";
+            chmod($path, 0600);
+            file_put_contents($path, "%PDF-1.7\nTAMPERED synthetic signed artifa\n");
+        });
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'attempt' => 'reconciliation_required', 'published' => false, 'usage' => 'reserved']);
+});
+
+it('answers missing for a mode that is neither development nor testing, even when the mode itself is usable', function (): void {
+    foreach (['prealpha', 'production'] as $mode) {
+        config(['signport.operating_mode' => $mode]);
+        expect(app(UnimplementedHolderPolicy::class)->evaluate($this->p->owner->tenantId, 'x'))->toBe(HolderVerdict::Missing, $mode);
+    }
+});
+
+it('maps a closed request to the public status signed and nothing else to it', function (): void {
+    expect(RequestStatus::of('closed', false, null))->toBe('signed')
+        ->and(RequestStatus::of('open', false, 'signing', 'validating'))->toBe('validating')
+        ->and(RequestStatus::of('open', false, null, null, 'validation_indeterminate'))->toBe('validation_indeterminate')
+        ->and(RequestStatus::of('open', false, null, null, 'validation_invalid'))->toBe('failed');
+});
+
+/** Brings an attempt to a leased, validated-as-valid state and calls the publication itself, as a worker that lost a race would. */
+function fzPublishUnder(callable $violate): array
+{
+    $test = test();
+    $attempt = fzAdmitted();
+    $test->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', ValidationRead::running());
+    fzRun($attempt, 4);
+    $tenant = $test->p->owner->tenantId;
+    $token = (string) Str::uuid7();
+    DB::update("UPDATE signing_finalizations SET lease_token = ?, lease_until = clock_timestamp() + interval '60 seconds' WHERE attempt_id = ?", [$token, $attempt]);
+    $installation = DB::selectOne('SELECT restore_epoch FROM installation');
+    DB::table('validation_reports')->insert([
+        'tenant_id' => $tenant, 'attempt_id' => $attempt, 'round' => 1, 'validation_id' => 'val_1', 'artifact_sha256' => (string) DB::table('signing_finalizations')->where('attempt_id', $attempt)->value('artifact_sha256'),
+        'expected_policy' => (string) DB::table('signing_requests')->value('policy'), 'expected_certificate_sha256' => (string) DB::table('signing_attempts')->where('id', $attempt)->value('certificate_sha256'),
+        'execution_status' => 'completed', 'decision' => 'valid', 'signature_valid' => true, 'certificate_bound' => true, 'policy_passed' => true, 'dimensions' => '{}', 'reason_codes' => '{}',
+    ]);
+    unset($installation);
+    DB::beginTransaction();
+    try {
+        $violate($attempt, $tenant);
+        $result = app(Publication::class)->publish($tenant, $attempt, $token, 'sandbox_not_enforced');
+        $state = fzState($attempt);
+    } finally {
+        DB::rollBack();
+    }
+
+    return [$result, $state];
+}
+
+it('refuses at publication itself each condition that stopped holding, changing nothing', function (string $name, Closure $violate): void {
+    [$result, $state] = fzPublishUnder($violate);
+
+    expect($result)->toBeFalse($name)->and($state['published'])->toBeFalse()->and($state['attempt'])->toBe('signing')->and($state['usage'])->toBe('reserved');
+})->with([
+    'integrity hold' => ['hold', fn (string $a) => DB::update('UPDATE signing_attempts SET integrity_hold = true WHERE id = ?', [$a])],
+    'request not open' => ['cancelled', function (string $a): void {
+        DB::unprepared('ALTER TABLE signing_requests DISABLE TRIGGER USER');
+        DB::update("UPDATE signing_requests SET status = 'cancelled'");
+    }],
+    'open incident' => ['incident', fn (string $a, string $t) => app(AttemptOutcomes::class)->openIncident($t, $a, 'test_incident')],
+    'report not valid' => ['report', function (): void {
+        DB::unprepared('ALTER TABLE validation_reports DISABLE TRIGGER USER');
+        DB::update("UPDATE validation_reports SET decision = 'invalid'");
+    }],
+    'restore epoch moved' => ['epoch', function (string $a): void {
+        DB::unprepared('SET LOCAL session_replication_role = replica');
+        DB::update('UPDATE signing_attempts SET restore_epoch = restore_epoch + 1 WHERE id = ?', [$a]);
+        DB::update('UPDATE engine_preparations SET restore_epoch = restore_epoch + 1 WHERE attempt_id = ?', [$a]);
+    }],
+    'installation recovering' => ['recovering', function (): void {
+        DB::unprepared('SET LOCAL session_replication_role = replica');
+        DB::update("UPDATE installation SET service_state = 'recovering', recovery_id = uuidv7()");
+    }],
+]);
+
+it('treats a use that is not reserved at publication as a broken invariant, not as a capture', function (): void {
+    expect(fn () => fzPublishUnder(function (): void {
+        DB::unprepared('SET LOCAL session_replication_role = replica');
+        DB::update("UPDATE signing_usage SET state = 'captured', settled_at = clock_timestamp()");
+    }))->toThrow(LogicException::class);
 });

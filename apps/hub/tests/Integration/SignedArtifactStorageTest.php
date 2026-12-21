@@ -79,3 +79,17 @@ it('sweeps only its own old temporary files', function (): void {
         ->and(file_exists($old))->toBeFalse()->and(file_exists($fresh))->toBeTrue()
         ->and(file_exists($directory.'/'.$this->attempt.'.pdf'))->toBeTrue()->and(file_exists($directory.'/notes.tmp'))->toBeTrue();
 });
+
+it('refuses to read bytes of the right size but another content, and a size beyond the limit', function (): void {
+    $this->storage->copyFromEngine($this->engineRef, $this->ref, $this->sha, strlen($this->bytes));
+    $path = $this->dir.'/hub/'.$this->ref;
+    $same = str_repeat('x', strlen($this->bytes));
+    chmod($path, 0600);
+    file_put_contents($path, $same);
+
+    expect(fn () => $this->storage->read($this->ref, $this->sha, strlen($this->bytes)))->toThrow(StorageProblem::class);
+
+    $big = new SignedArtifactStorage($this->dir.'/hub', $this->dir.'/engine', $this->dir.'/repo', 8);
+    file_put_contents($path, $this->bytes);
+    expect(fn () => $big->read($this->ref, $this->sha, strlen($this->bytes)))->toThrow(StorageProblem::class);
+});
