@@ -22,8 +22,8 @@ public sealed class SelectionWindowTests
         purpose, "https://app.example.invalid", "https://app.example.invalid", purpose == SelectionPurpose.Signing ? "Contrato de teste" : null,
         lifetime ?? TimeSpan.FromSeconds(60),
         [
-            new SelectionOffer(FirstSha, "PRIMEIRO TITULAR SINTETICO", new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc), "RSA"),
-            new SelectionOffer(SecondSha, "SEGUNDO TITULAR SINTETICO", new DateTime(2028, 1, 31, 0, 0, 0, DateTimeKind.Utc), "RSA"),
+            new SelectionOffer(FirstSha, "PRIMEIRO TITULAR SINTETICO", "EMISSOR SINTETICO", new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc), "RSA"),
+            new SelectionOffer(SecondSha, "SEGUNDO TITULAR SINTETICO", "EMISSOR SINTETICO", new DateTime(2028, 1, 31, 0, 0, 0, DateTimeKind.Utc), "RSA"),
         ]);
 
     [Theory]
