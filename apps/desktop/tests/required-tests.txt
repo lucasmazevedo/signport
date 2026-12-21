@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The test classes whose silent removal or emptying must fail the build (RequiredTestInventoryTests).
+# Format: <path under apps/desktop/tests> <class name> <minimum number of [Fact] and [Theory] methods>
+# A count may grow freely; lowering or removing a line is a reviewed change.
+SignPort.Core.Tests/ArchitectureTests.cs ArchitectureTests 10
+SignPort.Core.Tests/SelectionArchitectureTests.cs SelectionArchitectureTests 6
+SignPort.Core.Tests/SelectionServiceTests.cs SelectionServiceTests 29
+SignPort.Core.Tests/SelectionVerifierTests.cs SelectionVerifierTests 21
+SignPort.Core.Tests/SelectionCertificatesTests.cs SelectionCertificatesTests 11
+SignPort.Core.Tests/SelectionTextTests.cs SelectionTextTests 9
+SignPort.Core.Tests/SchemaParityTests.cs SchemaParityTests 2
+SignPort.Core.Tests/RequiredTestInventoryTests.cs RequiredTestInventoryTests 4
+SignPort.Windows.Tests/SelectionWindowTests.cs SelectionWindowTests 8
