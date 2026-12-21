@@ -39,9 +39,16 @@ public static class SelectionLimits
     public static bool Fits(SelectableCertificate certificate)
     {
         ArgumentNullException.ThrowIfNull(certificate);
-        return certificate.Der.Length is > 0 and <= MaxDerBytes
+        return IsDer(certificate.Der)
             && certificate.Intermediates.Count <= MaxIntermediates
-            && certificate.Intermediates.All(i => i.Length is > 0 and <= MaxDerBytes);
+            && certificate.Intermediates.All(IsDer);
+    }
+
+    /// <summary>The DerBase64 shape of common.schema.json: a DER SEQUENCE (first byte 0x30), at least 5 bytes (8 base64 characters) and at most 12288.</summary>
+    public static bool IsDer(byte[] der)
+    {
+        ArgumentNullException.ThrowIfNull(der);
+        return der.Length is >= 5 and <= MaxDerBytes && der[0] == 0x30;
     }
 }
 
@@ -117,7 +124,7 @@ public static class SelectionChain
                 break;
             }
 
-            if (der.Length is > 0 and <= SelectionLimits.MaxDerBytes && !SelfSignedRoot.Is(der))
+            if (SelectionLimits.IsDer(der) && SelfSignedRoot.Classify(der) == RootKind.Other)
             {
                 kept.Add(der);
             }
@@ -127,12 +134,24 @@ public static class SelectionChain
     }
 }
 
+/// <summary>What a certificate is for the purpose of building a signing selection's intermediates.</summary>
+public enum RootKind
+{
+    /// <summary>The DER cannot be read as a certificate: it is never offered.</summary>
+    Unreadable,
+
+    /// <summary>The subject and issuer names are equal and the signature verifies under the certificate's own public key.</summary>
+    SelfSigned,
+
+    /// <summary>Anything else: a readable certificate that is not verified here to be self-signed (cross-certificates, rollovers, unsupported signature algorithms).</summary>
+    Other,
+}
+
 /// <summary>
 /// The determination that a certificate is a self-signed root: the subject and issuer names are equal and the signature over the
 /// TBSCertificate verifies with the certificate's own public key, using the platform's RSA and ECDSA verification (no primitive of
-/// ours). A certificate that cannot be read, or whose signature algorithm is not verified here (RSA-PSS, for instance), is not
-/// reported as a root by this method, except that an unreadable certificate is reported as unusable (<c>true</c>) so that it is
-/// never offered as an intermediate.
+/// ours). A readable certificate that is not verified to be self-signed, including one whose signature algorithm is not verified
+/// here (RSA-PSS, for instance), is <see cref="RootKind.Other"/> and is kept: omitting is reserved for what is shown to be a root.
 /// </summary>
 public static class SelfSignedRoot
 {
@@ -144,18 +163,18 @@ public static class SelfSignedRoot
     private const string EcdsaSha384 = "1.2.840.10045.4.3.3";
     private const string EcdsaSha512 = "1.2.840.10045.4.3.4";
 
-    /// <summary>True for a self-signed root and for a certificate that cannot be read at all (never offered); false otherwise.</summary>
-    public static bool Is(byte[] der)
+    public static RootKind Classify(byte[] der)
     {
         ArgumentNullException.ThrowIfNull(der);
         try
         {
             using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
-            return certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData) && SignatureVerifies(der, certificate);
+            bool selfNamed = certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData);
+            return selfNamed && SignatureVerifies(der, certificate) ? RootKind.SelfSigned : RootKind.Other;
         }
         catch (CryptographicException)
         {
-            return true;
+            return RootKind.Unreadable;
         }
     }
 
@@ -196,6 +215,11 @@ public static class SelfSignedRoot
         }
         catch (CryptographicException)
         {
+            return false;
+        }
+        catch (NotSupportedException)
+        {
+            // A platform that cannot verify this key type (PlatformNotSupportedException included): not shown to be a root, so kept.
             return false;
         }
     }

@@ -64,8 +64,8 @@ public sealed class SelectionCertificatesTests
         byte[] rsaRoot = Issue("CN=RAIZ RSA", Rsa(2048), -30, 300).Der;
         byte[] ecdsaRoot = Issue("CN=RAIZ EC", Elliptic(), -30, 300).Der;
 
-        Assert.True(SelfSignedRoot.Is(rsaRoot));
-        Assert.True(SelfSignedRoot.Is(ecdsaRoot));
+        Assert.Equal(RootKind.SelfSigned, SelfSignedRoot.Classify(rsaRoot));
+        Assert.Equal(RootKind.SelfSigned, SelfSignedRoot.Classify(ecdsaRoot));
         Assert.Empty(SelectionChain.Intermediates([rsaRoot, ecdsaRoot]));
     }
 
@@ -74,7 +74,7 @@ public sealed class SelectionCertificatesTests
     {
         byte[] rollover = SameNameOtherKey("CN=RAIZ COM CHAVE NOVA");
 
-        Assert.False(SelfSignedRoot.Is(rollover));
+        Assert.Equal(RootKind.Other, SelfSignedRoot.Classify(rollover));
         Assert.Equal(rollover, Assert.Single(SelectionChain.Intermediates([rollover])));
     }
 
@@ -85,8 +85,8 @@ public sealed class SelectionCertificatesTests
         byte[] broken = [.. root];
         broken[^1] ^= 0xFF;
 
-        Assert.True(SelfSignedRoot.Is(root));
-        Assert.False(SelfSignedRoot.Is(broken));
+        Assert.Equal(RootKind.SelfSigned, SelfSignedRoot.Classify(root));
+        Assert.Equal(RootKind.Other, SelfSignedRoot.Classify(broken));
         Assert.Single(SelectionChain.Intermediates([broken]));
     }
 
@@ -97,9 +97,24 @@ public sealed class SelectionCertificatesTests
         var request = new CertificateRequest("CN=RAIZ PSS", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
         using X509Certificate2 pss = request.CreateSelfSigned(Now.AddDays(-1), Now.AddDays(30));
 
-        Assert.False(SelfSignedRoot.Is(pss.RawData));
-        Assert.True(SelfSignedRoot.Is([0x30, 0x00]));
-        Assert.Empty(SelectionChain.Intermediates([[0x30, 0x00], []]));
+        Assert.Equal(RootKind.Other, SelfSignedRoot.Classify(pss.RawData));
+        Assert.Equal(pss.RawData, Assert.Single(SelectionChain.Intermediates([pss.RawData])));
+        Assert.Equal(RootKind.Unreadable, SelfSignedRoot.Classify(NotACertificate));
+        Assert.Empty(SelectionChain.Intermediates([NotACertificate, [0x30, 0x00], []]));
+    }
+
+    [Fact]
+    public void An_elliptic_cross_certificate_with_the_same_name_is_kept_and_a_broken_elliptic_root_is_not_reported_as_a_root()
+    {
+        byte[] rollover = SameNameOtherEllipticKey("CN=RAIZ EC COM CHAVE NOVA");
+        byte[] root = Issue("CN=RAIZ EC ADULTERADA", Elliptic(), -30, 300).Der;
+        byte[] broken = [.. root];
+        broken[^1] ^= 0xFF;
+
+        Assert.Equal(RootKind.Other, SelfSignedRoot.Classify(rollover));
+        Assert.Equal(RootKind.SelfSigned, SelfSignedRoot.Classify(root));
+        Assert.Equal(RootKind.Other, SelfSignedRoot.Classify(broken));
+        Assert.Equal(2, SelectionChain.Intermediates([rollover, broken, root]).Count);
     }
 
     [Fact]
@@ -111,8 +126,14 @@ public sealed class SelectionCertificatesTests
 
         IReadOnlyList<byte[]> kept = SelectionChain.Intermediates([large, small]);
 
+        byte[] atLimit = IssuedByOfSize(SelectionLimits.MaxDerBytes);
+        byte[] oneOver = IssuedByOfSize(SelectionLimits.MaxDerBytes + 1);
+
         Assert.Equal(small, Assert.Single(kept));
         Assert.Equal(12288, SelectionLimits.MaxDerBytes);
+        Assert.Equal(SelectionLimits.MaxDerBytes, atLimit.Length);
+        Assert.Equal(SelectionLimits.MaxDerBytes + 1, oneOver.Length);
+        Assert.Equal(atLimit, Assert.Single(SelectionChain.Intermediates([oneOver, atLimit])));
     }
 
     [Fact]
@@ -183,6 +204,39 @@ public sealed class SelectionCertificatesTests
 
         using X509Certificate2 issued = request.Create(root, Now.AddDays(-1), Now.AddDays(30), RandomNumberGenerator.GetBytes(8));
         return issued.RawData;
+    }
+
+    private static readonly byte[] NotACertificate = [0x30, 0x03, 0x02, 0x01, 0x05];
+
+    /// <summary>An intermediate of exactly this many DER bytes: the padding extension is adjusted until the encoding has that length.</summary>
+    private static byte[] IssuedByOfSize(int length)
+    {
+        int padding = length - 1400;
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            byte[] der = IssuedBy("CN=MEDIDA", "CN=AUTORIDADE", padding);
+            if (der.Length == length)
+            {
+                return der;
+            }
+
+            padding += length - der.Length;
+        }
+
+        throw new InvalidOperationException("The size could not be reached.");
+    }
+
+    /// <summary>An elliptic certificate whose subject and issuer names are equal but which another key signed.</summary>
+    private static byte[] SameNameOtherEllipticKey(string name)
+    {
+        using ECDsa oldKey = Elliptic();
+        using ECDsa newKey = Elliptic();
+        var authority = new CertificateRequest(name, oldKey, HashAlgorithmName.SHA256);
+        authority.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        using X509Certificate2 old = authority.CreateSelfSigned(Now.AddDays(-30), Now.AddDays(300));
+        var request = new CertificateRequest(name, newKey, HashAlgorithmName.SHA256);
+        using X509Certificate2 crossed = request.Create(old, Now.AddDays(-1), Now.AddDays(30), RandomNumberGenerator.GetBytes(8));
+        return crossed.RawData;
     }
 
     /// <summary>A certificate whose subject and issuer names are equal but which another key signed (a key rollover).</summary>

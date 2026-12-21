@@ -453,10 +453,10 @@ public sealed class SelectionServiceTests : IDisposable
     [Fact]
     public void A_certificate_over_the_size_limits_of_the_result_schema_is_never_offered_nor_written()
     {
-        SelectableCertificate bigLeaf = Leaf with { Sha256 = new string('b', 64), Der = new byte[SelectionLimits.MaxDerBytes + 1] };
-        SelectableCertificate bigChain = Leaf with { Sha256 = new string('c', 64), Intermediates = [new byte[SelectionLimits.MaxDerBytes + 1]] };
+        SelectableCertificate bigLeaf = Leaf with { Sha256 = new string('b', 64), Der = Sequence(SelectionLimits.MaxDerBytes + 1) };
+        SelectableCertificate bigChain = Leaf with { Sha256 = new string('c', 64), Intermediates = [Sequence(SelectionLimits.MaxDerBytes + 1)] };
         SelectableCertificate longChain = Leaf with { Sha256 = new string('d', 64), Intermediates = [.. Enumerable.Repeat(SmallDer, SelectionLimits.MaxIntermediates + 1)] };
-        SelectableCertificate atLimit = Leaf with { Sha256 = new string('e', 64), Der = new byte[SelectionLimits.MaxDerBytes] };
+        SelectableCertificate atLimit = Leaf with { Sha256 = new string('e', 64), Der = Sequence(SelectionLimits.MaxDerBytes) };
         int windows = 0;
         TrustStore store = Trusted();
 
@@ -471,8 +471,31 @@ public sealed class SelectionServiceTests : IDisposable
         Assert.Throws<ArgumentException>(() => SelectionResults.Signing(Guid.NewGuid(), bigLeaf));
         Assert.Throws<ArgumentException>(() => SelectionResults.Signing(Guid.NewGuid(), bigChain));
         Assert.Throws<ArgumentException>(() => SelectionResults.Signing(Guid.NewGuid(), longChain));
+        // The shape of the schema's DerBase64: a SEQUENCE of at least 5 bytes.
+        Assert.Throws<ArgumentException>(() => SelectionResults.Signing(Guid.NewGuid(), Leaf with { Der = [0x31, 0x03, 0x02, 0x01, 0x01] }));
+        Assert.Throws<ArgumentException>(() => SelectionResults.Signing(Guid.NewGuid(), Leaf with { Der = [0x30, 0x02, 0x05, 0x00] }));
         // The largest result is still within the closed schema: 16384 base64 characters for the leaf.
         Assert.Equal(16384, Convert.ToBase64String(atLimit.Der).Length);
+    }
+
+    [Fact]
+    public void The_largest_result_still_fits_the_frame_and_the_schema_limits()
+    {
+        SelectableCertificate largest = Leaf with { Der = Sequence(SelectionLimits.MaxDerBytes), Intermediates = [.. Enumerable.Range(0, SelectionLimits.MaxIntermediates).Select(_ => Sequence(SelectionLimits.MaxDerBytes))] };
+
+        string json = SelectionResults.Signing(Guid.NewGuid(), largest);
+
+        using JsonDocument parsed = JsonDocument.Parse(json);
+        Assert.True(parsed.RootElement.GetProperty("certificateDerB64").GetString()!.Length <= 16384);
+        Assert.All(parsed.RootElement.GetProperty("chainDerB64").EnumerateArray(), item => Assert.True(item.GetString()!.Length <= 16384 && item.GetString()!.StartsWith('M')));
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) + 1024 < Protocol.MaxMessageBytes, "the envelope must still fit the frame limit");
+    }
+
+    private static byte[] Sequence(int length)
+    {
+        byte[] der = new byte[length];
+        der[0] = 0x30;
+        return der;
     }
 
     [Fact]

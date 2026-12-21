@@ -92,6 +92,14 @@ public sealed class SelectionArchitectureTests
         }
 
         Assert.True(scanned > 20, "the scan must cover the product sources");
+        // An owner cannot hand the types to another file through an alias or an initializer that runs at load.
+        foreach (string owner in Owners)
+        {
+            string ownerText = File.ReadAllText(Path.Combine(root, owner));
+            Assert.DoesNotContain("global using", ownerText, StringComparison.Ordinal);
+            Assert.DoesNotContain("ModuleInitializer", ownerText, StringComparison.Ordinal);
+        }
+
         Assert.All(Owners, owner => Assert.True(File.Exists(Path.Combine(root, owner)), owner));
     }
 

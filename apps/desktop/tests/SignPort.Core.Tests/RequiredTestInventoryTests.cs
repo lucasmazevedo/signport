@@ -37,6 +37,19 @@ public sealed partial class RequiredTestInventoryTests
             Assert.True(Regex.IsMatch(text, $@"\bclass {name}\b"), $"{name} is not declared in {path}");
             int count = TestAttribute().Count(text);
             Assert.True(count >= minimum, $"{name} has {count} tests, the inventory requires at least {minimum}");
+            // A listed test cannot be switched off in place: no skip and no conditional that hides tests.
+            Assert.DoesNotContain("Skip" + " =", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("#if " + "false", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void No_test_project_removes_a_source_file_from_its_build()
+    {
+        foreach (string project in Directory.EnumerateFiles(Tests, "*.csproj", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+        {
+            Assert.DoesNotContain("Compile Remove", File.ReadAllText(project), StringComparison.Ordinal);
         }
     }
 
