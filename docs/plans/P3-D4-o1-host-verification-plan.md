@@ -44,3 +44,28 @@ Any claim about hardware, A3 or PKCS#11 behavior, the real-token flows, or a dis
 2. B5: repeat A1-02 and A1-03 only through the separate hardware host or the probe, if the evidence must be refreshed; physical, separately authorized.
 3. The extension stage must stop using `listCertificates` and `readCertificate` and use `selectCertificate`; until then no browser journey of a distribution artifact selects a certificate.
 4. Decide whether PR #105 is merged (a behavior change for any client that enumerated through the distribution host) and the P2 rerun policy; not decided here.
+
+## D. Consumers of `listCertificates` and `readCertificate` and when #105 can be integrated (22/12/2026)
+Read-only inspection of `origin/main` (8acced8), the D3 candidate (PR #90, read only) and this branch. No campaign was run and the P2 evidence was neither revalidated nor discarded.
+
+| Class | Where | Calls the action at runtime? | Effect of #105 |
+|---|---|---|---|
+| Product, distribution host | `Dispatcher.cs` handlers and capability lists, `Protocol.cs`, `RequestValidator*.cs` | It is the handler side | This is the change: the distribution host composes no catalog, lists neither action and answers `ORIGIN_DENIED` in protocols 1 and 2. The validators and constants stay (the actions remain in the protocol). |
+| Product extension, main | `apps/extension/src` | No (no hit) | None |
+| Product extension, D3 candidate (#90) | `apps/extension/src` (trust actions of protocol 2 only; "certificate" appears in comments and the generic `Operation` type) | No | None. Stage 4 must keep it so: it uses `selectCertificate`, never the two actions. |
+| Product build tooling | `apps/extension/scripts/gen-validators.mjs` | Generates result validators only | None; the schemas keep the results |
+| Tests, Desktop | `CertificateTests`, `ProtocolTests`, `NativeHostTests`, `HardwareHarnessTests`, golden files, `validate-golden.mjs`, `InventoryRefusalTests` (this branch) | Through the test host or a synthetic catalog | `NativeHostTests` and `InventoryRefusalTests` assert the refusal; the others use a synthetic dispatcher with a catalog, not the distribution composition |
+| Tests, extension | `tests/unit/host.test.mjs`, `host-protocol2.test.mjs` (D3), `validators.test.ts`, `tests/browser/fixtures.mjs`, `tests/host/host.mjs` | Against synthetic hosts | None; they never reach the distribution host |
+| Tests, protocol | `packages/protocol/tests/*`, fixtures under `fixtures/v1/native` and `bridge` | Contract checks | None; the contract still defines the actions (the bridge already refuses them) |
+| Integration | `tests/integration/p2_signing.py` | Through `SIGNPORT_TEST_HOST` (SoftHSM test host) | None; not the distribution host |
+| Hardware tools | `SignPort.HardwareHost`, `SignPort.HardwareExtension`, `SignPort.HardwareProbe`, `SignPort.TestHost` probes | Yes, deliberately | None; they keep enumeration under `org.signport.hardwareacceptance`, unshipped |
+| Historical documents | `P2-desktop-agent.md`, `P2-D7-hardware-acceptance.md`, `P3-D2-contracts-host-trust.md`, `P3-browser-extension.md`, `CHANGELOG.md`, SPEC tables | Record of what was true | Left as written; they describe P2 behavior and its evidence |
+
+Result: no supported flow on `main` or in the D3 candidate calls either action, so #105 breaks nothing that exists today. What it removes is the browser-facing enumeration that ADR-0021 O-1 decided to remove.
+
+**Conditions for integration** (all must hold; none is a physical campaign except where noted):
+1. The maintainer decides the behavior change of #105 and the P2 rerun policy (open decision, section C item 4).
+2. The branch is synchronized with `main` after the Desktop dispatcher wiring (#113) and the targeted Desktop run is green again; `Program.cs` is the file both touch, and the result must still compose no catalog in the distribution host while composing the selection service.
+3. The D3 integration and the stage 4 extension keep using `selectCertificate` and never `listCertificates` or `readCertificate` (to be checked on the stage 4 diff; no code needs to change before that).
+4. The hardware acceptance host and its documentation stay the only place that enumerates; any physical P2 re-run (A1-02, A1-03) must use that host, which this change does not touch.
+5. Not required for merging the code, required before any release claim: items A5 and A6 against a signed, installed distribution binary (physical or release evidence, separate authorization).
