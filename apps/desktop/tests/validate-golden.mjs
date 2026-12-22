@@ -85,5 +85,5 @@ for (const line of dual) {
   }
   checked2 += 1;
 }
-if (checked2 !== 18) throw new Error(`expected 18 protocol 2 golden responses, got ${checked2}`);
+if (checked2 !== 19) throw new Error(`expected 19 protocol 2 golden responses, got ${checked2}`);
 console.log(`validated ${checked} protocol 1 responses and ${checked2} responses of a dual-version host`);

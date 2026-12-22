@@ -9,6 +9,7 @@
 {"name":"removeTrust","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"INSTANCE_UNTRUSTED","message":"The installation is not trusted on this computer.","retryable":false}}}
 {"name":"listCertificates","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"DRIVER_UNAVAILABLE","message":"No key provider is available.","retryable":false}}}
 {"name":"signHash","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"DRIVER_UNAVAILABLE","message":"No key provider is available.","retryable":false}}}
+{"name":"selectCertificateUnavailable","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"DRIVER_UNAVAILABLE","message":"No key provider is available.","retryable":false}}}
 {"name":"getVersionInProtocol2","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}}
 {"name":"trustActionInProtocol1","response":{"protocol":1,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}}
 {"name":"unknownAction","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"INVALID_MESSAGE","message":"The message is not valid.","retryable":false}}}

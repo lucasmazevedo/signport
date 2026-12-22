@@ -65,8 +65,10 @@ internal static class Program
             using FallbackProvider providers = SigningServices.Providers();
             var certificates = new CertificateCatalog(providers, TimeProvider.System);
             log.Write(HostEvent.Started, "OK");
+            TrustActions? trust = Trust(arguments, log);
             var dispatcher = new Dispatcher(
-                identity, log, certificates, Signer(arguments, providers, log), Pkcs11Modules.Verified.Count > 0, Trust(arguments, log));
+                identity, log, certificates, Signer(arguments, providers, log), Pkcs11Modules.Verified.Count > 0, trust,
+                Selection(arguments, providers, log, trust));
             return HostSession.Run(streams.Input, streams.Output, policy.Allows(arguments), dispatcher, log);
         }
 #pragma warning disable CA1031 // Last resort: no runtime dump, one sanitized record, a fixed exit code.
@@ -106,6 +108,20 @@ internal static class Program
             return null;
         }
     }
+
+    /// <summary>
+    /// The selectCertificate service (ADR-0021, ADR-0022): public certificate data and one native window, under the session's
+    /// signing turn. It exists only beside the trust actions (one store, protocol 2). It opens no key, asks no PIN and signs nothing.
+    /// </summary>
+    private static SelectionService? Selection(string[] arguments, FallbackProvider providers, HostLog log, TrustActions? trust) =>
+        trust is null
+            ? null
+            : new SelectionService(
+                new TrustStore(DataDirectory()),
+                new CatalogSelectionProvider(providers, TimeProvider.System),
+                new WpfSelectionPrompt(ParentWindow(arguments)),
+                SigningTurn.Named(SigningTurn.SessionName),
+                log);
 
     /// <summary>The browser's window, or 0 when the caller is a service worker or says nothing usable.</summary>
     private static nint ParentWindow(string[] arguments)

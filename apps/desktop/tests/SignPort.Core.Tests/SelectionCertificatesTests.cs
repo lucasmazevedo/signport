@@ -91,14 +91,17 @@ public sealed class SelectionCertificatesTests
     }
 
     [Fact]
-    public void A_signature_algorithm_that_is_not_verified_here_is_kept_and_an_unreadable_certificate_is_never_offered()
+    public void A_self_named_certificate_with_an_unverified_algorithm_makes_the_chain_indeterminate_and_an_unreadable_one_is_never_offered()
     {
         using RSA key = Rsa(2048);
         var request = new CertificateRequest("CN=RAIZ PSS", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
         using X509Certificate2 pss = request.CreateSelfSigned(Now.AddDays(-1), Now.AddDays(30));
 
-        Assert.Equal(RootKind.Other, SelfSignedRoot.Classify(pss.RawData));
-        Assert.Equal(pss.RawData, Assert.Single(SelectionChain.Intermediates([pss.RawData])));
+        // Equal names and an algorithm that is not verified here: it may be a root, so it is not released and the chain is not determinate.
+        Assert.Equal(RootKind.Undetermined, SelfSignedRoot.Classify(pss.RawData));
+        Assert.Empty(SelectionChain.Intermediates([pss.RawData]));
+        Assert.False(SelectionChain.Determinate([pss.RawData]));
+        Assert.True(SelectionChain.Determinate([NotACertificate, [0x30, 0x00], []]));
         Assert.Equal(RootKind.Unreadable, SelfSignedRoot.Classify(NotACertificate));
         Assert.Empty(SelectionChain.Intermediates([NotACertificate, [0x30, 0x00], []]));
     }
