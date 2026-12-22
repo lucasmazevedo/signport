@@ -386,7 +386,7 @@ public sealed class SelectionDispatcherTests : IDisposable
     }
 
     [Fact]
-    public void A_busy_native_turn_refuses_the_second_request_and_opens_no_second_window()
+    public async Task A_busy_native_turn_refuses_the_second_request_and_opens_no_second_window()
     {
         TrustStore store = Trusted();
         using var gate = new SemaphoreSlim(1, 1);
@@ -405,7 +405,7 @@ public sealed class SelectionDispatcherTests : IDisposable
         Assert.True(inWindow.Wait(TimeSpan.FromSeconds(30)));
         using JsonDocument busy = Ask(Host(store, second), SigningPayload());
         leave.Set();
-        using JsonDocument done = running.GetAwaiter().GetResult();
+        using JsonDocument done = await running;
 
         Assert.Equal("INTERNAL_ERROR", Code(busy));
         Assert.True(Success(done), done.RootElement.GetRawText());
