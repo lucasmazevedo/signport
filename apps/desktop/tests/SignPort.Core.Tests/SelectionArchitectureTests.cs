@@ -60,8 +60,8 @@ public sealed class SelectionArchitectureTests
             Assert.DoesNotContain(forbidden, dispatcher, StringComparison.Ordinal);
         }
 
-        // Both places that mention the action sit behind the one condition that requires the service and protocol 2.
-        Assert.Equal(2, dispatcher.Split("Actions.SelectCertificate").Length - 1);
+        // The capability listing, the case and the refusal tag are the only mentions; the first two sit behind the one condition that requires the service.
+        Assert.Equal(3, dispatcher.Split("Actions.SelectCertificate").Length - 1);
         Assert.Contains("case Actions.SelectCertificate when Selects && protocol == Protocol.TrustVersion:", dispatcher, StringComparison.Ordinal);
         Assert.Contains("private bool Selects => trust is not null && selection is not null;", dispatcher, StringComparison.Ordinal);
     }

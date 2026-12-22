@@ -110,7 +110,7 @@ internal static class Program
     }
 
     /// <summary>
-    /// The selectCertificate service (ADR-0021, ADR-0022): public certificate data and one native window, under the session's
+    /// The certificate selection service (ADR-0021, ADR-0022): public certificate data and one native window, under the session's
     /// signing turn. It exists only beside the trust actions (one store, protocol 2). It opens no key, asks no PIN and signs nothing.
     /// </summary>
     private static SelectionService? Selection(string[] arguments, FallbackProvider providers, HostLog log, TrustActions? trust) =>
