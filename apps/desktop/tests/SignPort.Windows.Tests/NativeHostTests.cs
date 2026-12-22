@@ -119,9 +119,14 @@ public sealed class NativeHostTests
 
             Assert.Equal(3, frames.Count);
             Assert.Contains("\"selectCertificate\"", frames[0], StringComparison.Ordinal);
-            // Refused before any window, with nothing disclosed; the frame is in the message because the answer depends on the runner's store.
+            // Refused with nothing disclosed and no window. The helper closes the input right after writing, so the host may see the
+            // disconnection first (NATIVE_DISCONNECTED, the fail-closed answer); otherwise the empty store refuses the origin.
             Assert.True(frames[1].Contains("\"success\":false", StringComparison.Ordinal), frames[1]);
-            Assert.True(frames[1].Contains("INSTANCE_UNTRUSTED", StringComparison.Ordinal) || frames[1].Contains("INTERNAL_ERROR", StringComparison.Ordinal), frames[1]);
+            Assert.True(
+                frames[1].Contains("INSTANCE_UNTRUSTED", StringComparison.Ordinal)
+                    || frames[1].Contains("NATIVE_DISCONNECTED", StringComparison.Ordinal)
+                    || frames[1].Contains("INTERNAL_ERROR", StringComparison.Ordinal),
+                frames[1]);
             Assert.Contains("INVALID_MESSAGE", frames[2], StringComparison.Ordinal);
             Assert.All(frames, frame => Assert.DoesNotContain("certificateDerB64", frame, StringComparison.Ordinal));
         }
