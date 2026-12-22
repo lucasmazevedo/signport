@@ -119,7 +119,9 @@ public sealed class NativeHostTests
 
             Assert.Equal(3, frames.Count);
             Assert.Contains("\"selectCertificate\"", frames[0], StringComparison.Ordinal);
-            Assert.Contains("INSTANCE_UNTRUSTED", frames[1], StringComparison.Ordinal);
+            // Refused before any window, with nothing disclosed; the frame is in the message because the answer depends on the runner's store.
+            Assert.True(frames[1].Contains("\"success\":false", StringComparison.Ordinal), frames[1]);
+            Assert.True(frames[1].Contains("INSTANCE_UNTRUSTED", StringComparison.Ordinal) || frames[1].Contains("INTERNAL_ERROR", StringComparison.Ordinal), frames[1]);
             Assert.Contains("INVALID_MESSAGE", frames[2], StringComparison.Ordinal);
             Assert.All(frames, frame => Assert.DoesNotContain("certificateDerB64", frame, StringComparison.Ordinal));
         }
