@@ -110,6 +110,42 @@ public sealed class VerifierTests
     }
 
     [Fact]
+    public void The_origin_of_the_authorization_is_the_trusted_issuer_and_nothing_else()
+    {
+        using var hub = new Installation("a", "kid-a", InstanceA);
+        using var other = new Installation("b", "kid-b", InstanceB);
+        JsonNode claims = hub.Claims(Certificate);
+
+        Assert.Null(Verify(hub.Command(claims), hub.Trust).Code);
+        foreach (string origin in new[] { other.Issuer, "https://app.elsewhere.example.invalid", "https://sub." + hub.Issuer["https://".Length..], hub.Issuer + ":8443" })
+        {
+            // The key is trusted, the sender reports the same origin and the manifest agrees: still not the issuer's origin.
+            JsonNode forged = hub.Claims(Certificate);
+            forged["origin"] = origin;
+            forged["consent"]!["instance"]!["origin"] = origin;
+            Installation.Rehash(forged);
+
+            Verification result = Verify(hub.Command(forged), new TrustSnapshot([hub.Record, other.Record]));
+
+            Assert.Equal("ORIGIN_DENIED", result.Code);
+            Assert.Equal("origin issuer", result.Detail);
+        }
+    }
+
+    [Fact]
+    public void A_sender_that_reports_another_origin_keeps_the_existing_origin_refusal()
+    {
+        using var hub = new Installation("a", "kid-a", InstanceA);
+        JsonNode claims = hub.Claims(Certificate);
+        SignHashCommand command = hub.Command(claims) with { Origin = "https://other.example.invalid" };
+
+        Verification result = Verify(command, hub.Trust);
+
+        Assert.Equal("ORIGIN_DENIED", result.Code);
+        Assert.Equal("origin", result.Detail);
+    }
+
+    [Fact]
     public void A_key_id_held_by_two_instances_is_refused_and_no_key_is_tried()
     {
         using var a = new Installation("a", "shared", InstanceA);

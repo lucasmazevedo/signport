@@ -171,6 +171,8 @@ MUTANTS = [
     ("record binding ignores the store", SELBIND, "snapshot.Legacy || snapshot.StoreId != StoreId", "snapshot.Legacy", "SelectionServiceTests"),
     ("selection chain unbounded", SELCRYPTO, "if (kept.Count >= MaxIntermediates)", "if (kept.Count >= MaxIntermediates * 10)", "SelectionCertificatesTests"),
     ("selection label shows the full document", SELCRYPTO, "$\"e-CPF ***.***.{digits[6..9]}-**\"", "$\"e-CPF {digits}\"", "SelectionCertificatesTests"),
+    # Issuer-origin equality of the signing authorization (ADR-0020): one signing origin per installation.
+    ("signing origin not compared with the issuer", VERIFIER, "if (claims.Origin != instance.Issuer)", "if (claims.Origin != instance.Issuer && claims.Origin.Length < 0)", "VerifierTests"),
     # P3-D4 hardening (ADR-0021, ADR-0022): lock coverage, disclosure checks, size limits, the window clock and the root determination.
     ("selection gate reads without the lock", STORE, "        using (writer)\n        {\n            return decide(ReadSnapshot(until, holdsLock: true, cancel));\n        }",
      "        writer.Dispose();\n        return decide(ReadSnapshot(until, holdsLock: true, cancel));", "SelectionServiceTests"),
