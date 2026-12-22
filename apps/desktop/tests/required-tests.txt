@@ -7,7 +7,7 @@ SignPort.Core.Tests/SelectionArchitectureTests.cs SelectionArchitectureTests 8
 SignPort.Core.Tests/SelectionDispatcherTests.cs SelectionDispatcherTests 19
 SignPort.Core.Tests/SelectionServiceTests.cs SelectionServiceTests 29
 SignPort.Core.Tests/SelectionVerifierTests.cs SelectionVerifierTests 21
-SignPort.Core.Tests/SelectionCertificatesTests.cs SelectionCertificatesTests 11
+SignPort.Core.Tests/SelectionCertificatesTests.cs SelectionCertificatesTests 12
 SignPort.Core.Tests/SelectionTextTests.cs SelectionTextTests 9
 SignPort.Core.Tests/ProtocolTests.cs ProtocolTests 8
 SignPort.Core.Tests/SchemaParityTests.cs SchemaParityTests 2

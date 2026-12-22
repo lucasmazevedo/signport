@@ -101,6 +101,15 @@ public sealed class SelectionCertificatesTests
         Assert.Equal(RootKind.Undetermined, SelfSignedRoot.Classify(pss.RawData));
         Assert.Empty(SelectionChain.Intermediates([pss.RawData]));
         Assert.False(SelectionChain.Determinate([pss.RawData]));
+        // A chain of verifiable roots, a rollover and a broken-signature certificate is determinate: only an indeterminate root refuses a leaf.
+        byte[] intermediate = IssuedBy("CN=INTERMEDIARIA", "CN=AUTORIDADE");
+        byte[] rsaRoot = Issue("CN=RAIZ RSA D", Rsa(2048), -30, 300).Der;
+        byte[] ecdsaRoot = Issue("CN=RAIZ EC D", Elliptic(), -30, 300).Der;
+        byte[] rollover = SameNameOtherKey("CN=RAIZ DETERMINADA");
+        byte[] broken = [.. rsaRoot];
+        broken[^1] ^= 0xFF;
+        Assert.True(SelectionChain.Determinate([intermediate, rsaRoot, ecdsaRoot, rollover, broken]));
+        Assert.False(SelectionChain.Determinate([intermediate, rsaRoot, pss.RawData]));
         Assert.True(SelectionChain.Determinate([NotACertificate, [0x30, 0x00], []]));
         Assert.Equal(RootKind.Unreadable, SelfSignedRoot.Classify(NotACertificate));
         Assert.Empty(SelectionChain.Intermediates([NotACertificate, [0x30, 0x00], []]));
@@ -176,6 +185,25 @@ public sealed class SelectionCertificatesTests
         Assert.True(only.Der.SequenceEqual(store.Stored[0].Der));
         Assert.Equal(nameof(SelectableCertificate), only.ToString());
         Assert.True(store.PrivateKeyListings >= 1);
+    }
+
+    [Fact]
+    public void The_provider_drops_the_roots_it_proves_and_marks_a_chain_with_a_root_it_cannot_identify()
+    {
+        PublicCertificate leaf = Issue("CN=TITULAR:12345678901", Rsa(2048), -1, 30);
+        byte[] intermediate = IssuedBy("CN=INTERMEDIARIA P", "CN=AUTORIDADE P");
+        byte[] rsaRoot = Issue("CN=RAIZ P", Rsa(2048), -30, 300).Der;
+        using RSA pssKey = Rsa(2048);
+        var request = new CertificateRequest("CN=RAIZ PSS P", pssKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
+        using X509Certificate2 pssRoot = request.CreateSelfSigned(Now.AddDays(-1), Now.AddDays(30));
+
+        SelectableCertificate proven = Assert.Single(new CatalogSelectionProvider(new Store(leaf) { Issuers = [intermediate, rsaRoot] }, new Clock(Now)).Eligible());
+        SelectableCertificate unproven = Assert.Single(new CatalogSelectionProvider(new Store(leaf) { Issuers = [intermediate, pssRoot.RawData] }, new Clock(Now)).Eligible());
+
+        Assert.True(proven.ChainDeterminate);
+        Assert.Equal(intermediate, Assert.Single(proven.Intermediates));
+        Assert.False(unproven.ChainDeterminate);
+        Assert.Equal(intermediate, Assert.Single(unproven.Intermediates));
     }
 
     private static RSA Rsa(int bits) => RSA.Create(bits);
@@ -267,7 +295,9 @@ public sealed class SelectionCertificatesTests
             return certificates;
         }
 
-        public IReadOnlyList<byte[]> Chain(PublicCertificate certificate) => [];
+        public IReadOnlyList<byte[]> Issuers { get; init; } = [];
+
+        public IReadOnlyList<byte[]> Chain(PublicCertificate certificate) => Issuers;
     }
 
     private sealed class Clock(DateTimeOffset now) : TimeProvider

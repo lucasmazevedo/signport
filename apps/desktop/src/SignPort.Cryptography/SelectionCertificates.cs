@@ -239,15 +239,20 @@ public static class SelfSignedRoot
             switch (algorithm)
             {
                 case RsaSha1 or RsaSha256 or RsaSha384 or RsaSha512:
-                    using (RSA? rsa = certificate.GetRSAPublicKey())
+                    using (RSA? rsa = PublicKey(certificate.GetRSAPublicKey))
                     {
-                        return rsa is not null && rsa.VerifyData(tbs.Span, signature, HashOf(algorithm), RSASignaturePadding.Pkcs1) ? Check.Verified : Check.Failed;
+                        // No usable RSA key (an RSA-PSS key, a key the platform cannot import): not shown to be anything, so Unsupported.
+                        return rsa is null
+                            ? Check.Unsupported
+                            : rsa.VerifyData(tbs.Span, signature, HashOf(algorithm), RSASignaturePadding.Pkcs1) ? Check.Verified : Check.Failed;
                     }
 
                 case EcdsaSha256 or EcdsaSha384 or EcdsaSha512:
-                    using (ECDsa? ecdsa = certificate.GetECDsaPublicKey())
+                    using (ECDsa? ecdsa = PublicKey(certificate.GetECDsaPublicKey))
                     {
-                        return ecdsa is not null && ecdsa.VerifyData(tbs.Span, signature, HashOf(algorithm), DSASignatureFormat.Rfc3279DerSequence) ? Check.Verified : Check.Failed;
+                        return ecdsa is null
+                            ? Check.Unsupported
+                            : ecdsa.VerifyData(tbs.Span, signature, HashOf(algorithm), DSASignatureFormat.Rfc3279DerSequence) ? Check.Verified : Check.Failed;
                     }
 
                 default:
@@ -256,7 +261,8 @@ public static class SelfSignedRoot
         }
         catch (AsnContentException)
         {
-            return Check.Failed;
+            // The loader accepted a certificate this strict DER reader cannot parse: not shown to be anything, so Unsupported.
+            return Check.Unsupported;
         }
         catch (CryptographicException)
         {
@@ -267,6 +273,20 @@ public static class SelfSignedRoot
             // A platform that cannot verify this key type (PlatformNotSupportedException included): not shown to be a root nor to be
             // anything else, so the chain is not released for signing.
             return Check.Unsupported;
+        }
+    }
+
+    /// <summary>The public key, or null when the platform has none of this type or cannot import it.</summary>
+    private static T? PublicKey<T>(Func<T?> get)
+        where T : class, IDisposable
+    {
+        try
+        {
+            return get();
+        }
+        catch (CryptographicException)
+        {
+            return null;
         }
     }
 

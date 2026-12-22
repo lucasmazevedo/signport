@@ -19,3 +19,9 @@ Core tests of the dispatcher with a synthetic provider and a scripted window (`S
 
 ## Interaction with #105 (O-1)
 `Program.cs` there removes the catalog from the distribution host. This change leaves the catalog composition as it is; the two touch neighboring lines of the composition root and will need a sync merge. The selection provider reads the store directly and does not depend on the browser-facing catalog.
+
+## Known limits recorded by the reviews
+- `ChainDeterminate` defaults to true on `SelectableCertificate` (existing synthetic providers and tests build it positionally). The only product provider sets it from the chain; a future provider that forgets would be treated as determinate. The architecture test restricts which files may build these types; making the property required is a follow-up that touches every test fixture.
+- The branch of the root determination that maps a platform `NotSupportedException` to "unsupported" has no test (it needs a seam on key loading); it is recorded as unproven. A missing or unimportable public key and a certificate the strict DER reader cannot parse are also "unsupported" (never released, leaf refused for signing).
+- Identification answers `CERT_NOT_FOUND` before any window when nothing eligible exists, so an enrolled origin learns that fact without interaction. Today `listCertificates` discloses more; once #105 removes it from the distribution host this becomes the only such signal. No ADR-0021 text decides it: open item for the maintainer.
+- No mutant targets `Program.cs`; the composition is covered by a source test and the Windows-job `NativeHostTests`.
