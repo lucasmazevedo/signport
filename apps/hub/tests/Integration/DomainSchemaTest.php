@@ -55,7 +55,7 @@ it('scopes every tenant-owned table and every reference between them by tenant',
     $owned = array_column(DB::select(
         "SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'tenant_id' AND is_nullable = 'NO'"
     ), 'table_name');
-    expect($owned)->toHaveCount(21);
+    expect($owned)->toHaveCount(22);
     $foreign = DB::select(<<<'SQL'
         SELECT c.conname, c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent,
             EXISTS (SELECT 1 FROM unnest(c.conkey) k JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k

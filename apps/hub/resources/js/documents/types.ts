@@ -16,4 +16,31 @@ export type RequestInfo = { version: number; status: string };
 
 export type DocumentDetail = DocumentSummary & { versions: VersionInfo[]; requests: RequestInfo[] };
 
+export type SignatureRow = {
+  id: string;
+  name: string;
+  version: number;
+  sizeBytes: number;
+  purpose: string;
+  status: string;
+  own: boolean;
+  versionAt: string;
+  expiresAt: string | null;
+  attempt: string | null;
+  attemptId: string | null;
+  resultReceived: boolean;
+  returnUrl: string | null;
+};
+
+export type SentRow = {
+  id: string;
+  name: string;
+  version: number;
+  purpose: string;
+  status: string;
+  signerEmail: string;
+  createdAt: string;
+  expiresAt: string;
+};
+
 export type Limits = { maxBytes: number };

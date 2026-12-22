@@ -15,7 +15,7 @@ use LogicException;
 
 /**
  * Who is asking and may they: the one place where a person and an application are told apart. A person is checked
- * against the tenant's memberships (an active administrator to write, an active member to read). An application is
+ * against the tenant's memberships (an active administrator to write and to read the library; a signer-only member reads nothing here). An application is
  * checked only by the ApplicationDocumentPolicy. The audit identity follows the kind of caller and nothing else: it is
  * never read from a request, and an application is never recorded as a user.
  */
@@ -32,7 +32,7 @@ final readonly class DocumentAccess
     {
         if ($who instanceof Actor) {
             match ($operation) {
-                DocumentOperation::Read => $this->tenancy->requireActiveMembership($who),
+                DocumentOperation::Read => $this->tenancy->requireLibraryAccess($who),
                 DocumentOperation::Create, DocumentOperation::AddVersion => $this->tenancy->requireAdministrator($who),
             };
 

@@ -50,8 +50,6 @@ public sealed partial class PipelineTests : IDisposable
     {
         using var other = new Installation("b", "kid-b", "01936f3c-0000-7000-8000-0000000000bb");
         JsonNode claims = Claims();
-        claims["origin"] = other.Issuer;
-        claims["consent"]!["instance"]!["origin"] = other.Issuer;
         claims["consent"]!["instance"]!["name"] = "B";
         Installation.Rehash(claims);
         var trust = new TrustSnapshot([hub.Record, other.Record]).Identified();
@@ -59,6 +57,23 @@ public sealed partial class PipelineTests : IDisposable
         Assert.Null(Pipeline(() => trust).Execute(TestData.RequestId, hub.Command(claims)).Code);
         Assert.Equal(hub.Issuer, world.Installation!.Issuer);
         Assert.Equal(new Uri(hub.Issuer + "/api/v1/local/authorizations/consume"), world.Endpoint);
+    }
+
+    /// <summary>One signing origin per installation: a trusted key that names another trusted origin is refused before anything happens.</summary>
+    [Fact]
+    public void An_origin_that_is_not_the_issuer_is_refused_before_consent_consumption_or_any_key_use()
+    {
+        using var other = new Installation("b", "kid-b", "01936f3c-0000-7000-8000-0000000000bb");
+        JsonNode claims = Claims();
+        claims["origin"] = other.Issuer;
+        claims["consent"]!["instance"]!["origin"] = other.Issuer;
+        Installation.Rehash(claims);
+        var trust = new TrustSnapshot([hub.Record, other.Record]).Identified();
+
+        SigningResult result = Pipeline(() => trust).Execute(TestData.RequestId, hub.Command(claims));
+
+        Assert.Equal("ORIGIN_DENIED", result.Code);
+        Assert.Equal((0, 0, 0, 0), (world.Consents, world.Consumes, world.Opens, world.Signs));
     }
 
     [Theory]

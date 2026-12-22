@@ -288,7 +288,7 @@ public sealed class ArchitectureTests
                 Assert.DoesNotContain(".Recover(", text, StringComparison.Ordinal);
             }
 
-            if (name is not ("TrustStore.cs" or "ReleaseGate.cs"))
+            if (name is not ("TrustStore.cs" or "ReleaseGate.cs" or "DisclosureGate.cs"))
             {
                 Assert.DoesNotContain(".Authorize(", text, StringComparison.Ordinal);
             }

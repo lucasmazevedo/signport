@@ -105,6 +105,23 @@ $fileController = 'app/Http/Controllers/Web/Documents/DocumentFileController.php
 $pagesController = 'app/Http/Controllers/Web/Documents/DocumentsController.php';
 $homeController = 'app/Http/Controllers/Web/Account/HomeController.php';
 $workerController = 'app/Http/Controllers/Web/Documents/PdfWorkerController.php';
+$tenantContext = 'app/Domain/Tenancy/TenantContext.php';
+$signerAccess = 'app/Domain/Signatures/SignerAccess.php';
+// OwnSigning::resolve repeats the administrator and archived checks that SigningWorkflow::createRequest makes again under
+// its own lock; mutating the first only re-raises the refusal of the second, so no mutant of it is kept (equivalent).
+$ownSigning = 'app/Domain/Signatures/OwnSigning.php';
+$workflow = 'app/Domain/Signatures/SigningWorkflow.php';
+// Not mutated: the `=== Refusal::Conflict` test before the recovery lookup. A refusal that is not a conflict is raised before
+// the INSERT, where no deterministic barrier separates it from the first read of OwnSigning; it is covered by reasoning only.
+$invitation = 'app/Domain/Signatures/HostedInvitation.php';
+$admission = 'app/Domain/Signatures/ResultAdmission.php';
+$sentRequests = 'app/Domain/Signatures/SentRequests.php';
+$startAttempt = 'app/Domain/Engine/StartAttempt.php';
+$entitlements = 'app/Domain/PublicApi/Entitlements.php';
+$invitationTests = ['tests/Integration/InvitationTest.php', 'tests/Integration/InvitationRaceTest.php', 'tests/Integration/HostedSigningTest.php'];
+$journeyTests = ['tests/Integration/SigningJourneyTest.php'];
+$raceTests = ['tests/Integration/OwnSigningRaceTest.php', 'tests/Integration/OwnSigningTest.php'];
+$signerTests = ['tests/Integration/SignerAccessTest.php', 'tests/Integration/DocumentIntakeTest.php', 'tests/Integration/OwnSigningTest.php', 'tests/Integration/SignaturesHttpTest.php'];
 $postSize = 'app/Http/Middleware/ValidatePostSizeExceptUploads.php';
 $access = 'app/Domain/Documents/DocumentAccess.php';
 $denyPolicy = 'app/Domain/Documents/DenyApplicationDocuments.php';
@@ -165,9 +182,11 @@ $mutations = [
     [$signingRequests, 'WHERE tenant_id = ? AND application_id = ? AND request_id = ?\',', 'WHERE tenant_id = ? AND ? <> \\\'\\\' AND request_id = ?\',', $signingApi],
     [$signingRequests, "\$state->string('status') !== 'awaiting_signer' || \$state->bool('expired')", "\$state->string('status') !== 'awaiting_signer'", $signingApi],
     [$signingRequests, "\$state->string('status') === 'closed' || \$state->bool('expired')", "\$state->string('status') === 'closed'", $signingApi],
-    [$signingRequests, 'WHERE r.tenant_id = ? AND r.id = ? FOR NO KEY UPDATE OF r\',', 'WHERE r.tenant_id = ? AND r.id = ?\',', $signingApi],
+    [$signingRequests, 'WHERE r.tenant_id = ? AND r.id = ? AND (a.application_id IS NOT NULL OR NOT ?::boolean) FOR NO KEY UPDATE OF r\',', 'WHERE r.tenant_id = ? AND r.id = ? AND (a.application_id IS NOT NULL OR NOT ?::boolean)\',', $signingApi],
+    [$signingRequests, '$this->lockRequest($context->tenantId, $requestId, ofApplication: true);', '$this->lockRequest($context->tenantId, $requestId);', ['tests/Integration/InvitationTest.php']],
     [$signingRequests, "if (\$version->nullableString('archived_at') !== null) {", 'if (false) {', $signingApi],
     [$signingRequests, 'WHERE l.tenant_id = ? AND l.application_id = ? AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d\',', 'WHERE l.tenant_id = ? AND ? <> \\\'\\\' AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d\',', $signingApi],
+    [$workflow, "a.status IN ('signing', 'reconciliation_required')", "a.status = 'reconciliation_required'", $journeyTests],
     [$entitlements, "if (\$this->usage(\$tenantId) >= config()->integer('signport.development_entitlement_credits')) {", 'if (false) {', $signingApi],
     [$signingMigration, 'WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN', 'WHERE request_id = NEW.id) THEN', $signingApi],
     [$signingMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('signer_membership_id');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('policy');", $signingApi],
@@ -490,6 +509,36 @@ $mutations = [
     [$recovery, 'EngineDispatcher::markStaleDispatchesUnknown($this->database, $epoch);', '', $recoveryTests],
     [$recovery, "WHERE d.outcome = 'pending' AND p.restore_epoch < ?", 'WHERE false AND p.restore_epoch < ?', $recoveryTests],
     // MVP-2 documents: ownership and tenant, authorization, limits, integrity and immutability.
+    [$invitation, "if (! hash_equals(\$invited->string('signer_email_hmac'), \$this->emailHmac(\$email))) {", 'if (false) {', $invitationTests],
+    [$invitation, 'AND email_verified_at IS NOT NULL', '', $invitationTests],
+    [$invitation, "if (\$current === null || \$current->bool('expired')) {", 'if (false) {', $invitationTests],
+    [$invitation, "VALUES (?, ?, ?, 'signer', 'active')", "VALUES (?, ?, ?, 'admin', 'active')", $invitationTests],
+    [$invitation, "\$forYou = \$email !== null && hash_equals(\$found->string('signer_email_hmac'), \$this->emailHmac(\$email));", '$forYou = true;', $invitationTests],
+    [$invitation, "\$this->database->selectOne(\"SELECT 1 FROM tenants WHERE id = ? AND status = 'active' FOR SHARE\", [\$tenantId]) ?? throw DomainRefused::notFound();", '', $invitationTests],
+    [$sentRequests, 'if ($existing !== null) {', 'if (false) {', $invitationTests],
+    [$sentRequests, '$this->entitlements->reserve($actor->tenantId, $id);', '', $invitationTests],
+    [$workflow, "if (\$state->bool('ambiguous')) {", 'if (false) {', $journeyTests],
+    [$workflow, "if (\$state->bool('expired') && ! \$state->bool('active')) {", 'if (false) {', $invitationTests],
+    [$startAttempt, 'least(t0 + make_interval(secs => ?), ', 'greatest(t0 + make_interval(secs => ?), ', $journeyTests],
+    [$entitlements, "                       AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = u.tenant_id AND s.signing_request_id = u.request_id\n                           AND s.status NOT IN ('failed', 'cancelled', 'expired'))\",", '",', ['tests/Integration/InvitationRaceTest.php']],
+    [$admission, "\$state->string('status') !== 'signing' => 'attempt_not_signing',", '', $journeyTests],
+    [$admission, "\$state->bool('integrity_hold') => 'integrity_hold',", '', $journeyTests],
+    // Not mutated: the attempt's restore_epoch arm. The consumed authorization carries the same epoch and refuses alike (equivalent).
+    [$admission, "! \$state->bool('unexpired') => 'attempt_expired',", '', $journeyTests],
+    [$admission, "! \$state->bool('same_version') || ! \$state->bool('unarchived') => 'document_not_eligible',", '', $journeyTests],
+    [$admission, "! \$state->bool('within_deadline') => 'request_expired',", '', $journeyTests],
+    [$admission, "return Row::of(\$received)->string('signature_sha256') === \$hash ? false", 'return true ? false', $journeyTests],
+    [$ownSigning, 'return $winner ?? throw $refused;', 'throw $refused;', $raceTests],
+    [$ownSigning, 'AND signer_membership_id = ? AND purpose_code', 'AND ? IS NOT NULL AND purpose_code', $raceTests],
+    [$ownSigning, "status = 'open' AND self_requested", "status = 'open'", $raceTests],
+    [$workflow, '$selfRequested ? \'true\' : \'false\'', '\'false\'', $raceTests],
+    [$workflow, 'if ($inserted !== 1) {', 'if (false) {', $raceTests],
+    [$ownSigning, 'AND purpose_code = ? AND status', 'AND ? IS NOT NULL AND status', $raceTests],
+    [$tenantContext, "return \$membership->role === 'admin' ? \$membership : throw DomainRefused::notFound();", 'return $membership;', $signerTests],
+    [$signerAccess, "if (\$request->string('status') !== 'open' || \$request->bool('expired')) {\n                throw DomainRefused::notFound();", "if (false) {\n                throw DomainRefused::notFound();", $signerTests],
+    [$signerAccess, "WHERE r.id = ? AND m.user_id = ? AND m.status = 'active' FOR SHARE OF t, m, r", "WHERE r.id = ? AND ? IS NOT NULL AND m.status = 'active' FOR SHARE OF t, m, r", $signerTests],
+    [$signerAccess, "'FROM signing_requests r '\n        .\"JOIN tenants t ON t.id = r.tenant_id AND t.status = 'active' \"", "'FROM signing_requests r '\n        .\"JOIN tenants t ON t.id = r.tenant_id AND t.status IS NOT NULL \"", $signerTests],
+    [$signerAccess, "WHERE m.user_id = ? AND r.status = 'open'", 'WHERE m.user_id = ?', ['tests/Integration/SignaturesHttpTest.php']],
     [$intake, '$this->access->authorize($actor, DocumentOperation::Create);', '$this->access->authorize($actor, DocumentOperation::Read);', $documentTests],
     [$intake, "if (\$row->nullableString('archived_at') !== null) {\n            throw DomainRefused::conflict('the document is archived');", "if (false) {\n            throw DomainRefused::conflict('the document is archived');", $documentTests],
     [$intake, 'if ($declaredBytes !== null && $declaredBytes !== $stored->sizeBytes) {', 'if (false) {', $documentTests],
@@ -686,12 +735,12 @@ $mutations = array_merge($mutations, [
     [$workspaces, 'ON CONFLICT (owner_user_id) DO NOTHING RETURNING id', 'RETURNING id', $accountsRaces],
     [$surface, 'if (strtolower((string) $request->headers->get(\'Host\')) !== $expected) {', 'if (false) {', $accountsHttp],
     [$surface, "config(['session.cookie' => \$this->surfaces->cookieName(\$surface)]);", '', $accountsHttp],
-    [$webUser, '$session->get(self::SURFACE) === $surface && ', '', $accountsHttp],
+    [$webUser, '$session->get(self::SURFACE) === SelectSurface::of($request)', 'true', $accountsHttp],
     [$credentials, 'strlen($password) > self::MAX_PASSWORD_BYTES', 'false', ['tests/Unit/CredentialsTest.php']],
 ]);
 
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
-$baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown, $signingApi];
+$baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown, $signingApi, $invitationTests, $journeyTests];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.
 $only = getenv('SIGNPORT_MUTATE_MATCH');
 if ($only !== false) {

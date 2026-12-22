@@ -11,6 +11,7 @@ use App\Domain\Accounts\AccountInvalid;
 use App\Domain\Accounts\AccountService;
 use App\Http\Middleware\RequireWebUser;
 use App\Http\Middleware\SelectSurface;
+use App\Http\Session\PendingInvitation;
 use App\Http\Surfaces;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Http\RedirectResponse;
@@ -53,8 +54,11 @@ final readonly class AuthController
         $surface = SelectSurface::of($request);
         $request->session()->invalidate();
         $request->session()->regenerateToken();
+        // A pending invitation does not pass to the next person at this browser. Only the invitation page keeps it, for
+        // whoever signs out there to come back with the invited account.
+        $response = redirect(RequireWebUser::signInPath($surface), 303);
 
-        return redirect(RequireWebUser::signInPath($surface), 303);
+        return $request->boolean('keepInvitation') ? $response : $response->withCookie(PendingInvitation::forget());
     }
 
     public function logoutEverywhere(Request $request): RedirectResponse
@@ -190,7 +194,13 @@ final readonly class AuthController
 
     private function home(Request $request): string
     {
-        return SelectSurface::of($request) === 'console' ? app(Surfaces::class)->consolePrefix().'/' : '/';
+        if (SelectSurface::of($request) === 'console') {
+            return app(Surfaces::class)->consolePrefix().'/';
+        }
+        // Someone who came in through a signing link goes back to it: a fixed path built from a validated id.
+        $invitation = PendingInvitation::of($request);
+
+        return $invitation === null ? '/' : "/sign/{$invitation['request']}/revisar";
     }
 
     private function text(Request $request, string $name, int $max): string

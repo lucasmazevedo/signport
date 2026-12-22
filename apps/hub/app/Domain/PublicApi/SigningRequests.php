@@ -17,7 +17,10 @@ use App\Domain\Audit\AuditRecorder;
 use App\Domain\Documents\ApplicationIdentity;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\OperatingMode;
+use App\Domain\Signatures\Invitations;
 use App\Domain\Signatures\Purpose;
+use App\Domain\Tenancy\Actor;
+use App\Domain\Tenancy\TenantContext;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use Illuminate\Database\Connection;
@@ -46,6 +49,8 @@ final readonly class SigningRequests
         private Entitlements $entitlements,
         private AuditRecorder $audit,
         private OperatingMode $operatingMode,
+        private Invitations $invitations,
+        private TenantContext $tenancy,
     ) {}
 
     /**
@@ -105,7 +110,7 @@ final readonly class SigningRequests
                 [$id, $who->tenantId, $who->applicationId, $who->credentialId, $reference, $returnUrl,
                     $this->secrets->seal($email), $this->secrets->hmac('signer-email', $email), $lifetime],
             );
-            $link = $this->invite($who->tenantId, $id);
+            $link = $this->invitations->replace($who->tenantId, $id);
             $this->entitlements->reserve($who->tenantId, $id);
             $this->audit->record(AuditEvent::SigningRequestCreated, ActorType::Application, $id, [], $who->applicationId, $who->tenantId);
 
@@ -145,9 +150,32 @@ final readonly class SigningRequests
     {
         Locks::decision($this->database, function () use ($context, $requestId): void {
             $this->developers->requireStill($context);
-            $this->lockRequest($context->tenantId, $requestId);
+            // The Console manages what applications asked for; a person's invitation from the App is not one of them.
+            $this->lockRequest($context->tenantId, $requestId, ofApplication: true);
             $this->cancelLocked($context->tenantId, $requestId, 'user', ActorType::User, $context->userId);
         });
+    }
+
+    /** Cancellation by the person who invited from the App: their own invitation only, under the same rules. */
+    public function cancelFromApp(Actor $actor, string $requestId): void
+    {
+        Locks::decision($this->database, function () use ($actor, $requestId): void {
+            $this->tenancy->requireLibraryAccess($actor);
+            $this->sentBy($actor, $requestId);
+            $this->lockRequest($actor->tenantId, $requestId);
+            $this->cancelLocked($actor->tenantId, $requestId, 'user', ActorType::User, $actor->userId);
+        });
+    }
+
+    private function sentBy(Actor $actor, string $requestId): void
+    {
+        if (preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/', $requestId) !== 1
+            || $this->database->selectOne(
+                'SELECT 1 FROM application_signing_requests WHERE tenant_id = ? AND created_by_user_id = ? AND request_id = ?',
+                [$actor->tenantId, $actor->userId, $requestId],
+            ) === null) {
+            throw DomainRefused::notFound();
+        }
     }
 
     /**
@@ -178,11 +206,7 @@ final readonly class SigningRequests
             ) === null) {
                 throw DomainRefused::conflict('the document is archived');
             }
-            $this->database->update(
-                'UPDATE signing_invitations SET revoked_at = clock_timestamp() WHERE tenant_id = ? AND request_id = ? AND revoked_at IS NULL AND claimed_at IS NULL',
-                [$who->tenantId, $requestId],
-            );
-            $link = $this->invite($who->tenantId, $requestId);
+            $link = $this->invitations->replace($who->tenantId, $requestId);
             $this->audit->record(AuditEvent::SigningRequestLinkIssued, ActorType::Application, $requestId, [], $who->applicationId, $who->tenantId);
 
             return $link + ['expires_at' => $state->string('expires_text')];
@@ -218,6 +242,13 @@ final readonly class SigningRequests
         foreach (array_slice($links, 1) as $link) {
             $timeline[] = ['event' => 'link_issued', 'at' => Row::of($link)->string('at')];
         }
+        $claimed = $this->database->selectOne(
+            'SELECT '.sprintf(self::TIME, 'claimed_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? AND claimed_at IS NOT NULL',
+            [$tenantId, $requestId],
+        );
+        if ($claimed !== null) {
+            $timeline[] = ['event' => 'signer_claimed', 'at' => Row::of($claimed)->string('at')];
+        }
         if ($request['cancelled_at'] !== null) {
             $timeline[] = ['event' => 'cancelled_by_'.$found->string('cancelled_by'), 'at' => $request['cancelled_at']];
         }
@@ -226,23 +257,6 @@ final readonly class SigningRequests
         }
 
         return $request + ['timeline' => $timeline];
-    }
-
-    /** @return array{signing_url: string, issued_at: string} the token exists only in this answer */
-    private function invite(string $tenantId, string $requestId): array
-    {
-        $issuer = config('signport.issuer_origin');
-        if (! is_string($issuer) || $issuer === '') {
-            throw DomainRefused::unavailable('the issuer origin is not set');
-        }
-        $token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
-        $row = Row::of($this->database->selectOne(
-            "INSERT INTO signing_invitations (tenant_id, request_id, token_sha256) VALUES (?, ?, decode(?, 'hex'))
-             RETURNING to_char(issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS issued_at",
-            [$tenantId, $requestId, hash('sha256', $token)],
-        ));
-
-        return ['signing_url' => rtrim($issuer, '/')."/sign/$requestId#t=$token", 'issued_at' => $row->string('issued_at')];
     }
 
     /** The application's own request, else "not found": another application or tenant is indistinguishable. */
@@ -260,12 +274,12 @@ final readonly class SigningRequests
         }
     }
 
-    private function lockRequest(string $tenantId, string $requestId): void
+    private function lockRequest(string $tenantId, string $requestId, bool $ofApplication = false): void
     {
         $found = $this->database->selectOne(
             'SELECT 1 FROM signing_requests r JOIN application_signing_requests a ON a.request_id = r.id
-             WHERE r.tenant_id = ? AND r.id = ? FOR NO KEY UPDATE OF r',
-            [$tenantId, $requestId],
+             WHERE r.tenant_id = ? AND r.id = ? AND (a.application_id IS NOT NULL OR NOT ?::boolean) FOR NO KEY UPDATE OF r',
+            [$tenantId, $requestId, $ofApplication ? 'true' : 'false'],
         );
         if ($found === null) {
             throw DomainRefused::notFound();
