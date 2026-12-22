@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # P3-D5 prerequisites: threat-model decision M4 and issuer-origin consistency (M4 accepted for development, 20/12/2026)
 
-Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the development threat-model limitation**, recorded in ADR-0019. It is not an operational risk acceptance and authorizes neither production nor real signing. Section 2 (issuer-origin) is implemented in a separate draft PR that is not merged under this authorization. D5 stays blocked until the controls required before D5 (section 1) and the evidence of section 3 are in place; production needs the additional controls listed there. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
+Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the development threat-model limitation**, recorded in ADR-0019. It is not an operational risk acceptance and authorizes neither production nor real signing. Section 2 (issuer-origin) was implemented in PR #109 and integrated on 22/12/2026 (`8acced8`) under the maintainer decision of that date; the section keeps the original specification. The readiness of every control below is tracked in `docs/plans/P3-D5-readiness-matrix.md`. D5 stays blocked until the controls required before D5 (section 1) and the evidence of section 3 are in place; production needs the additional controls listed there. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
 
 ## 1. Threat-model decision for M4 (accepted for development)
 
@@ -34,7 +34,7 @@ Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the develop
 
 **Decision (maintainer, 20/12/2026):** accepted for development and recorded in ADR-0019. D5 stays blocked until the controls above and the evidence of section 3 exist.
 
-## 2. Minimum issuer-origin consistency change (for review; not applied)
+## 2. Minimum issuer-origin consistency change (specification; implemented in #109, integrated 22/12/2026)
 
 **Rule (MVP direction, ADR-0020).** Each installation signs on **one** exact origin, equal to its issuer. Hub issuance already sets `origin` and `iss` to the same value; the Desktop signing verifier does not yet enforce it.
 
