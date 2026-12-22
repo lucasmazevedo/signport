@@ -126,8 +126,9 @@ public sealed class ProtocolTests
     }
 
     /// <summary>
-    /// selectCertificate (ADR-0021) is validated for conformance with the contract, but this host does not implement it yet: a
-    /// valid request is answered DRIVER_UNAVAILABLE and the host never lists it. Nothing is enumerated or disclosed.
+    /// selectCertificate (ADR-0021) is validated for conformance with the contract. A host that does not compose the selection
+    /// service answers a valid request DRIVER_UNAVAILABLE and never lists it; SelectionDispatcherTests covers the serving host.
+    /// Nothing is enumerated or disclosed.
     /// </summary>
     [Fact]
     public void A_valid_selectCertificate_request_is_unavailable_and_never_listed()

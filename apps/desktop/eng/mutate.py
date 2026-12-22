@@ -240,6 +240,7 @@ MUTANTS = [
     ("gate failure not logged", PIPELINE, "if (decision == ReleaseDecision.Failed)", "if (decision == ReleaseDecision.Cancelled && decision == ReleaseDecision.Failed)", "RevocationTests"),
     # P3-D4 dispatcher wiring (selectCertificate, protocol 2)
     ("selection action listed without the service", DISPATCHER, "                        if (Selects)\n", "                        if (trust is not null)\n", "SelectionDispatcherTests"),
+    ("selection served without the composed service", DISPATCHER, "case Actions.SelectCertificate when Selects && protocol == Protocol.TrustVersion:", "case Actions.SelectCertificate when protocol == Protocol.TrustVersion:", "SelectionDispatcherTests"),
     ("selection purpose always identify", DISPATCHER, "bool signing = payload.GetProperty(\"purpose\").GetString() == \"select-signing-certificate\";", "bool signing = payload.GetProperty(\"purpose\").GetString() == \"identify-only\";", "SelectionDispatcherTests"),
     ("selection authorization dropped", DISPATCHER, "signing ? payload.GetProperty(\"authorization\").GetString()! : null", "null", "SelectionDispatcherTests"),
     ("selection refusal code replaced", DISPATCHER, "return Refuse(requestId, outcome.Code!, protocol, Actions.SelectCertificate);", "return Refuse(requestId, ErrorCodes.InternalError, protocol, Actions.SelectCertificate);", "SelectionDispatcherTests"),

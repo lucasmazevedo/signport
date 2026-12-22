@@ -201,6 +201,12 @@ public sealed class SelectionDispatcherTests : IDisposable
         }
 
         Assert.Equal(2, response.RootElement.GetProperty("protocol").GetInt32());
+        JsonElement result = response.RootElement.GetProperty("result");
+        Assert.Matches(@"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z", result.GetProperty("selectionId").GetString()!);
+        Assert.Matches(@"^[0-9]{4}-[0-9]{2}-[0-9]{2}\z", result.GetProperty("expiresOn").GetString()!);
+        Assert.Equal("RSA", result.GetProperty("keyAlgorithm").GetString());
+        Assert.Equal("e-CPF ***.***.789-**", result.GetProperty("label").GetString());
+        Assert.Equal(TestData.RequestId, response.RootElement.GetProperty("requestId").GetString());
     }
 
     [Fact]
@@ -216,6 +222,8 @@ public sealed class SelectionDispatcherTests : IDisposable
         Assert.Equal(Convert.ToBase64String(Leaf.Der), result.GetProperty("certificateDerB64").GetString());
         Assert.Equal(Convert.ToBase64String(SmallDer), Assert.Single(result.GetProperty("chainDerB64").EnumerateArray()).GetString());
         Assert.DoesNotContain("label", response.RootElement.GetRawText(), StringComparison.Ordinal);
+        Assert.Matches(@"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z", result.GetProperty("selectionId").GetString()!);
+        Assert.Equal(TestData.RequestId, response.RootElement.GetProperty("requestId").GetString());
         Assert.Equal(0, signer.Calls);
     }
 
