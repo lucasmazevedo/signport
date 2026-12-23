@@ -40,6 +40,7 @@ node tests/browser/windows/campaign.mjs run       --work W --browser chrome   (p
     [--diagnostic --group <names>]  [--resume]  [--no-ready-gate]  [--budget-minutes N]
 node tests/browser/windows/campaign.mjs ready     --work W --step N           (the person is watching: trigger the announced action)
 node tests/browser/windows/campaign.mjs answer    --work W --browser chrome --id keyboard --status pass|fail [--note "..."]
+node tests/browser/windows/campaign.mjs observe   --work W --browser chrome --step N --prompt yes|no|uncertain --action allow|deny|close|none|uncertain [--run R]
 node tests/browser/windows/campaign.mjs stop      --work W --browser chrome
 (repeat start/run/answer/stop for edge)
 node tests/browser/windows/campaign.mjs cleanup   --work W
@@ -236,6 +237,18 @@ mitigation is applied, and the maintainer decides.
 Scenario ids are the entries of `apps/extension/tests/browser/d3-scenarios.mjs`; `step:` ids are in `windows/steps.mjs` and `observe:`
 ids are answered by a person with the `answer` command (`--id` matches a part of the id: `prompt`, `keyboard`, `accessibility`).
 
+### What the person saw (W05–W08)
+The click (by the tool), `ready`, the access held before, the browser's result and the person's account are recorded apart. W05, W06
+and W07 need, besides their results, `observe` with `--prompt yes --action allow` for the probe attempt; W08 needs `--prompt yes`
+with `--action deny` or `close` for the refusal attempt. Anything else, nothing, or two different accounts leaves `HUMAN_REQUIRED`;
+a FAIL stays FAIL. `--step` is the number of the instruction, so acceptance needs the ready gate (not `--no-ready-gate`); `--run` is
+asked for when the number was used in more than one run. W19 and W20 remain persistence checks and accept nothing about the prompt.
+
+**Order of W08.** The refusal runs first, before any grant. It is refused, also on `--resume`, when either journal of that browser
+shows an earlier run or request or has an unreadable line: use `prepare` again for a new work directory. A diagnostic run on the
+same work directory therefore rules out a later official run there. The journal cannot show access granted by hand outside the
+campaign, nor what the browser itself remembers.
+
 ## Deferred by level A (the 14 scenarios per browser that this campaign must cover)
 Each is listed in the Linux evidence as `HUMAN_REQUIRED` with its reason (the headless browser cannot answer the native prompt:
 `browser.permissions.request` never resolves), the missing precondition (a visible native prompt answered by a real gesture), this
@@ -295,6 +308,8 @@ file edit, no administrative elevation: stop and ask if any step seems to need o
       maintainer to say they are watching, then run: campaign.mjs ready --work <W> --step <N>. Never run "ready" on your own. Relay each one to the maintainer in one short sentence (which window,
       which button, Allow or Deny). The native prompt is outside the page: if you can take a screenshot of the screen, save it in
       the evidence directory (only the browser window or the prompt, never the whole desktop; check it shows no user name); if not, ask the maintainer to read the prompt's wording and record it with the answer command.
+      For a line that asks to record an observation, ask the maintainer whether they saw the prompt and what they did, and record
+      exactly that with the observe command (uncertain when unsure). Never fill it from the script's output.
       If the output contains "STOP CONDITION", stop everything, do not mitigate, run cleanup then report, and report it.
       The run prints a progress line at least every 30 seconds. If it prints "INFRASTRUCTURE FAILURE" (exit code 3) the watchdog ended
       the campaign: do not rerun anything, run stop for that browser, then report and cleanup, and tell the maintainer which operation

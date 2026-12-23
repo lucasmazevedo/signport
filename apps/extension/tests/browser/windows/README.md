@@ -4,7 +4,7 @@
 Test only. Synthetic data only. Read `docs/plans/P3-D3-windows-procedure.md` first: it has the design, the commands, the acceptance
 matrix and the prompt for the Claude Code of the Windows machine.
 
-- `campaign.mjs`: one tool, subcommands `preflight`, `prepare`, `start`, `run` (a supervisor of `run-worker`), `ready`, `answer`, `report`, `status`, `stop`, `cleanup`. The
+- `campaign.mjs`: one tool, subcommands `preflight`, `prepare`, `start`, `run` (a supervisor of `run-worker`), `ready`, `answer`, `observe`, `report`, `status`, `stop`, `cleanup`. W05–W08 pass only with what a person saw (`observe`), and the refusal step runs first, only on a profile never asked for access. The
   Windows specific parts (registry through `reg.exe`, App Paths, processes) are in this file; nothing else is Windows specific.
 - `lib.mjs`: the pure decisions (registration and removal plans, wrapper text, presets, row and report status), unit tested on any machine.
 - `matrix.mjs`: the 26 rows and the ids they map to. `steps.mjs`: the scenarios that need a gesture in the browser's own UI.

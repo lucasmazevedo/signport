@@ -14,6 +14,7 @@
 //   - a recorded failure is never erased: a later attempt can pass only over an infrastructure or missing-human failure (an
 //     earlier product assertion or security violation stays), and the earlier failure stays listed in `history`;
 //   - a person's PASS never replaces their earlier FAIL for the same question;
+//   - what a person saw of a native prompt counts only for the attempt that gave the result; it is never derived from it;
 //   - lines of a diagnostic run never count as results of the campaign.
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
@@ -91,6 +92,48 @@ export const reduceFile = (file, { nonce, candidate, mode = "official" }) =>
 export const readJournal = (file) =>
   existsSync(file) ? parseJournal(readFileSync(file, "utf8")) : { events: [], rejected: 0 };
 
+export const PROMPT_SEEN = Object.freeze(["yes", "no", "uncertain"]);
+export const PROMPT_ACTIONS = Object.freeze(["allow", "deny", "close", "none", "uncertain"]);
+
+/** The instruction an observation speaks about. Refused when the step is unknown or was given in more than one run. */
+export function observationTarget(events, { nonce, candidate, step, runId, prompt, action }) {
+  if (!PROMPT_SEEN.includes(prompt)) return { ok: false, reason: `--prompt ${PROMPT_SEEN.join("|")}` };
+  if (!PROMPT_ACTIONS.includes(action)) return { ok: false, reason: `--action ${PROMPT_ACTIONS.join("|")}` };
+  const given = events.filter(
+    (event) =>
+      event.kind === "operator-instruction" &&
+      event.nonce === nonce &&
+      event.candidate === candidate &&
+      event.mode === "official" &&
+      String(event.detail?.step) === String(step) &&
+      (!runId || event.runId === runId),
+  );
+  const runs = [...new Set(given.map((event) => event.runId))];
+  if (runs.length === 0) return { ok: false, reason: "no such instruction in this browser's official journal" };
+  if (runs.length > 1)
+    return { ok: false, reason: `this step was given in more than one run: name it with --run ${runs.join(" | ")}` };
+  const last = given.at(-1);
+  return {
+    ok: true,
+    scenario: last.scenario,
+    of: { runId: last.runId, attempt: last.attempt },
+    step: last.detail.step,
+  };
+}
+
+/** Coherent only for a gesture asked with no access held, an instruction given in that attempt, and one single account. */
+function confirmedBy(seen, trail) {
+  const asked = trail.some(
+    (item) =>
+      item.kind === "permission-observation" && item.gestureRequested === true && item.accessHeldBefore === false,
+  );
+  const instructed = (step) => trail.some((item) => item.kind === "operator-instruction" && item.step === step);
+  const accounts = new Set(seen.map((event) => `${event.prompt}|${event.action}`));
+  if (!asked || accounts.size !== 1 || !seen.every((event) => instructed(event.step)))
+    return { prompt: "uncertain", action: "uncertain" };
+  return { prompt: seen[0].prompt, action: seen[0].action };
+}
+
 /**
  * The writer of one process. The envelope fixes who wrote what: candidate, nonce, browser, run, mode, and a monotonic sequence
  * number of this writer. `guard` is told to refuse a write (a closed scenario scope); a write that fails is reported through
@@ -160,6 +203,7 @@ export function reduceJournal(events, { nonce, candidate, mode = "official" }) {
     observations: {},
     results: {},
     answers: {},
+    confirmed: {},
     stopCondition: null,
     interrupted: [],
     runs: [],
@@ -170,6 +214,8 @@ export function reduceJournal(events, { nonce, candidate, mode = "official" }) {
   };
   const started = new Map(); // `${runId}|${attempt}|${scenario}` -> { event, at: index of the line }
   const completed = new Set();
+  const humans = [];
+  const current = new Map(); // scenario -> `${runId}|${attempt}` of the result that stands
   const outcomes = []; // { order, id, result, event }: applied in the order the lines were written
   const place = (id, result, event) => {
     const earlier = data.results[id];
@@ -198,6 +244,7 @@ export function reduceJournal(events, { nonce, candidate, mode = "official" }) {
       }
     }
     data.results[id] = { ...result, run: event.runId, attempts: (earlier?.attempts ?? 0) + 1 };
+    current.set(id, `${event.runId}|${event.attempt}`);
     if (history.length > 0) data.history[id] = history;
   };
   for (const [order, event] of events.entries()) {
@@ -309,6 +356,9 @@ export function reduceJournal(events, { nonce, candidate, mode = "official" }) {
           scenario: event.scenario ?? null,
         });
         break;
+      case "human-observation":
+        humans.push(event);
+        break;
       case "answer":
         if (mayAnswer(data.answers[event.id], event.status))
           data.answers[event.id] = { status: event.status, note: event.note ?? "" };
@@ -342,5 +392,11 @@ export function reduceJournal(events, { nonce, candidate, mode = "official" }) {
     });
   }
   for (const { id, result, event } of outcomes.sort((a, b) => a.order - b.order)) place(id, result, event);
+  for (const [scenario, bound] of current) {
+    const seen = humans.filter((e) => e.scenario === scenario && `${e.of?.runId}|${e.of?.attempt}` === bound);
+    if (seen.length === 0) continue;
+    const trail = (data.trail[scenario] ?? []).filter((item) => `${item.runId}|${item.attempt}` === bound);
+    data.confirmed[scenario] = confirmedBy(seen, trail);
+  }
   return data;
 }

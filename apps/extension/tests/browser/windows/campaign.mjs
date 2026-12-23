@@ -53,8 +53,8 @@ import {
   profileLocked,
 } from "./browser-control.mjs";
 import { artifactMatchesPrepared, EXTENSION_ID, expectedArtifact, installExtension } from "./discovery.mjs";
-import { officialRunDecision, resumePlan, selectCatalog } from "./groups.mjs";
-import { createWriter, journalFile, readJournal, reduceFile, reduceJournal } from "./journal.mjs";
+import { officialRunDecision, refusalPrecondition, resumePlan, selectCatalog } from "./groups.mjs";
+import { createWriter, journalFile, observationTarget, readJournal, reduceFile, reduceJournal } from "./journal.mjs";
 import {
   acceptEvidence,
   BROWSERS,
@@ -929,8 +929,12 @@ async function runWorker() {
           }),
     };
     const full = {
-      auto: SMOKE_AND_PROBE(),
-      granted: [...D3_GRANTED, ...STEP_SCENARIOS, ...(flag("abrupt-diagnostic") ? ABRUPT_SCENARIOS : [])],
+      auto: [...STEP_SCENARIOS.filter((s) => s.preGrant), ...SMOKE_AND_PROBE()],
+      granted: [
+        ...D3_GRANTED,
+        ...STEP_SCENARIOS.filter((s) => !s.preGrant),
+        ...(flag("abrupt-diagnostic") ? ABRUPT_SCENARIOS : []),
+      ],
     };
     let catalog = full;
     let initialGrant;
@@ -950,6 +954,14 @@ async function runWorker() {
       const todo = new Set(plan.todo);
       catalog = { auto: full.auto.filter((s) => todo.has(s.id)), granted: full.granted.filter((s) => todo.has(s.id)) };
       initialGrant = earlier.grant;
+    }
+    // Also on a resume: a refusal still to be done is never asked of a profile with an earlier or uncertain history.
+    if (catalog.auto.some((scenario) => scenario.preGrant)) {
+      const profile = refusalPrecondition(
+        readJournal(journalFile(state.evidence, name)),
+        readJournal(journalFile(state.evidence, name, "diagnostic")),
+      );
+      if (!profile.ok) throw new Error(profile.reason);
     }
     writer.emit("run-started", {
       groups: groups.length > 0 ? groups : "all",
@@ -1153,6 +1165,33 @@ function answer() {
     return;
   }
   out({ recorded: id, status: verdict });
+}
+
+/** What a person saw of one native prompt, bound to the instruction (run, attempt, step) of this browser's journal. */
+function observe() {
+  const name = arg("browser");
+  if (!BROWSERS.includes(name)) throw new Error("--browser chrome|edge");
+  const work = arg("work");
+  if (!work || !existsSync(statePath(work)))
+    throw new Error("--work must be this campaign's work directory: an observation is recorded before the cleanup");
+  const state = loadState(work);
+  const given = { prompt: arg("prompt", ""), action: arg("action", "") };
+  const target = observationTarget(readJournal(journalFile(state.evidence, name)).events, {
+    nonce: state.nonce,
+    candidate: state.candidate,
+    step: arg("step", ""),
+    runId: arg("run", ""),
+    ...given,
+  });
+  if (!target.ok) throw new Error(target.reason);
+  const writer = writerFor(state, name, { runId: "observe" });
+  writer.emit("human-observation", { scenario: target.scenario, of: target.of, step: target.step, ...given });
+  if (writer.health()) {
+    out({ recorded: false, reason: "the evidence journal could not be written: the observation is NOT recorded" });
+    process.exitCode = 1;
+    return;
+  }
+  out({ recorded: target.scenario, step: target.step, ...given });
 }
 
 /** After the cleanup: a note of the operator, kept apart with its provenance. It never changes a row of the report. */
@@ -1379,6 +1418,7 @@ const COMMANDS = {
   run: runCampaign,
   "run-worker": runWorker,
   answer,
+  observe,
   ready,
   report,
   status,

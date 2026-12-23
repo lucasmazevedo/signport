@@ -132,6 +132,12 @@ describe("the report", () => {
     answers: Object.fromEntries(
       MATRIX.filter((row) => row.kind === "observe").flatMap((row) => row.ids.map((id) => [id, { status: "PASS" }])),
     ),
+    confirmed: Object.fromEntries(
+      MATRIX.filter((row) => row.human).map((row) => [
+        row.human.scenario,
+        { prompt: "yes", action: row.human.actions[0] },
+      ]),
+    ),
   });
   it("is PASS only when both browsers passed every row", () => {
     expect(buildReport({ candidate: "c", browsers: { chrome: full(), edge: full() } }).overall).toBe(STATUS.PASS);

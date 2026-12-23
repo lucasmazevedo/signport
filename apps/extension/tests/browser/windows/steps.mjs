@@ -49,6 +49,9 @@ export const STEP_SCENARIOS = Object.freeze([
     ...base,
     id: STEP.refusal,
     suite: "permissions",
+    // Before any grant of this profile: run first (d3-run.mjs), only on a profile never asked (refusalPrecondition).
+    tier: "auto",
+    preGrant: true,
     async run(k, t) {
       await verify(k, SITE);
       const given = await allow(k, { origin: SITE, expect: "DENY" });

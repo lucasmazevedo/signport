@@ -49,6 +49,10 @@ const row = (n, title, kind, ids, extra = {}) => ({
   ...extra,
 });
 
+// A row about the native prompt also needs what a person saw: the browser's result never stands for it.
+const allowed = { scenario: ID.probe, actions: ["allow"] };
+const refused = { scenario: STEP.refusal, actions: ["deny", "close"] };
+
 export const MATRIX = Object.freeze([
   row(1, "Install the synthetic extension", "gesture", [STEP.install], {
     gesture: "Load unpacked in the disposable profile (once per browser)",
@@ -56,13 +60,15 @@ export const MATRIX = Object.freeze([
   row(2, "Identify the synthetic Desktop", "scenario", [ID.available]),
   row(3, "Unknown site refused", "scenario", [ID.unknown]),
   row(4, "Known site recognised", "scenario", [ID.recognised]),
-  row(5, "Real click on Permitir acesso", "scenario", [ID.probe]),
+  row(5, "Real click on Permitir acesso", "scenario", [ID.probe], { human: allowed }),
   row(6, "Text of the native prompt", "observe", [OBSERVE.promptText], {
     ask: "Type the prompt's wording, or 'none' if no prompt appeared",
+    human: allowed,
   }),
-  row(7, "Permission accepted", "scenario", [ID.probe, STEP.probeGranted]),
+  row(7, "Permission accepted", "scenario", [ID.probe, STEP.probeGranted], { human: allowed }),
   row(8, "Permission refused", "gesture", [STEP.refusal], {
     gesture: "Click Deny (or close) on the native prompt when asked",
+    human: refused,
   }),
   row(9, "Default origin", "scenario", [ID.defaultPort]),
   row(10, "Alternate port", "scenario", [ID.otherPort]),

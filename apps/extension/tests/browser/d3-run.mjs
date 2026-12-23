@@ -260,8 +260,20 @@ export async function runD3(ctx) {
     return { failures: t.failures, observed };
   }
 
+  // 0. The refusal of the native prompt (assisted campaign only), before anything in the profile was granted access.
+  for (const scenario of mode === "limited" ? [] : auto.filter((s) => s.preGrant)) {
+    if (ctx.stopped()) break;
+    const opened = await profileFor(`${ctx.target} d3 refusal profile`);
+    if (opened === null) {
+      recordNoTime(scenario);
+      continue;
+    }
+    await runOne(scenario, opened);
+    await opened.session.close();
+  }
+
   // 1. The stateless auto scenarios share one profile: none of them can grant anything.
-  const shared = auto.filter((scenario) => !scenario.probe && !scenario.dedicated);
+  const shared = auto.filter((scenario) => !scenario.preGrant && !scenario.probe && !scenario.dedicated);
   if (!ctx.stopped() && shared.length > 0) {
     const opened = await profileFor(`${ctx.target} d3 profile`);
     if (opened === null) for (const scenario of shared) recordNoTime(scenario);

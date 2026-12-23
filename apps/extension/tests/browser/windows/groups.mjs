@@ -40,6 +40,23 @@ export function selectCatalog(names, catalog) {
   return { auto: keep(catalog.auto), granted: keep(catalog.granted) };
 }
 
+const ASKED = new Set(["run-started", "scenario-started", "operator-instruction", "permission-observation", "grant"]);
+
+/**
+ * Whether the refusal of the native prompt may run on this profile. It takes the raw journals of both modes: any earlier run or
+ * request, of any campaign identity, or a line that cannot be read, leaves the history of the profile uncertain.
+ */
+export function refusalPrecondition(official, diagnostic) {
+  for (const { events, rejected } of [official, diagnostic])
+    if (rejected > 0 || events.some((event) => ASKED.has(event.kind)))
+      return {
+        ok: false,
+        reason:
+          "the refusal step needs a profile never asked for access: this one has an earlier run or an unreadable evidence line; use prepare for a new work directory",
+      };
+  return { ok: true };
+}
+
 const REDO = new Set(["infrastructure", "missing-human"]);
 
 /**

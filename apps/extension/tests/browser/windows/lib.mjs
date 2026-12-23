@@ -117,12 +117,18 @@ export function installVerified(data) {
   return record?.verified === true && typeof record.extensionId === "string" && record.extensionId === data.extensionId;
 }
 
+const humanSeen = (row, confirmed) => {
+  if (!row.human) return true;
+  const seen = confirmed[row.human.scenario];
+  return seen?.prompt === "yes" && row.human.actions.includes(seen.action);
+};
+
 /**
  * The status of one matrix row for one browser. `results` maps an id to { status: "passed" | "failed" | "unavailable", failures },
  * `answers` maps an id to { status: "PASS" | "FAIL", note }. A row is PASS only if every id it names is PASS: a missing id is
  * NOT_RUN (or HUMAN_REQUIRED when it is waiting for a person), never PASS, and one FAIL fails the row.
  */
-export function rowStatus(row, results = {}, answers = {}) {
+export function rowStatus(row, results = {}, answers = {}, confirmed = {}) {
   const parts = row.ids.map((id) => {
     const answer = answers[id];
     if (answer) return answer.status === "PASS" ? STATUS.PASS : STATUS.FAIL;
@@ -132,7 +138,8 @@ export function rowStatus(row, results = {}, answers = {}) {
     return row.kind === "observe" ? STATUS.HUMAN_REQUIRED : STATUS.NOT_RUN;
   });
   if (parts.includes(STATUS.FAIL)) return STATUS.FAIL;
-  if (parts.every((part) => part === STATUS.PASS)) return STATUS.PASS;
+  if (parts.every((part) => part === STATUS.PASS))
+    return humanSeen(row, confirmed) ? STATUS.PASS : STATUS.HUMAN_REQUIRED;
   return parts.includes(STATUS.NOT_RUN) ? STATUS.NOT_RUN : STATUS.HUMAN_REQUIRED;
 }
 
@@ -158,7 +165,7 @@ export function buildReport({ candidate, browsers, matrix = MATRIX }) {
       row: row.row,
       title: row.title,
       kind: row.kind,
-      status: data ? rowStatus(row, results, data.answers) : STATUS.NOT_RUN,
+      status: data ? rowStatus(row, results, data.answers, data.confirmed) : STATUS.NOT_RUN,
       ...(classesOf(row.ids).length > 0 ? { classes: classesOf(row.ids) } : {}),
     }));
     all.push(...rows.map((item) => item.status));
@@ -166,6 +173,7 @@ export function buildReport({ candidate, browsers, matrix = MATRIX }) {
       version: data?.version ?? null,
       extensionId: data?.extensionId ?? null,
       rows,
+      human: data?.confirmed ?? {},
       subchecks: Object.fromEntries(
         Object.entries(results ?? {})
           .filter(([, value]) => value.subchecks)

@@ -35,10 +35,13 @@ export function createOperator({
   readyWaitMs = READY_WAIT_MS,
   pollMs = 500,
 }) {
+  let given = null; // the number of the last instruction of this scenario
+  const observed = MATRIX.some((row) => row.human?.scenario === scenarioId);
   const announce = async (line, meta = {}) => {
     const { gate } = ports;
     // Armed before the instruction, and numbered: an acknowledgement of an earlier instruction never answers this one.
     const step = gate?.arm();
+    given = step ?? null;
     ports.say(
       gate ? `${line} Quando estiver pronto, confirme com: ready --step ${step} (só então a ação é disparada).` : line,
     );
@@ -68,6 +71,11 @@ export function createOperator({
         action: expect === "DENY" ? "negar permissão" : "permitir acesso",
       }),
     async afterPermission({ answered }) {
+      // Asked also when nothing answered: "no prompt" is an observation too.
+      if (observed && given !== null)
+        ports.say(
+          `${NAMES[browser] ?? browser} — observação — registre só o que VOCÊ viu e fez: observe --browser ${browser} --step ${given} --prompt yes|no|uncertain --action allow|deny|close|none|uncertain`,
+        );
       if (!answered || session.wordingAsked) return;
       session.wordingAsked = true;
       ports.say(
