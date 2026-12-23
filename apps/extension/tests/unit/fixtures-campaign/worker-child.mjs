@@ -39,3 +39,17 @@ if (mode === "finish") {
     if (elapsed > 400) process.send({ type: "finished" }, () => process.exit(0));
   }, 20);
 }
+if (mode === "storage-failure") {
+  beat(base);
+  process.send({ type: "storage-failure", code: "ENOSPC", kind: "scenario-completed" });
+  setInterval(() => beat(base), 20); // alive and beating: only the message can say that the evidence is lost
+} else if (mode === "quiet-beating") {
+  setInterval(() => beat(base), 20);
+} else if (mode === "append-forever") {
+  // Appends durable lines without end until it is killed from outside (the test kills it in the middle of a write).
+  const { appendEvent } = await import("../../browser/windows/journal.mjs");
+  const file = process.argv[3];
+  process.send({ type: "progress", line: "writing" });
+  for (let i = 0; ; i += 1)
+    appendEvent(file, { v: 1, seq: i, kind: "operation", operation: `op-${i}`, pad: "x".repeat(2000) });
+}

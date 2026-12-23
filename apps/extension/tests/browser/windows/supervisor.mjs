@@ -72,17 +72,59 @@ export function createWatchdog({
  * { type: "heartbeat", snapshot }, { type: "progress", line } and, when it ends by its own decision, { type: "finished" }.
  * Resolves { code, finished, verdict }: `verdict` is the reason the supervisor ended the child (null when it ended by itself).
  */
-export function superviseChild(child, watchdog, { pollMs = 2_000, killAfterMs = 5_000, onLine = () => {} } = {}) {
+export function superviseChild(
+  child,
+  watchdog,
+  {
+    pollMs = 2_000,
+    killAfterMs = 5_000,
+    onLine = () => {},
+    probe = null,
+    probeEveryMs = 30_000,
+    probeFailures = 2,
+    now = monotonicMs,
+  } = {},
+) {
   let finished = false;
   let verdict = null;
+  let failedProbes = 0;
+  let probedAt = now();
   child.on("error", () => {}); // a failed start surfaces as an exit without "finished": recorded by the caller
   child.on("message", (message) => {
     if (message?.type === "heartbeat") watchdog.beat(message.snapshot);
     else if (message?.type === "progress") onLine(message.line);
     else if (message?.type === "finished") finished = true;
+    // The campaign could not make an event durable. It tells the supervisor, which does not depend on that journal.
+    else if (message?.type === "storage-failure")
+      verdict ??= {
+        reason: `the evidence journal cannot be written (${String(message.code ?? "error").slice(0, 40)})`,
+        operation: message.kind ?? null,
+        scenario: null,
+        elapsedMs: null,
+        storage: true,
+      };
   });
   return new Promise((resolve) => {
     const timer = setInterval(() => {
+      // The supervisor's own look at the evidence storage, for a campaign that cannot say that it failed (blocked, or dead).
+      if (probe && !verdict && now() - probedAt >= probeEveryMs) {
+        probedAt = now();
+        let ok = false;
+        try {
+          ok = probe() === true;
+        } catch {
+          ok = false;
+        }
+        failedProbes = ok ? 0 : failedProbes + 1;
+        if (failedProbes >= probeFailures)
+          verdict = {
+            reason: "the evidence storage cannot be written (probe failed)",
+            operation: null,
+            scenario: null,
+            elapsedMs: null,
+            storage: true,
+          };
+      }
       verdict ??= watchdog.verdict();
       if (verdict && child.exitCode === null && child.signalCode === null) {
         child.kill();

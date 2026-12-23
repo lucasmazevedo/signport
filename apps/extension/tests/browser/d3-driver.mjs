@@ -161,10 +161,12 @@ export async function createKit({ context, extensionId, scriptPath, expect, run 
   };
 
   return {
+    extensionId,
     openOptions,
     web,
     worker: {
       manifest: () => inWorker(() => chrome.runtime.getManifest()),
+      id: () => inWorker(() => chrome.runtime.id),
       permissions: () => inWorker(() => chrome.permissions.getAll()),
       contains: (origin) =>
         inWorker((pattern) => chrome.permissions.contains({ origins: [pattern] }), patternOf(origin)),

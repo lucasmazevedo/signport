@@ -22,6 +22,10 @@ const BACKGROUND = "src/entrypoints/background.ts";
 const T = (name) => `tests/unit/${name}.test.ts`;
 const CAMPAIGN_BOUNDS = "tests/unit/campaign-bounds.test.mjs";
 const JOURNAL = "tests/unit/windows-journal.test.mjs";
+const CLOSE_STORAGE = "tests/unit/campaign-close-and-storage.test.mjs";
+const BC = "tests/browser/windows/browser-control.mjs";
+const JR = "tests/browser/windows/journal.mjs";
+const SV = "tests/browser/windows/supervisor.mjs";
 
 /** [name, file, original (exactly once), mutant, test files]. */
 export const MUTANTS = [
@@ -610,6 +614,169 @@ export const MUTANTS = [
     'else if (result.status === "failed" && REDO.has(result.classification)) todo.push(id);',
     'else if (result.status === "failed") todo.push(id);',
     [JOURNAL],
+  ],
+  // Normal close, process ownership, durability of the evidence, official run after a stop, abrupt-end safety
+  [
+    "close: a browser that is not the campaign's is closed anyway",
+    BC,
+    "if (!ports.owns())",
+    "if (false)",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: an unreadable process list counts as no process",
+    BC,
+    "if (remaining === 0 && !locked && mainGone) {",
+    "if (!remaining && !locked && mainGone) {",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: a profile still in use counts as released",
+    BC,
+    "if (remaining === 0 && !locked && mainGone) {",
+    "if (remaining === 0 && mainGone) {",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: the close is proven by the answer of the command, not by the processes",
+    BC,
+    "if (remaining === 0 && !locked && mainGone) {",
+    'if (requested === "answered" || (remaining === 0 && !locked && mainGone)) {',
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: a browser that does not end in time is let through",
+    BC,
+    "if (elapsed >= exitMs) {",
+    "if (false) {",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: a prefix of another profile's folder is taken for this profile",
+    BC,
+    'if (next === undefined || next === " " || next === \'"\') {',
+    "if (true) {",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: a dangling lock link is followed and so not seen",
+    BC,
+    "lstatSync(join(dir, name));",
+    "statSync(join(dir, name));",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "official run: allowed after a stop condition",
+    "tests/browser/windows/groups.mjs",
+    "if (data.stopCondition || diagnostic?.stopCondition)",
+    "if (false)",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "official run: a second run without --resume is allowed",
+    "tests/browser/windows/groups.mjs",
+    "if (data.runs.length > 0 && !resume)",
+    "if (false)",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "journal: a partial write is accepted as a line",
+    JR,
+    "if (written !== bytes.length)",
+    "if (false)",
+    [CLOSE_STORAGE],
+  ],
+  ["journal: a broken journal keeps writing later lines", JR, "if (broken) return event;", "", [CLOSE_STORAGE]],
+  [
+    "journal: the campaign is not told that the journal broke",
+    JR,
+    "onBroken(broken);",
+    "void broken;",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "supervisor: a storage failure message is ignored",
+    SV,
+    'else if (message?.type === "storage-failure")',
+    'else if (false && message?.type === "storage-failure")',
+    [CLOSE_STORAGE],
+  ],
+  [
+    "supervisor: the storage probe never fails the run",
+    SV,
+    "if (failedProbes >= probeFailures)",
+    "if (false)",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "abrupt: an extra approval after the crash is not a widening",
+    "tests/browser/d3-abrupt.mjs",
+    'verdict: widened.length > 0 ? "widened"',
+    'verdict: false ? "widened"',
+    [CLOSE_STORAGE],
+  ],
+  [
+    "persistence: the reading of the page is not recorded under its name",
+    "tests/browser/d3-scenarios.mjs",
+    'seen.sites = await note("ui-connected-state"',
+    'seen.sites = await note("ui-connected-state-moved"',
+    [CLOSE_STORAGE],
+  ],
+  [
+    "operations: a failed operation is not reported to the journal",
+    "tests/browser/bounded.mjs",
+    'settled("error", String(error?.message ?? error).slice(0, 160));',
+    "",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: processes that cannot be seen at the start are accepted",
+    BC,
+    "if (initial === null || initial === 0)",
+    "if (false)",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: the main process may still be alive",
+    BC,
+    "const mainGone = ports.mainGone ? ports.mainGone() : true;",
+    "const mainGone = true;",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "close: the endpoint is not checked to be the campaign's browser",
+    BC,
+    "if (ports.endpointIsOwn && !(await ports.endpointIsOwn()))",
+    "if (false)",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "official run: a stop condition of a diagnostic run is ignored",
+    "tests/browser/windows/groups.mjs",
+    "if (data.stopCondition || diagnostic?.stopCondition)",
+    "if (data.stopCondition)",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "official run: a failed evidence storage is ignored",
+    "tests/browser/windows/groups.mjs",
+    "if (storageFailed)",
+    "if (false)",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "abrupt: an unreadable property is taken as safe",
+    "tests/browser/d3-abrupt.mjs",
+    "if (unreadable) return",
+    "if (false) return",
+    [CLOSE_STORAGE],
+  ],
+  [
+    "campaign: the mode of a journal is not passed on to its reduction",
+    JR,
+    "reduceJournal(readJournal(file).events, { nonce, candidate, mode });",
+    "reduceJournal(readJournal(file).events, { nonce, candidate });",
+    [CLOSE_STORAGE],
   ],
 ];
 

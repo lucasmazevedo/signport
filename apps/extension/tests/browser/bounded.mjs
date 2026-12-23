@@ -98,6 +98,7 @@ export function createOps({
   progress = null,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
+  onSettled = null, // ({ operation, outcome, durationMs, limitMs, human, reason }): for the evidence journal
 } = {}) {
   const orphans = [];
   const late = [];
@@ -139,6 +140,13 @@ export function createOps({
       if (human) budget?.enterHuman();
       return new Promise((resolve, reject) => {
         let finished = false;
+        const settled = (outcome, reason) => {
+          try {
+            onSettled?.({ operation, outcome, durationMs: now() - started, limitMs: clamped, human, reason });
+          } catch {
+            /* the journal must never decide the outcome of an operation */
+          }
+        };
         const finish = () => {
           finished = true;
           clearTimer(timer);
@@ -149,6 +157,7 @@ export function createOps({
           if (finished) return;
           finish();
           const error = new InfrastructureTimeout({ operation, limitMs: clamped, elapsedMs: now() - started });
+          settled("timeout", error.message);
           orphans.push({ operation, limitMs: clamped, elapsedMs: error.elapsedMs });
           reject(error);
         }, clamped);
@@ -158,11 +167,13 @@ export function createOps({
             (value) => {
               if (finished) return late.push({ operation, outcome: "resolved late" });
               finish();
+              settled("ok");
               resolve(value);
             },
             (error) => {
               if (finished) return late.push({ operation, outcome: "rejected late" });
               finish();
+              settled("error", String(error?.message ?? error).slice(0, 160));
               reject(error);
             },
           );

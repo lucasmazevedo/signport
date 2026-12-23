@@ -107,7 +107,7 @@ in a stock Chrome with its own component extensions (not SignPort's extension):
   answers again with the same runtime id and WITHOUT the marker (a new execution context); permissions, approvals and registered
   scripts are as before. No sleep stands in for an observation. A transition that cannot be observed is an infrastructure failure
   with diagnostics, never a pass. A natural suspension and an explicit stop are not assumed identical: only the explicit stop is
-  exercised. The browser restart (W20) also checks that the extension's session storage did not survive.
+  exercised. The browser restart (W20) also checks that the extension's session storage did not survive. (W20 closes the browser normally; see the next section.)
 - **Every automation operation is bounded** (`bounded.mjs`): 15 s an operation, 30 s navigation and connection, 60 s worker
   recovery, 90 s browser restart, 120 s of AUTOMATED time per scenario. A person's waits (readiness 10 min, native prompt 5 min,
   a gesture 5 min) have their own bound and are not counted in the automated time. A bound does not cancel the work, so a timeout
@@ -138,6 +138,59 @@ in a stock Chrome with its own component extensions (not SignPort's extension):
   and executes only what has no usable result (missing, or failed by infrastructure or a missing person); it is refused after a stop
   condition and when the browser version, the extension id or the artifact hashes differ from the earlier run. Chrome and Edge are run
   independently (`--browser`).
+
+## Browser restart (W20) is a normal close (correction of the fifth run)
+The fifth run (diagnostic, candidate aab14ec) passed W19 and failed W20 as a product assertion: after the restart the extension was
+recognised but the permission, the approval, the content script and the site in the list were all absent, about 1.7 s after the
+grant. The campaign ended the browser with `taskkill /T /F`. Decided: **W20 is the normal close of the browser followed by a new
+launch on the same profile**; a forced end is not a restart.
+- **What was confirmed.** In Playwright 1.64.1 `browser.close()` of a browser reached with `connectOverCDP` only closes the WebSocket
+  (`coreBundle.js`, `WebSocketTransport.closeAndWait`): a disconnection is not a close (`tests/browser/browser-close-check.mjs`,
+  stock Chrome 159, disposable profile: the browser stays alive with 10 to 13 processes after the disconnection). The browser's own
+  command is `Browser.close`; it returns before the processes end, so the proof is that no process carries the profile and that
+  the profile is released. A cookie written 1.5 s before a forced end was lost; the same cookie survived a normal close. That shows
+  the class of behaviour (the browser commits some data on a delay) with a stock browser; it does NOT show that the permission was
+  lost that way: SignPort's extension and its permission cannot be loaded in that browser on this machine.
+- **What is not confirmed.** That the missing permission, approval and script of the fifth run came from the forced end. It is the
+  leading hypothesis (the extension's reconciliation only removes what the browser reports as absent, see below); the new
+  readings below separate it from the alternatives.
+- **How W20 closes the browser** (`windows/browser-control.mjs`): the process is proved to be the one this campaign launched
+  (image path and start time); `Browser.close` is sent through a browser-level CDP session; the campaign waits for every process whose
+  command line names this profile to end and for the profile lock (`lockfile`, `SingletonLock`) to be released, 30 s at most;
+  an unreadable process list is "unknown", never "gone". Only then the same profile, the same extension folder and the same
+  extension id are launched again, the CDP connection is rebuilt and the candidate's identity is verified again. If the browser does
+  not close in time the failure is recorded (`browser-close-failed`), the campaign ends the process it proved to be its own as a
+  RECOVERY (`browser-terminated`, `by: recovery`), and the scenario is an infrastructure failure: W20 can never pass on a close
+  that did not happen.
+- **What is written** (journal events, no personal paths, no certificate data): the operations that failed, timed out or took 2 s or
+  more (name, duration, outcome, reason); `browser-close-requested`, `browser-exited` (duration, processes 0, profile released),
+  `browser-close-failed`, `browser-terminated` (mechanism); the logical profile (`chrome:<8 hex>`, a digest, never the path); the
+  extension's entry in the closed profile's own preference files before the restart (`profile-observed`: the host patterns the
+  browser recorded as granted and active; the `after-close` reading is the browser's final word, the `before-close` one is taken while the browser still runs and may lag); and, before the close and after the
+  restart, each property on its own with its order and monotonic moment (`persistence-observed`): extension id and version,
+  approvals in `storage.local`, the effective permission, the granted patterns, the registered scripts with `persistAcrossSessions`,
+  the session-storage marker and, last (listing the sites can reconcile), the connected state shown by the page.
+- **Does the tool itself remove the grant?** Reviewed, not found. Between the grant and the restart the tool does not remove a
+  permission, clear storage, recreate the profile, change the loaded folder, change the extension id or edit a preference file: the
+  reset (`resetExtension`) runs only when a scenario opens; the restart reuses `profiles/<browser>`, the same `--load` folder
+  (installed by the maintainer through Load unpacked, verified by `start`) and the registry key; `Preferences` and `Secure
+  Preferences` are only read. The extension's start-up path (`onStartup`, `onInstalled`, `permissions.onAdded/onRemoved`) is one
+  serialized reconciliation that only deletes an approval whose permission the browser says is absent, keeps (suspended) an approval
+  whose permission cannot be read, never creates an approval and never requests a permission; three triggers together change nothing
+  on a whole approval (tests in `tests/unit/manager.test.ts`). The product is unchanged.
+- **Guards added after the independent review.** A close is asked only of an endpoint whose browser process id (`SystemInfo.getProcessInfo`)
+  is the pid this campaign recorded; a profile whose processes cannot be seen at the start proves nothing (the close is refused as
+  "blind"); the main process must also be gone; a profile path is matched with the quotes and the case Windows uses. A stop condition
+  seen in a diagnostic run, or a failure of the evidence storage (marker `storage-failure.json` in the evidence directory), blocks every
+  later run on that evidence; the stop condition is written before the completion line of its scenario. One run per browser at a
+  time (`run-<browser>.lock`). A browser that did not close and was ended by recovery is started again before the next scenario. A
+  browser whose version changed while it was closed fails the restart. Error texts written to the journal are scrubbed of personal paths.
+  Residual risks (not removed): a process-id reuse between the identity check and `taskkill /T` (the identity is checked right
+  before; a single atomic operation is not available through `taskkill`), and the real command lines of Chrome 159 and Edge 159 children on Windows.
+- **Abrupt end** is a separate diagnostic, not W20, not acceptance, never started by the campaign on its own:
+  `run --diagnostic --abrupt-diagnostic --group abrupt` (it needs a separate authorization on the physical machine). It ends the
+  proved-own browser by force and judges safety only: more after than before (a new origin, approval or script, a removal undone) is
+  a `security-violation`; less is a conservative loss and is reported as such.
 
 ### What the Windows operator does, in two phases
 Phase A (diagnostic, short): `preflight`, `prepare`, `start --browser chrome` (Load unpacked), then
@@ -245,7 +298,8 @@ file edit, no administrative elevation: stop and ask if any step seems to need o
       If the output contains "STOP CONDITION", stop everything, do not mitigate, run cleanup then report, and report it.
       The run prints a progress line at least every 30 seconds. If it prints "INFRASTRUCTURE FAILURE" (exit code 3) the watchdog ended
       the campaign: do not rerun anything, run stop for that browser, then report and cleanup, and tell the maintainer which operation
-      and scenario it names. Completed evidence is kept and the interrupted scenario counts as failed.
+      and scenario it names. Completed evidence is kept and the interrupted scenario counts as failed. If the message says the
+      EVIDENCE STORAGE FAILED, free the disk or fix the folder and report: nothing after the last durable line counts.
    c. Ask the maintainer the three observation questions (prompt text, keyboard navigation, accessibility), and record each with
       the answer command (--id prompt|keyboard|accessibility --status pass|fail --note "<short>").
    d. node tests/browser/windows/campaign.mjs stop --work <W> --browser <b>

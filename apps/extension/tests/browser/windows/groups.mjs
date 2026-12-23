@@ -2,6 +2,7 @@
 // Which scenarios a run executes. The official run executes everything; a diagnostic run executes the groups it names and
 // never counts as acceptance. A resume of an official run executes only what has no usable result, and only when the evidence
 // identity proves it is the same campaign. Test only.
+import { ABRUPT_SCENARIOS } from "../d3-abrupt.mjs";
 import { ID, STEP } from "./matrix.mjs";
 
 export const GROUPS = Object.freeze({
@@ -26,6 +27,8 @@ export const GROUPS = Object.freeze({
   artifact: [],
   // The two restarts the physical incident was about, together: two grants, no other prerequisite.
   lifecycle: [ID.workerRestart, ID.browserRestart],
+  // Never part of any other group, and only ever run with --abrupt-diagnostic (a forced end of the browser, on purpose).
+  abrupt: ABRUPT_SCENARIOS.map((scenario) => scenario.id),
 });
 
 /** The scenarios of the catalog that the named groups select (a scenario in two groups is selected once). */
@@ -65,4 +68,25 @@ export function resumePlan({ data, ids, identity }) {
     else if (result.status === "failed" && REDO.has(result.classification)) todo.push(id);
   }
   return { ok: true, todo };
+}
+
+/**
+ * Whether an OFFICIAL run may start on the evidence of a browser. None after a stop condition seen in ANY mode (a security stop,
+ * official or diagnostic, is not undone by running again), none after a failure of the evidence storage; a second one on the same evidence only as an explicit resume, and a resume has its own plan (resumePlan).
+ */
+export function officialRunDecision(data, { resume, diagnostic = null, storageFailed = false }) {
+  if (storageFailed)
+    return {
+      ok: false,
+      reason:
+        "the evidence storage failed in an earlier run of this campaign: a result may be missing, so it is not run again",
+    };
+  if (data.stopCondition || diagnostic?.stopCondition)
+    return { ok: false, reason: "the campaign stopped on a security condition: no further official run" };
+  if (data.runs.length > 0 && !resume)
+    return {
+      ok: false,
+      reason: "this browser already has an official run in the evidence: use --resume to continue it",
+    };
+  return { ok: true };
 }

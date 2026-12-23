@@ -16,7 +16,7 @@
 //   - a person's PASS never replaces their earlier FAIL for the same question;
 //   - lines of a diagnostic run never count as results of the campaign.
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { mayAnswer } from "./lib.mjs";
 import { STEP } from "./matrix.mjs";
 
@@ -70,9 +70,23 @@ function endsMidLine(file) {
 }
 
 /** Appends one event. A torn tail is closed first, so the new line can never merge into the garbled one. */
-export function appendEvent(file, event) {
-  appendFileSync(file, (endsMidLine(file) ? "\n" : "") + lineOf(event));
+export function appendEvent(file, event, io = { openSync, writeSync, fsyncSync, closeSync }) {
+  const bytes = Buffer.from((endsMidLine(file) ? "\n" : "") + lineOf(event));
+  const fd = io.openSync(file, "a");
+  try {
+    // A partial write (a full disk) is a failure, not a line: the caller sees it, and the next append closes the torn tail.
+    const written = io.writeSync(fd, bytes);
+    if (written !== bytes.length)
+      throw Object.assign(new Error("partial write of the journal line"), { code: "EPARTIAL" });
+    io.fsyncSync(fd); // durable before the campaign relies on it
+  } finally {
+    io.closeSync(fd);
+  }
 }
+
+/** The state of one browser's journal of a mode, as the run decisions read it: the mode picks the file AND the lines. */
+export const reduceFile = (file, { nonce, candidate, mode = "official" }) =>
+  reduceJournal(readJournal(file).events, { nonce, candidate, mode });
 
 export const readJournal = (file) =>
   existsSync(file) ? parseJournal(readFileSync(file, "utf8")) : { events: [], rejected: 0 };
@@ -92,12 +106,19 @@ export function createWriter({
   now = () => new Date().toISOString(),
   append = appendEvent,
   onError = () => {},
+  onBroken = () => {},
 }) {
   let seq = 0;
+  // Once an event could not be made durable the journal is BROKEN for good: no later line is trusted to stand for the lost one,
+  // and the campaign is told (onBroken) so it stops. Lines that were written before stay exactly as written.
+  let broken = null;
   return {
+    /** null while every line was made durable; otherwise what failed (a code, never a path). */
+    health: () => broken,
     emit(kind, data = {}) {
       seq += 1;
       const event = { v: JOURNAL_VERSION, seq, at: now(), nonce, candidate, browser, runId, mode, kind, ...data };
+      if (broken) return event;
       // A lock held for a moment (antivirus, an indexer) must not lose a result: a few tries, then it is reported.
       for (let attempt = 1; ; attempt += 1) {
         try {
@@ -105,7 +126,13 @@ export function createWriter({
           break;
         } catch (error) {
           if (attempt >= 3) {
+            broken = { kind, code: String(error?.code ?? error?.name ?? "error"), seq };
             onError(error, event);
+            try {
+              onBroken(broken);
+            } catch {
+              /* reporting the failure must not hide it */
+            }
             break;
           }
         }
@@ -138,6 +165,7 @@ export function reduceJournal(events, { nonce, candidate, mode = "official" }) {
     runs: [],
     trail: {},
     history: {},
+    operations: [], // the operations that failed, timed out or were slow, with their durations (never more than 200)
     foreign: 0,
   };
   const started = new Map(); // `${runId}|${attempt}|${scenario}` -> { event, at: index of the line }
@@ -214,6 +242,11 @@ export function reduceJournal(events, { nonce, candidate, mode = "official" }) {
       case "subcheck":
       case "browser-terminated":
       case "browser-started":
+      case "browser-close-requested":
+      case "browser-exited":
+      case "browser-close-failed":
+      case "profile-observed":
+      case "persistence-observed":
         if (event.scenario)
           data.trail[event.scenario] = [
             ...(data.trail[event.scenario] ?? []),
@@ -247,6 +280,18 @@ export function reduceJournal(events, { nonce, candidate, mode = "official" }) {
           },
           event,
         });
+        break;
+      case "operation":
+        if (data.operations.length < 200)
+          data.operations.push({
+            operation: event.operation,
+            outcome: event.outcome,
+            durationMs: event.durationMs,
+            limitMs: event.limitMs,
+            human: event.human === true,
+            scenario: event.scenario ?? null,
+            reason: event.reason ?? null,
+          });
         break;
       case "grant":
         data.grant = event.grant;

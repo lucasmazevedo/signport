@@ -477,6 +477,56 @@ describe("reconciliation", () => {
     expect(w.scripting.scripts.size).toBe(0);
   });
 
+  it("start-up triggers that arrive together (started, installed, permission added) leave a whole approval exactly as it was", async () => {
+    const w = world();
+    const manager = await connected(w);
+    w.log.entries.length = 0;
+
+    const settled = await Promise.all([manager.reconcile(), manager.reconcile(), manager.reconcile()]);
+
+    expect(settled).toEqual([
+      { ok: true, dropped: 0 },
+      { ok: true, dropped: 0 },
+      { ok: true, dropped: 0 },
+    ]);
+    expect(w.log.entries).toEqual([]); // nothing written, nothing registered again, nothing asked of the host or the person
+    expect(stored(w)).toHaveLength(1);
+    expect(w.scripting.scripts.size).toBe(1);
+  });
+
+  it("a permission that is gone when the browser starts removes the approval for good, and nothing recreates it or asks again", async () => {
+    // What a browser that did not keep the grant looks like to the extension: storage intact, permission absent. The
+    // extension cannot tell it from a removal by the person, and it must not: an approval never outlives its permission.
+    const w = world();
+    const manager = await connected(w);
+    w.permissions.granted.clear();
+    w.log.entries.length = 0;
+
+    await Promise.all([manager.reconcile(), manager.reconcile()]);
+
+    expect(stored(w)).toEqual([]);
+    expect(w.scripting.scripts.size).toBe(0);
+    expect(w.log.entries.filter((entry) => entry.startsWith("host:"))).toEqual([]); // the host is not consulted to decide
+    w.permissions.granted.add(patternFor(SITE_A));
+    await manager.reconcile();
+    expect(stored(w)).toEqual([]); // a permission that comes back never brings the approval back
+  });
+
+  it("a permission removed while the start-up reconciliation reads it never leaves a script registered", async () => {
+    const w = world();
+    const manager = await connected(w);
+    let reads = 0;
+    w.permissions.onContains = () => {
+      reads += 1;
+      if (reads === 1) w.permissions.granted.clear();
+    };
+
+    await Promise.all([manager.reconcile(), manager.reconcile(), manager.reconcile()]);
+
+    expect(w.scripting.scripts.size).toBe(0);
+    expect(stored(w)).toEqual([]);
+  });
+
   it("removes a registration that has no approval", async () => {
     const w = world();
     const manager = await connected(w);

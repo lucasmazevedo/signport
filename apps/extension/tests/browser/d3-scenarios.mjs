@@ -16,7 +16,7 @@
 // A scenario is { id, suite, tier, world, processes, run(kit, t) }. `kit` is the driver's view of the browser (see
 // d3-driver.mjs; the tests use a fake), `t` collects the checks of one scenario.
 
-import { InfrastructureFailure } from "./bounded.mjs";
+import { InfrastructureFailure, monotonicMs } from "./bounded.mjs";
 
 export const SUITES = Object.freeze(["permissions", "onboarding", "revocation", "reconciliation"]);
 
@@ -766,26 +766,34 @@ const GRANTED = [
       ]);
       await connect(k, t, SITE);
       await k.sessionMarker?.set();
+      // Every property is read on its own, in a fixed order, and written down with the moment it was read (the page last: opening
+      // the list can itself reconcile). The restart in between is a NORMAL close of the browser and a new launch on the same profile.
+      const before = await observePersistence(k, "before-close", SITE);
       await k.restartBrowser();
+      const after = await observePersistence(k, "after-restart", SITE);
       await t.sub("the browser really restarted", async () => {
-        // The session storage of an extension lives in memory: it does not survive the process.
-        if (k.sessionMarker)
+        // The session storage of an extension lives in memory: it does not survive the process. The marker has to have been there.
+        if (k.sessionMarker) {
+          t.eq(before.session, true, "the session marker was present before the close");
           t.eq(await k.sessionMarker.present(), false, "the session marker did not survive the restart");
+        }
       });
       await t.sub("the identity of the candidate after the restart", async () => {
         t.eq((await k.worker.manifest())?.name !== undefined, true, "the candidate's worker answers after the restart");
+        t.ok(Boolean(after.extension?.id), "the worker reports its runtime id after the restart");
+        t.eq(after.extension?.id, before.extension?.id, "the extension keeps its identity across the restart");
+        if (k.extensionId) t.eq(after.extension?.id, k.extensionId, "and it is the verified identity of the candidate");
       });
       await t.sub("the decision persisted", async () => {
-        t.eq(await k.worker.contains(SITE), true, "the access is still held after the restart");
-        t.eq((await k.worker.approvals()).length, 1, "the approval is still stored");
-        t.eq((await k.worker.scripts()).length, 1, "the script is registered again or still registered");
-        const sites = await k.page.sites();
+        t.eq(after.permissionHeld, true, "the access is still held after the restart");
+        t.eq(after.approvals?.length, 1, "the approval is still stored");
+        t.eq(after.scripts?.length, 1, "the script is registered again or still registered");
         t.eq(
-          sites.map((site) => site.origin),
+          after.sites?.map((site) => site.origin),
           [SITE],
           "the list shows the site",
         );
-        t.match(sites[0]?.state ?? "", /^Conectado/, "the site is shown as connected");
+        t.match(after.sites?.[0]?.state ?? "", /^Conectado/, "the site is shown as connected");
       });
     },
   },
@@ -898,6 +906,49 @@ export const HUMAN = Object.freeze([
 ]);
 
 export const D3_AUTO = Object.freeze([...ONBOARDING, ...PERMISSIONS_AUTO, ...ONBOARDING_DEDICATED]);
+/**
+ * Reads, property by property and in this order, what an extension holds, and records each reading in the journal (when there is
+ * one) with its order and its monotonic moment. A property that cannot be read is recorded as unreadable, never as "absent".
+ * The page is read LAST: listing the sites can itself reconcile registrations and approvals.
+ */
+export async function observePersistence(k, phase, site) {
+  const seen = {};
+  let order = 0;
+  const note = async (property, read) => {
+    let value;
+    try {
+      value = await read();
+    } catch (error) {
+      value = { unreadable: String(error?.message ?? error).slice(0, 120) };
+    }
+    order += 1;
+    k.event?.("persistence-observed", { phase, order, atMs: monotonicMs(), property, value });
+    return value;
+  };
+  const manifest = await note("extension", async () => {
+    const m = await k.worker.manifest();
+    // The id the worker itself reports, not the kit's configuration.
+    return { id: (await k.worker.id?.()) ?? null, name: m?.name, version: m?.version };
+  });
+  seen.extension = manifest;
+  seen.approvals = await note("approvals-storage-local", async () =>
+    (await k.worker.approvals()).map((a) => a.origin ?? "?"),
+  );
+  seen.permissionHeld = await note("permission-effective", () => k.worker.contains(site));
+  seen.origins = await note("permission-origins", async () => (await k.worker.permissions()).origins ?? []);
+  seen.scripts = await note("scripts-registered", async () =>
+    (await k.worker.scripts()).map((script) => ({
+      matches: script.matches,
+      persistAcrossSessions: script.persistAcrossSessions,
+    })),
+  );
+  seen.session = await note("storage-session-marker", async () =>
+    k.sessionMarker ? await k.sessionMarker.present() : null,
+  );
+  seen.sites = await note("ui-connected-state", async () => k.page.sites());
+  return seen;
+}
+
 export const D3_GRANTED = Object.freeze(GRANTED);
 
 /** The counts of one target, by suite and tier. Planned numbers are checked against what ran. */

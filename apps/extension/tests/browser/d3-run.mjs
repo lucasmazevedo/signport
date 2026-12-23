@@ -186,10 +186,10 @@ export async function runD3(ctx) {
         };
       };
       kit = await build();
-      kit.restartBrowser = async () => {
+      kit.restartBrowser = async (options) => {
         const restart = async () => {
           await kit.page?.close().catch(() => {});
-          await ctx.reopen(opened);
+          await ctx.reopen(opened, options);
           const fresh = await build();
           Object.assign(kit, fresh, { restartBrowser: kit.restartBrowser });
           // The browser is a new process: the candidate must answer as itself before the scenario continues.

@@ -9,8 +9,20 @@
 // that weakens a protection is used: the page origins are answered inside the browser by request interception (d3-driver.mjs),
 // so no hosts-file entry, no certificate and no local web server are needed.
 import { fork, spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import net from "node:net";
 import { homedir, version as osVersion, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -21,18 +33,28 @@ import {
   createOps,
   createProgress,
   createScope,
+  InfrastructureFailure,
   LIMITS,
   monotonicMs,
   withTimeout,
   wrapKit,
 } from "../bounded.mjs";
+import { ABRUPT_SCENARIOS } from "../d3-abrupt.mjs";
 import { createKit } from "../d3-driver.mjs";
 import { runD3 } from "../d3-run.mjs";
 import { D3_AUTO, D3_GRANTED } from "../d3-scenarios.mjs";
 import { createSystem } from "../system.mjs";
+import {
+  closeGracefully,
+  grantedHostsFrom,
+  listProcesses,
+  matchProfileProcesses,
+  profileLabel,
+  profileLocked,
+} from "./browser-control.mjs";
 import { artifactMatchesPrepared, EXTENSION_ID, expectedArtifact, installExtension } from "./discovery.mjs";
-import { resumePlan, selectCatalog } from "./groups.mjs";
-import { createWriter, journalFile, readJournal, reduceJournal } from "./journal.mjs";
+import { officialRunDecision, resumePlan, selectCatalog } from "./groups.mjs";
+import { createWriter, journalFile, readJournal, reduceFile, reduceJournal } from "./journal.mjs";
 import {
   acceptEvidence,
   BROWSERS,
@@ -295,7 +317,7 @@ function launch(state, name) {
  * The evidence of a browser is a journal (journal.mjs): every writer appends a line, nobody rewrites the file, and the state is
  * reconstructed from the lines. `mode` "diagnostic" writes a separate journal that the report never counts as a result.
  */
-function writerFor(state, name, { mode = "official", runId = "command" } = {}) {
+function writerFor(state, name, { mode = "official", runId = "command", onBroken } = {}) {
   return createWriter({
     file: journalFile(state.evidence, name, mode),
     nonce: state.nonce,
@@ -305,13 +327,11 @@ function writerFor(state, name, { mode = "official", runId = "command" } = {}) {
     mode,
     onError: (error) =>
       process.stderr.write(`the evidence journal could not be written: ${sanitize(error?.message ?? error)}\n`),
+    onBroken,
   });
 }
 const reducedOf = (state, name, mode = "official") =>
-  reduceJournal(readJournal(journalFile(state.evidence, name, mode)).events, {
-    nonce: state.nonce,
-    candidate: state.candidate,
-  });
+  reduceFile(journalFile(state.evidence, name, mode), { nonce: state.nonce, candidate: state.candidate, mode });
 
 /** The browser's own record of what it loaded: both preference files of the disposable profile, settings merged. */
 function readPreferences(state, name) {
@@ -496,11 +516,65 @@ const PROGRESS_LABELS = [
  * An official run starts a campaign; a second one on the same evidence must say so (--resume), and none may follow a stop
  * condition: "stop everything, do not mitigate" is not undone by running again.
  */
+const storageMarker = (state) => join(state.evidence, "storage-failure.json");
+/** The marker of a failed evidence storage, from the evidence directory or from the work directory (either may be the one that was written). */
+function storageFailureOf(state, work) {
+  for (const file of [storageMarker(state), work ? join(work, "storage-failure.json") : null]) {
+    if (!file || !existsSync(file)) continue;
+    try {
+      return JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      return { reason: "unreadable marker" }; // present but unreadable is still a failure
+    }
+  }
+  return null;
+}
 function officialRunAllowed(state, name) {
-  const data = reducedOf(state, name);
-  if (data.stopCondition) throw new Error("the campaign stopped on a security condition: no further official run");
-  if (data.runs.length > 0 && !flag("resume"))
-    throw new Error("this browser already has an official run in the evidence: use --resume to continue it");
+  const decision = officialRunDecision(reducedOf(state, name), {
+    resume: flag("resume"),
+    diagnostic: reducedOf(state, name, "diagnostic"),
+    storageFailed: storageFailureOf(state, arg("work")) !== null,
+  });
+  if (!decision.ok) throw new Error(decision.reason);
+}
+
+/** One run per browser at a time: two runs would reset and close each other's browser. Taken with an exclusive create. */
+function takeRunLock(work, name, runId) {
+  const file = join(work, `run-${name}.lock`);
+  const mine = JSON.stringify({ runId, pid: process.pid });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      writeFileSync(file, mine, { flag: "wx" });
+      return () => {
+        // Only the lock this run took: a lock that someone else broke and took again is theirs.
+        try {
+          if (JSON.parse(readFileSync(file, "utf8")).runId === runId) rmSync(file, { force: true });
+        } catch {
+          /* already gone */
+        }
+      };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      let holder = null;
+      try {
+        holder = JSON.parse(readFileSync(file, "utf8"));
+      } catch {
+        /* unreadable: stale only if no process answers below */
+      }
+      if (holder?.pid && alive(holder.pid))
+        throw new Error(
+          `another run of this browser is in progress (run ${holder.runId}): wait for it or stop it first`,
+        );
+      // Break a stale lock by moving it away (atomic: of two runs that found it stale, only one succeeds), then take it again.
+      try {
+        renameSync(file, `${file}.${runId}.stale`);
+        rmSync(`${file}.${runId}.stale`, { force: true });
+      } catch {
+        /* the other run broke it first */
+      }
+    }
+  }
+  throw new Error("the run lock could not be taken");
 }
 
 async function runCampaign() {
@@ -511,10 +585,29 @@ async function runCampaign() {
   const groups = arg("group", "").split(",").filter(Boolean);
   if (groups.length > 0 && !diagnostic)
     throw new Error("--group runs part of the matrix: it needs --diagnostic, and a diagnostic run is never acceptance");
+  if (groups.includes("abrupt") !== flag("abrupt-diagnostic"))
+    throw new Error(
+      "the abrupt-end diagnostic needs both --group abrupt and --abrupt-diagnostic (a forced end of the browser, on purpose)",
+    );
+  if (groups.includes("abrupt") && groups.length > 1)
+    throw new Error("the abrupt-end diagnostic runs alone: it is not combined with another group");
   if (flag("resume") && diagnostic)
     throw new Error("--resume continues an official run; a diagnostic run starts afresh");
-  if (!diagnostic) officialRunAllowed(state, name);
   const runId = randomBytes(4).toString("hex");
+  const releaseLock = takeRunLock(work, name, runId);
+  try {
+    if (!diagnostic) officialRunAllowed(state, name);
+    else if (storageFailureOf(state, work))
+      throw new Error(
+        "the evidence storage failed in an earlier run of this campaign: no further run on this evidence",
+      );
+    return await superviseRun({ work, name, state, diagnostic, runId });
+  } finally {
+    releaseLock();
+  }
+}
+
+async function superviseRun({ work, name, state, diagnostic, runId }) {
   const writer = writerFor(state, name, { mode: diagnostic ? "diagnostic" : "official", runId });
   const watchdog = createWatchdog({ totalBudgetMs: Number(arg("budget-minutes", diagnostic ? 60 : 420)) * 60_000 });
   const child = fork(fileURLToPath(import.meta.url), ["run-worker", "--run-id", runId, ...process.argv.slice(3)], {
@@ -523,8 +616,22 @@ async function runCampaign() {
   child.on("error", (error) =>
     process.stderr.write(`the campaign process could not be started: ${sanitize(error.message)}\n`),
   );
+  // The supervisor's own check that the evidence can be written: a file of its own, written, made durable and removed.
+  const probeFile = join(state.evidence, `.probe-${runId}`);
+  const probe = () => {
+    const fd = openSync(probeFile, "w");
+    try {
+      writeSync(fd, "probe");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    rmSync(probeFile, { force: true });
+    return true;
+  };
   const { code, finished, verdict } = await superviseChild(child, watchdog, {
     onLine: (line) => process.stdout.write(`${line}\n`),
+    probe,
   });
   if (finished && !verdict) return code ?? 1;
   const last = watchdog.last()?.snapshot ?? {};
@@ -537,7 +644,30 @@ async function runCampaign() {
   });
   // Stops only the browser this campaign started (process identity checked); the evidence already written stays as written.
   const stopped = stopBrowser(loadState(work), name);
-  writer.emit("browser-terminated", { by: "watchdog", ok: stopped });
+  writer.emit("browser-terminated", { by: "watchdog", mechanism: "forced", ok: stopped });
+  // The child leaves with code 3 only when its journal broke: its message may arrive after its exit.
+  if (verdict?.storage || writer.health() || (code === 3 && !verdict)) {
+    // The journal may be the thing that failed: say so where it can still be said, and keep a note beside the state.
+    const note = JSON.stringify({
+      browser: name,
+      runId,
+      mode: diagnostic ? "diagnostic" : "official",
+      reason,
+      at: new Date().toISOString(),
+    });
+    // Beside the evidence (kept by cleanup, read by run, resume and report) and beside the state; either may be the one that works.
+    for (const file of [storageMarker(state), join(work, "storage-failure.json")]) {
+      try {
+        writeAtomic(file, note);
+      } catch {
+        /* the console below is then the only record */
+      }
+    }
+    process.stdout.write(
+      `INFRASTRUCTURE FAILURE [${name}]: EVIDENCE STORAGE FAILED (${reason}). Nothing after the last durable line counts; no scenario of this run may be reported as passed. The browser ${stopped ? "was stopped" : "was NOT stopped (run stop, then cleanup)"}. Free the disk or fix the folder, then run report and cleanup; do not trust a result that is not in the journal.\n`,
+    );
+    return 3;
+  }
   process.stdout.write(
     `INFRASTRUCTURE FAILURE [${name}]: ${reason}. Operation: ${verdict?.operation ?? last.operation ?? "unknown"}; scenario: ${verdict?.scenario ?? last.scenario ?? "unknown"}; browser ${stopped ? "stopped" : "NOT stopped (run stop, then cleanup)"}. The evidence written so far is preserved and the interrupted scenario counts as failed. Next: report, then cleanup.\n`,
   );
@@ -554,7 +684,17 @@ async function runWorker() {
     throw new Error("the extension of this browser was not verified by start: run start first");
   const diagnostic = flag("diagnostic");
   const groups = arg("group", "").split(",").filter(Boolean);
-  const writer = writerFor(state, name, { mode: diagnostic ? "diagnostic" : "official", runId });
+  const writer = writerFor(state, name, {
+    mode: diagnostic ? "diagnostic" : "official",
+    runId,
+    // No new action once an event could not be made durable: the supervisor is told by a channel that does not depend on the
+    // journal, and this process ends. Nothing that happens after this point can count as evidence.
+    onBroken: (broken) => {
+      process.exitCode = 3;
+      process.send?.({ type: "storage-failure", code: broken.code, kind: broken.kind }, () => process.exit(3));
+      setTimeout(() => process.exit(3), 5_000);
+    },
+  });
   const send = (message) => process.send?.(message);
   const relay = (line) => (process.send ? send({ type: "progress", line }) : process.stdout.write(`${line}\n`));
   const progress = createProgress({
@@ -564,8 +704,20 @@ async function runWorker() {
     labels: PROGRESS_LABELS,
   });
   const stopProgress = progress.start();
-  const prep = createOps({ progress }); // connection, recovery, reset: bounded, with no scenario budget
-  const active = { ops: null };
+  // Only what explains a hang or a delay is written: an operation that failed, timed out or took 2 s or more.
+  const scrub = (value) => {
+    if (typeof value === "string") return sanitize(value, clean(work, state));
+    if (Array.isArray(value)) return value.map(scrub);
+    if (value && typeof value === "object")
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)]));
+    return value;
+  };
+  const settledOp = (info) => {
+    if (info.outcome === "ok" && info.durationMs < 2_000) return;
+    writer.emit("operation", scrub({ ...info, scenario: progress.snapshot().scenario ?? null }));
+  };
+  const prep = createOps({ progress, onSettled: settledOp }); // connection, recovery, reset: bounded, with no scenario budget
+  const active = { ops: null, event: null };
   const bound = (operation, ms, fn, options) => (active.ops ?? prep).run(operation, ms, fn, options);
   const attempts = {};
   process.env.SIGNPORT_D3_EVIDENCE = join(state.evidence, "shots");
@@ -607,31 +759,136 @@ async function runWorker() {
     for (const page of current.context?.pages().slice(1) ?? [])
       await prep.run("page.close", LIMITS.operation, () => page.close()).catch(() => {});
   };
-  /** A new process for the browser: only the one this campaign started is ended, then the same profile is launched again. */
+  /**
+   * A new process for the browser, on the SAME profile. A scenario's restart is a normal close (Browser.close) and a proof that
+   * every process of the profile ended and the profile was released; only a recovery may force the end of a process, and only of
+   * one whose identity is the one recorded when this campaign launched it.
+   */
   let restarting = Promise.resolve();
-  const restart = async () => {
+  let restartGeneration = 0; // a restart that outlived its bound must not act after a newer one began
+  let relaunch = false; // a close that failed ended the browser: the next scenario starts on a new one
+  const restart = async ({ recovery = false, abrupt = false } = {}) => {
     // One browser control at a time: a restart that outlived its bound is waited for, never raced.
     await restarting.catch(() => {});
-    const own = restartBody();
+    if (abrupt && !(flag("abrupt-diagnostic") && diagnostic))
+      throw new Error("an abrupt end of the browser is only for the abrupt-end diagnostic");
+    const own = restartBody(recovery, abrupt);
     restarting = own;
     await own;
   };
-  const restartBody = async () => {
-    progress.phase("Reiniciando o navegador");
+  const profileDir = join(state.work, "profiles", name); // the folder launch() uses
+  const profileId = profileLabel(name, profileDir, (text) => createHash("sha256").update(text).digest("hex"));
+  const event = (kind, data) => (active.event ? active.event(kind, data) : writer.emit(kind, { detail: scrub(data) }));
+  /** What the browser itself recorded for the extension in the profile's files (only meaningful while the browser is not writing). */
+  const profileView = (phase) =>
+    event("profile-observed", {
+      phase,
+      profile: profileId,
+      ...grantedHostsFrom(readPreferences(state, name), state.ids[name]),
+    });
+  const sleepAsync = (ms) => new Promise((done) => setTimeout(done, ms));
+  const restartBody = async (recovery, abrupt) => {
+    progress.phase("Fechando o navegador");
+    const mine = ++restartGeneration;
+    const superseded = () => {
+      if (mine !== restartGeneration) throw new Error("a newer restart superseded this one");
+    };
     await prep.run("browser.restart", LIMITS.browserRestart, async () => {
       const latest = loadState(work);
-      if (!killOwned(latest.processes[name]))
-        throw new Error("the browser process is not the one this campaign started: not killing it");
-      writer.emit("browser-terminated", { by: "campaign", ok: true });
+      const record = latest.processes[name];
+      const versionBefore = record?.version;
+      const owns = () => Boolean(record) && alive(record.pid) && ownsProcess(record.identity, identityOf(record.pid));
+      const ports = {
+        owns,
+        mainGone: () => !owns(),
+        endpointIsOwn: async () => {
+          const session = await current.browser.newBrowserCDPSession();
+          // The browser process that answers on the port: its id is the pid this campaign recorded.
+          const info = await session.send("SystemInfo.getProcessInfo").catch(() => null);
+          const browserProcess = info?.processInfo?.find((entry) => entry.type === "browser");
+          return Boolean(browserProcess) && browserProcess.id === record.pid;
+        },
+        now: monotonicMs,
+        sleep: sleepAsync,
+        emit: event,
+        requestClose: async () => {
+          const session = await current.browser.newBrowserCDPSession();
+          // The browser answers after it began to close, or the connection ends first: both are a close that is under way.
+          await session.send("Browser.close").catch((error) => {
+            if (!/closed|disconnected|detached/i.test(String(error?.message ?? error))) throw error;
+          });
+        },
+        processes: () => {
+          const all = listProcesses((command, args) => run(command, args));
+          return all === null ? null : matchProfileProcesses(all, profileDir).length;
+        },
+        locked: () => profileLocked(profileDir),
+      };
+      profileView(abrupt ? "before-abrupt-end" : "before-close");
+      if (abrupt) {
+        // On purpose, and only for the diagnostic of an abrupt end, and only a process whose identity is the recorded one.
+        const forced = owns() && killOwned(record);
+        event("browser-terminated", { by: "campaign", mechanism: "forced", purpose: "abrupt-diagnostic", ok: forced });
+        if (!forced)
+          throw new InfrastructureFailure("the browser could not be ended (not provably this campaign's)", {
+            reason: "abrupt end",
+          });
+      } else if (record && alive(record.pid)) {
+        try {
+          await closeGracefully(ports, { exitMs: 30_000 });
+        } catch (error) {
+          // The failure to close is recorded first; only then is a browser that is provably ours ended, so the next scenario can
+          // run. The scenario that asked for a normal close does not continue as if it had happened.
+          const forced = owns() && killOwned(record);
+          event("browser-terminated", { by: "recovery", mechanism: "forced", ok: forced, after: "close-failed" });
+          if (!recovery || !forced) {
+            relaunch = forced; // the next scenario starts on a new browser; this one failed and stays failed
+            throw error;
+          }
+        }
+      } else if (!recovery) {
+        throw new InfrastructureFailure("the browser was not running when a normal close was requested", {
+          reason: "not running",
+        });
+      }
       await disconnect();
+      superseded();
+      profileView(abrupt ? "after-abrupt-end" : "after-close");
+      // Before anything is launched: a browser that updated while it was closed is not started at all.
+      if (versionBefore && browserInfo(name).version !== versionBefore)
+        throw new InfrastructureFailure("the browser is not the version the run began with (it updated while closed)", {
+          reason: "version",
+        });
       launch(latest, name);
-      saveState(work, latest);
-      if (!(await waitFor(() => targets(PORTS[name]), 45_000)))
-        throw new Error("the browser did not reopen its debugging port");
+      // Its identity is recorded at once, before anything that can fail, so that it can always be recognised and ended; and onto
+      // the state as it is now, for this browser's record only.
       latest.processes[name].identity = identityOf(latest.processes[name].pid);
-      saveState(work, latest);
+      const written = loadState(work);
+      written.processes[name] = latest.processes[name];
+      saveState(work, written);
+      if (!latest.processes[name].identity)
+        throw new InfrastructureFailure("the browser that was started cannot be identified", { reason: "identity" });
+      if (!(await waitFor(() => targets(PORTS[name]), 30_000)))
+        throw new Error("the browser did not reopen its debugging port");
+      // A launch that handed itself over to a running instance of the same profile ends at once: then it is not ours.
+      if (!alive(latest.processes[name].pid))
+        throw new InfrastructureFailure(
+          "the browser that was started ended at once (another instance holds the profile)",
+          {
+            reason: "handover",
+          },
+        );
+      superseded();
+      // Written onto the state as it is NOW, for this browser's record only, and only while this restart is the current one.
+      const fresh = loadState(work);
+      if (fresh.processes[name]?.pid === latest.processes[name].pid) {
+        fresh.processes[name].identity = identityOf(latest.processes[name].pid);
+        saveState(work, fresh);
+      }
+      superseded();
       await attach();
-      writer.emit("browser-started", { by: "campaign", version: latest.processes[name].version });
+      superseded();
+      event("browser-started", { by: "campaign", profile: profileId, version: latest.processes[name].version });
     });
   };
   /** Reconnects to the browser this campaign started; when that is not possible, restarts it (see ctx.reopen). */
@@ -647,7 +904,7 @@ async function runWorker() {
         await attach();
       });
     } catch {
-      await restart();
+      await restart({ recovery: true });
     }
   };
   let stopCondition = null;
@@ -671,7 +928,10 @@ async function runWorker() {
             remove: (path) => rmSync(path, { force: true }),
           }),
     };
-    const full = { auto: SMOKE_AND_PROBE(), granted: [...D3_GRANTED, ...STEP_SCENARIOS] };
+    const full = {
+      auto: SMOKE_AND_PROBE(),
+      granted: [...D3_GRANTED, ...STEP_SCENARIOS, ...(flag("abrupt-diagnostic") ? ABRUPT_SCENARIOS : [])],
+    };
     let catalog = full;
     let initialGrant;
     if (groups.length > 0) catalog = selectCatalog(groups, full);
@@ -719,13 +979,14 @@ async function runWorker() {
         const attempt = (attempts[id] ?? 0) + 1;
         attempts[id] = attempt;
         const budget = createBudget({ automatedMs: LIMITS.scenarioAutomated });
-        const ops = createOps({ budget, progress });
+        const ops = createOps({ budget, progress, onSettled: settledOp });
         const scope = createScope();
         active.ops = ops;
         progress.scenario(id, rowsOf(id));
         progress.phase("Executando");
         writer.emit("scenario-started", { scenario: id, attempt, rows: rowsOf(id) });
-        const emit = scope.guard((kind, data) => writer.emit(kind, { scenario: id, attempt, detail: data }));
+        const emit = scope.guard((kind, data) => writer.emit(kind, { scenario: id, attempt, detail: scrub(data) }));
+        active.event = emit;
         return {
           ops,
           budget,
@@ -742,12 +1003,17 @@ async function runWorker() {
             // An orphan may still be in flight on this connection: the next scenario reconnects first.
             if (ops.orphans.length > 0) tainted = true;
             active.ops = null;
+            active.event = null;
             progress.scenario(null, "");
           },
         };
       },
       open: async (label) => {
-        if (tainted) {
+        if (relaunch) {
+          relaunch = false;
+          await restart({ recovery: true });
+          tainted = false;
+        } else if (tainted) {
           await reconnect();
           tainted = false;
         }
@@ -763,8 +1029,8 @@ async function runWorker() {
           session: { kit: async () => current.kit, close: closeExtraPages },
         };
       },
-      reopen: async (opened) => {
-        await restart();
+      reopen: async (opened, options) => {
+        await restart({ abrupt: options?.abrupt === true });
         opened.session = { kit: async () => current.kit, close: closeExtraPages };
       },
       /** After an operation that never answered: drop the connection (and the orphan with it), reconnect, check the identity. */
@@ -786,6 +1052,12 @@ async function runWorker() {
           ...(extra.classification ? { classification: extra.classification } : {}),
           ...(extra.subchecks ? { subchecks: extra.subchecks } : {}),
         };
+        // A stop condition is made durable BEFORE the completion line: if the storage fails between the two, the condition is
+        // the line that exists, and nothing can be resumed past it.
+        if (failures.length > 0 && stopsCampaign(id, extra.classification, STEP.refusal) && !stopCondition) {
+          stopCondition = { scenario: id, classification: extra.classification, detail: text[0] };
+          writer.emit("stop-condition", stopCondition);
+        }
         writer.emit("scenario-completed", {
           scenario: id,
           attempt: attempts[id] ?? 1,
@@ -797,11 +1069,6 @@ async function runWorker() {
         // The probe's answer is durable at once, so a run that is interrupted later can still be resumed with it.
         if (id === ID.probe && extra.observations?.permissionRequest)
           writer.emit("grant", { grant: extra.observations.permissionRequest });
-        // The stop condition: a failed assertion about the reach of a grant, or about access left after a refusal.
-        if (failures.length > 0 && stopsCampaign(id, extra.classification, STEP.refusal) && !stopCondition) {
-          stopCondition = { scenario: id, classification: extra.classification, detail: text[0] };
-          writer.emit("stop-condition", stopCondition);
-        }
       },
       stopped: () => stopCondition !== null,
     };
@@ -848,7 +1115,7 @@ async function runWorker() {
       operation: error?.operation ?? progress.snapshot().operation,
       scenario: progress.snapshot().scenario,
       elapsedMs: error?.elapsedMs ?? null,
-      diagnostics: error?.diagnostics,
+      diagnostics: scrub(error?.diagnostics),
     });
     stopProgress();
     await new Promise((done) => (process.send ? process.send({ type: "finished" }, done) : done()));
@@ -878,7 +1145,13 @@ function answer() {
   // One appended line: it can neither overwrite nor be overwritten by what `run` is writing at the same moment.
   if (!mayAnswer(reducedOf(state, name).answers?.[id], verdict))
     throw new Error("an earlier FAIL of this question is kept: not replaced");
-  writerFor(state, name, { runId: "answer" }).emit("answer", { id, status: verdict, note });
+  const writer = writerFor(state, name, { runId: "answer" });
+  writer.emit("answer", { id, status: verdict, note });
+  if (writer.health()) {
+    out({ recorded: false, reason: "the evidence journal could not be written: the answer is NOT recorded" });
+    process.exitCode = 1;
+    return;
+  }
   out({ recorded: id, status: verdict });
 }
 
@@ -941,6 +1214,7 @@ function report() {
         foreignLines: data.foreign,
         interrupted: data.interrupted,
         history: data.history,
+        operations: data.operations,
         runs: data.runs.map((run) => ({ runId: run.runId, groups: run.groups })),
         diagnosticRuns: diagnostic.filter((event) => event.kind === "run-started").length,
       };
@@ -958,6 +1232,13 @@ function report() {
       browsers[name].results["step: cleanup verified"] = { status: "passed", failures: [] };
   }
   const result = buildReport({ candidate: state.candidate, browsers });
+  const failedStorage = storageFailureOf(state, arg("work"));
+  if (failedStorage) {
+    // Results may be missing from the journal: a campaign whose official storage failed is never reported as passed. A failure
+    // of a diagnostic run is shown but does not change the verdict (it blocks a further official run, conservatively).
+    result.storageFailure = failedStorage;
+    if (result.overall === "PASS" && failedStorage.mode !== "diagnostic") result.overall = "FAIL";
+  }
   for (const [name, info] of Object.entries(journals)) result.browsers[name].journal = info;
   // A diagnostic run is shown apart and never changes a row or the overall verdict.
   const diagnostics = {};
@@ -967,7 +1248,14 @@ function report() {
     const data = reduceJournal(events, { nonce: state.nonce, candidate: state.candidate, mode: "diagnostic" });
     diagnostics[name] = {
       results: Object.fromEntries(Object.entries(data.results).map(([id, value]) => [id, value.status])),
+      failures: Object.fromEntries(
+        Object.entries(data.results)
+          .filter(([, value]) => value.status === "failed")
+          .map(([id, value]) => [id, { classification: value.classification ?? null, failures: value.failures }]),
+      ),
       interrupted: data.interrupted,
+      operations: data.operations, // the operations that failed, timed out or were slow, with durations
+      trail: data.trail, // browser close/exit, profile files, and each persistence reading, in order
     };
   }
   if (Object.keys(diagnostics).length > 0)
@@ -1042,6 +1330,17 @@ function cleanup() {
   // The work directory holds the state that proves what this campaign owns: it stays while a registration could not be removed.
   if (steps.every((item) => item.ok)) {
     // Give the browser a moment to release its profile files, then remove the work directory (profiles, manifests, wrapper).
+    // The marker of a failed storage is evidence: it is moved beside the evidence before the work directory goes.
+    const marker = join(work, "storage-failure.json");
+    if (existsSync(marker) && !existsSync(storageMarker(state))) {
+      try {
+        writeAtomic(storageMarker(state), readFileSync(marker, "utf8"));
+      } catch {
+        throw new Error(
+          "the storage-failure marker could not be kept beside the evidence: the work directory is not removed",
+        );
+      }
+    }
     rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
     steps.push({ step: "work directory removed", ok: !existsSync(work) });
   } else steps.push({ step: "work directory kept: a registration is still to be removed", ok: false });
