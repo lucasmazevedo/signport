@@ -80,7 +80,6 @@ function labPrepared(): array
         hash('sha256', (string) base64_decode($certificate)))];
 }
 
-
 it('signs a synthetic PDF and the real Engine validates it as valid', function (): void {
     $engine = labEngine();
     [$preparation, $request] = labPrepared();
