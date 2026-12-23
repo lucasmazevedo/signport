@@ -30,6 +30,12 @@ final readonly class ValidationRead
         public ?string $trustBundleVersion = null,
     ) {}
 
+    /** The same reading, naming the digest and trust bundle the report itself carried. */
+    public function withEvidence(string $artifactSha256, string $trustBundleVersion): self
+    {
+        return new self($this->state, $this->decision, $this->signatureValid, $this->certificateBound, $this->policyPassed, $this->dimensions, $this->reasonCodes, $artifactSha256, $trustBundleVersion);
+    }
+
     /** Busy, unreachable, a rotated credential or no time left: read again later, without counting. */
     public static function later(): self
     {

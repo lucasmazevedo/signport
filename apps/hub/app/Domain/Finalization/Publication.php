@@ -12,6 +12,7 @@ use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Installation\InstallationIdentity;
+use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\ServiceState;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
@@ -41,6 +42,7 @@ final readonly class Publication
         private AttemptOutcomes $outcomes,
         private AuditRecorder $audit,
         private Outbox $outbox,
+        private OperatingMode $operatingMode,
     ) {}
 
     /** @return bool false when a condition no longer holds and nothing was changed */
@@ -78,10 +80,11 @@ final readonly class Publication
                 return false;
             }
             $report = $this->database->selectOne(
-                'SELECT id, decision FROM validation_reports WHERE tenant_id = ? AND attempt_id = ? ORDER BY round DESC LIMIT 1',
+                'SELECT id, decision, trust_bundle_version FROM validation_reports WHERE tenant_id = ? AND attempt_id = ? ORDER BY round DESC LIMIT 1',
                 $scope,
             );
-            if ($report === null || Row::of($report)->nullableString('decision') !== 'valid') {
+            if ($report === null || Row::of($report)->nullableString('decision') !== 'valid'
+                || ! TrustBundle::admissible(Row::of($report)->nullableString('trust_bundle_version'), $this->operatingMode->mode())) {
                 return false;
             }
             // Read after the row locks, from the database clock; the triggers enforce the same bound.

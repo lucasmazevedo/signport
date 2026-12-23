@@ -11,6 +11,7 @@ use App\Domain\Finalization\CompletionResult;
 use App\Domain\Finalization\FinalizationEngine;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
+use App\Domain\Finalization\ValidationState;
 use Closure;
 use SensitiveParameter;
 
@@ -26,6 +27,9 @@ final class FinalizationFake implements FinalizationEngine
 
     /** @var list<array{string, array<string, string>}> */
     public array $calls = [];
+
+    /** A decided fixture names the asked digest and a synthetic bundle, unless a test wants a report without them. */
+    public bool $stampsEvidence = true;
 
     /** @var array<string, Closure> */
     private array $after = [];
@@ -68,7 +72,12 @@ final class FinalizationFake implements FinalizationEngine
     {
         $this->calls[] = ['read', ['id' => $validationId, 'sha256' => $sha256]];
 
-        return $this->next('read');
+        $answer = $this->next('read');
+        if ($this->stampsEvidence && $answer->state === ValidationState::Completed && $answer->artifactSha256 === null) {
+            return $answer->withEvidence($sha256, 'synthetic-1');
+        }
+
+        return $answer;
     }
 
     private function next(string $call): CompletionResult|ValidationStart|ValidationRead

@@ -8,8 +8,8 @@ declare(strict_types=1);
 namespace App\Infrastructure\Engine;
 
 use App\Domain\Finalization\CompletionResult;
+use App\Domain\Finalization\ContextualFinalizationEngine;
 use App\Domain\Finalization\EngineCallContext;
-use App\Domain\Finalization\FinalizationEngine;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
 use App\Domain\Installation\Mode;
@@ -27,7 +27,7 @@ use SensitiveParameter;
  * container yet. It sends nothing until `within()` gives it a call context, never repeats a mutation itself (the client
  * sends each once, the Finalizer decides a repeat), logs nothing and keeps no signature.
  */
-final readonly class EngineFinalizationAdapter implements FinalizationEngine
+final readonly class EngineFinalizationAdapter implements ContextualFinalizationEngine
 {
     /** The only algorithm a preparation is created with (StartAttempt). */
     private const string SIGNATURE_ALGORITHM = 'RSA_PKCS1_V1_5';

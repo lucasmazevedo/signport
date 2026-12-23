@@ -11,6 +11,7 @@ use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\Engine\AttemptOutcomes;
+use App\Domain\Engine\EngineTiming;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\ServiceState;
@@ -62,6 +63,7 @@ final readonly class Finalizer
         private Publication $publication,
         private HolderPolicy $holder,
         private Outbox $outbox,
+        private EngineTiming $timing,
     ) {}
 
     /** Runs due finalizations, at most `$limit`. @return int how many steps sequences were run */
@@ -111,10 +113,33 @@ final readonly class Finalizer
                  AND next_run_at <= clock_timestamp() AND (lease_until IS NULL OR lease_until < clock_timestamp())
                  AND (?::uuid IS NULL OR attempt_id = ?::uuid) ORDER BY next_run_at LIMIT 1 FOR UPDATE SKIP LOCKED)
              RETURNING f.tenant_id, f.attempt_id",
-            [$token, self::LEASE_SECONDS, $attemptId, $attemptId],
+            [$token, $this->leaseSeconds(), $attemptId, $attemptId],
         );
 
         return $row === null ? null : new Work(Row::of($row)->string('tenant_id'), Row::of($row)->string('attempt_id'), $token);
+    }
+
+    /** The lease outlives the longest send (tau) by a margin, so a second worker cannot send the step meanwhile. */
+    private function leaseSeconds(): int
+    {
+        return max(self::LEASE_SECONDS, $this->timing->tau() + 2 * EngineCallContext::LEASE_MARGIN_SECONDS);
+    }
+
+    /** The Engine for one call, bound to what is left of the window and of this lease. */
+    private function engineFor(Work $work, ?string $policy = null, ?string $certificate = null): FinalizationEngine
+    {
+        if (! $this->engine instanceof ContextualFinalizationEngine) {
+            return $this->engine;
+        }
+        $found = $this->database->selectOne(
+            'SELECT greatest(0, floor(extract(epoch FROM finalization_deadline - clock_timestamp())))::int AS window_seconds, '
+            .'greatest(0, floor(extract(epoch FROM lease_until - clock_timestamp())))::int AS lease_seconds '
+            .'FROM signing_finalizations WHERE tenant_id = ? AND attempt_id = ? AND lease_token = ?',
+            [$work->tenantId, $work->attemptId, $work->token],
+        );
+        $left = $found === null ? null : Row::of($found);
+
+        return $this->engine->within(new EngineCallContext($left?->int('window_seconds') ?? 0, $left?->int('lease_seconds') ?? 0, $policy, $certificate));
     }
 
     private function process(Work $work): void
@@ -208,17 +233,27 @@ final readonly class Finalizer
             return false;
         }
         $signature = $this->secrets->open($row->string('signature_enc'));
-        $answer = $this->engine->complete($row->string('preparation_id'), $work->attemptId, $signature, $row->string('certificate_sha256'), $state->string('complete_key'));
+        $answer = $this->engineFor($work)->complete($row->string('preparation_id'), $work->attemptId, $signature, $row->string('certificate_sha256'), $state->string('complete_key'));
         unset($signature);
 
         return match ($answer->kind) {
-            CompletionKind::Completed => $this->recordCompletion($work, (string) $answer->artifactRef, (string) $answer->sha256, (int) $answer->size),
+            CompletionKind::Completed => $this->acceptCompletion($work, $row->string('preparation_id'), $answer),
             CompletionKind::Refused => $this->failAttempt($work, 'completion_refused', AuditEvent::SignatureCompletionRefused),
             CompletionKind::Contradiction => $this->hold($work, 'completion_contradiction'),
             CompletionKind::Misconfigured => $this->later($work, 60),
             CompletionKind::Later => $this->wait($work, 30),
             CompletionKind::Unknown => $this->unknown($work, $state, 'completion_unknown'),
         };
+    }
+
+    /** Only the artifact of this attempt's own preparation is recorded; the signature stays when it is not. */
+    private function acceptCompletion(Work $work, string $preparationId, CompletionResult $answer): bool
+    {
+        if ((int) $answer->size < 1 || $answer->artifactRef !== 'artifacts/'.$preparationId.'/'.$answer->sha256.'.bin') {
+            return $this->hold($work, 'artifact_mismatch');
+        }
+
+        return $this->recordCompletion($work, $answer->artifactRef, (string) $answer->sha256, (int) $answer->size);
     }
 
     private function recordCompletion(Work $work, string $ref, string $sha256, int $size): bool
@@ -250,6 +285,10 @@ final readonly class Finalizer
         $ref = $state->string('artifact_ref');
         $sha = $state->string('artifact_sha256');
         $size = $state->int('artifact_size');
+        $prepared = $this->database->selectOne('SELECT preparation_id FROM engine_preparations WHERE tenant_id = ? AND attempt_id = ?', [$work->tenantId, $work->attemptId]);
+        if ($prepared === null || $ref !== 'artifacts/'.Row::of($prepared)->string('preparation_id').'/'.$sha.'.bin') {
+            return $this->hold($work, 'artifact_mismatch');
+        }
         try {
             $this->storage->copyFromEngine($ref, $reference, $sha, $size);
         } catch (StorageProblem) {
@@ -286,14 +325,19 @@ final readonly class Finalizer
             // Past the window nothing new is asked: what exists is kept for reconciliation.
             return $state->bool('past_deadline') ? $this->hold($work, 'finalization_deadline') : $this->startValidation($work, $state);
         }
-        $read = $this->engine->readValidation($state->string('validation_id'), $state->string('artifact_sha256'));
+        $request = $this->validationRequest($work, $state->int('validation_round'), (string) $state->nullableString('validation_key'), $state->string('artifact_sha256'));
+        if ($request === null) {
+            return $this->hold($work, 'validation_request_mismatch');
+        }
+        $read = $this->engineFor($work, $request->string('expected_policy'), $request->string('expected_certificate_sha256'))
+            ->readValidation($state->string('validation_id'), $state->string('artifact_sha256'));
 
         return match ($read->state) {
             ValidationState::Running => $this->expired($work) ? $this->hold($work, 'finalization_deadline') : $this->later($work, 2),
             ValidationState::Unknown => $this->unknown($work, $state, 'validation_unknown'),
             ValidationState::Later => $this->wait($work, 30),
-            ValidationState::Failed => $this->evidence($work, $state, $read) && $this->another($work, $state),
-            ValidationState::Completed => $this->decide($work, $state, $read),
+            ValidationState::Failed => $this->evidence($work, $state, $read, $request) && $this->another($work, $state),
+            ValidationState::Completed => $this->decide($work, $state, $read, $request),
         };
     }
 
@@ -304,21 +348,36 @@ final readonly class Finalizer
         if ($key === null) {
             $round++;
             $key = 'val-'.str_replace('-', '', $work->attemptId).'-'.$round;
-            // The key is stored before the call: a crash in between repeats the same key and finds the same validation.
-            $stored = $this->inDecision(fn (): bool => $this->database->update(
-                'UPDATE signing_finalizations SET validation_round = ?, validation_key = ? WHERE tenant_id = ? AND attempt_id = ? AND lease_token = ? AND validation_key IS NULL',
-                [$round, $key, $work->tenantId, $work->attemptId, $work->token],
-            ) === 1);
+            $sha = $state->string('artifact_sha256');
+            // Key and expectations are stored before the call: a crash in between repeats the very same request.
+            $stored = $this->inDecision(function () use ($work, $round, $key, $sha): bool {
+                $claimed = $this->database->update(
+                    'UPDATE signing_finalizations SET validation_round = ?, validation_key = ? WHERE tenant_id = ? AND attempt_id = ? AND lease_token = ? AND validation_key IS NULL',
+                    [$round, $key, $work->tenantId, $work->attemptId, $work->token],
+                );
+                if ($claimed !== 1) {
+                    return false;
+                }
+                $this->database->insert(
+                    'INSERT INTO validation_requests (tenant_id, attempt_id, round, validation_key, artifact_sha256, expected_policy, expected_certificate_sha256) '
+                    .'SELECT a.tenant_id, a.id, ?, ?, ?, r.policy, a.certificate_sha256 FROM signing_attempts a '
+                    .'JOIN signing_requests r ON r.tenant_id = a.tenant_id AND r.id = a.signing_request_id WHERE a.tenant_id = ? AND a.id = ?',
+                    [$round, $key, $sha, $work->tenantId, $work->attemptId],
+                );
+
+                return true;
+            });
             if (! $stored) {
                 return false;
             }
         }
-        $bound = Row::of($this->database->selectOne(
-            'SELECT a.certificate_sha256, r.policy FROM signing_attempts a JOIN signing_requests r ON r.tenant_id = a.tenant_id AND r.id = a.signing_request_id '
-            .'WHERE a.tenant_id = ? AND a.id = ?',
-            [$work->tenantId, $work->attemptId],
-        ));
-        $started = $this->engine->startValidation($state->string('artifact_ref'), $state->string('artifact_sha256'), $bound->string('policy'), $bound->string('certificate_sha256'), $key);
+        $request = $this->validationRequest($work, $round, $key, $state->string('artifact_sha256'));
+        if ($request === null) {
+            return $this->hold($work, 'validation_request_mismatch');
+        }
+        $policy = $request->string('expected_policy');
+        $certificate = $request->string('expected_certificate_sha256');
+        $started = $this->engineFor($work, $policy, $certificate)->startValidation($state->string('artifact_ref'), $state->string('artifact_sha256'), $policy, $certificate, $key);
         if ($started->refused) {
             return $this->hold($work, 'validation_refused');
         }
@@ -336,10 +395,28 @@ final readonly class Finalizer
         return false;
     }
 
-    private function decide(Work $work, Row $state, ValidationRead $read): bool
+    /** The stored request of this round, only while it still says what the attempt is bound to. */
+    private function validationRequest(Work $work, int $round, string $key, string $sha256): ?Row
     {
-        if (! $this->evidence($work, $state, $read)) {
+        $found = $this->database->selectOne(
+            'SELECT q.expected_policy, q.expected_certificate_sha256 FROM validation_requests q '
+            .'JOIN signing_attempts a ON a.tenant_id = q.tenant_id AND a.id = q.attempt_id '
+            .'JOIN signing_requests r ON r.tenant_id = a.tenant_id AND r.id = a.signing_request_id '
+            .'WHERE q.tenant_id = ? AND q.attempt_id = ? AND q.round = ? AND q.validation_key = ? AND q.artifact_sha256 = ? '
+            .'AND q.expected_policy = r.policy AND q.expected_certificate_sha256 = a.certificate_sha256',
+            [$work->tenantId, $work->attemptId, $round, $key, $sha256],
+        );
+
+        return $found === null ? null : Row::of($found);
+    }
+
+    private function decide(Work $work, Row $state, ValidationRead $read, Row $request): bool
+    {
+        if (! $this->evidence($work, $state, $read, $request)) {
             return false;
+        }
+        if (! TrustBundle::admissible($read->trustBundleVersion, $this->operatingMode->mode())) {
+            return $this->hold($work, 'laboratory_report');
         }
 
         return match ($read->decision) {
@@ -350,15 +427,16 @@ final readonly class Finalizer
     }
 
     /** Records one report round, the evidence kept whatever it said. */
-    private function evidence(Work $work, Row $state, ValidationRead $read): bool
+    private function evidence(Work $work, Row $state, ValidationRead $read, Row $request): bool
     {
-        $bound = Row::of($this->database->selectOne(
-            'SELECT a.certificate_sha256, r.policy FROM signing_attempts a JOIN signing_requests r ON r.tenant_id = a.tenant_id AND r.id = a.signing_request_id '
-            .'WHERE a.tenant_id = ? AND a.id = ?',
-            [$work->tenantId, $work->attemptId],
-        ));
+        $completed = $read->state === ValidationState::Completed;
+        $sha = $state->string('artifact_sha256');
+        // A decision counts only with the digest and trust bundle its own report named; a failed run has neither.
+        if ($completed && ($read->artifactSha256 !== $sha || ($read->trustBundleVersion ?? '') === '')) {
+            return $this->hold($work, 'report_mismatch');
+        }
 
-        return $this->inDecision(function () use ($work, $state, $read, $bound): bool {
+        return $this->inDecision(function () use ($work, $state, $read, $request, $completed, $sha): bool {
             $owned = $this->database->selectOne(
                 'SELECT 1 FROM signing_finalizations WHERE tenant_id = ? AND attempt_id = ? AND lease_token = ? FOR NO KEY UPDATE',
                 [$work->tenantId, $work->attemptId, $work->token],
@@ -368,12 +446,12 @@ final readonly class Finalizer
             }
             $this->database->insert(
                 'INSERT INTO validation_reports (tenant_id, attempt_id, round, validation_id, artifact_sha256, expected_policy, expected_certificate_sha256, '
-                .'execution_status, decision, signature_valid, certificate_bound, policy_passed, dimensions, reason_codes) '
-                .'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::text[]) ON CONFLICT (tenant_id, attempt_id, round) DO NOTHING',
-                [$work->tenantId, $work->attemptId, $state->int('validation_round'), $state->string('validation_id'), $state->string('artifact_sha256'),
-                    $bound->string('policy'), $bound->string('certificate_sha256'), $read->state === ValidationState::Completed ? 'completed' : 'failed',
+                .'execution_status, decision, signature_valid, certificate_bound, policy_passed, dimensions, reason_codes, trust_bundle_version) '
+                .'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::text[], ?) ON CONFLICT (tenant_id, attempt_id, round) DO NOTHING',
+                [$work->tenantId, $work->attemptId, $state->int('validation_round'), $state->string('validation_id'), $completed ? $read->artifactSha256 : $sha,
+                    $request->string('expected_policy'), $request->string('expected_certificate_sha256'), $completed ? 'completed' : 'failed',
                     $read->decision, $read->signatureValid ? 'true' : 'false', $read->certificateBound ? 'true' : 'false', $read->policyPassed ? 'true' : 'false',
-                    json_encode((object) $read->dimensions, JSON_THROW_ON_ERROR), '{'.implode(',', array_map(static fn (string $c): string => '"'.preg_replace('/[^A-Z0-9_]/', '', $c).'"', $read->reasonCodes)).'}'],
+                    json_encode((object) $read->dimensions, JSON_THROW_ON_ERROR), '{'.implode(',', array_map(static fn (string $c): string => '"'.preg_replace('/[^A-Z0-9_]/', '', $c).'"', $read->reasonCodes)).'}', $completed ? $read->trustBundleVersion : null],
             );
             $this->audit->record(AuditEvent::SignatureValidated, ActorType::System, $work->attemptId, ['reason' => $read->decision ?? 'execution_failed'], null, $work->tenantId);
 

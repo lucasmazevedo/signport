@@ -9,6 +9,8 @@ use App\Domain\Consent\Consents;
 use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Engine\StartAttempt;
 use App\Domain\Finalization\CompletionResult;
+use App\Domain\Finalization\ContextualFinalizationEngine;
+use App\Domain\Finalization\EngineCallContext;
 use App\Domain\Finalization\FinalizationEngine;
 use App\Domain\Finalization\Finalizer;
 use App\Domain\Finalization\HolderPolicy;
@@ -17,6 +19,7 @@ use App\Domain\Finalization\Publication;
 use App\Domain\Finalization\UnimplementedHolderPolicy;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
+use App\Domain\Installation\OperatingMode;
 use App\Domain\LocalAuthorization\ConsumeAuthorization;
 use App\Domain\LocalAuthorization\ConsumeRequest;
 use App\Domain\LocalAuthorization\IssueAuthorization;
@@ -583,8 +586,154 @@ it('maps a closed request to the public status signed and nothing else to it', f
         ->and(RequestStatus::of('open', false, null, null, 'validation_invalid'))->toBe('failed');
 });
 
+function fzDecided(?string $sha256, ?string $bundle): ValidationRead
+{
+    return ValidationRead::decided('valid', true, true, true, [], [], $sha256, $bundle);
+}
+
+it('stores the expectations of a round before asking and repeats the same request', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::unknown(), ValidationStart::accepted('val_1'))->script('read', ValidationRead::running());
+
+    fzRun($attempt, 5);
+
+    $stored = DB::table('validation_requests')->where('attempt_id', $attempt)->get();
+    $starts = collect($this->fake->calls)->where(0, 'start')->pluck(1);
+    expect($stored)->toHaveCount(1)->and($starts)->toHaveCount(2)->and($starts->unique()->count())->toBe(1)
+        ->and($stored[0]->expected_certificate_sha256)->toBe($starts[0]['certificate'])
+        ->and($stored[0]->expected_policy)->toBe($starts[0]['policy'])
+        ->and(fn () => DB::table('validation_requests')->where('attempt_id', $attempt)->update(['expected_certificate_sha256' => str_repeat('0', 64)]))->toThrow(QueryException::class);
+});
+
+it('holds a validating state that has no stored expectations', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', ValidationRead::running());
+    fzRun($attempt, 3);
+    // Model an in-flight legacy round without deleting evidence or disabling guards.
+    DB::update('UPDATE signing_finalizations SET validation_round = validation_round + 1, validation_key = ? WHERE attempt_id = ?', ['val-'.str_replace('-', '', $attempt).'-2', $attempt]);
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'validation_request_mismatch', 'published' => false, 'usage' => 'reserved']);
+});
+
+it('holds a decision whose report does not name these bytes and a trust bundle', function (?string $sha256, ?string $bundle): void {
+    $attempt = fzAdmitted();
+    $this->fake->stampsEvidence = false;
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzDecided($sha256, $bundle));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'report_mismatch', 'published' => false, 'usage' => 'reserved'])
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBe(0);
+})->with([
+    'no digest' => [null, 'synthetic-1'],
+    'other bytes' => [str_repeat('0', 64), 'synthetic-1'],
+    'no bundle' => [hash('sha256', "%PDF-1.7\nsynthetic signed artifact\n"), null],
+]);
+
+it('records the trust bundle of the report and accepts a laboratory one in testing', function (): void {
+    $attempt = fzAdmitted();
+    $sha = hash('sha256', "%PDF-1.7\nsynthetic signed artifact\n");
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzDecided($sha, 'lab-synthetic'));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt)['published'])->toBeTrue()
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->value('trust_bundle_version'))->toBe('lab-synthetic');
+});
+
+// Keep the test installation in testing mode. Inject a stricter mode only into the decision under test.
+function fzRestrictLab(string $consumer): void
+{
+    config(['signport.operating_mode' => 'prealpha']);
+    try {
+        $restricted = app(OperatingMode::class);
+    } finally {
+        config(['signport.operating_mode' => 'testing']);
+    }
+    app()->when($consumer)->needs(OperatingMode::class)->give(fn () => $restricted);
+}
+
+it('holds a laboratory report outside development and testing', function (): void {
+    $attempt = fzAdmitted();
+    $sha = hash('sha256', "%PDF-1.7\nsynthetic signed artifact\n");
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzDecided($sha, 'lab-synthetic'));
+    fzRestrictLab(Finalizer::class);
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'laboratory_report', 'published' => false, 'usage' => 'reserved']);
+});
+
+it('refuses a laboratory report at publication itself outside development and testing', function (): void {
+    [$result, $state] = fzPublishUnder(function (): void {
+        fzRestrictLab(Publication::class);
+    }, 'lab-synthetic');
+
+    expect($result)->toBeFalse()->and($state['published'])->toBeFalse()->and($state['usage'])->toBe('reserved');
+});
+
+it('holds a completion that names the artifact of another preparation and keeps the signature', function (): void {
+    $attempt = fzAdmitted();
+    $sha = str_repeat('a', 64);
+    $this->fake->script('complete', CompletionResult::completed('artifacts/'.Str::uuid7()."/$sha.bin", $sha, 10));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'artifact_mismatch', 'published' => false])
+        ->and(DB::table('signing_results')->where('attempt_id', $attempt)->value('signature_enc'))->not->toBeNull();
+});
+
+it('binds every call of a contextual Engine to the time left and to the stored expectations', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+    $engine = new class($this->fake) implements ContextualFinalizationEngine
+    {
+        /** @var list<EngineCallContext> */
+        public array $contexts = [];
+
+        public function __construct(private FinalizationFake $fake) {}
+
+        public function within(EngineCallContext $context): FinalizationEngine
+        {
+            $this->contexts[] = $context;
+
+            return $this->fake;
+        }
+
+        public function complete(string $preparationId, string $attemptId, string $signature, string $certificateSha256, string $key): CompletionResult
+        {
+            throw new LogicException('a contextual Engine is only called bound');
+        }
+
+        public function startValidation(string $artifactRef, string $sha256, string $policy, string $certificateSha256, string $key): ValidationStart
+        {
+            throw new LogicException('a contextual Engine is only called bound');
+        }
+
+        public function readValidation(string $validationId, string $sha256): ValidationRead
+        {
+            throw new LogicException('a contextual Engine is only called bound');
+        }
+    };
+    app()->instance(FinalizationEngine::class, $engine);
+
+    fzRun($attempt);
+
+    expect(fzState($attempt)['published'])->toBeTrue()->and($engine->contexts)->toHaveCount(3)
+        ->and($engine->contexts[0]->expectedPolicy)->toBeNull()
+        ->and($engine->contexts[1]->expectedCertificateSha256)->not->toBeNull()
+        ->and($engine->contexts[2]->expectedPolicy)->toBe('icpbr-pades-rb');
+    foreach ($engine->contexts as $context) {
+        expect($context->windowSeconds)->toBeGreaterThan(0.0)->toBeLessThanOrEqual(3600.0)
+            ->and($context->leaseSeconds)->toBeGreaterThan(0.0)
+            ->and($context->budgetSeconds())->toBeLessThanOrEqual($context->leaseSeconds - EngineCallContext::LEASE_MARGIN_SECONDS);
+    }
+});
+
 /** Brings an attempt to a leased, validated-as-valid state and calls the publication itself, as a worker that lost a race would. */
-function fzPublishUnder(callable $violate): array
+function fzPublishUnder(callable $violate, string $bundle = 'synthetic-1'): array
 {
     $test = test();
     $attempt = fzAdmitted();
@@ -598,6 +747,7 @@ function fzPublishUnder(callable $violate): array
         'tenant_id' => $tenant, 'attempt_id' => $attempt, 'round' => 1, 'validation_id' => 'val_1', 'artifact_sha256' => (string) DB::table('signing_finalizations')->where('attempt_id', $attempt)->value('artifact_sha256'),
         'expected_policy' => (string) DB::table('signing_requests')->value('policy'), 'expected_certificate_sha256' => (string) DB::table('signing_attempts')->where('id', $attempt)->value('certificate_sha256'),
         'execution_status' => 'completed', 'decision' => 'valid', 'signature_valid' => true, 'certificate_bound' => true, 'policy_passed' => true, 'dimensions' => '{}', 'reason_codes' => '{}',
+        'trust_bundle_version' => $bundle,
     ]);
     unset($installation);
     DB::beginTransaction();
