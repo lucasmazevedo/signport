@@ -17,7 +17,7 @@ public enum SelectionPurpose
 }
 
 /// <summary>One certificate as the window shows it: no DER and no key, only what the user needs to choose.</summary>
-public sealed record SelectionOffer(string Sha256, string Holder, DateTime NotAfter, string KeyAlgorithm)
+public sealed record SelectionOffer(string Sha256, string Holder, string Issuer, DateTime NotAfter, string KeyAlgorithm)
 {
     public override string ToString() => nameof(SelectionOffer);
 }
@@ -96,7 +96,20 @@ public static class SelectionText
     public static string Offer(SelectionOffer offer)
     {
         ArgumentNullException.ThrowIfNull(offer);
-        return string.Create(CultureInfo.InvariantCulture, $"{ConsentText.Visible(offer.Holder)} — válido até {offer.NotAfter:dd/MM/yyyy}");
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{ConsentText.Visible(offer.Holder)} — emitido por {ConsentText.Visible(offer.Issuer)} — válido até {offer.NotAfter:dd/MM/yyyy} — impressão digital {Fingerprint(offer.Sha256)}");
+    }
+
+    /// <summary>
+    /// The first eight hexadecimal digits of the certificate's SHA-256, in two groups: enough to tell apart certificates that show
+    /// the same holder, issuer and date. Shown in the native window only; the host never returns a fingerprint to the browser.
+    /// </summary>
+    public static string Fingerprint(string sha256)
+    {
+        ArgumentNullException.ThrowIfNull(sha256);
+        string head = sha256.Length >= 8 ? sha256[..8].ToUpperInvariant() : sha256.ToUpperInvariant();
+        return head.Length == 8 ? head[..4] + " " + head[4..] : head;
     }
 }
 
@@ -132,6 +145,12 @@ public static class SelectionResults
     public static string Signing(Guid selectionId, SelectableCertificate certificate)
     {
         ArgumentNullException.ThrowIfNull(certificate);
+        if (!SelectionLimits.Fits(certificate))
+        {
+            // The closed result schema bounds the certificate and the chain: output that exceeds it is never written.
+            throw new ArgumentException("The certificate exceeds the closed result schema.", nameof(certificate));
+        }
+
         return Write(writer =>
         {
             writer.WriteString("selectionId", selectionId.ToString("D", CultureInfo.InvariantCulture));
@@ -259,7 +278,7 @@ public sealed class SelectionService(
         IReadOnlyList<SelectableCertificate> offers;
         try
         {
-            offers = [.. provider.Eligible().Where(c => command.Purpose == SelectionPurpose.Identify || c.KeyAlgorithm == "RSA")];
+            offers = [.. provider.Eligible().Where(c => SelectionLimits.Fits(c) && (command.Purpose == SelectionPurpose.Identify || c.KeyAlgorithm == "RSA"))];
         }
 #pragma warning disable CA1031 // A provider that fails offers nothing and discloses nothing.
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -275,10 +294,12 @@ public sealed class SelectionService(
         }
 
         // The window's time is measured from now, after the turn wait and the enumeration: never past exp, never past 120 seconds.
-        DateTimeOffset opened = time.GetUtcNow();
+        // The authorization's expiry is absolute (the wall clock, strict); the window's own duration is measured on the monotonic clock,
+        // so a clock that is stepped back or forward while the window is open cannot lengthen or shorten it.
+        long opened = time.GetTimestamp();
         if (expires is { } limit)
         {
-            TimeSpan left = TimeSpan.FromSeconds(limit - opened.ToUnixTimeSeconds());
+            TimeSpan left = TimeSpan.FromSeconds(limit - time.GetUtcNow().ToUnixTimeSeconds());
             if (left <= TimeSpan.Zero)
             {
                 return Done(ErrorCodes.AuthorizationExpired);
@@ -293,7 +314,7 @@ public sealed class SelectionService(
             record.Issuer,
             title,
             lifetime,
-            [.. offers.Select(o => new SelectionOffer(o.Sha256, o.Holder, o.NotAfter, o.KeyAlgorithm))]);
+            [.. offers.Select(o => new SelectionOffer(o.Sha256, o.Holder, o.Issuer, o.NotAfter, o.KeyAlgorithm))]);
         string? chosen;
         try
         {
@@ -313,7 +334,7 @@ public sealed class SelectionService(
         }
 
         // A choice made after the window's time is over is not a choice (the window closes itself; this holds when it did not).
-        if (time.GetUtcNow() - opened > lifetime)
+        if (time.GetElapsedTime(opened) > lifetime)
         {
             return Done(cancel.IsCancellationRequested ? ErrorCodes.NativeDisconnected : ErrorCodes.ConsentDeclined);
         }

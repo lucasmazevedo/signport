@@ -45,6 +45,7 @@ from signport_engine.validation.certificate import (
     require_decodable,
 )
 from signport_engine.validation.checks import Check, CheckStatus, Decision, decide
+from signport_engine.validation.lab_evidence import load_lab_evidence, require_profile_matches_trust
 from signport_engine.validation.policy import (
     SYNTHETIC_PROFILE,
     EvidenceLimits,
@@ -208,9 +209,11 @@ class ValidationService:
         profile: ValidationProfile = SYNTHETIC_PROFILE,
         limits: EvidenceLimits | None = None,
         network: NetworkOptions | None = None,
+        lab_evidence: RevocationEvidence | None = None,
     ) -> None:
         self._engine = engine
         self._trust = trust
+        self._lab_evidence = lab_evidence  # laboratory profile only (validation/lab_evidence.py)
         self._profile = profile
         self._limits = limits or EvidenceLimits()
         self._network = network or NetworkOptions()
@@ -311,6 +314,8 @@ class ValidationService:
         if artifact_sha256 != expected_sha256:
             raise EngineError(ErrorCode.DOCUMENT_HASH_MISMATCH, "PDF does not match the expected hash.")
         evidence = evidence or RevocationEvidence()
+        if self._lab_evidence is not None:
+            evidence = evidence.merged(self._lab_evidence)
         # E6b: the structural analysis runs ONCE, offline, before any network use; a document
         # rejected at document level (limits, cycles, malformed form tree) raises here, with no
         # external request. Both passes reuse it.
@@ -515,8 +520,10 @@ class CertificateService:
         limits: EvidenceLimits | None = None,
         settings: EngineSettings | None = None,
         network: NetworkOptions | None = None,
+        lab_evidence: RevocationEvidence | None = None,
     ) -> None:
         self._trust = trust
+        self._lab_evidence = lab_evidence  # laboratory profile only (validation/lab_evidence.py)
         self._clock = clock
         self._profile = profile
         self._limits = limits or EvidenceLimits()
@@ -582,6 +589,8 @@ class CertificateService:
         # evidence explicitly supplied.
         online = self._settings is not None and self._settings.revocation_fetch and validation_time is None
         supplied = evidence or RevocationEvidence()
+        if self._lab_evidence is not None:
+            supplied = supplied.merged(self._lab_evidence)
         try:
             collected: RevocationEvidence | None = None
             if online:
@@ -677,7 +686,9 @@ def open_validation(
 ) -> tuple[ValidationService, CertificateService]:
     """Build both services. The trust bundle is mandatory and verified (fail safe)."""
     trust = load_trust_store_from_env(env)
+    require_profile_matches_trust(env, trust)  # a laboratory bundle only in the test profile
+    lab_evidence = load_lab_evidence(env, trust)
     return (
-        ValidationService(engine, trust),
-        CertificateService(trust, engine.clock, settings=engine.settings),
+        ValidationService(engine, trust, lab_evidence=lab_evidence),
+        CertificateService(trust, engine.clock, settings=engine.settings, lab_evidence=lab_evidence),
     )

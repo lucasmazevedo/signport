@@ -65,7 +65,14 @@ class SyntheticNormative:
     env: dict[str, str]  # members to add to an Engine environment
 
 
-def build(pki: LabPki, directory: Path, *, lpa_days: int = 60) -> SyntheticNormative:
+def build(
+    pki: LabPki,
+    directory: Path,
+    *,
+    lpa_days: int = 60,
+    trust_bundle_id: str = "synthetic-test",
+    trust_version: str = "2026.11.30-1",
+) -> SyntheticNormative:
     pa = synthetic_pa(POLICY_OID, PERIOD)
     root_sha = hashlib.sha256(pki.root.der).hexdigest()
     basis = synthetic_basis(pa, (root_sha,))
@@ -85,7 +92,9 @@ def build(pki: LabPki, directory: Path, *, lpa_days: int = 60) -> SyntheticNorma
             crl(pki.intermediate, this_update=this_update, next_update=next_update),
         ],
     )
-    trust_digest = write_trust_bundle(directory / "trust", [pki.root])
+    trust_digest = write_trust_bundle(
+        directory / "trust", [pki.root], bundle_id=trust_bundle_id, version=trust_version
+    )
     env = {
         "ENGINE_POLICY_BUNDLE_DIR": str(directory / "policies"),
         "ENGINE_POLICY_BUNDLE_SHA256": policy_digest,
