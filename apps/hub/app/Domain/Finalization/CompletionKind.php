@@ -14,4 +14,5 @@ enum CompletionKind
     case Unknown;
     case Contradiction;
     case Misconfigured;
+    case Later;
 }

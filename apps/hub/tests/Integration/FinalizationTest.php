@@ -493,7 +493,7 @@ it('refuses in the publication itself once the window is closed', function (): v
 it('undoes a publication whose window closes before its transaction ends', function (): void {
     // Give the fixture a short, initially valid window. All guard triggers stay enabled.
     DB::unprepared(<<<'SQL'
-        CREATE FUNCTION fz_window() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE OR REPLACE FUNCTION fz_window() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             NEW.finalization_deadline := clock_timestamp() + interval '3 seconds';
             RETURN NEW;
@@ -501,19 +501,23 @@ it('undoes a publication whose window closes before its transaction ends', funct
         CREATE TRIGGER fz_window BEFORE INSERT ON signing_finalizations FOR EACH ROW EXECUTE FUNCTION fz_window();
         CREATE TEMP SEQUENCE fz_seen;
         SQL);
-    [$result, $state] = fzPublishUnder(function (): void {
-        DB::unprepared(<<<'SQL'
-            CREATE FUNCTION fz_slow() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN
-                PERFORM nextval('fz_seen');
-                PERFORM pg_sleep_until((SELECT finalization_deadline FROM signing_finalizations LIMIT 1));
-                RETURN NEW;
-            END $$;
-            CREATE TRIGGER fz_slow AFTER INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION fz_slow();
-            SQL);
-    });
-    expect(DB::selectOne('SELECT is_called FROM fz_seen')->is_called)->toBeTrue();
-    expect($result)->toBeFalse()->and($state)->toMatchArray(['published' => false, 'attempt' => 'signing', 'request' => 'open', 'usage' => 'reserved']);
+    try {
+        [$result, $state] = fzPublishUnder(function (): void {
+            DB::unprepared(<<<'SQL'
+                CREATE FUNCTION fz_slow() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM nextval('fz_seen');
+                    PERFORM pg_sleep_until((SELECT finalization_deadline FROM signing_finalizations LIMIT 1));
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER fz_slow AFTER INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION fz_slow();
+                SQL);
+        });
+        expect(DB::selectOne('SELECT is_called FROM fz_seen')->is_called)->toBeTrue();
+        expect($result)->toBeFalse()->and($state)->toMatchArray(['published' => false, 'attempt' => 'signing', 'request' => 'open', 'usage' => 'reserved']);
+    } finally {
+        DB::unprepared('DROP TRIGGER fz_window ON signing_finalizations; DROP FUNCTION fz_window(); DROP SEQUENCE pg_temp.fz_seen');
+    }
 });
 
 function fzFailReports(string $sqlstate): void

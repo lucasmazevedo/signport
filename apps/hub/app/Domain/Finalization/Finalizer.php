@@ -216,6 +216,7 @@ final readonly class Finalizer
             CompletionKind::Refused => $this->failAttempt($work, 'completion_refused', AuditEvent::SignatureCompletionRefused),
             CompletionKind::Contradiction => $this->hold($work, 'completion_contradiction'),
             CompletionKind::Misconfigured => $this->later($work, 60),
+            CompletionKind::Later => $this->wait($work, 30),
             CompletionKind::Unknown => $this->unknown($work, $state, 'completion_unknown'),
         };
     }
@@ -290,6 +291,7 @@ final readonly class Finalizer
         return match ($read->state) {
             ValidationState::Running => $this->expired($work) ? $this->hold($work, 'finalization_deadline') : $this->later($work, 2),
             ValidationState::Unknown => $this->unknown($work, $state, 'validation_unknown'),
+            ValidationState::Later => $this->wait($work, 30),
             ValidationState::Failed => $this->evidence($work, $state, $read) && $this->another($work, $state),
             ValidationState::Completed => $this->decide($work, $state, $read),
         };
@@ -319,6 +321,9 @@ final readonly class Finalizer
         $started = $this->engine->startValidation($state->string('artifact_ref'), $state->string('artifact_sha256'), $bound->string('policy'), $bound->string('certificate_sha256'), $key);
         if ($started->refused) {
             return $this->hold($work, 'validation_refused');
+        }
+        if ($started->later) {
+            return $this->wait($work, 30);
         }
         if (! $started->accepted) {
             return $this->unknown($work, $state, 'validation_unknown');
@@ -568,6 +573,12 @@ final readonly class Finalizer
     private function expired(Work $work): bool
     {
         return $this->database->selectOne('SELECT 1 FROM signing_finalizations WHERE tenant_id = ? AND attempt_id = ? AND finalization_deadline <= clock_timestamp()', [$work->tenantId, $work->attemptId]) !== null;
+    }
+
+    /** A temporary outage or a rotated credential: repeated without counting, only inside the window. */
+    private function wait(Work $work, int $seconds): bool
+    {
+        return $this->expired($work) ? $this->hold($work, 'finalization_deadline') : $this->later($work, $seconds);
     }
 
     private function release(Work $work): void
