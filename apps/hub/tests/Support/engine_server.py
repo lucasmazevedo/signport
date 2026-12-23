@@ -46,6 +46,12 @@ def main() -> int:
     parser.add_argument("--lease", default="300")
     parser.add_argument("--retention", default="86400")
     parser.add_argument("--sample-pdf", default=None)
+    parser.add_argument(
+        "--lab-profile",
+        choices=["lab-synthetic"],
+        default=None,
+        help="laboratory profile: a lab- trust bundle and pinned CRLs of the synthetic CAs (instance creation only)",
+    )
     parser.add_argument("--crash-at", default=None, help="exit the process at this Engine fault point (test only)")
     parser.add_argument(
         "--official-basis", default=None,
@@ -65,6 +71,7 @@ def main() -> int:
     from cryptography.hazmat.primitives import serialization
     from support import normative
     from support.engine import engine_env, service
+    from support.lab import evidence_env as write_lab_evidence
     from support.pdfs import synthetic_pdf
     from support.pki import LabPki, build_lab_pki
 
@@ -85,7 +92,14 @@ def main() -> int:
         basis._ACTIVE = normative.synthetic_basis(pa, anchors)  # pyright: ignore[reportPrivateUsage]
     else:
         pki: LabPki = build_lab_pki()
-        synthetic = normative.build(pki, state)
+        lab = args.lab_profile is not None
+        synthetic = normative.build(
+            pki,
+            state,
+            **({"trust_bundle_id": "lab-synthetic", "trust_version": "lab-2026.12"} if lab else {}),
+        )
+        if lab:
+            synthetic.env.update(write_lab_evidence(state / "lab-revocation", pki))
         basis._ACTIVE = synthetic.basis  # pyright: ignore[reportPrivateUsage]
         normative.ACTIVE = synthetic
         token = secrets.token_urlsafe(32)

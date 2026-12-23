@@ -34,6 +34,7 @@ from signport_engine.clock import Clock
 from signport_engine.errors import ConfigurationError, EngineError, ErrorCode
 from signport_engine.persistence.repository import IdempotencyRecord
 from signport_engine.service import PreparationService, open_engine
+from signport_engine.validation.lab_evidence import load_lab_evidence, require_profile_matches_trust
 from signport_engine.validation.policy import ICP_BRASIL_PROFILE
 from signport_engine.validation.service import CertificateService, ValidationService
 from signport_engine.validation.trust import TrustStore, load_trust_store_from_env
@@ -69,12 +70,14 @@ def open_services(env: Mapping[str, str], *, storage_dir: Path, clock: Clock | N
     of the authenticated catalog or the normative checkpoint: all inherited from ``open_engine``)."""
     engine = open_engine(env, clock=clock)
     trust = load_trust_store_from_env(env)  # mandatory and verified (fail closed)
+    require_profile_matches_trust(env, trust)  # a laboratory bundle only in the test profile
+    lab_evidence = load_lab_evidence(env, trust)  # None unless the laboratory profile is configured
     # Certificates are evaluated under the ICP-Brasil profile, the only profile this API signs
     # and validates for (E7c); trust only from the versioned bundle.
     return Services(
         engine=engine,
         trust=trust,
-        validation=ValidationService(engine, trust),  # as open_validation (E5a)
+        validation=ValidationService(engine, trust, lab_evidence=lab_evidence),  # as open_validation (E5a)
         certificates=CertificateService(
             trust, engine.clock, profile=ICP_BRASIL_PROFILE, settings=engine.settings
         ),
