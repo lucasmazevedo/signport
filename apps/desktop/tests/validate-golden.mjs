@@ -85,5 +85,12 @@ for (const line of dual) {
   }
   checked2 += 1;
 }
-if (checked2 !== 19) throw new Error(`expected 19 protocol 2 golden responses, got ${checked2}`);
+// A host with the trust actions but without the selection service answers selectCertificate as unavailable (its own file: the
+// extension's dual-host test counts the lines of the file above).
+for (const line of readFileSync(join(here, 'golden/responses.selection.jsonl'), 'utf8').trimEnd().split('\n')) {
+  const { name, response } = JSON.parse(line);
+  const envelope = validatorFor(`${second}response.schema.json`);
+  if (response.protocol !== 2 || response.success || !envelope(response)) throw new Error(`${name}: ${JSON.stringify(envelope.errors)}`);
+}
+if (checked2 !== 18) throw new Error(`expected 18 protocol 2 golden responses, got ${checked2}`);
 console.log(`validated ${checked} protocol 1 responses and ${checked2} responses of a dual-version host`);

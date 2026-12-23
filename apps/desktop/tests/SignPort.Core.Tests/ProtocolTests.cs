@@ -232,7 +232,6 @@ public sealed class ProtocolTests
             ("removeTrust", TestData.Request("removeTrust", removal, protocol: "2")),
             ("listCertificates", TestData.Request("listCertificates", protocol: "2")),
             ("signHash", TestData.Request("signHash", SignHashPayload, protocol: "2")),
-            ("selectCertificateUnavailable", TestData.Request("selectCertificate", """{"origin":"https://hub.example.invalid","purpose":"identify"}""", protocol: "2")),
             ("getVersionInProtocol2", TestData.Request("getVersion", protocol: "2")),
             ("trustActionInProtocol1", TestData.Request("getTrustStatus", status)),
             ("unknownAction", TestData.Request("addTrust", status, protocol: "2")),

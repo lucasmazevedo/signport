@@ -143,6 +143,18 @@ public sealed class SelectionDispatcherTests : IDisposable
     }
 
     [Fact]
+    public void The_unavailable_answer_of_a_host_without_the_service_matches_its_golden_file()
+    {
+        TrustStore store = Trusted();
+        string actual = string.Concat(
+            """{"name":"selectCertificateUnavailable","response":""",
+            Encoding.UTF8.GetString(Host(store, null).Handle(Encoding.UTF8.GetBytes(TestData.Request("selectCertificate", IdentifyPayload("https://hub.example.invalid"), protocol: "2")))),
+            "}\n");
+
+        Assert.Equal(File.ReadAllText(Path.Combine(TestData.RepositoryRoot, "apps", "desktop", "tests", "golden", "responses.selection.jsonl")), actual);
+    }
+
+    [Fact]
     public void A_service_without_the_trust_actions_does_not_create_protocol_2()
     {
         TrustStore store = Trusted();
