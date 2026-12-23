@@ -520,8 +520,10 @@ class CertificateService:
         limits: EvidenceLimits | None = None,
         settings: EngineSettings | None = None,
         network: NetworkOptions | None = None,
+        lab_evidence: RevocationEvidence | None = None,
     ) -> None:
         self._trust = trust
+        self._lab_evidence = lab_evidence  # laboratory profile only (validation/lab_evidence.py)
         self._clock = clock
         self._profile = profile
         self._limits = limits or EvidenceLimits()
@@ -587,6 +589,8 @@ class CertificateService:
         # evidence explicitly supplied.
         online = self._settings is not None and self._settings.revocation_fetch and validation_time is None
         supplied = evidence or RevocationEvidence()
+        if self._lab_evidence is not None:
+            supplied = supplied.merged(self._lab_evidence)
         try:
             collected: RevocationEvidence | None = None
             if online:
@@ -683,7 +687,8 @@ def open_validation(
     """Build both services. The trust bundle is mandatory and verified (fail safe)."""
     trust = load_trust_store_from_env(env)
     require_profile_matches_trust(env, trust)  # a laboratory bundle only in the test profile
+    lab_evidence = load_lab_evidence(env, trust)
     return (
-        ValidationService(engine, trust, lab_evidence=load_lab_evidence(env, trust)),
-        CertificateService(trust, engine.clock, settings=engine.settings),
+        ValidationService(engine, trust, lab_evidence=lab_evidence),
+        CertificateService(trust, engine.clock, settings=engine.settings, lab_evidence=lab_evidence),
     )

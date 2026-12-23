@@ -48,6 +48,7 @@ The synthetic PKI, keys and CRLs are generated at test time, as before; nothing 
 - **Before preparation** (policy timing 2 of H-1): the Hub calls `inspectCertificate` and `validateCertificate` on the selected DER, compares the CPF to the stored expectation (keyed hash), and refuses on a mismatch, a missing or ambiguous identity, an unvalidated chain or unavailable revocation evidence. No contract change is needed.
 - **Before publication** (timing 3): the report carries `signer_certificate_sha256` but not the holder. The check is made on the certificate whose hash equals that value, which the Hub recorded at selection. If the Hub should not trust its own record alone, a Protocol addition could return the holder status in the report; that is not needed for the first journey and is not proposed here.
 - The expected value is never shown as verified identity before this check passes.
+- `CertificateService` receives the same gated laboratory evidence, so `validateCertificate` proves non-revocation honestly in the laboratory and the H-1 journey needs no laboratory-specific skip (review SR-02; tested, including a revoked and an evidence-less case).
 
 ## 6. Adapter for `FinalizationEngine` (after #107 merges; part A is PR #111)
 
@@ -63,6 +64,7 @@ Rules the adapter must keep:
 
 - `certificateBound` = exactly one signature entry carries the attempt's `signer_certificate_sha256`, and the stored request applied that expectation (the Engine picks its target from the latest signed revision, so an earlier signature by the same certificate must not count). `policyPassed` = that entry's `checks.policy.status` is `passed` and `report.policy` equals the expected policy (a missing `policy` is `unknown`). `signatureValid` = that entry's `decision` is `valid`.
 - The adapter records `trust_bundle_version`, and publication refuses a `lab-*` version unless the Hub runs in Development or Testing mode, so a laboratory Engine reachable from another Hub can never publish.
+- Defence in depth (review SR-01): a Hub in Production mode that receives `valid` with a `lab-*` trust bundle version is `unknown`, never publishable; a test with a scripted report covers it.
 - The call deadline is `min(finalization window, remaining lease minus a margin)`, and the lease is at least `createTimeout` (130 s) plus a margin: today the lease is 120 s, so a `Retry-After` could stall a worker and cause duplicate sends.
 - The artifact reference is accepted only as `artifacts/<preparation>/<sha>.bin`, already checked by the client.
 - Retries stay in `Finalizer`: same key `fin-<attempt>`, same sealed signature, bounded. The adapter never repeats a mutation.

@@ -7,6 +7,8 @@ validator evaluates them, and every case below that is not eligible must stay ou
 
 import dataclasses
 import datetime as dt
+import hashlib
+import json
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -341,3 +343,40 @@ def test_no_laboratory_material_ships_in_the_package() -> None:
     kinds = {".crl", ".pem", ".der", ".key", ".p12", ".pfx"}
     material = [p.name for p in package.rglob("*") if p.suffix in kinds]
     assert material == []
+
+
+def test_certificate_validation_under_the_laboratory_profile_proves_non_revocation(
+    tmp_path: Path, pki: LabPki
+) -> None:
+    """H-1 checks the certificate before preparation: the laboratory journey must pass that check honestly."""
+    lab = open_lab(lab_env(tmp_path, pki))
+    verdict = run(lab_certificates(lab).validate(pki.signer.der, pki.chain_der))
+    assert verdict["decision"] == "valid"
+    assert verdict["checks"]["revocation"]["status"] == "passed"  # type: ignore[index]
+
+    revoked = make_end_entity(pki.intermediate, "REVOGADO SINTETICO")
+    lab = open_lab(lab_env(tmp_path / "revoked", pki, crls=revoked_leaf(pki, revoked)))
+    verdict = run(lab_certificates(lab).validate(revoked.der, pki.chain_der))
+    assert verdict["decision"] != "valid"
+
+    bare = open_lab(lab_env(tmp_path / "bare", pki, crls={}))
+    verdict = run(lab_certificates(bare).validate(pki.signer.der, pki.chain_der))
+    assert verdict["decision"] == "indeterminate"  # no lab-specific skip of revocation
+
+
+def _manifest(env: dict[str, str], doc: str) -> dict[str, str]:
+    directory = Path(env["ENGINE_LAB_REVOCATION_DIR"])
+    (directory / "manifest.json").write_text(doc)
+    return dict(env, ENGINE_LAB_REVOCATION_SHA256=hashlib.sha256(doc.encode()).hexdigest())
+
+
+def test_the_manifest_is_as_strict_as_the_trust_bundle_manifest(tmp_path: Path, pki: LabPki) -> None:
+    env = lab_env(tmp_path, pki)
+    good = json.loads((Path(env["ENGINE_LAB_REVOCATION_DIR"]) / "manifest.json").read_text())
+    refused(_manifest(env, json.dumps(dict(good, format=True))))
+    refused(_manifest(env, json.dumps(good).replace('"format": 1', '"format": 1, "format": 1')))
+    refused(_manifest(env, json.dumps(dict(good, profile="lab-other"))))
+
+
+def test_a_pinned_file_that_is_not_a_crl_is_refused_at_startup(tmp_path: Path, pki: LabPki) -> None:
+    refused(lab_env(tmp_path, pki, crls={"root.crl": b"not a crl"}))

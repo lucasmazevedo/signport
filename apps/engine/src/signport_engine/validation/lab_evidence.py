@@ -27,16 +27,17 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from signport_engine.errors import ConfigurationError
-from signport_engine.validation.policy import RevocationEvidence
+from signport_engine.errors import ConfigurationError, EngineError
+from signport_engine.validation.policy import EvidenceLimits, RevocationEvidence
 from signport_engine.validation.trust import (
     MANIFEST_NAME,
     TrustStore,
     _read_regular,  # pyright: ignore[reportPrivateUsage]
+    _reject_duplicates,  # pyright: ignore[reportPrivateUsage]
 )
 
 LAB_PREFIX = "lab-"
-MAX_CRLS = 16
+MAX_CRLS = 16  # below EvidenceLimits.max_items (20), which also counts evidence supplied with a request
 MAX_CRL_BYTES = 1024 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
 _FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.crl$")
@@ -77,10 +78,15 @@ def load_lab_evidence(env: Mapping[str, str], trust: TrustStore) -> RevocationEv
     if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), digest):
         raise ConfigurationError("laboratory evidence manifest does not match the configured hash")
     try:
-        doc: Any = json.loads(raw.decode("utf-8"))
+        doc: Any = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicates)
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise ConfigurationError("laboratory evidence manifest is not valid JSON") from None
-    if not isinstance(doc, dict) or set(doc) != {"format", "profile", "crls"} or doc["format"] != 1:
+    if (
+        not isinstance(doc, dict)
+        or set(doc) != {"format", "profile", "crls"}
+        or type(doc["format"]) is not int
+        or doc["format"] != 1
+    ):
         raise ConfigurationError("laboratory evidence manifest has unexpected or missing keys")
     if doc["profile"] != "lab-synthetic":
         raise ConfigurationError("laboratory evidence manifest names another profile")
@@ -104,4 +110,13 @@ def load_lab_evidence(env: Mapping[str, str], trust: TrustStore) -> RevocationEv
         crls.append(der)
     if {p.name for p in directory.iterdir()} - names - {MANIFEST_NAME}:
         raise ConfigurationError("laboratory evidence directory contains files not listed in the manifest")
-    return RevocationEvidence(crls=tuple(crls))
+    evidence = RevocationEvidence(crls=tuple(crls))
+    try:
+        evidence.check(
+            EvidenceLimits()
+        )  # well-formed DER CRLs within the limits, at startup, not at first use
+    except EngineError:
+        raise ConfigurationError(
+            "laboratory evidence is not a set of well-formed CRLs within the limits"
+        ) from None
+    return evidence

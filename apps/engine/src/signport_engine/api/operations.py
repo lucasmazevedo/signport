@@ -79,7 +79,11 @@ def open_services(env: Mapping[str, str], *, storage_dir: Path, clock: Clock | N
         trust=trust,
         validation=ValidationService(engine, trust, lab_evidence=lab_evidence),  # as open_validation (E5a)
         certificates=CertificateService(
-            trust, engine.clock, profile=ICP_BRASIL_PROFILE, settings=engine.settings
+            trust,
+            engine.clock,
+            profile=ICP_BRASIL_PROFILE,
+            settings=engine.settings,
+            lab_evidence=lab_evidence,
         ),
         storage=SharedStorage(storage_dir, max_bytes=engine.settings.max_pdf_bytes),
     )

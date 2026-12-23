@@ -22,14 +22,15 @@ command -v openssl >/dev/null || { echo "lab-demo: openssl is required" >&2; exi
 [[ -d "$root/apps/hub/vendor" ]] || { echo "lab-demo: run composer install in apps/hub" >&2; exit 1; }
 
 umask 077
-mkdir -p "$out"
+mkdir -p "$(dirname "$out")"
+mkdir -m 700 "$out" 2>/dev/null || [[ -z "$(ls -A "$out" 2>/dev/null)" && ! -L "$out" ]] || { echo "lab-demo: $out already exists and is not empty" >&2; exit 1; }
 export SIGNPORT_ENGINE_ROOT="$root/apps/engine" SIGNPORT_ENGINE_PYTHON="$python" SIGNPORT_LAB_EVIDENCE_DIR="$out"
 
 echo "== 1. Real Engine: prepare, sign (synthetic key), complete, validate"
 (cd "$root/apps/hub" && vendor/bin/pest tests/Integration/LabValidationTest.php) | sed 's/\x1b\[[0-9;]*m//g' | tee "$out/hub-run.txt" | tail -8
 
 echo "== 2. Independent verification (OpenSSL CLI, no pyHanko)"
-"$python" -s - "$root/apps/engine/tests" "$out" <<'PY' | tee "$out/openssl-verify.txt"
+"$python" -I - "$root/apps/engine/tests" "$out" <<'PY' | tee "$out/openssl-verify.txt"
 import sys, tempfile
 from pathlib import Path
 

@@ -80,7 +80,7 @@ def main() -> int:
     official = basis._ACTIVE  # pyright: ignore[reportPrivateUsage]
 
     state = Path(args.state)
-    state.mkdir(parents=True, exist_ok=True)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
     stored = state / "instance.json"
     if stored.exists():
         doc = json.loads(stored.read_text())
@@ -118,8 +118,9 @@ def main() -> int:
                 serialization.NoEncryption(),
             ).decode(),
         }
-        stored.write_text(json.dumps(doc))
-        stored.chmod(0o600)
+        descriptor = os.open(stored, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)  # never readable by others, not even briefly
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(json.dumps(doc))
     normative.ACTIVE = normative.SyntheticNormative(basis._ACTIVE, None, b"", env_extra)  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
 
     env = engine_env(state / "engine", key=key_b64)
