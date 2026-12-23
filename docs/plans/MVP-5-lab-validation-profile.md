@@ -55,16 +55,19 @@ New class `App\Infrastructure\Engine\EngineFinalizationAdapter implements App\Do
 
 | Port method | Calls | Mapping |
 |---|---|---|
-| `complete(preparation, attempt, signature, certificateSha256, key)` | `completePreparation` once | `Success` (bound by the client) to `CompletionResult::completed(ref, sha, size)`; `Rejected` 422, 410 to `refused(code)`; `Rejected` 409 `IDEMPOTENCY_CONFLICT` to `contradiction`; `Rejected` 409 `CONFLICT` to `contradiction` unless Hub state shows the attempt cancelled (then `refused`); 401, 403 to `misconfigured`; 404, 500, 503, `Invalid`, `Undeclared`, any `TransportFailure` to `unknown` |
-| `startValidation(ref, sha, policy, certificate, key)` | `createValidation` once, with both expectations always set | `Success` to `accepted(id)`; `Rejected` 422 `DOCUMENT_HASH_MISMATCH` or `STORAGE_REF_INVALID` to `refused`; everything else, including `Undeclared` 409, to `unknown` |
-| `readValidation(id, sha)` | `getValidation` (safe read) | status `pending` to `running`; `failed` to `failed`; `completed` to `decided(decision, signatureValid, certificateBound, policyPassed, dimensions, reasonCodes)`; `Invalid`, 404, transport failure to `unknown` |
+| `complete(preparation, attempt, signature, certificateSha256, key)` | `completePreparation` once | `Success` (bound by the client) to `CompletionResult::completed(ref, sha, size)`; `Rejected` 422, 410 to `refused(code)`; `Rejected` 409 `IDEMPOTENCY_CONFLICT` to `contradiction`; `Rejected` 409 `CONFLICT` to `contradiction` always (`Finalizer` already settles a cancelled attempt before it calls `complete`); 401, 403 to `misconfigured`; 413 to `refused`; 404 to the port's "preparation gone" meaning (a hold for reconciliation, to be settled in 44.2.3); 429, 500, 503, `Invalid`, `Undeclared`, any `TransportFailure` to `unknown`. An `InvalidArgumentException` from the client (bad key, id or request schema) is a Hub defect: hold, never an unhandled throw |
+| `startValidation(ref, sha, policy, certificate, key)` | `createValidation` once, with both expectations always set | `Success` to `accepted(id)`; `Rejected` 422 `DOCUMENT_HASH_MISMATCH` or `STORAGE_REF_INVALID` to `refused`; 401, 403, 429, 503 to the new `later` outcome (below); everything else, including `Undeclared` 409, to `unknown` |
+| `readValidation(id, sha)` | `getValidation` (safe read) | status `pending` to `running`; `failed` to `failed`; `completed` to `decided(decision, signatureValid, certificateBound, policyPassed, dimensions, reasonCodes)`; 401, 403, 429, 503 to `later`; `Invalid` (including a report whose status and decision disagree), 404, 422, 500, `Undeclared`, transport failure to `unknown` |
 
 Rules the adapter must keep:
 
-- `certificateBound` = a signature entry whose `signer_certificate_sha256` equals the attempt's. `policyPassed` = that entry's `checks.policy.status` is `passed`. `signatureValid` = that entry's `decision` is `valid`. Never from echoed request fields.
+- `certificateBound` = exactly one signature entry carries the attempt's `signer_certificate_sha256`, and the stored request applied that expectation (the Engine picks its target from the latest signed revision, so an earlier signature by the same certificate must not count). `policyPassed` = that entry's `checks.policy.status` is `passed` and `report.policy` equals the expected policy (a missing `policy` is `unknown`). `signatureValid` = that entry's `decision` is `valid`.
+- The adapter records `trust_bundle_version`, and publication refuses a `lab-*` version unless the Hub runs in Development or Testing mode, so a laboratory Engine reachable from another Hub can never publish.
+- The call deadline is `min(finalization window, remaining lease minus a margin)`, and the lease is at least `createTimeout` (130 s) plus a margin: today the lease is 120 s, so a `Retry-After` could stall a worker and cause duplicate sends.
 - The artifact reference is accepted only as `artifacts/<preparation>/<sha>.bin`, already checked by the client.
 - Retries stay in `Finalizer`: same key `fin-<attempt>`, same sealed signature, bounded. The adapter never repeats a mutation.
-- Lock timeouts, deadlocks and `57014` are classified before the adapter is reached: they are `unknown`, never a definitive failure.
+- Lock timeouts, deadlocks and `57014` come from the database, not the adapter: `Finalizer::process` classifies them as unknown (retry), never a crash and never a definitive failure.
+- `later` is new in the port: an outage or a rotated token (401, 403, 429, 503) waits until the deadline without counting towards the eight-repeat hold, which would otherwise make a ten-minute outage a permanent hold.
 - Reason codes are the Engine's check codes only; no signature, token or document data.
 
 Tests: contract tests of every row against the scripted fixture; a real-Engine test under the laboratory profile that runs `Finalizer` from admitted result to `signed` and reads the published artifact; crash tests at each step; a test that the unconfigured adapter still fails closed when the profile is absent.
@@ -73,18 +76,19 @@ Incompatibilities found: none blocking. `FinalizationEngine::complete` has no de
 
 ## 7. Plan for round 44.2.3 (connect, fix findings, validate MVP-5)
 
+0. First, in this order: error classification in `Finalizer` and the in-database deadline check, because the real-Engine crash tests depend on them.
 1. Merge `main` (with #107 and the lab profile) into #111 and #112 (`git merge --signoff`), then run the full Hub suite on each.
 2. Implement the adapter of section 6 and its tests; add the laboratory-profile real-Engine journey from admitted result to `signed` and download.
 3. Fix the open findings of the 44.2 handoff, in this order:
-   - publish only inside `finalization_deadline`; past it, keep the result for reconciliation (decision recorded);
+   - publish only inside `finalization_deadline`, enforced in the database (the guard trigger or the publishing transaction checks `clock_timestamp() < finalization_deadline`, since the worker's check can be a few seconds stale); past it, hold for reconciliation. Also hold, not fail, a validation still running past the deadline;
    - artifact reference tied to the preparation, plus no `fopen` after a link swap (open with `O_NOFOLLOW`, compare `fstat` and hash);
    - the report digest stored from the Engine's answer, not from the Hub's own value;
    - `55P03`, `40P01`, `57014`: retry or hold as unknown, never crash the worker or fail definitively;
-   - wipe the sealed signature in every terminal state, keeping it only while an operation is inconclusive;
+   - wipe the sealed signature in every terminal state, keeping it only while an operation is inconclusive. The `signing_results_wipe` trigger allows a wipe only after the artifact is recorded, so this needs an additive migration and reconciliation must wipe too;
    - web download: authorize and read in one transaction under the recovery lock; audit preview and download as different events; throttle `/assinado`;
    - one finalization status mapper shared by App, Console and API;
    - revalidate the Console developer authorization on every protected request;
-   - require both expectations on every stored validation request.
+   - store the expectations with the validation key before the call and fill `validation_reports.expected_*` from that stored request, not from the Hub's rows at read time; refuse a report whose `policy` does not echo the expected one.
 4. Verify the six equivalent-mutant justifications with a test or a code argument each, and add mutations for every new fix.
 5. Browser evaluation at 1280, 768 and 390 for the ten states, list, home, document page and Console; screenshots outside the repository.
 6. Focused security and architecture review, Targeted CI, then Full Milestone once. The `hub` job takes about 111 of its 120 minutes: shard mutations first (`CI-milestone-optimization.md`).
