@@ -16,6 +16,7 @@ use GuzzleHttp\TransferStats;
 use Illuminate\Http\Client\Factory;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -55,7 +56,7 @@ final class EngineTransport
     public function send(
         string $method,
         string $path,
-        ?string $body,
+        #[SensitiveParameter] ?string $body,
         MonotonicDeadline $deadline,
         float $timeout,
         array $headers = [],
