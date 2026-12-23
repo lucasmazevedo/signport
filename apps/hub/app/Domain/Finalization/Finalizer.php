@@ -23,6 +23,7 @@ use App\Infrastructure\Storage\StorageProblem;
 use Illuminate\Database\Connection;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Str;
+use PDOException;
 
 /**
  * Durable, resumable finalization of admitted results (MVP-5, D1). One finalization row is the work item. A worker
@@ -46,6 +47,9 @@ final readonly class Finalizer
     /** Repeats of a step whose outcome is unknown before the attempt is held for reconciliation. */
     private const int MAX_UNKNOWN = 8;
 
+    /** Serialization failure, deadlock, lock timeout, cancelled statement: nothing was decided, the step is repeated. */
+    private const array TRANSIENT_SQLSTATES = ['40001', '40P01', '55P03', '57014'];
+
     public function __construct(
         private Connection $database,
         private InstallationIdentity $identity,
@@ -67,7 +71,18 @@ final readonly class Finalizer
             return 0;
         }
         $ran = 0;
-        while ($ran < $limit && ($work = $this->claim()) !== null) {
+        while ($ran < $limit) {
+            try {
+                $work = $this->claim();
+            } catch (PDOException $failed) {
+                if (! $this->transient($failed)) {
+                    throw $failed;
+                }
+                break;
+            }
+            if ($work === null) {
+                break;
+            }
             $this->process($work);
             $ran++;
         }
@@ -103,6 +118,36 @@ final readonly class Finalizer
     }
 
     private function process(Work $work): void
+    {
+        try {
+            $this->steps($work);
+        } catch (PDOException $failed) {
+            if (! $this->transient($failed)) {
+                throw $failed;
+            }
+            $this->defer($work);
+        }
+    }
+
+    private function transient(PDOException $failed): bool
+    {
+        return in_array((string) $failed->getCode(), self::TRANSIENT_SQLSTATES, true);
+    }
+
+    /** Tries the step again shortly; if even that cannot be written, the lease runs out and another claim repeats it. */
+    private function defer(Work $work): void
+    {
+        try {
+            $this->later($work, 2);
+            $this->release($work);
+        } catch (PDOException $failed) {
+            if (! $this->transient($failed)) {
+                throw $failed;
+            }
+        }
+    }
+
+    private function steps(Work $work): void
     {
         // A sequence of steps under one lease; each step re-reads the row, so a lost lease stops it at the next write.
         for ($step = 0; $step < 6; $step++) {
@@ -237,13 +282,13 @@ final readonly class Finalizer
     private function validate(Work $work, Row $state): bool
     {
         if ($state->nullableString('validation_id') === null) {
-            // Past the window nothing new is asked: the validation did not confirm the signature in time.
-            return $state->bool('past_deadline') ? $this->failAttempt($work, 'validation_indeterminate', AuditEvent::SignatureFailed) : $this->startValidation($work, $state);
+            // Past the window nothing new is asked: what exists is kept for reconciliation.
+            return $state->bool('past_deadline') ? $this->hold($work, 'finalization_deadline') : $this->startValidation($work, $state);
         }
         $read = $this->engine->readValidation($state->string('validation_id'), $state->string('artifact_sha256'));
 
         return match ($read->state) {
-            ValidationState::Running => $state->bool('past_deadline') ? $this->failAttempt($work, 'validation_indeterminate', AuditEvent::SignatureFailed) : $this->later($work, 2),
+            ValidationState::Running => $this->expired($work) ? $this->hold($work, 'finalization_deadline') : $this->later($work, 2),
             ValidationState::Unknown => $this->unknown($work, $state, 'validation_unknown'),
             ValidationState::Failed => $this->evidence($work, $state, $read) && $this->another($work, $state),
             ValidationState::Completed => $this->decide($work, $state, $read),
@@ -334,7 +379,10 @@ final readonly class Finalizer
     /** An indeterminate or failed run: another round while the window and the rounds last, else not confirmed. */
     private function another(Work $work, Row $state): bool
     {
-        if ($state->int('validation_round') >= self::MAX_VALIDATION_ROUNDS || $state->bool('past_deadline')) {
+        if ($this->expired($work)) {
+            return $this->hold($work, 'finalization_deadline');
+        }
+        if ($state->int('validation_round') >= self::MAX_VALIDATION_ROUNDS) {
             return $this->failAttempt($work, 'validation_indeterminate', AuditEvent::SignatureFailed);
         }
         $this->inDecision(fn (): int => $this->database->update(
@@ -378,6 +426,10 @@ final readonly class Finalizer
         $reason = $this->ineligible($work);
         if ($reason !== null) {
             return $this->settleIneligible($work, $reason);
+        }
+        if ($this->expired($work)) {
+            // A valid result that came too late: its report and artifact stay, only reconciliation decides.
+            return $this->hold($work, 'finalization_deadline');
         }
         // Nothing ended the attempt: the lease ran out mid-step (try again under a fresh claim) or the stored report is not
         // the valid one that was read (an Engine contradiction: held). A valid result is never settled as failed here.
@@ -445,6 +497,10 @@ final readonly class Finalizer
                 // Held or ended meanwhile: nothing is failed here; the next look settles it as ineligible.
                 return;
             }
+            if ($code === 'validation_indeterminate' && $this->expired($work)) {
+                // The window closed while waiting for the locks: the next look holds it.
+                return;
+            }
             $closed = $this->database->update(
                 "UPDATE signing_finalizations SET state = 'failed', failure_code = ?, lease_token = NULL, lease_until = NULL WHERE tenant_id = ? AND attempt_id = ? AND lease_token = ? AND state IN ('admitted', 'completed', 'validating')",
                 [$code, $work->tenantId, $work->attemptId, $work->token],
@@ -506,6 +562,12 @@ final readonly class Finalizer
         ));
 
         return false;
+    }
+
+    /** The window as the database sees it now, not as it was when the step began. */
+    private function expired(Work $work): bool
+    {
+        return $this->database->selectOne('SELECT 1 FROM signing_finalizations WHERE tenant_id = ? AND attempt_id = ? AND finalization_deadline <= clock_timestamp()', [$work->tenantId, $work->attemptId]) !== null;
     }
 
     private function release(Work $work): void

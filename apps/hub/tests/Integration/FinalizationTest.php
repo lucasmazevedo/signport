@@ -454,8 +454,100 @@ it('stops asking for another validation round once the window is gone', function
 
     fzRun($attempt);
 
-    expect(fzState($attempt))->toMatchArray(['finalization' => 'failed', 'failure' => 'validation_indeterminate', 'attempt' => 'failed', 'published' => false])
-        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBeLessThanOrEqual(1);
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'finalization_deadline', 'attempt' => 'reconciliation_required', 'published' => false, 'usage' => 'reserved'])
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBeLessThanOrEqual(1)
+        ->and($this->fake->count('start'))->toBe(1);
+});
+
+it('keeps a valid result that arrives after the window, without publishing, capturing or signing again', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid())
+        ->after('read', fn () => fzAgeDeadline($attempt));
+
+    fzRun($attempt);
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toBe(['finalization' => 'held', 'failure' => 'finalization_deadline', 'attempt' => 'reconciliation_required', 'request' => 'open', 'usage' => 'reserved', 'published' => false])
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->value('decision'))->toBe('valid')
+        ->and(DB::table('signed_artifacts')->where('attempt_id', $attempt)->exists())->toBeTrue()
+        ->and(DB::table('outbox_events')->where('kind', 'signature.signed')->count())->toBe(0)
+        ->and($this->fake->count('complete'))->toBe(1);
+});
+
+it('holds a validation still running when the window closes', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', ValidationRead::running())
+        ->after('read', fn () => fzAgeDeadline($attempt));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'finalization_deadline', 'attempt' => 'reconciliation_required', 'usage' => 'reserved']);
+});
+
+it('refuses in the publication itself once the window is closed', function (): void {
+    [$result, $state] = fzPublishUnder(fn (string $attempt) => fzAgeDeadline($attempt));
+
+    expect($result)->toBeFalse()->and($state)->toMatchArray(['published' => false, 'attempt' => 'signing', 'usage' => 'reserved']);
+});
+
+it('undoes a publication whose window closes before its transaction ends', function (): void {
+    // Give the fixture a short, initially valid window. All guard triggers stay enabled.
+    DB::unprepared(<<<'SQL'
+        CREATE FUNCTION fz_window() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.finalization_deadline := clock_timestamp() + interval '3 seconds';
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER fz_window BEFORE INSERT ON signing_finalizations FOR EACH ROW EXECUTE FUNCTION fz_window();
+        CREATE TEMP SEQUENCE fz_seen;
+        SQL);
+    [$result, $state] = fzPublishUnder(function (): void {
+        DB::unprepared(<<<'SQL'
+            CREATE FUNCTION fz_slow() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                PERFORM nextval('fz_seen');
+                PERFORM pg_sleep_until((SELECT finalization_deadline FROM signing_finalizations LIMIT 1));
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER fz_slow AFTER INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION fz_slow();
+            SQL);
+    });
+    expect(DB::selectOne('SELECT is_called FROM fz_seen')->is_called)->toBeTrue();
+    expect($result)->toBeFalse()->and($state)->toMatchArray(['published' => false, 'attempt' => 'signing', 'request' => 'open', 'usage' => 'reserved']);
+});
+
+function fzFailReports(string $sqlstate): void
+{
+    DB::unprepared("CREATE FUNCTION fz_fail() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '$sqlstate'; END \$\$");
+    DB::unprepared('CREATE TRIGGER fz_fail BEFORE INSERT ON validation_reports FOR EACH ROW EXECUTE FUNCTION fz_fail()');
+}
+
+it('repeats a step after a transient database failure and decides nothing from it', function (string $sqlstate): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+    fzFailReports($sqlstate);
+
+    try {
+        fzRun($attempt, 4);
+        expect(fzState($attempt))->toMatchArray(['finalization' => 'validating', 'failure' => null, 'attempt' => 'signing', 'usage' => 'reserved', 'published' => false]);
+    } finally {
+        DB::unprepared('DROP TRIGGER fz_fail ON validation_reports; DROP FUNCTION fz_fail()');
+    }
+    fzRun($attempt);
+
+    expect(fzState($attempt)['attempt'])->toBe('signed')->and($this->fake->count('complete'))->toBe(1)->and($this->fake->count('start'))->toBe(1);
+})->with(['40001', '40P01', '55P03', '57014']);
+
+it('does not swallow a database failure that is not transient', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+    fzFailReports('XX000');
+
+    try {
+        expect(fn () => fzRun($attempt, 4))->toThrow(QueryException::class);
+    } finally {
+        DB::unprepared('DROP TRIGGER fz_fail ON validation_reports; DROP FUNCTION fz_fail()');
+    }
 });
 
 it('holds the attempt when the stored copy is not the bytes the Engine reported', function (): void {
