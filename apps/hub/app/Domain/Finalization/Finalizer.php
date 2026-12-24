@@ -227,6 +227,11 @@ final readonly class Finalizer
         );
         $row = $found === null ? null : Row::of($found);
         if ($row === null || $row->nullableString('signature_enc') === null) {
+            // An attempt that ended meanwhile took its signature with it: settle that end.
+            $reason = $this->ineligible($work);
+            if ($reason !== null) {
+                return $this->settleIneligible($work, $reason);
+            }
             // The bytes needed to repeat the operation are gone: nothing safe can be done but reconcile.
             $this->hold($work, 'signature_unavailable');
 

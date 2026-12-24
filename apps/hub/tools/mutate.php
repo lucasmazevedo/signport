@@ -756,7 +756,9 @@ $mutations = array_merge($mutations, [
     [$finalizer, 'if ($verdict === HolderVerdict::Mismatch) {', 'if (false) {', $finalizationTests],
     [$finalizer, "CompletionKind::Contradiction => \$this->hold(\$work, 'completion_contradiction'),", 'CompletionKind::Contradiction => $this->later($work, 2),', $finalizationTests],
     // Not mutated: the recorded-copy digest comparison in Finalizer::copyAndAsk. The artifact guard trigger refuses any other digest first (equivalent).
-    [$finalizer, "return \$this->hold(\$work, 'artifact_mismatch');", 'return false;', $finalizationTests],
+    // The publication check of the stored copy; the same hold also guards the completion and the copy.
+    [$finalizer, "} catch (StorageProblem) {\n            return \$this->hold(\$work, 'artifact_mismatch');", "} catch (StorageProblem) {\n            return false;", $finalizationTests],
+    [$finalizer, "|| \$answer->artifactRef !== 'artifacts/'.\$preparationId.'/'.\$answer->sha256.'.bin'", '', $finalizationTests],
     // Not mutated: `past_deadline` in the unknown-answer bound. The window check at the top of every step holds a result past its window before an answer can be unknown (equivalent).
     [$holderPolicy, 'return $sandbox ? HolderVerdict::SandboxNotEnforced : HolderVerdict::Missing;', 'return HolderVerdict::SandboxNotEnforced;', $finalizationTests],
     // Not mutated: the mode list in UnimplementedHolderPolicy. A mode outside development and testing already fails `modeRefusalReason() === null` (equivalent).
@@ -770,6 +772,9 @@ $mutations = array_merge($mutations, [
     [$signedStorage, "\$bytes === false || strlen(\$bytes) !== \$size || ! hash_equals(\$sha256, hash('sha256', \$bytes))", '$bytes === false || strlen($bytes) !== $size', $signedStorageTests],
     [$signedStorage, 'if ($total !== $size || ! hash_equals($sha256, hash_final($hash))) {', 'if ($total !== $size) {', $signedStorageTests],
     [$signedStorage, "|| \$size < 1 || \$size > \$this->maxBytes) {\n            throw new StorageProblem('the artifact file is not available');", "|| \$size < 1) {\n            throw new StorageProblem('the artifact file is not available');", $signedStorageTests],
+    // A file swapped and swapped back is caught by the handle alone; one swapped after the open, by the second look.
+    [$signedStorage, "[\$stat['dev'], \$stat['ino']] !== \$before[count(\$before) - 1]", 'false', $signedStorageTests],
+    [$signedStorage, '|| self::inspect($root, $path) !== $before', '', $signedStorageTests],
     ['app/Domain/Engine/AttemptOutcomes.php', 'AND f.finalization_deadline > clock_timestamp(), false) AS finalizing', 'AND f.finalization_deadline > clock_timestamp() AND false, false) AS finalizing', $finalizationTests],
     ['app/Domain/PublicApi/RequestStatus.php', "\$request === 'closed' => 'signed',", "\$request === 'closed' => 'validating',", $finalizationTests],
 ]);

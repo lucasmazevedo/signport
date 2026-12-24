@@ -195,12 +195,92 @@ it('publishes after an indeterminate round when the next one is valid', function
     expect(fzState($attempt)['attempt'])->toBe('signed')->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBe(2);
 });
 
+/** @return array<string, mixed> */
+function fzReceipt(string $attempt): array
+{
+    return (array) DB::table('signing_results')->where('attempt_id', $attempt)->first();
+}
+
+/** Ends an attempt through the real triggers, as any owner of that transition would. */
+function fzEnd(string $attempt, string $status): void
+{
+    DB::update(
+        'UPDATE signing_attempts SET status = ?, cancelled_at = CASE WHEN ?::text = \'cancelled\' THEN clock_timestamp() END, '
+        .'failure_code = \'synthetic_end\', state_version = state_version + 1 WHERE id = ?',
+        [$status, $status, $attempt],
+    );
+}
+
+/** A direct wipe, in its own transaction so that a refusal leaves the connection usable. */
+function fzWipe(string $attempt): Closure
+{
+    return fn () => DB::transaction(fn () => DB::update('UPDATE signing_results SET signature_enc = NULL, wiped_at = clock_timestamp() WHERE attempt_id = ?', [$attempt]));
+}
+
+it('wipes the sealed signature with the end of an attempt, once, and nothing else', function (string $status): void {
+    $attempt = fzAdmitted();
+    $before = fzReceipt($attempt);
+
+    fzEnd($attempt, $status);
+
+    $after = fzReceipt($attempt);
+    $moved = ['signature_enc' => 1, 'wiped_at' => 1];
+    expect($before['signature_enc'])->not->toBeNull()->and($after['signature_enc'])->toBeNull()->and($after['wiped_at'])->not->toBeNull()
+        ->and(array_diff_key($after, $moved))->toBe(array_diff_key($before, $moved))
+        ->and(fzWipe($attempt))->toThrow(QueryException::class)
+        ->and(fn () => DB::transaction(fn () => fzEnd($attempt, $status)))->toThrow(QueryException::class)
+        ->and(fzReceipt($attempt))->toBe($after);
+})->with(['failed', 'cancelled', 'expired']);
+
+it('keeps the signature when the transaction that ends the attempt rolls back', function (): void {
+    $attempt = fzAdmitted();
+    $before = fzReceipt($attempt);
+    $inside = 'not read';
+
+    try {
+        DB::transaction(function () use ($attempt, &$inside): void {
+            fzEnd($attempt, 'cancelled');
+            $inside = fzReceipt($attempt)['signature_enc'];
+            throw new LogicException('synthetic rollback');
+        });
+    } catch (LogicException) {
+    }
+
+    expect($inside)->toBeNull()->and(fzReceipt($attempt))->toBe($before)
+        ->and(DB::table('signing_attempts')->where('id', $attempt)->value('status'))->toBe('signing');
+});
+
+it('keeps the signature while the outcome is open and wipes it when reconciliation ends the attempt', function (): void {
+    $attempt = fzAdmitted();
+    expect(fzWipe($attempt))->toThrow(QueryException::class);
+    $this->fake->script('complete', CompletionResult::contradiction('CONFLICT'));
+    fzRun($attempt);
+
+    expect(DB::table('signing_attempts')->where('id', $attempt)->value('status'))->toBe('reconciliation_required')
+        ->and(fzReceipt($attempt)['signature_enc'])->not->toBeNull()
+        ->and(fzWipe($attempt))->toThrow(QueryException::class);
+
+    $close = fn (): bool => DB::transaction(fn (): bool => app(AttemptOutcomes::class)->closeReconciliation($this->p->owner->tenantId, $attempt));
+    expect($close())->toBeTrue()->and(fzReceipt($attempt)['signature_enc'])->toBeNull()->and($close())->toBeFalse();
+});
+
+it('settles an attempt cancelled while its completion was in flight and publishes nothing', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->after('complete', fn () => fzEnd($attempt, 'cancelled'));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toBe(['finalization' => 'failed', 'failure' => 'attempt_ended', 'attempt' => 'cancelled', 'request' => 'open', 'usage' => 'reserved', 'published' => false])
+        ->and(fzReceipt($attempt)['signature_enc'])->toBeNull();
+});
+
 it('fails the attempt for a definitive refusal and holds it for a contradiction', function (): void {
     $refused = fzAdmitted();
     $this->fake->script('complete', CompletionResult::refused('SIGNATURE_INVALID'));
     fzRun($refused);
 
-    expect(fzState($refused))->toBe(['finalization' => 'failed', 'failure' => 'completion_refused', 'attempt' => 'failed', 'request' => 'open', 'usage' => 'reserved', 'published' => false]);
+    expect(fzState($refused))->toBe(['finalization' => 'failed', 'failure' => 'completion_refused', 'attempt' => 'failed', 'request' => 'open', 'usage' => 'reserved', 'published' => false])
+        ->and(fzReceipt($refused)['signature_enc'])->toBeNull();
 });
 
 it('holds a contradiction for reconciliation and never publishes from a held attempt', function (): void {
