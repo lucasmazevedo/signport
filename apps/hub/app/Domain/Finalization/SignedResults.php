@@ -7,9 +7,12 @@ declare(strict_types=1);
 
 namespace App\Domain\Finalization;
 
+use App\Domain\Applications\ApplicationAccess;
+use App\Domain\Applications\Scope;
 use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\Documents\ApplicationIdentity;
 use App\Domain\Documents\VersionContent;
 use App\Domain\DomainRefused;
 use App\Domain\Engine\AttemptOutcomes;
@@ -46,6 +49,7 @@ final readonly class SignedResults
         private AuditRecorder $audit,
         private AttemptOutcomes $outcomes,
         private InstallationIdentity $identity,
+        private ApplicationAccess $access,
     ) {}
 
     public function forSigner(string $userId, string $requestId): ResultRef
@@ -122,20 +126,24 @@ final readonly class SignedResults
      * The signed bytes, or a refusal. "Not found" for anything not published; "unavailable" when the installation is
      * recovering, an incident is open, or the stored file no longer matches its record (the file is never served).
      */
-    public function content(ResultRef $ref): VersionContent
+    public function content(ResultRef $ref, ?ApplicationIdentity $who = null): VersionContent
     {
-        if ($this->identity->current()->serviceState !== ServiceState::Serving) {
-            throw DomainRefused::unavailable('the installation is recovering');
-        }
-
-        return Locks::decision($this->database, function () use ($ref): VersionContent {
+        return Locks::decision($this->database, function () use ($ref, $who): VersionContent {
+            // Read under L0: recovery takes it exclusively, so it cannot begin while these bytes are read.
+            if ($this->identity->current()->serviceState !== ServiceState::Serving) {
+                throw DomainRefused::unavailable('the installation is recovering');
+            }
+            // A reference says who asked, not that they still may: decided again and locked until the commit.
+            $this->reauthorize($ref, $who);
+            $this->database->selectOne('SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? FOR SHARE', [$ref->tenantId, $ref->requestId])
+                ?? throw DomainRefused::notFound();
             $row = $this->database->selectOne(
                 'SELECT a.attempt_id, a.storage_ref, a.sha256, a.size_bytes, v.version_number, d.file_name '
                 .'FROM signing_requests r JOIN signing_attempts s ON s.tenant_id = r.tenant_id AND s.signing_request_id = r.id AND s.status = \'signed\' '
                 .'JOIN signed_artifacts a ON a.tenant_id = s.tenant_id AND a.attempt_id = s.id AND a.published_at IS NOT NULL '
                 .'JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
                 .'JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id '
-                ."WHERE r.tenant_id = ? AND r.id = ? AND r.status = 'closed' FOR SHARE OF r",
+                ."WHERE r.tenant_id = ? AND r.id = ? AND r.status = 'closed' FOR SHARE OF s",
                 [$ref->tenantId, $ref->requestId],
             ) ?? throw DomainRefused::notFound();
             $found = Row::of($row);
@@ -154,6 +162,33 @@ final readonly class SignedResults
             return new VersionContent($bytes, $found->string('sha256'), $found->int('version_number'),
                 preg_replace('/\.pdf\z/iu', '', $found->string('file_name')).'-assinado-v'.$found->int('version_number').'.pdf');
         });
+    }
+
+    /** Inside the transaction of a read: tenant, user, membership and application are locked before the request. */
+    private function reauthorize(ResultRef $ref, ?ApplicationIdentity $who): void
+    {
+        if ($who !== null && $ref->party !== 'application') {
+            throw DomainRefused::notFound();
+        }
+
+        switch ($ref->party) {
+            case 'signer':
+                $this->signer->find($ref->actorId, $ref->requestId);
+                break;
+            case 'library':
+                $this->tenancy->requireLibraryAccess(new Actor($ref->tenantId, $ref->actorId));
+                break;
+            case 'application':
+                if ($who === null || $who->tenantId !== $ref->tenantId || $who->applicationId !== $ref->actorId) {
+                    throw DomainRefused::notFound();
+                }
+                $this->access->require($who, Scope::ArtifactsRead);
+                $this->forApplication($ref->tenantId, $ref->actorId, $ref->requestId);
+                break;
+            default:
+                // The Console sees the outcome, never the file; an unknown party sees nothing.
+                throw DomainRefused::notFound();
+        }
     }
 
     /** @return ?array{decision: ?string, executionStatus: string, validatedAt: string, signatureValid: bool, certificateBound: bool, policyPassed: bool, dimensions: array<string, string>, reasonCodes: list<string>} */

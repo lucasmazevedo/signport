@@ -5,14 +5,22 @@
 
 declare(strict_types=1);
 
+use App\Domain\Applications\ApplicationCredentials;
+use App\Domain\Applications\Applications;
 use App\Domain\Applications\Scope;
+use App\Domain\Documents\ApplicationIdentity;
+use App\Domain\Documents\VersionContent;
+use App\Domain\DomainRefused;
 use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Finalization\FinalizationEngine;
+use App\Domain\Finalization\SignedResults;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Domain\Refusal;
 use App\Domain\Tenancy\Actor;
+use App\Domain\Tenancy\AuthoritySuspension;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
@@ -38,7 +46,9 @@ beforeEach(function (): void {
     Dispatch::point($this->engine->url());
     $this->context = Developers::context();
     $this->application = Developers::application($this->context, 'Sistema A', 'https://erp.example.test/retorno');
-    $this->token = Developers::credential($this->context, $this->application, Scope::cases())->reveal();
+    $issued = Developers::credential($this->context, $this->application, Scope::cases());
+    $this->credentialId = $issued->credential['id'];
+    $this->token = $issued->reveal();
     $this->narrow = Developers::credential($this->context, $this->application, [Scope::RequestsRead], null, 'Leitura')->reveal();
     $this->fake = new FinalizationFake;
     app()->instance(FinalizationEngine::class, $this->fake);
@@ -106,6 +116,31 @@ it('serves the published file with its contract, headers and an audit that holds
     $audit = DB::table('audit_events')->where('event_type', 'signature.downloaded')->where('target_id', $attempt)->sole();
     expect($audit->actor_type)->toBe('application')->and(json_encode($audit))->not->toContain('synthetic signed artifact');
 });
+
+it('refuses an old application reference once its authority was revoked, with no byte and no audit', function (string $revoked): void {
+    Finalized::published();
+    $results = app(SignedResults::class);
+    $ref = $results->forApplication($this->context->tenantId, $this->application, $this->request);
+    $who = new ApplicationIdentity($ref->tenantId, $ref->actorId, $this->credentialId);
+    expect(fn () => $results->content($ref))->toThrow(DomainRefused::class);
+    expect($results->content($ref, $who))->toBeInstanceOf(VersionContent::class);
+
+    match ($revoked) {
+        'credential' => app(ApplicationCredentials::class)->revoke($this->context, $this->application, $this->credentialId),
+        'application' => app(Applications::class)->disable($this->context, $this->application),
+        'user' => app(AuthoritySuspension::class)->suspend('user', $this->context->userId),
+        default => app(AuthoritySuspension::class)->suspend('tenant', $this->context->tenantId),
+    };
+
+    $refusal = null;
+    try {
+        $results->content($ref, $who);
+    } catch (DomainRefused $refused) {
+        $refusal = $refused->refusal;
+    }
+    expect($refusal)->toBe(Refusal::Forbidden)
+        ->and(DB::table('audit_events')->where('event_type', 'signature.downloaded')->count())->toBe(1);
+})->with(['application', 'user', 'tenant', 'credential']);
 
 it('gives another application the answer of a request that does not exist', function (): void {
     Finalized::published();

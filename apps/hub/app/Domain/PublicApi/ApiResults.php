@@ -92,7 +92,7 @@ final readonly class ApiResults
                 throw DomainRefused::conflict('the request has no signed document');
             }
 
-            return $this->results->content($ref);
+            return $this->results->content($ref, $who);
         });
     }
 }

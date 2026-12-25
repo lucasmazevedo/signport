@@ -6,18 +6,23 @@
 declare(strict_types=1);
 
 use App\Domain\Accounts\AccountService;
+use App\Domain\Documents\VersionContent;
 use App\Domain\DomainRefused;
 use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Finalization\FinalizationEngine;
+use App\Domain\Finalization\ResultRef;
 use App\Domain\Finalization\ResultState;
 use App\Domain\Finalization\SignedResults;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Domain\Refusal;
 use App\Domain\Signatures\HostedInvitation;
 use App\Domain\Tenancy\Actor;
+use App\Domain\Tenancy\AuthoritySuspension;
 use App\Http\Middleware\HandleInertiaRequests;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\Dispatch;
@@ -25,6 +30,7 @@ use Tests\Support\FinalizationFake;
 use Tests\Support\Finalized;
 use Tests\Support\Hub;
 use Tests\Support\Invited;
+use Tests\Support\Postgres;
 use Tests\Support\TransportFixture;
 
 /**
@@ -225,6 +231,103 @@ it('does not let a member that only signs read a result through the library door
         ->and(fn () => $results->forLibrary($signerOnly, $this->request))->toThrow(DomainRefused::class)
         ->and(fn () => $results->forLibrary($owner, '01a29649-0000-7000-8000-000000000000'))->toThrow(DomainRefused::class);
 });
+
+function rsRefusal(Closure $read): ?Refusal
+{
+    try {
+        $read();
+    } catch (DomainRefused $refused) {
+        return $refused->refusal;
+    }
+
+    return null;
+}
+
+function rsDownloads(): int
+{
+    return DB::table('audit_events')->where('event_type', 'signature.downloaded')->count();
+}
+
+function rsMember(string $userId): string
+{
+    return (string) DB::table('tenant_memberships')->where('tenant_id', test()->p->owner->tenantId)->where('user_id', $userId)->value('id');
+}
+
+it('refuses an old reference once the authority behind it was revoked, with no byte and no audit', function (string $party, string $kind): void {
+    Finalized::published();
+    $results = app(SignedResults::class);
+    $userId = $party === 'signer' ? $this->p->bia : $this->p->ana;
+    $ref = $party === 'signer' ? $results->forSigner($userId, $this->request) : $results->forLibrary($this->p->owner, $this->request);
+    expect($results->content($ref))->toBeInstanceOf(VersionContent::class);
+    $before = rsDownloads();
+
+    app(AuthoritySuspension::class)->suspend($kind, match ($kind) {
+        'membership' => rsMember($userId), 'user' => $userId, default => $this->p->owner->tenantId,
+    });
+
+    expect(rsRefusal(fn () => $results->content($ref)))->toBe(Refusal::NotFound)->and(rsDownloads())->toBe($before);
+})->with([
+    ['signer', 'membership'], ['signer', 'user'], ['signer', 'tenant'], ['library', 'user'], ['library', 'tenant'],
+]);
+
+it('gives no byte to the Console, to an unknown party or to a reference that is not bound', function (): void {
+    Finalized::published();
+    $results = app(SignedResults::class);
+    $tenant = $this->p->owner->tenantId;
+    $caio = (string) DB::table('users')->where('email', 'caio@example.test')->value('id');
+    $refs = [
+        $results->forConsole($tenant, $this->p->ana, $this->request),
+        new ResultRef($tenant, $this->request, 'unknown', $this->p->ana),
+        new ResultRef($tenant, $this->request, 'signer', $caio),
+        new ResultRef($tenant, $this->request, 'library', $this->p->bia),
+        new ResultRef($tenant, $this->request, 'application', '01a29649-0000-7000-8000-000000000000'),
+        new ResultRef('01a29649-0000-7000-8000-000000000000', $this->request, 'signer', $this->p->bia),
+    ];
+
+    foreach ($refs as $ref) {
+        expect(rsRefusal(fn () => $results->content($ref)))->toBe(Refusal::NotFound, $ref->party);
+    }
+    expect(rsDownloads())->toBe(0);
+});
+
+it('decides on recovery after taking the recovery lock, not before', function (): void {
+    Finalized::published();
+    $results = app(SignedResults::class);
+    $ref = $results->forLibrary($this->p->owner, $this->request);
+    $events = [];
+    DB::listen(function (QueryExecuted $query) use (&$events): void {
+        if (str_contains($query->sql, 'pg_advisory_xact_lock_shared')) {
+            $events[] = 'lock';
+        }
+        if (str_contains($query->sql, 'service_state') && str_contains($query->sql, 'FROM installation')) {
+            $events[] = 'state';
+        }
+    });
+    $results->content($ref);
+    expect(array_slice($events, 0, 2))->toBe(['lock', 'state']);
+});
+
+it('holds the membership and the attempt it relied on until the read commits', function (string $party): void {
+    $attempt = Finalized::published();
+    $results = app(SignedResults::class);
+    $userId = $party === 'signer' ? $this->p->bia : $this->p->ana;
+    $ref = $party === 'signer' ? $results->forSigner($userId, $this->request) : $results->forLibrary($this->p->owner, $this->request);
+    $member = rsMember($userId);
+    $other = Postgres::connect();
+    $seen = [];
+    DB::listen(function (QueryExecuted $query) use (&$seen, $other, $member, $attempt): void {
+        if ($seen === [] && str_starts_with($query->sql, 'INSERT INTO audit_events')) {
+            $seen = [
+                Postgres::sqlState($other, "SELECT 1 FROM tenant_memberships WHERE id = '$member' FOR NO KEY UPDATE NOWAIT"),
+                Postgres::sqlState($other, "SELECT 1 FROM signing_attempts WHERE id = '$attempt' FOR NO KEY UPDATE NOWAIT"),
+            ];
+        }
+    });
+
+    $results->content($ref);
+
+    expect($seen)->toBe(['55P03', '55P03']);
+})->with(['signer', 'library']);
 
 it('names each state from the stored facts and never calls a closed request anything but signed', function (): void {
     $of = ResultState::of(...);
