@@ -630,6 +630,7 @@ function consoleUser(bool $activate = true): void
 }
 
 it('activates developer access once, audited, and opens the pages that need it', function (): void {
+    Hub::must('signport:installation:init');
     consoleUser(activate: false);
     $overview = page(web('GET', '/console/'));
     expect($overview['component'])->toBe('console/activation')
@@ -837,6 +838,7 @@ it('never lets requests aimed elsewhere hold back the revocation of a credential
 });
 
 it('derives the first steps from what really happened', function (): void {
+    Hub::must('signport:installation:init');
     consoleUser();
     expect(page(web('GET', '/console/'))['props']['progress'])->toBe(['access' => true, 'application' => false, 'credential' => false, 'firstCall' => false]);
     web('POST', '/console/applications', ['name' => 'ERP', 'description' => '', 'return_urls' => ''])->assertRedirect();

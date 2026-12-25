@@ -26,15 +26,15 @@ final readonly class SigningRequestsController
 
     public function index(Request $request): Response
     {
-        return Inertia::render('console/requests/index', ['requests' => $this->requests->listForConsole(RequireDeveloperAccess::context($request)->tenantId)]);
+        return Inertia::render('console/requests/index', ['requests' => $this->requests->listForConsole(RequireDeveloperAccess::context($request))]);
     }
 
     public function show(Request $request, string $signingRequest): Response
     {
-        $found = $this->requests->findForConsole(RequireDeveloperAccess::context($request)->tenantId, $signingRequest)
+        $context = RequireDeveloperAccess::context($request);
+        $found = $this->requests->findForConsole($context, $signingRequest)
             ?? throw new NotFoundHttpException;
 
-        $context = RequireDeveloperAccess::context($request);
         $result = $this->results->view($this->results->forConsole($context->tenantId, $context->userId, $signingRequest));
 
         // What the Console may say: the state, whether a signed file exists and when the Engine last reported. No file is served here.

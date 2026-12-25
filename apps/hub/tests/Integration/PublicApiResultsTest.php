@@ -13,15 +13,18 @@ use App\Domain\Documents\VersionContent;
 use App\Domain\DomainRefused;
 use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Finalization\FinalizationEngine;
+use App\Domain\Finalization\ResultRef;
 use App\Domain\Finalization\SignedResults;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Domain\PublicApi\SigningRequests;
 use App\Domain\Refusal;
 use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\AuthoritySuspension;
 use Illuminate\Cache\RateLimiter;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\Developers;
@@ -29,6 +32,7 @@ use Tests\Support\Dispatch;
 use Tests\Support\FinalizationFake;
 use Tests\Support\Finalized;
 use Tests\Support\Hub;
+use Tests\Support\Postgres;
 use Tests\Support\Schemas;
 use Tests\Support\TransportFixture;
 
@@ -141,6 +145,76 @@ it('refuses an old application reference once its authority was revoked, with no
     expect($refusal)->toBe(Refusal::Forbidden)
         ->and(DB::table('audit_events')->where('event_type', 'signature.downloaded')->count())->toBe(1);
 })->with(['application', 'user', 'tenant', 'credential']);
+
+function arRefusal(Closure $read): ?Refusal
+{
+    try {
+        $read();
+    } catch (DomainRefused $refused) {
+        return $refused->refusal;
+    }
+
+    return null;
+}
+
+it('reauthorizes the metadata of an application at each read', function (string $revoked): void {
+    Finalized::published();
+    $results = app(SignedResults::class);
+    $ref = $results->forApplication($this->context->tenantId, $this->application, $this->request);
+    $who = new ApplicationIdentity($ref->tenantId, $ref->actorId, $this->credentialId);
+    $other = new ApplicationIdentity($ref->tenantId, '01a29649-0000-7000-8000-000000000000', $this->credentialId);
+    $crossed = new ResultRef('01a29649-0000-7000-8000-000000000000', $this->request, 'application', $ref->actorId);
+    expect($results->view($ref, $who)->state)->toBe('signed')
+        ->and(arRefusal(fn () => $results->view($ref)))->toBe(Refusal::NotFound)
+        ->and(arRefusal(fn () => $results->view($ref, $other)))->toBe(Refusal::NotFound)
+        ->and(arRefusal(fn () => $results->view($crossed, $who)))->toBe(Refusal::NotFound);
+
+    match ($revoked) {
+        'credential' => app(ApplicationCredentials::class)->revoke($this->context, $this->application, $this->credentialId),
+        'application' => app(Applications::class)->disable($this->context, $this->application),
+        'user' => app(AuthoritySuspension::class)->suspend('user', $this->context->userId),
+        default => app(AuthoritySuspension::class)->suspend('tenant', $this->context->tenantId),
+    };
+
+    expect(arRefusal(fn () => $results->view($ref, $who)))->toBe(Refusal::Forbidden);
+})->with(['application', 'user', 'tenant', 'credential']);
+
+it('lets the Console read the outcome, never the file, only while the developer still has access', function (string $revoked): void {
+    Finalized::published();
+    $results = app(SignedResults::class);
+    $tenant = $this->context->tenantId;
+    $ref = $results->forConsole($tenant, $this->context->userId, $this->request);
+    $member = (string) DB::table('tenant_memberships')->where('tenant_id', $tenant)->where('user_id', $this->context->userId)->value('id');
+    $who = new ApplicationIdentity($tenant, $this->application, $this->credentialId);
+    $missing = '01a29649-0000-7000-8000-000000000000';
+    $other = Postgres::connect();
+    $seen = [];
+    DB::listen(function (QueryExecuted $query) use (&$seen, $other, $member): void {
+        if ($seen === [] && str_starts_with($query->sql, 'SELECT event_type')) {
+            $seen = [Postgres::sqlState($other, "SELECT 1 FROM tenant_memberships WHERE id = '$member' FOR NO KEY UPDATE NOWAIT")];
+        }
+    });
+
+    expect($results->view($ref)->state)->toBe('signed')->and($seen)->toBe(['55P03'])
+        ->and(arRefusal(fn () => $results->content($ref)))->toBe(Refusal::NotFound)
+        ->and(arRefusal(fn () => $results->view($ref, $who)))->toBe(Refusal::NotFound)
+        ->and(arRefusal(fn () => $results->view(new ResultRef($tenant, $this->request, 'console', $missing))))->toBe(Refusal::Forbidden)
+        ->and(arRefusal(fn () => $results->view(new ResultRef($missing, $this->request, 'console', $this->context->userId))))->toBe(Refusal::Forbidden)
+        ->and(arRefusal(fn () => $results->view(new ResultRef($tenant, $missing, 'console', $this->context->userId))))->toBe(Refusal::NotFound);
+
+    $requests = app(SigningRequests::class);
+    expect($requests->listForConsole($this->context, 5)[0]['id'])->toBe($this->request)
+        ->and($requests->findForConsole($this->context, $this->request)['id'])->toBe($this->request);
+
+    app(AuthoritySuspension::class)->suspend($revoked, match ($revoked) {
+        'membership' => $member, 'user' => $this->context->userId, default => $tenant,
+    });
+
+    expect(arRefusal(fn () => $requests->listForConsole($this->context)))->toBe(Refusal::Forbidden)
+        ->and(arRefusal(fn () => $requests->findForConsole($this->context, $this->request)))->toBe(Refusal::Forbidden)
+        ->and(arRefusal(fn () => $results->view($ref)))->toBe(Refusal::Forbidden)
+        ->and(DB::table('audit_events')->where('event_type', 'signature.downloaded')->count())->toBe(0);
+})->with(['user', 'tenant', 'membership']);
 
 it('gives another application the answer of a request that does not exist', function (): void {
     Finalized::published();

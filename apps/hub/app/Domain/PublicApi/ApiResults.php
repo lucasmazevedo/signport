@@ -42,7 +42,7 @@ final readonly class ApiResults
         return Locks::decision($this->database, function () use ($who, $requestId): array {
             $this->access->require($who, Scope::ArtifactsRead);
             $ref = $this->results->forApplication($who->tenantId, $who->applicationId, $requestId);
-            $view = $this->results->view($ref);
+            $view = $this->results->view($ref, $who);
             $status = $this->requests->statusOf($who->tenantId, $requestId);
 
             return [
@@ -58,7 +58,7 @@ final readonly class ApiResults
     {
         return Locks::decision($this->database, function () use ($who, $requestId): array {
             $this->access->require($who, Scope::ArtifactsRead);
-            $view = $this->results->view($this->results->forApplication($who->tenantId, $who->applicationId, $requestId));
+            $view = $this->results->view($this->results->forApplication($who->tenantId, $who->applicationId, $requestId), $who);
             $found = $view->validation;
             $dimensions = [];
             foreach (self::DIMENSIONS as $name) {

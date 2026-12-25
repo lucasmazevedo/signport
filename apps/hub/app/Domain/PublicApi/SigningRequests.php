@@ -226,45 +226,53 @@ final readonly class SigningRequests
      *
      * @return list<array<string, mixed>>
      */
-    public function listForConsole(string $tenantId, int $limit = 100): array
+    public function listForConsole(DeveloperContext $context, int $limit = 100): array
     {
-        $rows = $this->database->select($this->select().' WHERE a.tenant_id = ? ORDER BY a.request_id DESC LIMIT ?', [$tenantId, $limit]);
+        return Locks::decision($this->database, function () use ($context, $limit): array {
+            $this->developers->requireStill($context);
+            $tenantId = $context->tenantId;
+            $rows = $this->database->select($this->select().' WHERE a.tenant_id = ? ORDER BY a.request_id DESC LIMIT ?', [$tenantId, $limit]);
 
-        return array_values(array_map(fn (mixed $row): array => $this->shape(Row::of($row), console: true), $rows));
+            return array_values(array_map(fn (mixed $row): array => $this->shape(Row::of($row), console: true), $rows));
+        });
     }
 
     /** @return array<string, mixed>|null a request with its timeline, built only from recorded facts */
-    public function findForConsole(string $tenantId, string $requestId): ?array
+    public function findForConsole(DeveloperContext $context, string $requestId): ?array
     {
-        $row = $this->database->selectOne($this->select().' WHERE a.tenant_id = ? AND a.request_id = ?', [$tenantId, $requestId]);
-        if ($row === null) {
-            return null;
-        }
-        $found = Row::of($row);
-        $request = $this->shape($found, console: true);
-        $timeline = [['event' => 'created', 'at' => $request['created_at']]];
-        $links = $this->database->select(
-            'SELECT '.sprintf(self::TIME, 'issued_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? ORDER BY issued_at, id',
-            [$tenantId, $requestId],
-        );
-        foreach (array_slice($links, 1) as $link) {
-            $timeline[] = ['event' => 'link_issued', 'at' => Row::of($link)->string('at')];
-        }
-        $claimed = $this->database->selectOne(
-            'SELECT '.sprintf(self::TIME, 'claimed_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? AND claimed_at IS NOT NULL',
-            [$tenantId, $requestId],
-        );
-        if ($claimed !== null) {
-            $timeline[] = ['event' => 'signer_claimed', 'at' => Row::of($claimed)->string('at')];
-        }
-        if ($request['cancelled_at'] !== null) {
-            $timeline[] = ['event' => 'cancelled_by_'.$found->string('cancelled_by'), 'at' => $request['cancelled_at']];
-        }
-        if ($request['status'] === 'expired') {
-            $timeline[] = ['event' => 'expired', 'at' => $request['expires_at']];
-        }
+        return Locks::decision($this->database, function () use ($context, $requestId): ?array {
+            $this->developers->requireStill($context);
+            $tenantId = $context->tenantId;
+            $row = $this->database->selectOne($this->select().' WHERE a.tenant_id = ? AND a.request_id = ?', [$tenantId, $requestId]);
+            if ($row === null) {
+                return null;
+            }
+            $found = Row::of($row);
+            $request = $this->shape($found, console: true);
+            $timeline = [['event' => 'created', 'at' => $request['created_at']]];
+            $links = $this->database->select(
+                'SELECT '.sprintf(self::TIME, 'issued_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? ORDER BY issued_at, id',
+                [$tenantId, $requestId],
+            );
+            foreach (array_slice($links, 1) as $link) {
+                $timeline[] = ['event' => 'link_issued', 'at' => Row::of($link)->string('at')];
+            }
+            $claimed = $this->database->selectOne(
+                'SELECT '.sprintf(self::TIME, 'claimed_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? AND claimed_at IS NOT NULL',
+                [$tenantId, $requestId],
+            );
+            if ($claimed !== null) {
+                $timeline[] = ['event' => 'signer_claimed', 'at' => Row::of($claimed)->string('at')];
+            }
+            if ($request['cancelled_at'] !== null) {
+                $timeline[] = ['event' => 'cancelled_by_'.$found->string('cancelled_by'), 'at' => $request['cancelled_at']];
+            }
+            if ($request['status'] === 'expired') {
+                $timeline[] = ['event' => 'expired', 'at' => $request['expires_at']];
+            }
 
-        return $request + ['timeline' => $timeline];
+            return $request + ['timeline' => $timeline];
+        });
     }
 
     /** The application's own request, else "not found": another application or tenant is indistinguishable. */

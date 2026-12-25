@@ -258,14 +258,15 @@ it('refuses an old reference once the authority behind it was revoked, with no b
     $results = app(SignedResults::class);
     $userId = $party === 'signer' ? $this->p->bia : $this->p->ana;
     $ref = $party === 'signer' ? $results->forSigner($userId, $this->request) : $results->forLibrary($this->p->owner, $this->request);
-    expect($results->content($ref))->toBeInstanceOf(VersionContent::class);
+    expect($results->content($ref))->toBeInstanceOf(VersionContent::class)->and($results->view($ref)->state)->toBe('signed');
     $before = rsDownloads();
 
     app(AuthoritySuspension::class)->suspend($kind, match ($kind) {
         'membership' => rsMember($userId), 'user' => $userId, default => $this->p->owner->tenantId,
     });
 
-    expect(rsRefusal(fn () => $results->content($ref)))->toBe(Refusal::NotFound)->and(rsDownloads())->toBe($before);
+    expect(rsRefusal(fn () => $results->content($ref)))->toBe(Refusal::NotFound)->and(rsDownloads())->toBe($before)
+        ->and(rsRefusal(fn () => $results->view($ref)))->toBe(Refusal::NotFound);
 })->with([
     ['signer', 'membership'], ['signer', 'user'], ['signer', 'tenant'], ['library', 'user'], ['library', 'tenant'],
 ]);
@@ -276,7 +277,7 @@ it('gives no byte to the Console, to an unknown party or to a reference that is 
     $tenant = $this->p->owner->tenantId;
     $caio = (string) DB::table('users')->where('email', 'caio@example.test')->value('id');
     $refs = [
-        $results->forConsole($tenant, $this->p->ana, $this->request),
+        new ResultRef($tenant, $this->request, 'console', $this->p->ana),
         new ResultRef($tenant, $this->request, 'unknown', $this->p->ana),
         new ResultRef($tenant, $this->request, 'signer', $caio),
         new ResultRef($tenant, $this->request, 'library', $this->p->bia),
@@ -285,8 +286,12 @@ it('gives no byte to the Console, to an unknown party or to a reference that is 
     ];
 
     foreach ($refs as $ref) {
-        expect(rsRefusal(fn () => $results->content($ref)))->toBe(Refusal::NotFound, $ref->party);
+        expect(rsRefusal(fn () => $results->content($ref)))->toBe(Refusal::NotFound, $ref->party)
+            // Ana has no developer access: the Console reference is forbidden, every other one does not exist.
+            ->and(rsRefusal(fn () => $results->view($ref)))->toBe($ref->party === 'console' ? Refusal::Forbidden : Refusal::NotFound, $ref->party);
     }
+    // An invitation of the App is not a request of an application.
+    expect(rsRefusal(fn () => $results->forConsole($tenant, $this->p->ana, $this->request)))->toBe(Refusal::NotFound);
     expect(rsDownloads())->toBe(0);
 });
 

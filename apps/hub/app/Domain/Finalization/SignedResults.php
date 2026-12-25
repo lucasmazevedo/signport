@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace App\Domain\Finalization;
 
 use App\Domain\Applications\ApplicationAccess;
+use App\Domain\Applications\DeveloperAccess;
+use App\Domain\Applications\DeveloperContext;
 use App\Domain\Applications\Scope;
 use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
@@ -31,11 +33,11 @@ use DateTimeZone;
 use Illuminate\Database\Connection;
 
 /**
- * Who may see the outcome of a signing request, and what they see. Three parties, three doors, one reading:
- * the assigned signer (only the request bound to them), a member of the owning tenant's library, and the application
- * that created the request. Each door answers "not found" for everything that is not its own, and only returns a
- * `ResultRef`, which every read then requires. A signed file is served only when it was published, the request is
- * closed with a signed attempt, no incident is open, and the stored bytes still match their size and SHA-256.
+ * Who may see the outcome of a signing request, and what they see: the assigned signer (only the request bound to
+ * them), a member of the owning tenant's library, the application that created the request, and, for metadata only,
+ * the developer of the workspace of that application. A door only returns a `ResultRef`; every read decides the
+ * authority again, under locks held until it commits. A signed file is served only when it was published, the request
+ * is closed with a signed attempt, no incident is open, and the stored bytes still match their size and SHA-256.
  */
 final readonly class SignedResults
 {
@@ -50,6 +52,7 @@ final readonly class SignedResults
         private AttemptOutcomes $outcomes,
         private InstallationIdentity $identity,
         private ApplicationAccess $access,
+        private DeveloperAccess $developers,
     ) {}
 
     public function forSigner(string $userId, string $requestId): ResultRef
@@ -84,12 +87,24 @@ final readonly class SignedResults
     /** The developer of the workspace, for a request that an application of the workspace created. */
     public function forConsole(string $tenantId, string $developerId, string $requestId): ResultRef
     {
-        $this->database->selectOne('SELECT 1 FROM application_signing_requests WHERE tenant_id = ? AND request_id = ?', [$tenantId, $requestId]) ?? throw DomainRefused::notFound();
+        // A request of an application: an invitation made in the App is not the Console's to see.
+        $this->database->selectOne('SELECT 1 FROM application_signing_requests WHERE tenant_id = ? AND request_id = ? AND application_id IS NOT NULL', [$tenantId, $requestId])
+            ?? throw DomainRefused::notFound();
 
         return new ResultRef($tenantId, $requestId, 'console', $developerId);
     }
 
-    public function view(ResultRef $ref): SignedResult
+    /** The outcome without the file, authorized again in the transaction that reads it. */
+    public function view(ResultRef $ref, ?ApplicationIdentity $who = null): SignedResult
+    {
+        return Locks::decision($this->database, function () use ($ref, $who): SignedResult {
+            $this->reauthorize($ref, $who, metadata: true);
+
+            return $this->read($ref);
+        });
+    }
+
+    private function read(ResultRef $ref): SignedResult
     {
         $row = $this->database->selectOne(
             'SELECT r.id, r.status, r.purpose_code, v.version_number, d.id AS document_id, d.file_name, '
@@ -165,7 +180,7 @@ final readonly class SignedResults
     }
 
     /** Inside the transaction of a read: tenant, user, membership and application are locked before the request. */
-    private function reauthorize(ResultRef $ref, ?ApplicationIdentity $who): void
+    private function reauthorize(ResultRef $ref, ?ApplicationIdentity $who, bool $metadata = false): void
     {
         if ($who !== null && $ref->party !== 'application') {
             throw DomainRefused::notFound();
@@ -185,8 +200,15 @@ final readonly class SignedResults
                 $this->access->require($who, Scope::ArtifactsRead);
                 $this->forApplication($ref->tenantId, $ref->actorId, $ref->requestId);
                 break;
+            case 'console':
+                // The Console sees the outcome, never the file.
+                if (! $metadata) {
+                    throw DomainRefused::notFound();
+                }
+                $this->developers->requireStill(new DeveloperContext($ref->tenantId, $ref->actorId));
+                $this->forConsole($ref->tenantId, $ref->actorId, $ref->requestId);
+                break;
             default:
-                // The Console sees the outcome, never the file; an unknown party sees nothing.
                 throw DomainRefused::notFound();
         }
     }
