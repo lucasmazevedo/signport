@@ -104,8 +104,7 @@ export const t = {
       signed:
         "A assinatura foi conferida em ambiente de desenvolvimento. O documento original continua guardado, sem alterações.",
       invalid: "A conferência encontrou um problema na assinatura. O documento assinado não foi publicado.",
-      not_confirmed:
-        "Não foi possível confirmar a assinatura agora. O documento assinado não foi publicado. Você não precisa assinar de novo.",
+      not_confirmed: "Não foi possível confirmar a validade desta assinatura. O documento assinado não foi publicado.",
       reconciliation:
         "Precisamos conferir o que aconteceu antes de continuar. Nada será assinado de novo enquanto isso.",
       cancelled: "Esta solicitação foi cancelada. Nenhum documento assinado foi publicado.",
@@ -120,12 +119,14 @@ export const t = {
     downloadSigned: "Baixar documento assinado",
     signedSize: (size: string) => `Documento assinado · ${size}`,
     signedUnavailable: "Documento assinado indisponível",
+    signedTemporarilyUnavailable: "Documento assinado indisponível no momento",
     signedNote: "O documento assinado é uma cópia derivada. Ele nunca substitui o original.",
     downloadFailed: "Não foi possível baixar agora. Tente novamente em instantes.",
     validation: "Validação da assinatura",
     validationNone: "Ainda não há resultado de validação.",
     validationAt: (when: string) => `Conferida em ${when}`,
     decision: { valid: "Válida", invalid: "Inválida", indeterminate: "Não confirmada" } as Record<string, string>,
+    decisionUnpublished: "Conferência registrada, sem publicação",
     decisionLabel: "Decisão",
     dimensionsTitle: "O que foi conferido",
     dimensions: {
@@ -277,6 +278,7 @@ export const t = {
           "O resultado da assinatura foi recebido e aguarda conclusão e validação. O documento ainda não está assinado.",
         reconciliation_required:
           "Não foi possível saber o resultado da última operação. Ela está em verificação e não será repetida automaticamente.",
+        not_confirmed: "A validação da última assinatura não foi confirmada. Nenhum documento assinado foi publicado.",
         failed: "A última tentativa de assinatura falhou. Nenhum documento foi assinado.",
         cancelled: "A última tentativa de assinatura foi cancelada.",
         expired: "A última tentativa de assinatura expirou antes de terminar.",
@@ -581,6 +583,7 @@ export const t = {
       resultSigned: "Documento assinado",
       resultSignedYes: (size: string) => `Disponível (${size})`,
       resultSignedNo: "Não disponível",
+      resultSignedUnavailable: "Indisponível no momento",
       resultNone: "Ainda não há resultado de validação.",
       resultApi:
         "Pela API, com a permissão artifacts:read: GET /signing-requests/{id}/result, /validation e /signed-document. Os exemplos estão na página da aplicação. O Console não baixa o arquivo.",

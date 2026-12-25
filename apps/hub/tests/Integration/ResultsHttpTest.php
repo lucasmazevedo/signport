@@ -17,6 +17,7 @@ use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
+use App\Domain\PublicApi\RequestStatus;
 use App\Domain\Refusal;
 use App\Domain\Signatures\HostedInvitation;
 use App\Domain\Tenancy\Actor;
@@ -393,6 +394,10 @@ it('names each state from the stored facts and never calls a closed request anyt
         ->and($of('open', false, 'signing', null, 'completed'))->toBe('processing')
         ->and($of('open', false, 'signing', null, 'validating'))->toBe('validating')
         ->and($of('open', false, 'reconciliation_required', null, null))->toBe('reconciliation')
+        ->and($of('open', false, 'signing', null, 'held'))->toBe('reconciliation')
+        ->and($of('open', true, 'signing', null, 'failed'))->toBe('reconciliation')
+        ->and(RequestStatus::of('open', false, 'signing', 'held'))->toBe('finalizing')
+        ->and(RequestStatus::of('open', true, 'signing', 'failed'))->toBe('finalizing')
         ->and($of('open', false, 'failed', 'validation_invalid', 'failed'))->toBe('invalid')
         ->and($of('open', false, 'failed', 'holder_mismatch', 'failed'))->toBe('invalid')
         ->and($of('open', false, 'failed', 'validation_indeterminate', 'failed'))->toBe('not_confirmed')

@@ -29,6 +29,8 @@ final class ResultState
             $attempt === 'signing' && $finalization === 'validating' => 'validating',
             $attempt === 'signing' && $finalization === 'completed' => 'processing',
             $attempt === 'signing' && $finalization === 'admitted' => 'received',
+            // A finalization that stopped while its attempt still says signing: never an invitation to sign again.
+            $attempt === 'signing' && in_array($finalization, ['failed', 'held'], true) => 'reconciliation',
             $attempt === 'signing', $attempt === 'preparing', $attempt === 'awaiting_consent', $attempt === 'awaiting_signature' => 'awaiting_signature',
             $lapsed => 'expired',
             $attempt === 'failed' && $attemptFailure === 'validation_indeterminate' => 'not_confirmed',

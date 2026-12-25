@@ -173,6 +173,11 @@ describe("signing states", () => {
   it.each([
     [{ attempt: "signing" }, /em processamento\. Não repita/],
     [{ attempt: "signing", resultReceived: true }, /O documento ainda não está assinado/],
+    [
+      { attempt: "signing", resultReceived: true, resultState: "reconciliation" },
+      /está em verificação e não será repetida/,
+    ],
+    [{ attempt: "failed", resultState: "not_confirmed" }, /validação da última assinatura não foi confirmada/],
     [{ attempt: "reconciliation_required" }, /está em verificação e não será repetida/],
     [{ attempt: "failed" }, /Nenhum documento foi assinado/],
     [{ status: "expired" }, /O prazo deste pedido terminou/],

@@ -25,7 +25,14 @@ export default function SignatureShow({ request, timeline }: Props) {
   const { flash } = usePage<SharedProps>().props;
   const path = `${base}/assinaturas/${request.id}`;
   const open = request.status === "open";
-  const attempt = request.attempt === "signing" && request.resultReceived ? "received" : request.attempt;
+  const attempt =
+    request.attempt === "signing" && request.resultState === "reconciliation"
+      ? "reconciliation_required"
+      : request.attempt === "signing" && request.resultReceived
+        ? "received"
+        : request.attempt === "failed" && request.resultState === "not_confirmed"
+          ? "not_confirmed"
+          : request.attempt;
   const next = !open
     ? request.status === "cancelled"
       ? d.nextCancelled

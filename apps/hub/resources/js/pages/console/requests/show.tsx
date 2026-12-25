@@ -76,7 +76,11 @@ export default function ShowRequest({ request, result }: Props) {
             <div>
               <dt className="text-sm text-ink-muted">{r.resultDecision}</dt>
               <dd className="mt-0.5 font-medium">
-                {result.decision ? (t.result.decision[result.decision] ?? result.decision) : r.resultNone}
+                {result.decision === "valid" && result.state !== "signed"
+                  ? t.result.decisionUnpublished
+                  : result.decision
+                    ? (t.result.decision[result.decision] ?? result.decision)
+                    : r.resultNone}
               </dd>
             </div>
             <div>
@@ -88,7 +92,9 @@ export default function ShowRequest({ request, result }: Props) {
               <dd className="mt-0.5 font-medium">
                 {result.signedAvailable && result.signedSize
                   ? r.resultSignedYes(formatBytes(result.signedSize))
-                  : r.resultSignedNo}
+                  : result.state === "signed"
+                    ? r.resultSignedUnavailable
+                    : r.resultSignedNo}
               </dd>
             </div>
           </dl>

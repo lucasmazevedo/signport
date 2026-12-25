@@ -125,7 +125,11 @@ export default function SignatureResult({ result }: Props) {
               <div className="space-y-3 rounded-panel border border-line bg-surface p-4 text-sm">
                 <p>
                   <span className="text-ink-muted">{d.decisionLabel}: </span>
-                  <strong className="font-medium">{d.decision[v.decision ?? ""] ?? d.decision.indeterminate}</strong>
+                  <strong className="font-medium">
+                    {v.decision === "valid" && result.state !== "signed"
+                      ? d.decisionUnpublished
+                      : (d.decision[v.decision ?? ""] ?? d.decision.indeterminate)}
+                  </strong>
                   <span className="text-ink-muted"> · {d.validationAt(formatDateTime(v.validatedAt))}</span>
                 </p>
                 <ul className="divide-y divide-line" aria-label={d.dimensionsTitle}>
@@ -174,7 +178,9 @@ export default function SignatureResult({ result }: Props) {
                   {result.signedSize ? ` (${formatBytes(result.signedSize)})` : ""}
                 </a>
               ) : (
-                <span className="text-ink-muted">{d.signedUnavailable}</span>
+                <span className="text-ink-muted">
+                  {result.state === "signed" ? d.signedTemporarilyUnavailable : d.signedUnavailable}
+                </span>
               )}
             </div>
           </section>

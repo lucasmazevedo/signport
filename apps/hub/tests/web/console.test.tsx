@@ -555,6 +555,26 @@ describe("signing requests", () => {
     expect(screen.getByText(/sem valor legal/)).toBeInTheDocument();
   });
 
+  it("keeps a valid check apart from publication, and an unavailable file apart from an absent one", () => {
+    const result = {
+      state: "reconciliation",
+      signedAvailable: false,
+      signedSize: null,
+      publishedAt: null,
+      decision: "valid",
+      validatedAt: "2026-12-20T12:00:00Z",
+    };
+    const shown = { ...request, status: "finalizing", timeline: [] };
+    const { unmount } = render(<ShowRequest request={shown} result={result} />);
+    expect(screen.getByText("Conferência registrada, sem publicação")).toBeInTheDocument();
+    expect(screen.queryByText("Válida")).toBeNull();
+    expect(screen.getByText("Não disponível")).toBeInTheDocument();
+    unmount();
+    render(<ShowRequest request={{ ...shown, status: "signed" }} result={{ ...result, state: "signed" }} />);
+    expect(screen.getByText("Válida")).toBeInTheDocument();
+    expect(screen.getByText("Indisponível no momento")).toBeInTheDocument();
+  });
+
   it("an ended request offers no cancellation", () => {
     render(<ShowRequest request={{ ...request, status: "expired", timeline: [] }} />);
     expect(screen.queryByRole("button", { name: /Cancelar/ })).toBeNull();

@@ -136,6 +136,26 @@ describe("signature result", () => {
     expect(screen.getByText("Motivo técnico registrado")).toBeInTheDocument();
   });
 
+  it("never presents a valid check as success before publication, nor an unavailable file as invalid", () => {
+    const validation = {
+      decision: "valid",
+      executionStatus: "completed",
+      validatedAt: "2026-12-20T12:00:00Z",
+      signatureValid: true,
+      certificateBound: true,
+      policyPassed: true,
+      dimensions: {},
+      reasonCodes: [],
+    };
+    const { unmount } = render(<Result result={result({ state: "reconciliation", validation })} />);
+    expect(screen.getByText("Conferência registrada, sem publicação")).toBeInTheDocument();
+    expect(screen.queryByText("Válida")).toBeNull();
+    unmount();
+    render(<Result result={result({ state: "signed", validation })} />);
+    expect(screen.getByText("Válida")).toBeInTheDocument();
+    expect(screen.getByText("Documento assinado indisponível no momento")).toBeInTheDocument();
+  });
+
   it("does not poll a settled result", async () => {
     render(<Result result={result({ state: "signed", moving: false, signedAvailable: true, signedSize: 10 })} />);
     await act(async () => {
