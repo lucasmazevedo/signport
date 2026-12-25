@@ -12,8 +12,8 @@ Status: a handoff for a future authorization (20/12/2026). **It activates nothin
 | O-1 (PR #105) decided | open, separate behavior change | the extension may not call `listCertificates` or `readCertificate` once it merges |
 | H-1 technical direction | approved (`expected_cpf`), not legal approval | Hub stage 5 and any real CPF |
 | M4 limitation | accepted for development (ADR-0019 amendment) | D5, not selection |
-| Issuer-origin equality in the signing verifier | draft PR, not merged | D5 |
-| Hub stage 5 (typed selection signer, receipt, Console-origin refusal) | owned by the MVP-4b session | end-to-end integration only; the Desktop and the extension use synthetic issuers until then |
+| Issuer-origin equality in the signing verifier | merged in #109 (8acced8) | D5 |
+| Hub stage 5 (typed selection signer, receipt, Console-origin refusal) | laboratory composition merged in #117 and #118, no browser endpoint | end-to-end integration only; the Desktop and the extension use synthetic issuers until then |
 
 ## 2. Desktop dispatcher composition (one reviewable PR, after its own authorization)
 - **Composition root only.** `SignPort.NativeHost/Program.cs` constructs the `SelectionService` (`TrustStore`, `CatalogSelectionProvider` over the product certificate store, `WpfSelectionPrompt`, `SigningTurn.Named(SigningTurn.SessionName)`, `HostLog`) and passes it to the `Dispatcher` through a new optional parameter. The default is none, so every other composition (test host, probes, hardware host) keeps answering `DRIVER_UNAVAILABLE` as today. No flag, file, argument or environment variable chooses it (the rule of O-1).
@@ -41,7 +41,7 @@ Builds on the D3 worker and options page; it does not touch the Hub or the Deskt
 - **No log** of the authorization or the DER; errors surface as the protocol's codes.
 - **Synthetic Native Messaging host.** The D3 synthetic host is extended for protocol 2 `selectCertificate`: closed results for both purposes, scripted outcomes (chosen, declined, timeout, disconnect, `INSTANCE_UNTRUSTED`, `AUTHORIZATION_EXPIRED`, `INTERNAL_ERROR`), controllable delays for the deadline and cooldown tests, and a check that a result with extra members is dropped by the worker. It never contains a real certificate, key or PIN.
 
-## 4. Browser-to-Hub contract dependencies (stage 5, owned by the MVP-4b session)
+## 4. Browser-to-Hub contract dependencies (stage 5, laboratory composition merged in #117 and #118, no browser endpoint)
 - The Hub issues the selection JWS (own `typ`, disjoint closed claims, lifetime at most 180 s, `origin == iss`) only for an authenticated signer and an eligible request with an immutable document version; the page receives it and passes it unchanged. The page cannot alter it.
 - The Hub accepts one receipt per issued `jti` (its own namespace), binds at most one certificate per request, derives the hash from the DER, treats the DER as untrusted input, applies the H-1 `expected_cpf` policy through the Engine, and refuses when the Console shares the App origin.
 - No change to `hub-public.v1.yaml` or `schemas/v1/hub` is needed by stages 2 to 4; any browser-facing endpoint for the receipt is a Hub contract and belongs to the MVP session. Until it exists, stage 6 uses a synthetic Hub.
@@ -56,4 +56,4 @@ Builds on the D3 worker and options page; it does not touch the Hub or the Deskt
 No hardware token and no real customer certificate are involved.
 
 ## 6. Sequencing and non-goals
-Order: Desktop hardening merged, then the D3 integration, then in parallel the Desktop dispatcher composition (section 2) and the extension stage (section 3), then Hub stage 5 (MVP-4b), then integration on synthetic data, then the physical evidence of section 5. D5 and the issuer-origin PR are independent of this chain except that D5 follows it. Not part of this handoff: D5, signing relay, any real signing or CPF collection, release, deployment, M2 or M3.
+Desktop hardening and issuer-origin equality are integrated. The dispatcher in #113 and the inventory restriction in #105 need a combined check. The Hub stage 5 laboratory implementation in #117 and #118 verifies the synthetic path independently of D3. The extension runtime still requires D3 integration and its own authorization. Follow with synthetic transport tests, then the physical evidence in section 5. D5, signing relay, real signing, CPF collection, release, deployment, M2 and M3 remain out of scope.

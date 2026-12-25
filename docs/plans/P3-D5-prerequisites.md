@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # P3-D5 prerequisites: threat-model decision M4 and issuer-origin consistency (M4 accepted for development, 20/12/2026)
 
-Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the development threat-model limitation**, recorded in ADR-0019. It is not an operational risk acceptance and authorizes neither production nor real signing. Section 2 (issuer-origin) is implemented in a separate draft PR that is not merged under this authorization. D5 stays blocked until the controls required before D5 (section 1) and the evidence of section 3 are in place; production needs the additional controls listed there. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
+Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the development threat-model limitation**, recorded in ADR-0019. It is not an operational risk acceptance and authorizes neither production nor real signing. Section 2 (issuer-origin) was integrated in #109 (8acced8). D5 stays blocked until the controls required before D5 (section 1) and the evidence of section 3 are in place; production needs the additional controls listed there. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
 
 ## 1. Threat-model decision for M4 (accepted for development)
 
@@ -34,24 +34,24 @@ Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the develop
 
 **Decision (maintainer, 20/12/2026):** accepted for development and recorded in ADR-0019. D5 stays blocked until the controls above and the evidence of section 3 exist.
 
-## 2. Minimum issuer-origin consistency change (for review; not applied)
+## 2. Minimum issuer-origin consistency change (implemented in #109)
 
-**Rule (MVP direction, ADR-0020).** Each installation signs on **one** exact origin, equal to its issuer. Hub issuance already sets `origin` and `iss` to the same value; the Desktop signing verifier does not yet enforce it.
+**Rule (MVP direction, ADR-0020).** Each installation signs on **one** exact origin, equal to its issuer. Hub issuance already sets `origin` and `iss` to the same value; the Desktop signing verifier enforces it before consent and consumption.
 
-**Change.** In `apps/desktop/src/SignPort.Security/AuthorizationVerifier.cs`, `Verify`, immediately after the issuer/instance check and before the lifetime checks, add:
+**Change.** In `apps/desktop/src/SignPort.Security/AuthorizationVerifier.cs`, `Verify`, immediately after the issuer/instance check and before the lifetime checks:
 
 ```csharp
 // Deployment-model restriction (ADR-0020): one signing origin per installation, equal to its issuer.
 // A reviewed P3-Q12 decision may replace this with a trusted set of origins; no schema depends on it.
 if (claims.Origin != instance.Issuer)
 {
-    return Refuse(ErrorCodes.OriginDenied, "origin/issuer");
+    return Refuse(ErrorCodes.OriginDenied, "origin issuer");
 }
 ```
 
 It runs wherever `Verify` runs (before consent and before consumption). It adds no schema field, store field or error code, and needs no migration, because `origin`, the stored issuer and the command origin share the `HttpsOrigin` form and compare ordinally. The selection verifier of ADR-0022 (stage 2) already enforces `origin == iss`.
 
-**Tests.** Issuer B with `origin` A (accepted today, refused after, with nothing consumed); a different port, explicit `:443`, uppercase and trailing-dot variants (schema-invalid, refused earlier); `consent.instance.origin` equal to the forged origin; the "untrusted issuer" vector unchanged; `VerifierTests` and `PipelineTests` rerun; one mutant (`issuer-origin unchecked`). A Hub test pinning `origin == iss` is a separate change owned by the Hub session.
+**Tests.** Issuer B with `origin` A (refused with nothing consumed); a different port, explicit `:443`, uppercase and trailing-dot variants (schema-invalid, refused earlier); `consent.instance.origin` equal to the forged origin; the "untrusted issuer" vector unchanged; `VerifierTests` and `PipelineTests` rerun; one mutant (`issuer-origin unchecked`). A Hub test pinning `origin == iss` is a separate change owned by the Hub session.
 
 **Limits and conflicts.** The Console must not run on the App origin when selection is enabled: the Hub-side check that refuses a selection or authorization for an origin shared with the Console (P3-Q12) is a Hub change, not part of this one. External systems redirect to the App origin and do not sign directly. P3-Q12 (an application origin different from the issuer) stays open for P4 and is not decided here. This change touches the existing signature authorization verifier and so needs **its own authorization**; it is not made in this prompt.
 
