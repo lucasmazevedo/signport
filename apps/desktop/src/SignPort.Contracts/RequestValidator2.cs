@@ -34,7 +34,7 @@ public static class RequestValidator2
 
     /// <summary>
     /// The two closed shapes of selectCertificate (ADR-0021, ADR-0022). Structural only: whether an authorization is a valid
-    /// selection authorization, and every disclosure decision, are not decided here and the host does not implement the action.
+    /// selection authorization, and every disclosure decision, are not decided here: the dispatcher hands the validated shape to the selection service, where it is composed.
     /// </summary>
     private static bool IsValidSelection(JsonElement payload)
     {

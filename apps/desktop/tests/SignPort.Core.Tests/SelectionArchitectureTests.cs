@@ -2,8 +2,9 @@
 namespace SignPort.Core.Tests;
 
 /// <summary>
-/// The selection service is isolated until a separate authorization wires it (ADR-0022 stage 3): no production entry point
-/// reaches it, it cannot sign or ask for a PIN, and no browser path enumerates certificates.
+/// The selection service is wired in exactly two places (the dispatcher that serves it and the composition root that builds it),
+/// by explicit allowance: the signing path and the session never reach it, it cannot sign or ask for a PIN, and no browser path
+/// enumerates certificates as a fallback.
 /// </summary>
 public sealed class SelectionArchitectureTests
 {
@@ -11,11 +12,9 @@ public sealed class SelectionArchitectureTests
         File.ReadAllText(Path.Combine([TestData.RepositoryRoot, "apps", "desktop", "src", .. path]));
 
     [Theory]
-    [InlineData("SignPort.Core", "Dispatcher.cs")]
     [InlineData("SignPort.Core", "HostSession.cs")]
     [InlineData("SignPort.Core", "SigningPipeline.cs")]
-    [InlineData("SignPort.NativeHost", "Program.cs")]
-    public void No_production_entry_point_reaches_the_selection_service_or_its_window(params string[] path)
+    public void The_session_and_the_signing_pipeline_never_reach_the_selection_service_or_its_window(params string[] path)
     {
         string source = Source(path);
 
@@ -52,10 +51,47 @@ public sealed class SelectionArchitectureTests
     }
 
     [Fact]
-    public void The_dispatcher_still_does_not_list_the_selection_action()
+    public void The_dispatcher_names_only_the_service_and_its_command_and_outcome_and_lists_the_action_only_when_it_is_served()
     {
-        Assert.DoesNotContain("selectCertificate", Source("SignPort.Core", "Dispatcher.cs"), StringComparison.Ordinal);
-        Assert.DoesNotContain("SelectCertificate", Source("SignPort.Core", "Dispatcher.cs"), StringComparison.Ordinal);
+        string dispatcher = Source("SignPort.Core", "Dispatcher.cs");
+
+        foreach (string forbidden in new[] { "WpfSelectionPrompt", "ISelectionPrompt", "ISelectionProvider", "CatalogSelectionProvider", "DisclosureGate", "SelectionResults" })
+        {
+            Assert.DoesNotContain(forbidden, dispatcher, StringComparison.Ordinal);
+        }
+
+        // The capability listing, the case and the refusal tag are the only mentions; the first two sit behind the one condition that requires the service.
+        Assert.Equal(3, dispatcher.Split("Actions.SelectCertificate").Length - 1);
+        Assert.Contains("case Actions.SelectCertificate when Selects && protocol == Protocol.TrustVersion:", dispatcher, StringComparison.Ordinal);
+        Assert.Contains("private bool Selects => trust is not null && selection is not null;", dispatcher, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_selection_branch_of_the_dispatcher_has_no_enumeration_signing_or_key_fallback()
+    {
+        string dispatcher = Source("SignPort.Core", "Dispatcher.cs");
+        int start = dispatcher.IndexOf("private byte[] Select(", StringComparison.Ordinal);
+        int end = dispatcher.IndexOf("private static void WriteList(", StringComparison.Ordinal);
+        Assert.True(start > 0 && end > start);
+        string branch = dispatcher[start..end];
+
+        foreach (string forbidden in new[] { "certificates", "signer", "ListCertificates", "ReadCertificate", "SignHash", "Chain(", "List(", "Find(" })
+        {
+            Assert.DoesNotContain(forbidden, branch, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void The_composition_root_builds_the_service_only_from_the_catalog_provider_and_the_selection_window_beside_the_trust_actions()
+    {
+        string program = Source("SignPort.NativeHost", "Program.cs");
+
+        Assert.Contains("trust is null", program, StringComparison.Ordinal);
+        Assert.Equal(1, program.Split("new SelectionService(").Length - 1);
+        Assert.Equal(1, program.Split("new CatalogSelectionProvider(").Length - 1);
+        Assert.Equal(1, program.Split("new WpfSelectionPrompt(").Length - 1);
+        Assert.DoesNotContain("selectCertificate", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("DisclosureGate", program, StringComparison.Ordinal);
     }
 
     private static readonly string[] SelectionTypes =
@@ -69,8 +105,15 @@ public sealed class SelectionArchitectureTests
         "SignPort.Core/Selection.cs", "SignPort.Core/DisclosureGate.cs", "SignPort.Cryptography/SelectionCertificates.cs", "SignPort.Consent/WpfSelectionPrompt.cs",
     ];
 
+    /// <summary>The only other files that may name a selection type, and exactly which: the dispatcher serves the service, the composition root builds it.</summary>
+    private static readonly Dictionary<string, string[]> Allowances = new()
+    {
+        ["SignPort.Core/Dispatcher.cs"] = ["SelectionService", "SelectionCommand", "SelectionOutcome"],
+        ["SignPort.NativeHost/Program.cs"] = ["SelectionService", "WpfSelectionPrompt", "CatalogSelectionProvider"],
+    };
+
     [Fact]
-    public void No_product_file_other_than_the_four_owners_names_a_selection_service_type()
+    public void No_product_file_other_than_the_four_owners_and_the_two_allowances_names_a_selection_service_type()
     {
         string root = Path.Combine(TestData.RepositoryRoot, "apps", "desktop", "src");
         int scanned = 0;
@@ -87,7 +130,8 @@ public sealed class SelectionArchitectureTests
             string text = File.ReadAllText(file);
             foreach (string type in SelectionTypes)
             {
-                Assert.False(System.Text.RegularExpressions.Regex.IsMatch(text, $@"\b{type}\b"), $"{relative} names {type}");
+                bool allowed = Allowances.TryGetValue(relative, out string[]? names) && names.Contains(type);
+                Assert.True(allowed || !System.Text.RegularExpressions.Regex.IsMatch(text, $@"\b{type}\b"), $"{relative} names {type}");
             }
         }
 

@@ -90,6 +90,52 @@ public sealed class NativeHostTests
         Assert.Contains("ORIGIN_DENIED", Assert.Single(afterRemoval), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The compiled host serves selectCertificate in protocol 2 beside the trust actions and nowhere else. With an empty trust store every
+    /// request is refused before any window and no certificate of the machine is read for the answer.
+    /// </summary>
+    [Fact]
+    public void The_compiled_host_serves_the_selection_in_protocol_2_only_and_refuses_it_without_trust()
+    {
+        if (Environment.GetEnvironmentVariable("SIGNPORT_ALLOW_REGISTRATION") != "1")
+        {
+            Assert.False(Environment.GetEnvironmentVariable("CI") == "true", "SIGNPORT_ALLOW_REGISTRATION is required in CI.");
+            Assert.Skip("Set SIGNPORT_ALLOW_REGISTRATION=1 to let the test register the host for the current user.");
+        }
+
+        string id = File.ReadAllText(Path.Combine(Desktop, "dev", "extension-id.txt")).Trim();
+        string origin = $"chrome-extension://{id}/";
+        const string Identify = """{"origin":"https://hub.example.invalid","purpose":"identify"}""";
+        try
+        {
+            Script("register-dev-host.ps1", "-HostPath", HostPath);
+
+            List<string> frames = LaunchAsTheBrowserDoes(origin,
+            [
+                TestData.Request("getCapabilities", protocol: "2"),
+                TestData.Request("selectCertificate", Identify, protocol: "2"),
+                TestData.Request("selectCertificate", Identify, protocol: "1"),
+            ]);
+
+            Assert.Equal(3, frames.Count);
+            Assert.Contains("\"selectCertificate\"", frames[0], StringComparison.Ordinal);
+            // Refused with nothing disclosed and no window. The helper closes the input right after writing, so the host may see the
+            // disconnection first (NATIVE_DISCONNECTED, the fail-closed answer); otherwise the empty store refuses the origin.
+            Assert.True(frames[1].Contains("\"success\":false", StringComparison.Ordinal), frames[1]);
+            Assert.True(
+                frames[1].Contains("INSTANCE_UNTRUSTED", StringComparison.Ordinal)
+                    || frames[1].Contains("NATIVE_DISCONNECTED", StringComparison.Ordinal)
+                    || frames[1].Contains("INTERNAL_ERROR", StringComparison.Ordinal),
+                frames[1]);
+            Assert.Contains("INVALID_MESSAGE", frames[2], StringComparison.Ordinal);
+            Assert.All(frames, frame => Assert.DoesNotContain("certificateDerB64", frame, StringComparison.Ordinal));
+        }
+        finally
+        {
+            Script("unregister-dev-host.ps1");
+        }
+    }
+
     [Fact]
     public void Without_a_browser_argument_the_executable_serves_nothing()
     {
@@ -135,7 +181,7 @@ public sealed class NativeHostTests
     /// Chrome and Edge start the host through cmd.exe with named pipes on standard input and output and
     /// no window; standard error is whatever that leaves.
     /// </summary>
-    private static List<string> LaunchAsTheBrowserDoes(string origin)
+    private static List<string> LaunchAsTheBrowserDoes(string origin, string[]? requests = null)
     {
         string name = $"signport-test-{Guid.NewGuid():N}";
         using var input = new NamedPipeServerStream($"{name}-in", PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
@@ -153,7 +199,7 @@ public sealed class NativeHostTests
             "The pipes were not opened.");
         var received = new MemoryStream();
         Task copy = output.CopyToAsync(received);
-        input.Write(TestData.Framed(
+        input.Write(requests is not null ? TestData.Framed(requests) : TestData.Framed(
             TestData.Request("getVersion"),
             TestData.Request("getCapabilities"),
             TestData.Request("signHash", """{"origin":"https://hub.example.invalid","attemptId":"01936f3c-0000-7000-8000-000000000004","signedAttributesDigestB64":"//0rVG4gB7nrYwgVR0XZn5PfJlNXUS9vUn5kzLY9NAc=","digestAlgorithm":"SHA-256","signatureAlgorithm":"RSA_PKCS1_V1_5","certificateSha256":"0d3c61a18544a97916ff01682072bba0f6ca447cd04e4b64c67075795529a35c","authorization":"eyJhbGciOiJFUzI1NiJ9.eyJzeW50aGV0aWMiOnRydWV9.c3ludGhldGljLXNpZ25hdHVyZQ"}""")));

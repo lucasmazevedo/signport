@@ -1,0 +1,1 @@
+{"name":"selectCertificateUnavailable","response":{"protocol":2,"requestId":"01936f3c-0000-7000-8000-00000000000b","success":false,"error":{"code":"DRIVER_UNAVAILABLE","message":"No key provider is available.","retryable":false}}}
