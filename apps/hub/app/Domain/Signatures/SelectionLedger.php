@@ -96,6 +96,30 @@ final readonly class SelectionLedger
     }
 
     /**
+     * Whether this person may still have this selection accepted, committed before anything leaves the process. It
+     * decides nothing for later: the acceptance checks everything again.
+     *
+     * @throws DomainRefused
+     */
+    public function preflight(string $userId, string $requestId, string $jti): void
+    {
+        $this->requireOperable();
+        if (preg_match(self::UUID, $jti) !== 1) {
+            throw DomainRefused::notFound();
+        }
+
+        Locks::decision($this->database, function () use ($userId, $requestId, $jti): void {
+            $scope = $this->eligible($userId, $requestId);
+            $this->database->selectOne(
+                'SELECT 1 FROM selection_authorizations WHERE jti = ? AND tenant_id = ? AND signing_request_id = ? AND signer_membership_id = ? '
+                ."AND document_version_id = ? AND instance_id = ? AND origin = ? AND restore_epoch = ? AND status = 'pending' "
+                ."AND clock_timestamp() < expires_at + interval '30 seconds'",
+                [$jti, $scope['tenant'], $requestId, $scope['membership'], $scope['version'], $scope['instance'], $scope['origin'], $scope['epoch']],
+            ) ?? throw DomainRefused::conflict('the selection can no longer be accepted');
+        });
+    }
+
+    /**
      * Accepts one pending selection, once. `$bind` records what the selection is for, in this transaction, and answers
      * true only when it did; anything else keeps the selection pending.
      *
@@ -126,6 +150,9 @@ final readonly class SelectionLedger
                 throw DomainRefused::conflict('the selection was not bound');
             }
             $this->recheck($userId, $scope, $binding, 'accepted', 30);
+            // What the step answered is not evidence: the receipt must be there (the database checks again at commit).
+            $this->database->selectOne('SELECT 1 FROM selection_receipts WHERE jti = ? AND tenant_id = ?', [$jti, $scope['tenant']])
+                ?? throw DomainRefused::conflict('the selection was not bound');
         });
     }
 

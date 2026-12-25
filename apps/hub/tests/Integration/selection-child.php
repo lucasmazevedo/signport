@@ -30,7 +30,10 @@ try {
     if ($action === 'issue') {
         $answer = $ledger->issue($user, $request, static fn (SelectionBinding $binding): string => $binding->jti);
     } else {
-        $ledger->accept($user, $request, $argv[4], static fn (SelectionBinding $binding): bool => true);
+        $ledger->accept($user, $request, $argv[4], static fn (SelectionBinding $binding): bool => DB::table('selection_receipts')->insert([
+            'jti' => $binding->jti, 'tenant_id' => $binding->tenantId, 'signing_request_id' => $binding->requestId,
+            'certificate_sha256' => hash('sha256', 'synthetic certificate'),
+        ]));
         $answer = 'accepted';
     }
     fwrite(STDOUT, "ok $answer\n");

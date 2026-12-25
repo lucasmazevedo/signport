@@ -49,9 +49,18 @@ function sltIssue(string $user, string $request): SelectionBinding
     return sltLedger()->issue($user, $request, static fn (SelectionBinding $binding): SelectionBinding => $binding);
 }
 
+/** The receipt an acceptance requires, with a synthetic digest. */
+function sltBind(SelectionBinding $binding): bool
+{
+    return DB::table('selection_receipts')->insert([
+        'jti' => $binding->jti, 'tenant_id' => $binding->tenantId, 'signing_request_id' => $binding->requestId,
+        'certificate_sha256' => hash('sha256', 'synthetic certificate'),
+    ]);
+}
+
 function sltAccept(string $user, string $request, string $jti): void
 {
-    sltLedger()->accept($user, $request, $jti, static fn (): bool => true);
+    sltLedger()->accept($user, $request, $jti, static fn (SelectionBinding $binding): bool => sltBind($binding));
 }
 
 function sltRefusal(Closure $action): ?Refusal
@@ -160,7 +169,7 @@ it('supersedes the pending selection and accepts only the newest, once', functio
     $bind = function (SelectionBinding $binding) use (&$bound): bool {
         $bound[] = $binding->jti;
 
-        return true;
+        return sltBind($binding);
     };
 
     expect(sltRefusal(fn () => $this->ledger->accept($this->a->user, $this->request, $first, $bind)))->toBe(Refusal::Conflict);
@@ -189,11 +198,14 @@ it('stays pending when the binding does not happen', function (): void {
 
     expect(sltRefusal(fn () => $accept(static fn (): bool => false)))->toBe(Refusal::Conflict)
         ->and(fn () => $accept(static fn () => throw new RuntimeException('synthetic')))->toThrow(RuntimeException::class, 'synthetic')
-        ->and(sltRefusal(fn () => $accept(function (): bool {
+        ->and(sltRefusal(fn () => $accept(function (SelectionBinding $binding): bool {
             $this->a->attempt($this->request);
 
-            return true;
+            return sltBind($binding);
         })))->toBe(Refusal::Conflict)
+        // Saying it was bound, with nothing persisted, is refused.
+        ->and(sltRefusal(fn () => $accept(static fn (): bool => true)))->toBe(Refusal::Conflict)
+        ->and(DB::table('selection_receipts')->count())->toBe(0)
         ->and(DB::table('signing_attempts')->count())->toBe(0)
         ->and(sltStatuses($this->request))->toBe(['pending'])
         ->and(DB::table('selection_authorizations')->value('settled_at'))->toBeNull();

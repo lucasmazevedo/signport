@@ -16,6 +16,7 @@ use Tests\Support\Hub;
 // The selection record by direct SQL: what the database refuses, whatever a later service does.
 
 const SSA_MIGRATION = 'database/migrations/2026_12_25_000045_create_selection_authorizations.php';
+const SSA_RECEIPTS = 'database/migrations/2026_12_25_000046_create_selection_receipts.php';
 
 beforeEach(function (): void {
     [$this->hub] = Hub::withActiveKey();
@@ -82,10 +83,61 @@ function ssaUpdate(string $jti, array $values): ?string
     return ssaRefusal(fn () => DB::table('selection_authorizations')->where('jti', $jti)->update($values));
 }
 
+/** An accepted selection commits only together with its receipt. */
 function ssaSettle(string $jti, string $status): void
 {
-    DB::table('selection_authorizations')->where('jti', $jti)->update(['status' => $status, 'settled_at' => Domain::in('0 seconds')]);
+    DB::transaction(function () use ($jti, $status): void {
+        DB::table('selection_authorizations')->where('jti', $jti)->update(['status' => $status, 'settled_at' => Domain::in('0 seconds')]);
+        if ($status === 'accepted') {
+            ssaReceipt($jti);
+        }
+    });
 }
+
+/** @param array<string, mixed> $overrides */
+function ssaReceipt(string $jti, array $overrides = []): void
+{
+    $selection = DB::table('selection_authorizations')->where('jti', $jti)->first(['tenant_id', 'signing_request_id']);
+    DB::table('selection_receipts')->insert([
+        'jti' => $jti, 'tenant_id' => $selection->tenant_id, 'signing_request_id' => $selection->signing_request_id,
+        'certificate_sha256' => hash('sha256', 'synthetic certificate'), ...$overrides,
+    ]);
+}
+
+it('accepts no selection without its one immutable receipt', function (): void {
+    [$a, $b] = [$this->a, $this->b];
+    $jti = ssaPending($a);
+    $other = $a->request();
+    $accept = fn () => DB::table('selection_authorizations')->where('jti', $jti)->update(['status' => 'accepted', 'settled_at' => Domain::in('0 seconds')]);
+    $atCommit = fn () => DB::statement('SET CONSTRAINTS ALL IMMEDIATE');
+    $with = fn (array $overrides) => ssaRefusal(function () use ($accept, $jti, $overrides): void {
+        $accept();
+        ssaReceipt($jti, $overrides);
+    });
+
+    expect(ssaRefusal(function () use ($accept, $atCommit): void {
+        $accept();
+        $atCommit();
+    }))->toBe('23514')
+        ->and(ssaRefusal(fn () => ssaReceipt($jti)))->toBe('23514')
+        ->and(ssaRefusal(function () use ($accept, $atCommit, $jti): void {
+            $accept();
+            ssaReceipt($jti);
+            $atCommit();
+        }))->toBeNull()
+        ->and($with(['tenant_id' => $b->tenant]))->toBe('23503')
+        ->and($with(['signing_request_id' => $other]))->toBe('23503')
+        ->and($with(['jti' => (string) Str::uuid7()]))->toBe('23503')
+        ->and($with(['certificate_sha256' => null]))->toBe('23502')
+        ->and($with(['certificate_sha256' => 'abc']))->toBe('23514');
+
+    ssaSettle($jti, 'accepted');
+    $receipt = fn () => DB::table('selection_receipts')->where('jti', $jti);
+    expect(ssaRefusal(fn () => ssaReceipt($jti)))->toBe('23505')
+        ->and(ssaRefusal(fn () => $receipt()->update(['certificate_sha256' => str_repeat('0', 64)])))->toBe('23001')
+        ->and(ssaRefusal(fn () => $receipt()->delete()))->toBe('23001')
+        ->and(ssaRefusal(fn () => DB::statement('TRUNCATE selection_receipts')))->toBe('23001');
+});
 
 it('binds a selection to the tenant, request, signer and immutable version of one row', function (): void {
     [$a, $b] = [$this->a, $this->b];
@@ -183,7 +235,9 @@ it('never rewrites or removes what a selection is bound to', function (): void {
         expect(ssaUpdate($jti, [$column => $value]))->toBe('23001', $column);
     }
     expect(ssaRefusal(fn () => DB::table('selection_authorizations')->where('jti', $jti)->delete()))->toBe('23001')
-        ->and(ssaRefusal(fn () => DB::statement('TRUNCATE selection_authorizations')))->toBe('23001');
+        // The receipts' foreign key refuses a plain truncate first; the trigger refuses the cascading one.
+        ->and(ssaRefusal(fn () => DB::statement('TRUNCATE selection_authorizations')))->toBe('0A000')
+        ->and(ssaRefusal(fn () => DB::statement('TRUNCATE selection_authorizations CASCADE')))->toBe('23001');
 });
 
 it('accepts only while the request is open, the installation unrestored and the receipt in time', function (): void {
@@ -213,14 +267,22 @@ it('accepts only while the request is open, the installation unrestored and the 
 });
 
 it('rolls back and applies again while empty, and keeps its records otherwise', function (): void {
-    $rollback = fn () => Artisan::call('migrate:rollback', ['--force' => true, '--path' => SSA_MIGRATION]);
+    $rollback = fn () => Artisan::call('migrate:rollback', ['--force' => true, '--path' => [SSA_RECEIPTS, SSA_MIGRATION]]);
+    $migrate = fn () => Artisan::call('migrate', ['--force' => true]);
 
-    expect($rollback())->toBe(0)->and(Schema::hasTable('selection_authorizations'))->toBeFalse();
-    expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)->and(Schema::hasTable('selection_authorizations'))->toBeTrue();
+    expect($rollback())->toBe(0)->and(Schema::hasTable('selection_authorizations'))->toBeFalse()
+        ->and(Schema::hasTable('selection_receipts'))->toBeFalse();
+    expect($migrate())->toBe(0)->and(Schema::hasTable('selection_receipts'))->toBeTrue();
 
+    // A pending record: the empty receipts go back, the authorizations stay.
     $jti = ssaPending($this->a);
     expect($rollback)->toThrow(LogicException::class)
         ->and(DB::table('selection_authorizations')->where('jti', $jti)->exists())->toBeTrue();
+
+    expect($migrate())->toBe(0);
+    ssaSettle($jti, 'accepted');
+    expect($rollback)->toThrow(LogicException::class)
+        ->and(DB::table('selection_receipts')->where('jti', $jti)->exists())->toBeTrue();
 });
 
 it('keeps the accepted selection exclusive even under a fresh jti', function (): void {

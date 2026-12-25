@@ -26,11 +26,13 @@ use App\Domain\LocalAuthorization\IssueAuthorization;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\Signatures\HostedInvitation;
+use App\Domain\Signatures\LaboratorySelection;
 use App\Domain\Signatures\Purpose;
 use App\Domain\Signatures\ResultAdmission;
 use App\Domain\Signatures\SentRequests;
 use App\Domain\Tenancy\Actor;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Infrastructure\Cryptography\Jws\SelectionJwsVerifier;
 use App\Infrastructure\Engine\EngineClient;
 use App\Infrastructure\Engine\EngineFinalizationAdapter;
 use App\Infrastructure\Engine\MonotonicDeadline;
@@ -192,6 +194,25 @@ it('carries a synthetic document from invitation to a published artifact that th
     app(HostedInvitation::class)->claim($people->bia, $request, hash('sha256', $people->link($request)));
     $signer = new Actor($people->owner->tenantId, $people->bia);
 
+    config()->set('signport.console_origin', 'https://console.example.test');
+    $selection = app(LaboratorySelection::class);
+    $compact = $selection->issue($people->bia, $request);
+    $key = $selection->publicKey();
+    $verified = app(SelectionJwsVerifier::class)->verify($compact, static fn (string $kid) => $kid === $key->kid ? $key : null);
+    expect($verified->claims->transactionId)->toBe($request)
+        ->and($verified->claims->documentVersionId)->toBe($document->version->id)
+        ->and($verified->activeAt(time()))->toBeTrue();
+    $leaf = $this->engine->signerDerBase64();
+    $chain = $this->engine->chainDerBase64();
+    $start = fn (string $der, string $origin = Hub::ORIGIN) => app(StartAttempt::class)->start($signer, $request, $der, $chain, $origin);
+    expect(fn () => $start($leaf))->toThrow(DomainRefused::class, 'the selection does not authorize this certificate');
+    $selection->receive($people->bia, $request, $verified->claims->jti, $leaf, $chain);
+    $bound = DB::table('selection_receipts')->where('jti', $verified->claims->jti)->value('certificate_sha256');
+    expect($bound)->toBe(hash('sha256', (string) base64_decode($leaf, true)))
+        ->and(fn () => $start($this->engine->otherSignerDerBase64()))->toThrow(DomainRefused::class, 'the selection does not authorize this certificate')
+        ->and(fn () => $start($leaf, 'https://console.example.test'))->toThrow(DomainRefused::class, 'the selection does not authorize this certificate')
+        ->and(DB::table('signing_attempts')->where('signing_request_id', $request)->count())->toBe(0);
+
     $attempt = app(StartAttempt::class)->start($signer, $request, $this->engine->signerDerBase64(), $this->engine->chainDerBase64(), Hub::ORIGIN);
     expect(Dispatch::dispatcher()->create($signer->tenantId, $attempt))->toBe(CreateEnd::Bound);
     $consents = app(Consents::class);
@@ -237,6 +258,7 @@ it('carries a synthetic document from invitation to a published artifact that th
         ->and($report->artifact_sha256)->toBe($artifact->sha256)
         ->and($report->trust_bundle_version)->toStartWith('lab-')
         ->and($report->expected_policy)->toBe('icpbr-pades-rb')
+        ->and($report->expected_certificate_sha256)->toBe($bound)
         ->and($report->expected_certificate_sha256)->toBe(hash('sha256', (string) base64_decode($this->engine->signerDerBase64(), true)))
         ->and(DB::table('validation_requests')->where('attempt_id', $attempt)->count())->toBe(1);
     $dimensions = json_decode($report->dimensions, true, 512, JSON_THROW_ON_ERROR);
