@@ -19,4 +19,6 @@ enum JwsRejection: string
     case Signature = 'signature';
     case PayloadJson = 'payload json';
     case ClaimsSchema = 'claims schema';
+    /** Claims of the right shape that break a rule no schema expresses. */
+    case Semantics = 'claim semantics';
 }

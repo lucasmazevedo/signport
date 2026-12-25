@@ -41,7 +41,8 @@ final readonly class JwsSigner
         return $compact;
     }
 
-    private static function encode(JsonObject $value): string
+    /** @internal the token encoding shared by the typed signers */
+    public static function encode(JsonObject $value): string
     {
         // PRESERVE_ZERO_FRACTION keeps a float visibly a float, so the strict profile refuses it.
         return json_encode(self::plain($value), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
