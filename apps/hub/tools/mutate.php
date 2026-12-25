@@ -67,6 +67,7 @@ $material = 'app/Domain/Engine/RequestMaterial.php';
 $engineTransport = 'app/Infrastructure/Engine/EngineTransport.php';
 $engineSettings = 'app/Infrastructure/Engine/EngineSettings.php';
 $engineClient = 'app/Infrastructure/Engine/EngineClient.php';
+$validationReport = 'app/Infrastructure/Engine/Dto/ValidationReport.php';
 $observations = 'app/Domain/Engine/EngineObservations.php';
 $incidents = 'app/Domain/Engine/IntegrityIncidents.php';
 $incidentLifecycle = 'app/Domain/Engine/IncidentLifecycle.php';
@@ -420,8 +421,27 @@ $mutations = [
     // ('expect' => false is not mutated: requests are capped at 256 KiB and Guzzle adds Expect only above 1 MiB, so the
     // mutant is equivalent; the option is defence in depth.)
     [$provider, '$this->app->make(OperatingMode::class)->modeRefusalReason() === null ? $this->app->make(OperatingMode::class)->mode() : null,', '$this->app->make(OperatingMode::class)->mode(),'],
-    [$engineClient, "['Idempotency-Key' => \$idempotencyKey]", '[]'],
+    [$engineClient, "'Preparation', \$correlationId, ['Idempotency-Key' => \$idempotencyKey]", "'Preparation', \$correlationId, []"],
+    [$engineClient, "['Idempotency-Key' => \$idempotencyKey],\n            static fn", "[],\n            static fn"],
     [$engineClient, '|| $attempt >= self::SAFE_RETRIES', ''],
+    // MVP-5 preparation: completion and validation answers are bound to the request and never contradict themselves.
+    [$engineClient, '$value->preparationId === $preparationId && ', ''],
+    [$engineTransport, '#[SensitiveParameter] ?string $body', '?string $body'],
+    [$engineClient, '#[SensitiveParameter] ?string $body', '?string $body'],
+    [$engineClient, ' && $value->attemptId === $request->attemptId', ''],
+    [$engineClient, "\$value->artifactRef === 'artifacts/'.\$preparationId.'/'.\$value->artifactSha256.'.bin'", 'true'],
+    [$engineClient, '$value->validationId === $validationId && ', ''],
+    [$engineClient, ' && $value->artifactSha256 === $expectedArtifactSha256', ''],
+    [$engineClient, ' || ($bound !== null && ! $bound($value))', ''],
+    [$engineClient, '[200], [...self::COMMON_ERRORS, 404, 409, 410, 413, 503]', '[200], [...self::COMMON_ERRORS, 404, 410, 413, 503]'],
+    [$engineClient, '[202], [...self::COMMON_ERRORS, 413, 503]', '[200, 202], [...self::COMMON_ERRORS, 413, 503]'],
+    [$engineClient, "\$this->requireValid('CompletePreparationRequest', \$body);", ''],
+    [$engineClient, "\$this->requireValid('CreateValidationRequest', \$body);", ''],
+    [$validationReport, "if ((\$this->status === 'completed') !== (\$this->decision !== null)) {", 'if (false) {'],
+    [$validationReport, "if (\$signature->decision !== 'valid') {", 'if (false) {'],
+    [$validationReport, "if (\$check['status'] !== 'passed'", 'if (false'],
+    [$validationReport, "&& in_array(\$dimension, ['policy', 'timestamp'], true)", ''],
+    [$validationReport, 'return $this->signatures !== [];', 'return true;'],
     [$timing, 'return $this->operationDeadline + self::HTTP_MARGIN;', 'return $this->operationDeadline;', $dispatch],
     [$timing, 'return $this->retention - self::RETENTION_MARGIN;', 'return $this->retention;', $dispatch],
     [$timing, 'random_int(0, 200) / 1000.0', 'random_int(0, 400) / 1000.0', $dispatch],
@@ -736,7 +756,9 @@ $mutations = array_merge($mutations, [
     [$finalizer, 'if ($verdict === HolderVerdict::Mismatch) {', 'if (false) {', $finalizationTests],
     [$finalizer, "CompletionKind::Contradiction => \$this->hold(\$work, 'completion_contradiction'),", 'CompletionKind::Contradiction => $this->later($work, 2),', $finalizationTests],
     // Not mutated: the recorded-copy digest comparison in Finalizer::copyAndAsk. The artifact guard trigger refuses any other digest first (equivalent).
-    [$finalizer, "return \$this->hold(\$work, 'artifact_mismatch');", 'return false;', $finalizationTests],
+    // The publication check of the stored copy; the same hold also guards the completion and the copy.
+    [$finalizer, "} catch (StorageProblem) {\n            return \$this->hold(\$work, 'artifact_mismatch');", "} catch (StorageProblem) {\n            return false;", $finalizationTests],
+    [$finalizer, "|| \$answer->artifactRef !== 'artifacts/'.\$preparationId.'/'.\$answer->sha256.'.bin'", '', $finalizationTests],
     // Not mutated: `past_deadline` in the unknown-answer bound. The window check at the top of every step holds a result past its window before an answer can be unknown (equivalent).
     [$holderPolicy, 'return $sandbox ? HolderVerdict::SandboxNotEnforced : HolderVerdict::Missing;', 'return HolderVerdict::SandboxNotEnforced;', $finalizationTests],
     // Not mutated: the mode list in UnimplementedHolderPolicy. A mode outside development and testing already fails `modeRefusalReason() === null` (equivalent).
@@ -750,6 +772,9 @@ $mutations = array_merge($mutations, [
     [$signedStorage, "\$bytes === false || strlen(\$bytes) !== \$size || ! hash_equals(\$sha256, hash('sha256', \$bytes))", '$bytes === false || strlen($bytes) !== $size', $signedStorageTests],
     [$signedStorage, 'if ($total !== $size || ! hash_equals($sha256, hash_final($hash))) {', 'if ($total !== $size) {', $signedStorageTests],
     [$signedStorage, "|| \$size < 1 || \$size > \$this->maxBytes) {\n            throw new StorageProblem('the artifact file is not available');", "|| \$size < 1) {\n            throw new StorageProblem('the artifact file is not available');", $signedStorageTests],
+    // A file swapped and swapped back is caught by the handle alone; one swapped after the open, by the second look.
+    [$signedStorage, "[\$stat['dev'], \$stat['ino']] !== \$before[count(\$before) - 1]", 'false', $signedStorageTests],
+    [$signedStorage, '|| self::inspect($root, $path) !== $before', '', $signedStorageTests],
     ['app/Domain/Engine/AttemptOutcomes.php', 'AND f.finalization_deadline > clock_timestamp(), false) AS finalizing', 'AND f.finalization_deadline > clock_timestamp() AND false, false) AS finalizing', $finalizationTests],
     ['app/Domain/PublicApi/RequestStatus.php', "\$request === 'closed' => 'signed',", "\$request === 'closed' => 'validating',", $finalizationTests],
 ]);

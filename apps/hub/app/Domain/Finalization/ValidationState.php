@@ -13,4 +13,5 @@ enum ValidationState
     case Completed;
     case Failed;
     case Unknown;
+    case Later;
 }

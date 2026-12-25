@@ -12,11 +12,13 @@ use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Installation\InstallationIdentity;
+use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\ServiceState;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use App\Infrastructure\Outbox\Outbox;
 use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
 use LogicException;
 
 /**
@@ -31,12 +33,16 @@ use LogicException;
  */
 final readonly class Publication
 {
+    /** SQLSTATE of the database refusal for a publication at or after the finalization deadline. */
+    private const string WINDOW_CLOSED = 'SP001';
+
     public function __construct(
         private Connection $database,
         private InstallationIdentity $identity,
         private AttemptOutcomes $outcomes,
         private AuditRecorder $audit,
         private Outbox $outbox,
+        private OperatingMode $operatingMode,
     ) {}
 
     /** @return bool false when a condition no longer holds and nothing was changed */
@@ -47,7 +53,7 @@ final readonly class Publication
             return false;
         }
 
-        return Locks::decision($this->database, function () use ($tenantId, $attemptId, $leaseToken, $holder, $installation): bool {
+        $decide = function () use ($tenantId, $attemptId, $leaseToken, $holder, $installation): bool {
             $scope = [$tenantId, $attemptId];
             $request = $this->database->selectOne(
                 'SELECT r.id, r.status, r.document_version_id FROM signing_requests r JOIN signing_attempts a ON a.tenant_id = r.tenant_id AND a.signing_request_id = r.id '
@@ -74,10 +80,15 @@ final readonly class Publication
                 return false;
             }
             $report = $this->database->selectOne(
-                'SELECT id, decision FROM validation_reports WHERE tenant_id = ? AND attempt_id = ? ORDER BY round DESC LIMIT 1',
+                'SELECT id, decision, trust_bundle_version FROM validation_reports WHERE tenant_id = ? AND attempt_id = ? ORDER BY round DESC LIMIT 1',
                 $scope,
             );
-            if ($report === null || Row::of($report)->nullableString('decision') !== 'valid') {
+            if ($report === null || Row::of($report)->nullableString('decision') !== 'valid'
+                || ! TrustBundle::admissible(Row::of($report)->nullableString('trust_bundle_version'), $this->operatingMode->mode())) {
+                return false;
+            }
+            // Read after the row locks, from the database clock; the triggers enforce the same bound.
+            if ($this->database->selectOne('SELECT 1 FROM signing_finalizations WHERE tenant_id = ? AND attempt_id = ? AND finalization_deadline > clock_timestamp()', $scope) === null) {
                 return false;
             }
             $published = $this->database->update(
@@ -105,8 +116,21 @@ final readonly class Publication
                 'tenant_id' => $tenantId, 'request_id' => $requestRow->string('id'), 'attempt_id' => $attemptId,
             ]);
 
+            // Last statement: the deadline is checked again after every lock wait, the usage row included.
+            $this->database->statement('SET CONSTRAINTS signed_artifacts_deadline_at_end IMMEDIATE');
+
             return true;
-        });
+        };
+
+        try {
+            return Locks::decision($this->database, $decide);
+        } catch (QueryException $refused) {
+            if ($refused->getCode() !== self::WINDOW_CLOSED) {
+                throw $refused;
+            }
+
+            return false;
+        }
     }
 
     /** Exactly one capture when the request holds a reservation; a request without one has nothing to capture. */

@@ -8,6 +8,8 @@ declare(strict_types=1);
 use App\Infrastructure\Storage\SignedArtifactStorage;
 use App\Infrastructure\Storage\StorageProblem;
 
+require_once __DIR__.'/../Support/storage_open_hook.php';
+
 beforeEach(function (): void {
     $this->dir = realpath(sys_get_temp_dir()).'/signport-art-'.bin2hex(random_bytes(6));
     mkdir($this->dir.'/hub', 0700, true);
@@ -25,6 +27,7 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
+    unset($GLOBALS['signport_open_hook']);
     exec('rm -rf '.escapeshellarg($this->dir));
 });
 
@@ -63,6 +66,52 @@ it('refuses a file under the name that holds other bytes and a link in place of 
     expect(fn () => $this->storage->copyFromEngine($this->engineRef, $this->ref, $this->sha, strlen($this->bytes)))->toThrow(StorageProblem::class)
         ->and(scandir($this->dir.'/elsewhere'))->toBe(['.', '..']);
 });
+
+it('reads nothing from a file or directory swapped for a link around the open', function (string $side, string $what, string $moment): void {
+    $size = strlen($this->bytes);
+    if ($side === 'private') {
+        $this->storage->copyFromEngine($this->engineRef, $this->ref, $this->sha, $size);
+    }
+    $path = $side === 'private' ? $this->dir.'/hub/'.$this->ref : $this->dir.'/engine/'.$this->engineRef;
+    // The same bytes elsewhere: size and digest would accept them, only the identity of the file tells.
+    mkdir($this->dir.'/foreign', 0700);
+    file_put_contents($this->dir.'/foreign/'.basename($path), $this->bytes);
+    $victim = $what === 'file' ? $path : dirname($path);
+    $replacement = $what === 'file' ? $this->dir.'/foreign/'.basename($path) : $this->dir.'/foreign';
+    $swapped = false;
+    $swap = function () use ($victim, $replacement): void {
+        rename($victim, $victim.'.aside');
+        symlink($replacement, $victim);
+    };
+    $GLOBALS['signport_open_hook'] = function (string $opened, Closure $open) use ($path, $victim, $moment, $swap, &$swapped) {
+        if ($opened !== $path || $swapped) {
+            return $open();
+        }
+        $swapped = true;
+        if ($moment === 'after the open') {
+            $handle = $open();
+            $swap();
+
+            return $handle;
+        }
+        $swap();
+        $handle = $open();
+        if ($moment === 'around the open') {
+            unlink($victim);
+            rename($victim.'.aside', $victim);
+        }
+
+        return $handle;
+    };
+    $read = $side === 'private'
+        ? fn () => $this->storage->read($this->ref, $this->sha, $size)
+        : fn () => $this->storage->copyFromEngine($this->engineRef, $this->ref, $this->sha, $size);
+
+    expect($read)->toThrow(StorageProblem::class)->and($swapped)->toBeTrue();
+    if ($side === 'source') {
+        expect(file_exists($this->dir.'/hub/'.$this->ref))->toBeFalse();
+    }
+})->with(['source', 'private'])->with(['file', 'directory'])->with(['before the open', 'around the open', 'after the open']);
 
 it('sweeps only its own old temporary files', function (): void {
     $directory = $this->dir.'/hub/signed/'.$this->tenant;

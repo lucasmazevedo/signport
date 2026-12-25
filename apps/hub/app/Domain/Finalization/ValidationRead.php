@@ -26,7 +26,21 @@ final readonly class ValidationRead
         public bool $policyPassed = false,
         public array $dimensions = [],
         public array $reasonCodes = [],
+        public ?string $artifactSha256 = null,
+        public ?string $trustBundleVersion = null,
     ) {}
+
+    /** The same reading, naming the digest and trust bundle the report itself carried. */
+    public function withEvidence(string $artifactSha256, string $trustBundleVersion): self
+    {
+        return new self($this->state, $this->decision, $this->signatureValid, $this->certificateBound, $this->policyPassed, $this->dimensions, $this->reasonCodes, $artifactSha256, $trustBundleVersion);
+    }
+
+    /** Busy, unreachable, a rotated credential or no time left: read again later, without counting. */
+    public static function later(): self
+    {
+        return new self(ValidationState::Later);
+    }
 
     public static function running(): self
     {
@@ -50,8 +64,8 @@ final readonly class ValidationRead
      * @param  array<string, string>  $dimensions
      * @param  list<string>  $reasonCodes
      */
-    public static function decided(string $decision, bool $signatureValid, bool $certificateBound, bool $policyPassed, array $dimensions, array $reasonCodes): self
+    public static function decided(string $decision, bool $signatureValid, bool $certificateBound, bool $policyPassed, array $dimensions, array $reasonCodes, ?string $artifactSha256 = null, ?string $trustBundleVersion = null): self
     {
-        return new self(ValidationState::Completed, $decision, $signatureValid, $certificateBound, $policyPassed, $dimensions, $reasonCodes);
+        return new self(ValidationState::Completed, $decision, $signatureValid, $certificateBound, $policyPassed, $dimensions, $reasonCodes, $artifactSha256, $trustBundleVersion);
     }
 }

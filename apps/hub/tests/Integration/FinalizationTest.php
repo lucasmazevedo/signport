@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Finalization\CompletionResult;
+use App\Domain\Finalization\ContextualFinalizationEngine;
+use App\Domain\Finalization\EngineCallContext;
 use App\Domain\Finalization\FinalizationEngine;
 use App\Domain\Finalization\Finalizer;
 use App\Domain\Finalization\HolderPolicy;
@@ -15,6 +17,7 @@ use App\Domain\Finalization\Publication;
 use App\Domain\Finalization\UnimplementedHolderPolicy;
 use App\Domain\Finalization\ValidationRead;
 use App\Domain\Finalization\ValidationStart;
+use App\Domain\Installation\OperatingMode;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\PublicApi\Entitlements;
@@ -158,12 +161,92 @@ it('publishes after an indeterminate round when the next one is valid', function
     expect(fzState($attempt)['attempt'])->toBe('signed')->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBe(2);
 });
 
+/** @return array<string, mixed> */
+function fzReceipt(string $attempt): array
+{
+    return (array) DB::table('signing_results')->where('attempt_id', $attempt)->first();
+}
+
+/** Ends an attempt through the real triggers, as any owner of that transition would. */
+function fzEnd(string $attempt, string $status): void
+{
+    DB::update(
+        'UPDATE signing_attempts SET status = ?, cancelled_at = CASE WHEN ?::text = \'cancelled\' THEN clock_timestamp() END, '
+        .'failure_code = \'synthetic_end\', state_version = state_version + 1 WHERE id = ?',
+        [$status, $status, $attempt],
+    );
+}
+
+/** A direct wipe, in its own transaction so that a refusal leaves the connection usable. */
+function fzWipe(string $attempt): Closure
+{
+    return fn () => DB::transaction(fn () => DB::update('UPDATE signing_results SET signature_enc = NULL, wiped_at = clock_timestamp() WHERE attempt_id = ?', [$attempt]));
+}
+
+it('wipes the sealed signature with the end of an attempt, once, and nothing else', function (string $status): void {
+    $attempt = fzAdmitted();
+    $before = fzReceipt($attempt);
+
+    fzEnd($attempt, $status);
+
+    $after = fzReceipt($attempt);
+    $moved = ['signature_enc' => 1, 'wiped_at' => 1];
+    expect($before['signature_enc'])->not->toBeNull()->and($after['signature_enc'])->toBeNull()->and($after['wiped_at'])->not->toBeNull()
+        ->and(array_diff_key($after, $moved))->toBe(array_diff_key($before, $moved))
+        ->and(fzWipe($attempt))->toThrow(QueryException::class)
+        ->and(fn () => DB::transaction(fn () => fzEnd($attempt, $status)))->toThrow(QueryException::class)
+        ->and(fzReceipt($attempt))->toBe($after);
+})->with(['failed', 'cancelled', 'expired']);
+
+it('keeps the signature when the transaction that ends the attempt rolls back', function (): void {
+    $attempt = fzAdmitted();
+    $before = fzReceipt($attempt);
+    $inside = 'not read';
+
+    try {
+        DB::transaction(function () use ($attempt, &$inside): void {
+            fzEnd($attempt, 'cancelled');
+            $inside = fzReceipt($attempt)['signature_enc'];
+            throw new LogicException('synthetic rollback');
+        });
+    } catch (LogicException) {
+    }
+
+    expect($inside)->toBeNull()->and(fzReceipt($attempt))->toBe($before)
+        ->and(DB::table('signing_attempts')->where('id', $attempt)->value('status'))->toBe('signing');
+});
+
+it('keeps the signature while the outcome is open and wipes it when reconciliation ends the attempt', function (): void {
+    $attempt = fzAdmitted();
+    expect(fzWipe($attempt))->toThrow(QueryException::class);
+    $this->fake->script('complete', CompletionResult::contradiction('CONFLICT'));
+    fzRun($attempt);
+
+    expect(DB::table('signing_attempts')->where('id', $attempt)->value('status'))->toBe('reconciliation_required')
+        ->and(fzReceipt($attempt)['signature_enc'])->not->toBeNull()
+        ->and(fzWipe($attempt))->toThrow(QueryException::class);
+
+    $close = fn (): bool => DB::transaction(fn (): bool => app(AttemptOutcomes::class)->closeReconciliation($this->p->owner->tenantId, $attempt));
+    expect($close())->toBeTrue()->and(fzReceipt($attempt)['signature_enc'])->toBeNull()->and($close())->toBeFalse();
+});
+
+it('settles an attempt cancelled while its completion was in flight and publishes nothing', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->after('complete', fn () => fzEnd($attempt, 'cancelled'));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toBe(['finalization' => 'failed', 'failure' => 'attempt_ended', 'attempt' => 'cancelled', 'request' => 'open', 'usage' => 'reserved', 'published' => false])
+        ->and(fzReceipt($attempt)['signature_enc'])->toBeNull();
+});
+
 it('fails the attempt for a definitive refusal and holds it for a contradiction', function (): void {
     $refused = fzAdmitted();
     $this->fake->script('complete', CompletionResult::refused('SIGNATURE_INVALID'));
     fzRun($refused);
 
-    expect(fzState($refused))->toBe(['finalization' => 'failed', 'failure' => 'completion_refused', 'attempt' => 'failed', 'request' => 'open', 'usage' => 'reserved', 'published' => false]);
+    expect(fzState($refused))->toBe(['finalization' => 'failed', 'failure' => 'completion_refused', 'attempt' => 'failed', 'request' => 'open', 'usage' => 'reserved', 'published' => false])
+        ->and(fzReceipt($refused)['signature_enc'])->toBeNull();
 });
 
 it('holds a contradiction for reconciliation and never publishes from a held attempt', function (): void {
@@ -420,8 +503,104 @@ it('stops asking for another validation round once the window is gone', function
 
     fzRun($attempt);
 
-    expect(fzState($attempt))->toMatchArray(['finalization' => 'failed', 'failure' => 'validation_indeterminate', 'attempt' => 'failed', 'published' => false])
-        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBeLessThanOrEqual(1);
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'finalization_deadline', 'attempt' => 'reconciliation_required', 'published' => false, 'usage' => 'reserved'])
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBeLessThanOrEqual(1)
+        ->and($this->fake->count('start'))->toBe(1);
+});
+
+it('keeps a valid result that arrives after the window, without publishing, capturing or signing again', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid())
+        ->after('read', fn () => fzAgeDeadline($attempt));
+
+    fzRun($attempt);
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toBe(['finalization' => 'held', 'failure' => 'finalization_deadline', 'attempt' => 'reconciliation_required', 'request' => 'open', 'usage' => 'reserved', 'published' => false])
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->value('decision'))->toBe('valid')
+        ->and(DB::table('signed_artifacts')->where('attempt_id', $attempt)->exists())->toBeTrue()
+        ->and(DB::table('outbox_events')->where('kind', 'signature.signed')->count())->toBe(0)
+        ->and($this->fake->count('complete'))->toBe(1);
+});
+
+it('holds a validation still running when the window closes', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', ValidationRead::running())
+        ->after('read', fn () => fzAgeDeadline($attempt));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'finalization_deadline', 'attempt' => 'reconciliation_required', 'usage' => 'reserved']);
+});
+
+it('refuses in the publication itself once the window is closed', function (): void {
+    [$result, $state] = fzPublishUnder(fn (string $attempt) => fzAgeDeadline($attempt));
+
+    expect($result)->toBeFalse()->and($state)->toMatchArray(['published' => false, 'attempt' => 'signing', 'usage' => 'reserved']);
+});
+
+it('undoes a publication whose window closes before its transaction ends', function (): void {
+    // Give the fixture a short, initially valid window. All guard triggers stay enabled.
+    DB::unprepared(<<<'SQL'
+        CREATE OR REPLACE FUNCTION fz_window() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.finalization_deadline := clock_timestamp() + interval '3 seconds';
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER fz_window BEFORE INSERT ON signing_finalizations FOR EACH ROW EXECUTE FUNCTION fz_window();
+        CREATE TEMP SEQUENCE fz_seen;
+        SQL);
+    try {
+        [$result, $state] = fzPublishUnder(function (): void {
+            DB::unprepared(<<<'SQL'
+                CREATE FUNCTION fz_slow() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM nextval('fz_seen');
+                    PERFORM pg_sleep_until((SELECT finalization_deadline FROM signing_finalizations LIMIT 1));
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER fz_slow AFTER INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION fz_slow();
+                SQL);
+        });
+        expect(DB::selectOne('SELECT is_called FROM fz_seen')->is_called)->toBeTrue();
+        expect($result)->toBeFalse()->and($state)->toMatchArray(['published' => false, 'attempt' => 'signing', 'request' => 'open', 'usage' => 'reserved']);
+    } finally {
+        DB::unprepared('DROP TRIGGER fz_window ON signing_finalizations; DROP FUNCTION fz_window(); DROP SEQUENCE pg_temp.fz_seen');
+    }
+});
+
+function fzFailReports(string $sqlstate): void
+{
+    DB::unprepared("CREATE FUNCTION fz_fail() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '$sqlstate'; END \$\$");
+    DB::unprepared('CREATE TRIGGER fz_fail BEFORE INSERT ON validation_reports FOR EACH ROW EXECUTE FUNCTION fz_fail()');
+}
+
+it('repeats a step after a transient database failure and decides nothing from it', function (string $sqlstate): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+    fzFailReports($sqlstate);
+
+    try {
+        fzRun($attempt, 4);
+        expect(fzState($attempt))->toMatchArray(['finalization' => 'validating', 'failure' => null, 'attempt' => 'signing', 'usage' => 'reserved', 'published' => false]);
+    } finally {
+        DB::unprepared('DROP TRIGGER fz_fail ON validation_reports; DROP FUNCTION fz_fail()');
+    }
+    fzRun($attempt);
+
+    expect(fzState($attempt)['attempt'])->toBe('signed')->and($this->fake->count('complete'))->toBe(1)->and($this->fake->count('start'))->toBe(1);
+})->with(['40001', '40P01', '55P03', '57014']);
+
+it('does not swallow a database failure that is not transient', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+    fzFailReports('XX000');
+
+    try {
+        expect(fn () => fzRun($attempt, 4))->toThrow(QueryException::class);
+    } finally {
+        DB::unprepared('DROP TRIGGER fz_fail ON validation_reports; DROP FUNCTION fz_fail()');
+    }
 });
 
 it('holds the attempt when the stored copy is not the bytes the Engine reported', function (): void {
@@ -453,8 +632,154 @@ it('maps a closed request to the public status signed and nothing else to it', f
         ->and(RequestStatus::of('open', false, null, null, 'validation_invalid'))->toBe('failed');
 });
 
+function fzDecided(?string $sha256, ?string $bundle): ValidationRead
+{
+    return ValidationRead::decided('valid', true, true, true, [], [], $sha256, $bundle);
+}
+
+it('stores the expectations of a round before asking and repeats the same request', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::unknown(), ValidationStart::accepted('val_1'))->script('read', ValidationRead::running());
+
+    fzRun($attempt, 5);
+
+    $stored = DB::table('validation_requests')->where('attempt_id', $attempt)->get();
+    $starts = collect($this->fake->calls)->where(0, 'start')->pluck(1);
+    expect($stored)->toHaveCount(1)->and($starts)->toHaveCount(2)->and($starts->unique()->count())->toBe(1)
+        ->and($stored[0]->expected_certificate_sha256)->toBe($starts[0]['certificate'])
+        ->and($stored[0]->expected_policy)->toBe($starts[0]['policy'])
+        ->and(fn () => DB::table('validation_requests')->where('attempt_id', $attempt)->update(['expected_certificate_sha256' => str_repeat('0', 64)]))->toThrow(QueryException::class);
+});
+
+it('holds a validating state that has no stored expectations', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', ValidationRead::running());
+    fzRun($attempt, 3);
+    // Model an in-flight legacy round without deleting evidence or disabling guards.
+    DB::update('UPDATE signing_finalizations SET validation_round = validation_round + 1, validation_key = ? WHERE attempt_id = ?', ['val-'.str_replace('-', '', $attempt).'-2', $attempt]);
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'validation_request_mismatch', 'published' => false, 'usage' => 'reserved']);
+});
+
+it('holds a decision whose report does not name these bytes and a trust bundle', function (?string $sha256, ?string $bundle): void {
+    $attempt = fzAdmitted();
+    $this->fake->stampsEvidence = false;
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzDecided($sha256, $bundle));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'report_mismatch', 'published' => false, 'usage' => 'reserved'])
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBe(0);
+})->with([
+    'no digest' => [null, 'synthetic-1'],
+    'other bytes' => [str_repeat('0', 64), 'synthetic-1'],
+    'no bundle' => [hash('sha256', "%PDF-1.7\nsynthetic signed artifact\n"), null],
+]);
+
+it('records the trust bundle of the report and accepts a laboratory one in testing', function (): void {
+    $attempt = fzAdmitted();
+    $sha = hash('sha256', "%PDF-1.7\nsynthetic signed artifact\n");
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzDecided($sha, 'lab-synthetic'));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt)['published'])->toBeTrue()
+        ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->value('trust_bundle_version'))->toBe('lab-synthetic');
+});
+
+// Keep the test installation in testing mode. Inject a stricter mode only into the decision under test.
+function fzRestrictLab(string $consumer): void
+{
+    config(['signport.operating_mode' => 'prealpha']);
+    try {
+        $restricted = app(OperatingMode::class);
+    } finally {
+        config(['signport.operating_mode' => 'testing']);
+    }
+    app()->when($consumer)->needs(OperatingMode::class)->give(fn () => $restricted);
+}
+
+it('holds a laboratory report outside development and testing', function (): void {
+    $attempt = fzAdmitted();
+    $sha = hash('sha256', "%PDF-1.7\nsynthetic signed artifact\n");
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzDecided($sha, 'lab-synthetic'));
+    fzRestrictLab(Finalizer::class);
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'laboratory_report', 'published' => false, 'usage' => 'reserved']);
+});
+
+it('refuses a laboratory report at publication itself outside development and testing', function (): void {
+    [$result, $state] = fzPublishUnder(function (): void {
+        fzRestrictLab(Publication::class);
+    }, 'lab-synthetic');
+
+    expect($result)->toBeFalse()->and($state['published'])->toBeFalse()->and($state['usage'])->toBe('reserved');
+});
+
+it('holds a completion that names the artifact of another preparation and keeps the signature', function (): void {
+    $attempt = fzAdmitted();
+    $sha = str_repeat('a', 64);
+    $this->fake->script('complete', CompletionResult::completed('artifacts/'.Str::uuid7()."/$sha.bin", $sha, 10));
+
+    fzRun($attempt);
+
+    expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'artifact_mismatch', 'published' => false])
+        ->and(DB::table('signing_results')->where('attempt_id', $attempt)->value('signature_enc'))->not->toBeNull();
+});
+
+it('binds every call of a contextual Engine to the time left and to the stored expectations', function (): void {
+    $attempt = fzAdmitted();
+    $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
+    $engine = new class($this->fake) implements ContextualFinalizationEngine
+    {
+        /** @var list<EngineCallContext> */
+        public array $contexts = [];
+
+        public function __construct(private FinalizationFake $fake) {}
+
+        public function within(EngineCallContext $context): FinalizationEngine
+        {
+            $this->contexts[] = $context;
+
+            return $this->fake;
+        }
+
+        public function complete(string $preparationId, string $attemptId, string $signature, string $certificateSha256, string $key): CompletionResult
+        {
+            throw new LogicException('a contextual Engine is only called bound');
+        }
+
+        public function startValidation(string $artifactRef, string $sha256, string $policy, string $certificateSha256, string $key): ValidationStart
+        {
+            throw new LogicException('a contextual Engine is only called bound');
+        }
+
+        public function readValidation(string $validationId, string $sha256): ValidationRead
+        {
+            throw new LogicException('a contextual Engine is only called bound');
+        }
+    };
+    app()->instance(FinalizationEngine::class, $engine);
+
+    fzRun($attempt);
+
+    expect(fzState($attempt)['published'])->toBeTrue()->and($engine->contexts)->toHaveCount(3)
+        ->and($engine->contexts[0]->expectedPolicy)->toBeNull()
+        ->and($engine->contexts[1]->expectedCertificateSha256)->not->toBeNull()
+        ->and($engine->contexts[2]->expectedPolicy)->toBe('icpbr-pades-rb');
+    foreach ($engine->contexts as $context) {
+        expect($context->windowSeconds)->toBeGreaterThan(0.0)->toBeLessThanOrEqual(3600.0)
+            ->and($context->leaseSeconds)->toBeGreaterThan(0.0)
+            ->and($context->budgetSeconds())->toBeLessThanOrEqual($context->leaseSeconds - EngineCallContext::LEASE_MARGIN_SECONDS);
+    }
+});
+
 /** Brings an attempt to a leased, validated-as-valid state and calls the publication itself, as a worker that lost a race would. */
-function fzPublishUnder(callable $violate): array
+function fzPublishUnder(callable $violate, string $bundle = 'synthetic-1'): array
 {
     $test = test();
     $attempt = fzAdmitted();
@@ -468,6 +793,7 @@ function fzPublishUnder(callable $violate): array
         'tenant_id' => $tenant, 'attempt_id' => $attempt, 'round' => 1, 'validation_id' => 'val_1', 'artifact_sha256' => (string) DB::table('signing_finalizations')->where('attempt_id', $attempt)->value('artifact_sha256'),
         'expected_policy' => (string) DB::table('signing_requests')->value('policy'), 'expected_certificate_sha256' => (string) DB::table('signing_attempts')->where('id', $attempt)->value('certificate_sha256'),
         'execution_status' => 'completed', 'decision' => 'valid', 'signature_valid' => true, 'certificate_bound' => true, 'policy_passed' => true, 'dimensions' => '{}', 'reason_codes' => '{}',
+        'trust_bundle_version' => $bundle,
     ]);
     unset($installation);
     DB::beginTransaction();

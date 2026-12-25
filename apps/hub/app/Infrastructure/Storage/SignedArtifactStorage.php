@@ -15,10 +15,18 @@ use App\Infrastructure\Files\PrivateLocation;
  * `artifacts/<preparation>/<sha256>.bin` of the approved contract, resolved under one configured root, and the bytes
  * are copied only if they have the size and SHA-256 the Engine reported. The name is published with link(2), which never
  * replaces a file, so the copy is idempotent: a second copy of the same bytes finds the first and verifies it.
+ *
+ * PHP has no O_NOFOLLOW and no openat: fopen follows a link put in place after a check. Every read therefore notes
+ * device and inode from the root down to the file, opens, and reads only if the handle is that very file and the path
+ * still is what it was. This detects a replacement; it does not prevent the open, and it is no absolute guarantee: a
+ * process that can write here and swaps back and forth between these steps may evade it. Size and SHA-256 still apply.
+ * What is above the configured root is the operator's to protect.
  */
 final readonly class SignedArtifactStorage
 {
     private const int REGULAR = 0o100000;
+
+    private const int DIRECTORY = 0o040000;
 
     private const int CHUNK = 65536;
 
@@ -51,10 +59,7 @@ final readonly class SignedArtifactStorage
 
             return false;
         }
-        $in = @fopen($source, 'rb');
-        if ($in === false) {
-            throw new StorageProblem('the artifact is not available');
-        }
+        $in = $this->openPinned((string) $this->engineRoot, $source);
         $temporary = $this->temporary(dirname($target));
         $out = $this->openTemporary($temporary);
         try {
@@ -114,7 +119,12 @@ final readonly class SignedArtifactStorage
         if ($stat === false || ($stat['mode'] & 0o170000) !== self::REGULAR || $size < 1 || $size > $this->maxBytes) {
             throw new StorageProblem('the artifact file is not available');
         }
-        $bytes = @file_get_contents($path, false, null, 0, $size + 1);
+        $in = $this->openPinned((string) $this->root, $path);
+        try {
+            $bytes = stream_get_contents($in, $size + 1);
+        } finally {
+            fclose($in);
+        }
         if ($bytes === false || strlen($bytes) !== $size || ! hash_equals($sha256, hash('sha256', $bytes))) {
             throw new StorageProblem('the artifact file does not match its record');
         }
@@ -157,6 +167,56 @@ final readonly class SignedArtifactStorage
         }
 
         return $removed;
+    }
+
+    /**
+     * A read handle on the regular file that the path named before and after it was opened; nothing is read otherwise.
+     * The mode asks for a non-blocking open, so that a pipe put in place meanwhile does not hold the worker.
+     *
+     * @return resource
+     */
+    private function openPinned(string $root, string $path)
+    {
+        $before = self::inspect($root, $path);
+        $in = @fopen($path, 'rbne');
+        if ($in === false) {
+            throw new StorageProblem('the artifact cannot be opened');
+        }
+        $stat = fstat($in);
+        if ($stat === false || ($stat['mode'] & 0o170000) !== self::REGULAR
+            || [$stat['dev'], $stat['ino']] !== $before[count($before) - 1]
+            || self::inspect($root, $path) !== $before) {
+            fclose($in);
+            throw new StorageProblem('the artifact changed while it was opened');
+        }
+
+        return $in;
+    }
+
+    /**
+     * Device and inode of the root, of each directory below it and of the file, none of them a link, read without cache.
+     *
+     * @return non-empty-list<array{int, int}>
+     */
+    private static function inspect(string $root, string $path): array
+    {
+        // Also empties the realpath cache, which fopen would otherwise follow.
+        clearstatcache(true);
+        $parts = explode('/', substr($path, strlen($root) + 1));
+        $current = $root;
+        $seen = [];
+        for ($level = 0, $last = count($parts); $level <= $last; $level++) {
+            if ($level > 0) {
+                $current .= '/'.$parts[$level - 1];
+            }
+            $stat = @lstat($current);
+            if ($stat === false || ($stat['mode'] & 0o170000) !== ($level === $last ? self::REGULAR : self::DIRECTORY)) {
+                throw new StorageProblem('the artifact is not available');
+            }
+            $seen[] = [$stat['dev'], $stat['ino']];
+        }
+
+        return $seen;
     }
 
     private function source(string $engineRef): string

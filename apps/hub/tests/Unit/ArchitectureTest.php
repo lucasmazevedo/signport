@@ -212,7 +212,7 @@ it('names the domain actor in the HTTP layer only where the signed-in user is re
 // Only the dispatcher and the observation path use the preparation client in the domain.
 arch('only the dispatcher sends Engine creates and deletes')
     ->expect('App\Infrastructure\Engine\EngineClient')
-    ->toOnlyBeUsedIn(['App\Domain\Engine\EngineDispatcher', 'App\Domain\Engine\EngineObservations', 'App\Infrastructure\Engine\CertificateInspector', 'App\Providers']);
+    ->toOnlyBeUsedIn(['App\Domain\Engine\EngineDispatcher', 'App\Domain\Engine\EngineObservations', 'App\Infrastructure\Engine\CertificateInspector', 'App\Infrastructure\Engine\EngineFinalizationAdapter', 'App\Providers']);
 
 it('only lets the dispatcher call the mutating Engine client methods', function (): void {
     $app = dirname(__DIR__, 2).'/app';

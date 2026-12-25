@@ -35,6 +35,12 @@ final readonly class CompletionResult
         return new self(CompletionKind::Contradiction, code: $code);
     }
 
+    /** Busy, unreachable or out of time before anything was learned: repeated later, without counting. */
+    public static function later(): self
+    {
+        return new self(CompletionKind::Later);
+    }
+
     /** The Hub's or the Engine's configuration (credentials): nothing about the operation is learned. */
     public static function misconfigured(): self
     {
