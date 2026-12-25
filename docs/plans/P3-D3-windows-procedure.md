@@ -195,7 +195,10 @@ launch on the same profile**; a forced end is not a restart.
 
 ### What the Windows operator does, in two phases
 Phase A (diagnostic, short): `preflight`, `prepare`, `start --browser chrome` (Load unpacked), then
-`run --work W --browser chrome --diagnostic --group lifecycle` (two native prompts: W19 and W20), `report`, `cleanup`. It exercises the
+`run --work W --browser chrome --diagnostic --group lifecycle`, `report`, `cleanup`. W19 and W20 each need the access, but a native
+prompt is not guaranteed for the second request: after the reset the browser may grant the same origin again without showing one
+(observed once; the cause is a hypothesis). If none appears, do nothing and tell the maintainer. Neither case passes or fails a prompt
+criterion, because W19 and W20 are persistence checks only. It exercises the
 candidate worker lookup, the worker lifecycle, the browser restart, the watchdog and the journal on the real extension, and needs
 no other part of the matrix. Phase B (official, only after Phase A succeeded): a new `prepare` (new nonce and evidence directory) and
 the full campaign below, Chrome and then Edge.

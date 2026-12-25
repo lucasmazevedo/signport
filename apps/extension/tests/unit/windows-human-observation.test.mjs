@@ -145,6 +145,43 @@ describe("what the person saw (W05–W08)", () => {
     expect(j.rows().W05).toBe(STATUS.FAIL);
   });
 
+  it("counts only for an instruction and an attempt that exist in the result's trail", () => {
+    const j = campaign();
+    const given = { scenario: ID.probe, of: { runId: "r1", attempt: 1 }, step: 2, prompt: "yes", action: "allow" };
+    j.writer("observe").emit("human-observation", { ...given, of: { runId: "r1", attempt: 2 } });
+    expect(j.rows().W05).toBe(STATUS.HUMAN_REQUIRED);
+    j.writer("observe").emit("human-observation", given);
+    expect(j.rows().W05).toBe(STATUS.PASS);
+    j.writer("observe").emit("human-observation", { ...given, step: 9 });
+    expect(j.rows().W05).toBe(STATUS.HUMAN_REQUIRED);
+  });
+
+  it("does not borrow the gesture of an earlier attempt", () => {
+    const j = campaign();
+    attempt(j.writer("r2"), ID.probe, { step: 2, asked: false });
+    j.observe({ step: 2, runId: "r2" });
+    expect(j.rows().W05).toBe(STATUS.HUMAN_REQUIRED);
+  });
+
+  it("takes only an official instruction of this campaign and candidate", () => {
+    const instruction = {
+      kind: "operator-instruction",
+      nonce: NONCE,
+      candidate: CANDIDATE,
+      mode: "official",
+      runId: "r1",
+      attempt: 1,
+      scenario: ID.probe,
+      detail: { step: 2 },
+    };
+    const given = { nonce: NONCE, candidate: CANDIDATE, step: 2, prompt: "yes", action: "allow" };
+    const found = (over) => observationTarget([{ ...instruction, ...over }], given).ok;
+    expect(found({})).toBe(true);
+    expect(found({ mode: "diagnostic" })).toBe(false);
+    expect(found({ nonce: "other" })).toBe(false);
+    expect(found({ candidate: "d".repeat(40) })).toBe(false);
+  });
+
   it("is asked for with the number of the instruction, also when nothing answered", async () => {
     const lines = [];
     const ports = { say: (line) => lines.push(line), gate: { arm: () => 7, acknowledged: () => true } };

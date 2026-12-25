@@ -26,6 +26,10 @@ const CLOSE_STORAGE = "tests/unit/campaign-close-and-storage.test.mjs";
 const BC = "tests/browser/windows/browser-control.mjs";
 const JR = "tests/browser/windows/journal.mjs";
 const SV = "tests/browser/windows/supervisor.mjs";
+const HUMAN = "tests/unit/windows-human-observation.test.mjs";
+const LIB = "tests/browser/windows/lib.mjs";
+const MX = "tests/browser/windows/matrix.mjs";
+const GR = "tests/browser/windows/groups.mjs";
 
 /** [name, file, original (exactly once), mutant, test files]. */
 export const MUTANTS = [
@@ -771,6 +775,73 @@ export const MUTANTS = [
     "if (false) return",
     [CLOSE_STORAGE],
   ],
+  // What a person saw of the native prompt (W05-W08), and the refusal before any grant
+  [
+    "human: no gesture is needed",
+    JR,
+    "item.gestureRequested === true && item.accessHeldBefore === false",
+    "item.accessHeldBefore === false",
+    [HUMAN],
+  ],
+  [
+    "human: access already held is accepted",
+    JR,
+    "item.gestureRequested === true && item.accessHeldBefore === false",
+    "item.gestureRequested === true",
+    [HUMAN],
+  ],
+  ["human: conflicting accounts pass", JR, "accounts.size !== 1 ||", "", [HUMAN]],
+  ["human: a step never given counts", JR, " || !seen.every((event) => instructed(event.step))", "", [HUMAN]],
+  [
+    "human: an account of another attempt counts",
+    JR,
+    `e.scenario === scenario && \`\${e.of?.runId}|\${e.of?.attempt}\` === bound`,
+    "e.scenario === scenario",
+    [HUMAN],
+  ],
+  [
+    "human: the gesture of another attempt counts",
+    JR,
+    `filter((item) => \`\${item.runId}|\${item.attempt}\` === bound);`,
+    "filter(() => true);",
+    [HUMAN],
+  ],
+  ["human: a diagnostic instruction is taken", JR, 'event.mode === "official" &&', "", [HUMAN]],
+  ["human: an instruction of another campaign is taken", JR, "event.nonce === nonce &&", "", [HUMAN]],
+  ["human: an instruction of another candidate is taken", JR, "event.candidate === candidate &&", "", [HUMAN]],
+  ["human: a step of two runs is guessed", JR, "if (runs.length > 1)", "if (false)", [HUMAN]],
+  ["human: any prompt value is recorded", JR, "if (!PROMPT_SEEN.includes(prompt))", "if (false)", [HUMAN]],
+  ["human: any action value is recorded", JR, "if (!PROMPT_ACTIONS.includes(action))", "if (false)", [HUMAN]],
+  ["human: a prompt not seen passes", LIB, 'seen?.prompt === "yes" && ', "", [HUMAN]],
+  ["human: any action passes", LIB, "row.human.actions.includes(seen.action)", "true", [HUMAN]],
+  [
+    "human: the result alone passes the row",
+    LIB,
+    "return humanSeen(row, confirmed) ? STATUS.PASS : STATUS.HUMAN_REQUIRED;",
+    "return STATUS.PASS;",
+    [HUMAN],
+  ],
+  ["matrix: W05 needs no account", MX, "[ID.probe], { human: allowed }),", "[ID.probe]),", [HUMAN]],
+  ["matrix: W06 needs no account", MX, "    human: allowed,\n", "", [HUMAN]],
+  [
+    "matrix: W07 needs no account",
+    MX,
+    "[ID.probe, STEP.probeGranted], { human: allowed }),",
+    "[ID.probe, STEP.probeGranted]),",
+    [HUMAN],
+  ],
+  ["matrix: W08 needs no account", MX, "    human: refused,\n", "", [HUMAN]],
+  ["refusal: an unreadable line is ignored", GR, "rejected > 0 || ", "", [HUMAN]],
+  ["refusal: an earlier request is ignored", GR, "events.some((event) => ASKED.has(event.kind))", "false", [HUMAN]],
+  [
+    "refusal: it is not run before the grants",
+    "tests/browser/d3-run.mjs",
+    "auto.filter((s) => s.preGrant)) {",
+    "[]) {",
+    [HUMAN],
+  ],
+  ["refusal: it also runs in the shared profile", "tests/browser/d3-run.mjs", "!scenario.preGrant && ", "", [HUMAN]],
+  ["refusal: the step is not marked", "tests/browser/windows/steps.mjs", "    preGrant: true,\n", "", [HUMAN]],
   [
     "campaign: the mode of a journal is not passed on to its reduction",
     JR,
