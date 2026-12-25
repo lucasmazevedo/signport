@@ -1,5 +1,6 @@
 import { Link, usePage } from "@inertiajs/react";
 import { ArrowLeft, Cloud, HardDrive, KeyRound } from "lucide-react";
+import { useContext } from "react";
 import { ConfirmCancel } from "@/documents/confirm-cancel";
 import { formatBytes, formatDateTime } from "@/documents/format";
 import { PdfViewer } from "@/documents/pdf-viewer";
@@ -8,6 +9,7 @@ import { t } from "@/i18n/pt-BR";
 import { AppLayout } from "@/layouts/app-layout";
 import { useBase } from "@/lib/paths";
 import type { SharedProps } from "@/lib/types";
+import { ExtensionCheck, LabDetectTransport } from "@/signatures/extension-check";
 import { Alert } from "@/ui/alert";
 import { StatusPill } from "./index";
 
@@ -25,6 +27,7 @@ export default function SignatureShow({ request, timeline }: Props) {
   const { flash } = usePage<SharedProps>().props;
   const path = `${base}/assinaturas/${request.id}`;
   const open = request.status === "open";
+  const detect = useContext(LabDetectTransport);
   const attempt =
     request.attempt === "signing" && request.resultState === "reconciliation"
       ? "reconciliation_required"
@@ -104,6 +107,10 @@ export default function SignatureShow({ request, timeline }: Props) {
         <div className="min-w-0 space-y-6">
           {open ? (
             <PdfViewer previewHref={`${path}/documento`} downloadHref={`${path}/arquivo`} name={request.name} />
+          ) : null}
+          {detect && open && request.attempt === null && request.attemptId === null ? (
+            // Another request is another check.
+            <ExtensionCheck key={request.id} transport={detect} />
           ) : null}
           {open ? (
             <section aria-labelledby="metodos">

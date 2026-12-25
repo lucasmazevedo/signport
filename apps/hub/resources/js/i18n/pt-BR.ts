@@ -309,6 +309,23 @@ export const t = {
       cancelling: "Cancelando…",
       keep: "Manter",
       viewerName: "Documento a assinar",
+      extension: {
+        title: "Conexão com a extensão e o aplicativo",
+        lab: "Ambiente de laboratório",
+        intro:
+          "Verifica somente se a extensão do navegador e o aplicativo SignPort respondem. Não assina, não comprova que são confiáveis e não envia dados do documento.",
+        check: "Verificar conexão",
+        cancel: "Cancelar verificação",
+        checking: "Verificando a conexão…",
+        cancelled: "Verificação cancelada.",
+        timeout: "Sem resposta no tempo esperado. Você pode tentar de novo.",
+        failed: "Não foi possível verificar a conexão. Você pode tentar de novo.",
+        invalid: "A resposta recebida não é válida e foi ignorada.",
+        refused: "A extensão recusou a verificação.",
+        hostMissing: "A extensão respondeu, mas o aplicativo para computador não foi encontrado.",
+        available: (extension: string, application: string) =>
+          `A extensão (versão ${extension}) e o aplicativo (versão ${application}) responderam. Isso não confirma que são confiáveis, e nada foi assinado.`,
+      },
     },
   },
   documents: {
