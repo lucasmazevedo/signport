@@ -61,7 +61,7 @@ export function createDetectRequest(): DetectRequest {
 }
 
 /** The object, only if it has every required member and no member outside the two lists. */
-function closed(value: unknown, required: string[], optional: string[] = []): Record<string, unknown> | null {
+export function closed(value: unknown, required: string[], optional: string[] = []): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const keys = Reflect.ownKeys(value);
   const fits =
@@ -82,9 +82,12 @@ function displayText(value: unknown): boolean {
   return points.length >= 1 && points.length <= 500 && points.every((point) => point > 31 && point !== 127);
 }
 
-const INVALID: DetectOutcome = { kind: "invalid" };
+const INVALID = { kind: "invalid" } as const;
 
-function readError(value: unknown, operation: unknown): DetectOutcome {
+/** A reply whose envelope holds; the result itself is still unread. */
+export type BridgeReply = { kind: "result"; result: unknown } | { kind: "refused"; code: string } | { kind: "invalid" };
+
+function readError(value: unknown, operation: unknown): BridgeReply {
   const error = closed(value, ["code", "message", "retryable"], ["supportedVersions"]);
   if (!error || typeof error.code !== "string" || !CODES.has(error.code)) return INVALID;
   if (!displayText(error.message) || typeof error.retryable !== "boolean") return INVALID;
@@ -104,7 +107,7 @@ function readError(value: unknown, operation: unknown): DetectOutcome {
     return INVALID;
   // Only a refusal of the message itself may leave the operation out.
   if (operation === undefined && !unsupported && error.code !== "INVALID_MESSAGE") return INVALID;
-  return { kind: "refused" };
+  return { kind: "refused", code: error.code };
 }
 
 function readResult(value: unknown): DetectOutcome {
@@ -122,7 +125,11 @@ function readResult(value: unknown): DetectOutcome {
   return { kind: "available", extensionVersion, applicationVersion, protocolVersion };
 }
 
-export function readDetectResponse(value: unknown, requestId: string): DetectOutcome {
+export function readBridgeReply(
+  value: unknown,
+  requestId: string,
+  operation: "detect" | "selectCertificate",
+): BridgeReply {
   const envelope = closed(
     value,
     ["channel", "version", "direction", "requestId", "success"],
@@ -130,12 +137,18 @@ export function readDetectResponse(value: unknown, requestId: string): DetectOut
   );
   if (envelope?.channel !== "signport" || envelope.version !== 1) return INVALID;
   if (envelope.direction !== "response" || envelope.requestId !== requestId) return INVALID;
-  if (Object.hasOwn(envelope, "operation") && envelope.operation !== "detect") return INVALID;
+  if (Object.hasOwn(envelope, "operation") && envelope.operation !== operation) return INVALID;
   const hasResult = Object.hasOwn(envelope, "result");
   const hasError = Object.hasOwn(envelope, "error");
-  if (envelope.success === true && hasResult && !hasError && envelope.operation === "detect") {
-    return readResult(envelope.result);
+  if (envelope.success === true && hasResult && !hasError && envelope.operation === operation) {
+    return { kind: "result", result: envelope.result };
   }
   if (envelope.success === false && hasError && !hasResult) return readError(envelope.error, envelope.operation);
   return INVALID;
+}
+
+export function readDetectResponse(value: unknown, requestId: string): DetectOutcome {
+  const reply = readBridgeReply(value, requestId, "detect");
+  if (reply.kind === "result") return readResult(reply.result);
+  return reply.kind === "refused" ? { kind: "refused" } : INVALID;
 }

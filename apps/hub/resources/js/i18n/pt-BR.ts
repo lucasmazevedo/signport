@@ -309,6 +309,25 @@ export const t = {
       cancelling: "Cancelando…",
       keep: "Manter",
       viewerName: "Documento a assinar",
+      selection: {
+        title: "Certificado para esta solicitação",
+        intro:
+          "A escolha e o consentimento acontecem na janela do aplicativo SignPort. Selecionar um certificado não assina o documento.",
+        select: "Selecionar certificado",
+        cancel: "Cancelar espera",
+        authorizing: "Preparando o pedido de seleção…",
+        selecting: "Aguardando a escolha na janela do aplicativo…",
+        submitting: "Enviando o certificado escolhido. Aguarde.",
+        accepted: "O certificado foi recebido no laboratório. Nada foi assinado.",
+        refused: "O certificado não foi aceito para esta solicitação.",
+        declined: "A seleção não foi concluída: foi recusada ou fechada no computador.",
+        invalid: "A resposta recebida não é válida e nada foi enviado.",
+        timeout: "Sem resposta no tempo esperado. Nenhum certificado foi enviado.",
+        failed: "Não foi possível preparar ou receber a seleção. Nenhum certificado foi enviado.",
+        cancelled: "Espera cancelada. Se a janela do aplicativo continuar aberta, feche-a.",
+        uncertain:
+          "Não sabemos se o certificado foi recebido. Ele não será enviado de novo; recarregue a página para consultar a solicitação.",
+      },
       extension: {
         title: "Conexão com a extensão e o aplicativo",
         lab: "Ambiente de laboratório",

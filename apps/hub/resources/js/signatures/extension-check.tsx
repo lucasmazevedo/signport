@@ -22,7 +22,13 @@ export const LabDetectTransport = createContext<DetectTransport | null>(null);
 type State = DetectOutcome | { kind: "idle" | "checking" | "cancelled" | "timeout" | "failed" };
 type Run = { controller: AbortController; timer: ReturnType<typeof setTimeout> };
 
-export function ExtensionCheck({ transport }: { transport: DetectTransport }) {
+type Props = {
+  transport: DetectTransport;
+  /** Told whether the current answer is an application speaking protocol 2. */
+  onReady?: (ready: boolean) => void;
+};
+
+export function ExtensionCheck({ transport, onReady }: Props) {
   const d = t.signatures.detail.extension;
   const [state, setState] = useState<State>({ kind: "idle" });
   const active = useRef<Run | null>(null);
@@ -48,6 +54,7 @@ export function ExtensionCheck({ transport }: { transport: DetectTransport }) {
     active.current = null;
     clearTimeout(run.timer);
     setState(next);
+    onReady?.(next.kind === "available" && next.protocolVersion === 2);
   };
 
   const check = () => {
@@ -61,6 +68,7 @@ export function ExtensionCheck({ transport }: { transport: DetectTransport }) {
     }, DETECT_TIMEOUT_MS);
     active.current = { controller, timer };
     setState({ kind: "checking" });
+    onReady?.(false);
     new Promise<unknown>((resolve) => resolve(transport(request, controller.signal))).then(
       (reply) => {
         let outcome: DetectOutcome;

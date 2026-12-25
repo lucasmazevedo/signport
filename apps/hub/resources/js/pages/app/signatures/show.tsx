@@ -10,6 +10,8 @@ import { AppLayout } from "@/layouts/app-layout";
 import { useBase } from "@/lib/paths";
 import type { SharedProps } from "@/lib/types";
 import { ExtensionCheck, LabDetectTransport } from "@/signatures/extension-check";
+import { mayUseBridge } from "@/signatures/selection-bridge";
+import { LabSelectionPanel, LabSigningSelection } from "@/signatures/selection-flow";
 import { Alert } from "@/ui/alert";
 import { StatusPill } from "./index";
 
@@ -24,10 +26,13 @@ const methods = [
 export default function SignatureShow({ request, timeline }: Props) {
   const base = useBase();
   const d = t.signatures.detail;
-  const { flash } = usePage<SharedProps>().props;
+  const { flash, urls } = usePage<SharedProps>().props;
   const path = `${base}/assinaturas/${request.id}`;
   const open = request.status === "open";
   const detect = useContext(LabDetectTransport);
+  const lab = useContext(LabSigningSelection);
+  const prepare = open && request.attempt === null && request.attemptId === null;
+  const selection = lab && mayUseBridge(lab.window, urls) ? lab : null;
   const attempt =
     request.attempt === "signing" && request.resultState === "reconciliation"
       ? "reconciliation_required"
@@ -108,8 +113,10 @@ export default function SignatureShow({ request, timeline }: Props) {
           {open ? (
             <PdfViewer previewHref={`${path}/documento`} downloadHref={`${path}/arquivo`} name={request.name} />
           ) : null}
-          {detect && open && request.attempt === null && request.attemptId === null ? (
-            // Another request is another check.
+          {prepare && selection ? (
+            // Another request is another run.
+            <LabSelectionPanel key={request.id} lab={selection} requestId={request.id} />
+          ) : prepare && detect ? (
             <ExtensionCheck key={request.id} transport={detect} />
           ) : null}
           {open ? (
