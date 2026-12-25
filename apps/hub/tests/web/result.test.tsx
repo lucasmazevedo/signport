@@ -104,7 +104,7 @@ describe("signature result", () => {
     expect(screen.getByText("Documento assinado indisponível")).toBeInTheDocument();
     unmount();
     render(<Result result={result({ state: "signed", signedAvailable: true, signedSize: 4096 })} />);
-    expect(screen.getByTestId("viewer")).toHaveAttribute("data-preview", `/assinaturas/${ID}/assinado`);
+    expect(screen.getByTestId("viewer")).toHaveAttribute("data-preview", `/assinaturas/${ID}/assinado?preview=1`);
     expect(screen.getByRole("link", { name: /baixar documento assinado/i })).toHaveAttribute(
       "href",
       `/assinaturas/${ID}/assinado`,

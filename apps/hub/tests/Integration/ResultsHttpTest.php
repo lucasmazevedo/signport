@@ -334,6 +334,57 @@ it('holds the membership and the attempt it relied on until the read commits', f
     expect($seen)->toBe(['55P03', '55P03']);
 })->with(['signer', 'library']);
 
+/** @return list<string> the phase of every recorded transfer, sorted */
+function rsPhases(): array
+{
+    return DB::table('audit_events')->where('event_type', 'signature.downloaded')->pluck('details')
+        ->map(fn (string $details): string => json_decode($details, true)['phase'])->sort()->values()->all();
+}
+
+it('records whether the client asked for a preview or a download', function (): void {
+    Finalized::published();
+    rsSignIn('bia@example.test');
+
+    foreach (['?preview=1', ''] as $query) {
+        $response = rs('GET', "/assinaturas/{$this->request}/assinado$query");
+        expect($response->getStatusCode())->toBe(200)
+            ->and((string) $response->headers->get('Cache-Control'))->toContain('no-store')->toContain('private');
+    }
+
+    expect(rsPhases())->toBe(['download', 'preview']);
+});
+
+it('sends no byte and records nothing for a preview parameter it does not know', function (string $query): void {
+    Finalized::published();
+    rsSignIn('bia@example.test');
+
+    $response = rs('GET', "/assinaturas/{$this->request}/assinado?$query");
+
+    expect($response->getStatusCode())->toBe(422)->and((string) $response->getContent())->not->toContain('%PDF-')
+        ->and(rsDownloads())->toBe(0);
+})->with(['preview=0', 'preview=', 'preview=true', 'preview=2', 'preview[]=1', 'preview[a]=1']);
+
+it('limits previews and downloads of one person together, before anything is looked up', function (): void {
+    Finalized::published();
+    $path = "/assinaturas/{$this->request}/assinado";
+    rsSignIn('bia@example.test');
+    for ($i = 0; $i < 30; $i++) {
+        expect(rs('GET', $i % 2 === 0 ? $path : "$path?preview=1")->getStatusCode())->toBe(200);
+    }
+
+    foreach ([$path, "$path?preview=1", "$path?preview=0", '/assinaturas/01a29649-0000-7000-8000-000000000000/assinado'] as $refused) {
+        $response = rs('GET', $refused);
+        expect($response->getStatusCode())->toBe(429)
+            ->and((int) $response->headers->get('Retry-After'))->toBeGreaterThanOrEqual(1)->toBeLessThanOrEqual(60)
+            ->and((string) $response->headers->get('Cache-Control'))->toContain('no-store')
+            ->and((string) $response->getContent())->not->toContain('%PDF-');
+    }
+    expect(rsDownloads())->toBe(30);
+
+    rsSignIn('ana@example.test');
+    expect(rs('GET', $path)->getStatusCode())->toBe(200)->and(rsDownloads())->toBe(31);
+});
+
 it('names each state from the stored facts and never calls a closed request anything but signed', function (): void {
     $of = ResultState::of(...);
 

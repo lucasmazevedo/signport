@@ -141,9 +141,14 @@ final readonly class SignedResults
      * The signed bytes, or a refusal. "Not found" for anything not published; "unavailable" when the installation is
      * recovering, an incident is open, or the stored file no longer matches its record (the file is never served).
      */
-    public function content(ResultRef $ref, ?ApplicationIdentity $who = null): VersionContent
+    public function content(ResultRef $ref, ?ApplicationIdentity $who = null, string $phase = 'download'): VersionContent
     {
-        return Locks::decision($this->database, function () use ($ref, $who): VersionContent {
+        // What the client declared it asks the bytes for. It is recorded, and proves nothing about a person's gesture.
+        if (! in_array($phase, ['preview', 'download'], true)) {
+            throw new \InvalidArgumentException('unknown phase of a read');
+        }
+
+        return Locks::decision($this->database, function () use ($ref, $who, $phase): VersionContent {
             // Read under L0: recovery takes it exclusively, so it cannot begin while these bytes are read.
             if ($this->identity->current()->serviceState !== ServiceState::Serving) {
                 throw DomainRefused::unavailable('the installation is recovering');
@@ -172,7 +177,7 @@ final readonly class SignedResults
                 throw DomainRefused::unavailable('the signed file is not available');
             }
             $this->audit->record(AuditEvent::SignatureDownloaded, $ref->party === 'application' ? ActorType::Application : ActorType::User, $found->string('attempt_id'),
-                ['kind' => $ref->party], $ref->actorId, $ref->tenantId);
+                ['kind' => $ref->party, 'phase' => $phase], $ref->actorId, $ref->tenantId);
 
             return new VersionContent($bytes, $found->string('sha256'), $found->int('version_number'),
                 preg_replace('/\.pdf\z/iu', '', $found->string('file_name')).'-assinado-v'.$found->int('version_number').'.pdf');

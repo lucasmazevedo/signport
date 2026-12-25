@@ -21,8 +21,9 @@ import { Alert } from "@/ui/alert";
 
 type Props = { result: ResultView };
 
+const pending = { icon: Clock, spin: false, tone: "bg-canvas text-ink-muted" };
 const look: Record<string, { icon: typeof Clock; tone: string; spin?: boolean }> = {
-  awaiting_signature: { icon: Clock, tone: "bg-canvas text-ink-muted" },
+  awaiting_signature: pending,
   received: { icon: Loader2, tone: "bg-brand-soft text-brand-strong", spin: true },
   processing: { icon: Loader2, tone: "bg-brand-soft text-brand-strong", spin: true },
   validating: { icon: Loader2, tone: "bg-brand-soft text-brand-strong", spin: true },
@@ -36,7 +37,7 @@ const look: Record<string, { icon: typeof Clock; tone: string; spin?: boolean }>
 
 /** The state is said in words and an icon, never by colour alone. */
 export function ResultBadge({ state }: { state: string }) {
-  const { icon: Icon, tone, spin } = look[state] ?? look.awaiting_signature!;
+  const { icon: Icon, tone, spin } = look[state] ?? pending;
   return (
     <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-sm font-medium", tone)}>
       <Icon aria-hidden className={cn("size-4", spin && "motion-safe:animate-spin")} />
@@ -108,7 +109,11 @@ export default function SignatureResult({ result }: Props) {
               <h2 id="assinado" className="mb-2 text-base font-semibold">
                 {d.viewSigned}
               </h2>
-              <PdfViewer previewHref={`${path}/assinado`} downloadHref={`${path}/assinado`} name={result.name} />
+              <PdfViewer
+                previewHref={`${path}/assinado?preview=1`}
+                downloadHref={`${path}/assinado`}
+                name={result.name}
+              />
               <p className="mt-2 text-xs text-ink-muted">{d.signedNote}</p>
             </section>
           ) : null}

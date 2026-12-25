@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatBytes } from "@/documents/format";
-import { boundedScale, MAX_CANVAS_PIXELS } from "@/documents/pdf-engine";
+import { boundedScale, MAX_CANVAS_PIXELS, openDocument } from "@/documents/pdf-engine";
 import type { DocumentDetail, DocumentSummary } from "@/documents/types";
 import { checkFile, uploadPdf } from "@/documents/upload";
 import type { SharedProps } from "@/lib/types";
@@ -434,4 +434,15 @@ describe("pdf engine limits", () => {
     }
     expect(boundedScale(1, 612, 792, 2)).toBe(2);
   });
+});
+
+it("identifies throttled PDF previews without treating the document as damaged", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ status: 429, ok: false }));
+  try {
+    await expect(openDocument("/assinado?preview=1", new AbortController().signal)).rejects.toMatchObject({
+      kind: "limited",
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

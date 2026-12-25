@@ -16,11 +16,14 @@ use App\Domain\Refusal;
 use App\Http\Controllers\Web\Documents\ActingUser;
 use App\Http\Controllers\Web\Documents\DocumentFileController;
 use App\Http\Middleware\RequireWebUser;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 
 /**
  * The result of a signing request for the person who may see it: the assigned signer, or a member of the library that
@@ -29,7 +32,10 @@ use Symfony\Component\HttpFoundation\Response as HttpResponse;
  */
 final readonly class ResultController
 {
-    public function __construct(private SignedResults $results, private ActingUser $acting) {}
+    /** Previews and downloads of one person share this many requests a minute. */
+    private const int FILE_READS_PER_MINUTE = 30;
+
+    public function __construct(private SignedResults $results, private ActingUser $acting, private RateLimiter $limiter) {}
 
     public function show(Request $request, string $signing): Response
     {
@@ -49,7 +55,18 @@ final readonly class ResultController
 
     public function file(Request $request, string $signing): HttpResponse
     {
-        return DocumentFileController::response($this->results->content($this->ref($request, $signing)));
+        // Counted first and by the signed-in user alone: nothing else in the request chooses the counter.
+        $key = 'signed-file|'.RequireWebUser::profile($request)['id'];
+        if ($this->limiter->hit($key, 60) > self::FILE_READS_PER_MINUTE) {
+            throw new TooManyRequestsHttpException(max(1, $this->limiter->availableIn($key)));
+        }
+        $query = $request->query->all();
+        $preview = array_key_exists('preview', $query);
+        if ($preview && $query['preview'] !== '1') {
+            throw new HttpException(422);
+        }
+
+        return DocumentFileController::response($this->results->content($this->ref($request, $signing), phase: $preview ? 'preview' : 'download'));
     }
 
     private function ref(Request $request, string $signing): ResultRef

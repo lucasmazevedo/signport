@@ -415,6 +415,8 @@ export const t = {
         "O arquivo pode estar protegido, danificado ou não ser compatível com a visualização. Você ainda pode baixá-lo.",
       passwordTitle: "Este PDF está protegido por senha",
       passwordBody: "A visualização não abre arquivos protegidos. Você ainda pode baixá-lo.",
+      limitedTitle: "Limite temporário de acessos ao PDF",
+      limitedBody: "Aguarde um minuto e recarregue a página para visualizar ou baixar o documento.",
       unavailableTitle: "O arquivo não está disponível agora",
       unavailableBody:
         "Não foi possível conferir a integridade do arquivo guardado, por isso ele não é exibido nem baixado. Tente de novo em instantes.",
