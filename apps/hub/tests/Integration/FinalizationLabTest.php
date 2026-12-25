@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Domain\Accounts\AccountService;
 use App\Domain\Consent\Consents;
 use App\Domain\Documents\DocumentIntake;
 use App\Domain\DomainRefused;
@@ -29,12 +30,14 @@ use App\Domain\Signatures\Purpose;
 use App\Domain\Signatures\ResultAdmission;
 use App\Domain\Signatures\SentRequests;
 use App\Domain\Tenancy\Actor;
+use App\Http\Middleware\HandleInertiaRequests;
 use App\Infrastructure\Engine\EngineClient;
 use App\Infrastructure\Engine\EngineFinalizationAdapter;
 use App\Infrastructure\Engine\MonotonicDeadline;
 use App\Infrastructure\Storage\SignedArtifactStorage;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
 use Tests\Support\Dispatch;
 use Tests\Support\Hub;
 use Tests\Support\Invited;
@@ -47,7 +50,12 @@ use Tests\Support\Streams;
  * laboratory key. A `valid` here means valid under the synthetic laboratory PKI, nothing about ICP-Brasil or legality.
  */
 beforeEach(function (): void {
+    app()->usePublicPath(storage_path('framework/no-public'));
+    $this->withoutVite();
     [$this->hub] = Hub::withActiveKey();
+    config()->set('signport.development_notice', true);
+    FlabBrowser::$cookies = [];
+    FlabBrowser::$csrf = null;
     app(SecretAdministration::class)->rotate(SecretKind::Sealing);
     app(SecretAdministration::class)->rotate(SecretKind::Hmac);
     $this->storage = realpath(sys_get_temp_dir()).'/signport-flab-'.bin2hex(random_bytes(6));
@@ -106,6 +114,50 @@ function flabRecording(FinalizationEngine $inner, ArrayObject $calls): Contextua
             return $result;
         }
     };
+}
+
+/** The cookies and CSRF token of one browser, kept by this file alone so that it runs without any other test file. */
+final class FlabBrowser
+{
+    /** @var array<string, string> */
+    public static array $cookies = [];
+
+    public static ?string $csrf = null;
+}
+
+/** One request through the HTTP kernel, with every middleware of the App and no listener. */
+function flabHttp(string $method, string $path, array $server = [], array $form = []): TestResponse
+{
+    app('session')->forgetDrivers();
+    app()->forgetInstance('session.store');
+    $headers = ['HTTP_ACCEPT' => 'application/json'];
+    if (FlabBrowser::$csrf !== null) {
+        $headers['HTTP_X_XSRF_TOKEN'] = FlabBrowser::$csrf;
+    }
+    $response = test()->call($method, Hub::ORIGIN.$path, $form, FlabBrowser::$cookies, [], [...$headers, ...$server]);
+    foreach ($response->headers->getCookies() as $cookie) {
+        if ($cookie->getName() === 'XSRF-TOKEN') {
+            FlabBrowser::$csrf = $cookie->getValue();
+        } elseif ($cookie->getExpiresTime() !== 1 && $cookie->getValue() !== '' && $cookie->getExpiresTime() >= 0) {
+            FlabBrowser::$cookies[$cookie->getName()] = $cookie->getValue();
+        }
+    }
+
+    return $response;
+}
+
+/** @return array<string, string> */
+function flabInertia(): array
+{
+    return ['HTTP_X_INERTIA' => 'true', 'HTTP_X_INERTIA_VERSION' => app(HandleInertiaRequests::class)->version(request()) ?? ''];
+}
+
+function flabSignIn(string $email): void
+{
+    FlabBrowser::$cookies = [];
+    FlabBrowser::$csrf = null;
+    flabHttp('GET', '/entrar', flabInertia());
+    expect(flabHttp('POST', '/entrar', ['HTTP_X_INERTIA' => 'true'], ['email' => $email, 'password' => Invited::PASSWORD])->getStatusCode())->toBeIn([200, 303]);
 }
 
 /** @return array<string, mixed> everything a second run must leave as it is */
@@ -209,4 +261,79 @@ it('carries a synthetic document from invitation to a published artifact that th
         ->and(flabSnapshot($attempt, $request))->toBe($before)
         ->and($calls->getArrayCopy())->toBe($asked)
         ->and(app(SignedArtifactStorage::class)->read($artifact->storage_ref, $artifact->sha256, (int) $artifact->size_bytes) === $signed)->toBeTrue();
+
+    // The same publication as the App gives it to the invited signer, after a real sign-in.
+    $downloads = static fn () => DB::table('audit_events')->where('event_type', 'signature.downloaded');
+    expect($downloads()->count())->toBe(0);
+    flabSignIn('bia@example.test');
+    $base = "/assinaturas/$request";
+
+    $page = flabHttp('GET', "$base/resultado", flabInertia());
+    expect($page->getStatusCode())->toBe(200);
+    $result = $page->json('props.result');
+    $utc = static fn (string $at): string => (new DateTimeImmutable($at))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
+    expect($result)->toMatchArray([
+        'id' => $request, 'documentId' => $document->documentId, 'name' => 'Laboratorio.pdf', 'version' => 1, 'party' => 'signer',
+        'state' => 'signed', 'moving' => false, 'environment' => 'sandbox', 'signedAvailable' => true,
+        'signedSize' => strlen($signed), 'publishedAt' => $utc($artifact->published_at),
+    ]);
+    $codes = DB::selectOne('SELECT array_to_json(reason_codes)::text AS codes FROM validation_reports WHERE id = ?', [$report->id])->codes;
+    expect($result['validation'])->toMatchArray([
+        'decision' => 'valid', 'executionStatus' => 'completed', 'validatedAt' => $utc($report->validated_at),
+        'signatureValid' => true, 'certificateBound' => true, 'policyPassed' => true,
+        'reasonCodes' => json_decode($codes, true, 512, JSON_THROW_ON_ERROR),
+    ])->and($result['validation']['dimensions'])->toEqual($dimensions)
+        ->and(array_column($result['timeline'], 'kind'))->toContain('signature_result_received', 'signature_completed', 'signature_validated', 'signature_published');
+
+    $state = flabHttp('GET', "$base/resultado/estado");
+    expect($state->getStatusCode())->toBe(200)
+        ->and($state->json())->toBe(['state' => 'signed', 'moving' => false, 'signedAvailable' => true])
+        ->and((string) $state->headers->get('Cache-Control'))->toContain('no-store')
+        ->and($downloads()->count())->toBe(0);
+
+    foreach (['?preview=1', ''] as $query) {
+        $response = flabHttp('GET', "$base/assinado$query");
+        expect($response->getStatusCode())->toBe(200);
+        $bytes = (string) $response->getContent();
+        // Compared as booleans and digests: a failure never prints the document.
+        expect($bytes === $signed)->toBeTrue()
+            ->and(hash('sha256', $bytes))->toBe($artifact->sha256)
+            ->and($response->headers->get('Content-Type'))->toBe('application/pdf')
+            ->and($response->headers->get('Content-Length'))->toBe((string) strlen($signed))
+            ->and((string) $response->headers->get('Content-Disposition'))->toContain('attachment')->toContain('Laboratorio-assinado-v1.pdf')
+            ->and($response->headers->get('X-Content-Type-Options'))->toBe('nosniff')
+            ->and((string) $response->headers->get('Cache-Control'))->toContain('no-store')->toContain('private')
+            ->and($response->headers->get('Cross-Origin-Resource-Policy'))->toBe('same-origin')
+            ->and($response->headers->get('Referrer-Policy'))->toBe('no-referrer');
+    }
+
+    $events = $downloads()->get();
+    expect($events)->toHaveCount(2)
+        ->and($events->pluck('target_id')->unique()->values()->all())->toBe([$attempt])
+        ->and($events->pluck('actor_type')->unique()->values()->all())->toBe(['user'])
+        ->and($events->pluck('actor_id')->unique()->values()->all())->toBe([$people->bia])
+        ->and($events->pluck('tenant_id')->unique()->values()->all())->toBe([$signer->tenantId])
+        ->and($events->map(static fn (object $event): string => json_decode($event->details, true)['kind'])->unique()->values()->all())->toBe(['signer'])
+        ->and($events->map(static fn (object $event): string => json_decode($event->details, true)['phase'])->sort()->values()->all())->toBe(['download', 'preview']);
+
+    // A third real account of the fixture learns nothing, and leaves no event.
+    app(AccountService::class)->createVerified('Caio Teste', 'caio@example.test', Invited::PASSWORD);
+    flabSignIn('caio@example.test');
+    $audited = DB::table('audit_events')->count();
+    $missing = '01a29649-0000-7000-8000-000000000000';
+    foreach (['resultado', 'resultado/estado', 'assinado', 'assinado?preview=1'] as $path) {
+        $real = flabHttp('GET', "$base/$path");
+        $none = flabHttp('GET', "/assinaturas/$missing/$path");
+        $body = (string) $real->getContent();
+        expect($real->getStatusCode())->toBe(404)->and($none->getStatusCode())->toBe(404)
+            ->and(str_replace($request, 'X', $body) === str_replace($missing, 'X', (string) $none->getContent()))->toBeTrue()
+            ->and(str_contains($body, '%PDF-'))->toBeFalse()
+            ->and(str_contains($body, 'Laboratorio'))->toBeFalse()
+            ->and(str_contains($body, $artifact->sha256))->toBeFalse()
+            ->and(str_contains($body, $document->documentId))->toBeFalse();
+    }
+    expect(DB::table('audit_events')->count())->toBe($audited)->and($downloads()->count())->toBe(2);
+
+    // Reading over HTTP asked the Engine nothing and changed nothing of the signature.
+    expect($calls->getArrayCopy())->toBe($asked)->and(flabSnapshot($attempt, $request))->toBe($before);
 });

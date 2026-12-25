@@ -7,7 +7,9 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\PublicApi;
 
+use App\Domain\PublicApi\ApiResults;
 use App\Domain\PublicApi\SigningRequests;
+use App\Http\Controllers\Web\Documents\DocumentFileController;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Json\JsonObject;
 use App\Infrastructure\Cryptography\Json\JsonProfile;
@@ -15,6 +17,7 @@ use App\Infrastructure\Cryptography\Json\StrictJson;
 use App\Infrastructure\Cryptography\Json\StrictJsonException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 /** `/api/v1/signing-requests`. Bodies are strict JSON accepted by the published schema. */
@@ -22,7 +25,7 @@ final readonly class SigningRequestsController
 {
     private const int MAX_BODY = 65536;
 
-    public function __construct(private SigningRequests $requests, private SchemaValidator $schemas) {}
+    public function __construct(private SigningRequests $requests, private SchemaValidator $schemas, private ApiResults $results) {}
 
     public function store(Request $request): JsonResponse
     {
@@ -60,5 +63,25 @@ final readonly class SigningRequestsController
     public function signingUrl(Request $request, string $signingRequest): JsonResponse
     {
         return ApiCaller::answer($this->requests->issueUrl(ApiCaller::identity($request), $signingRequest), 201);
+    }
+
+    public function result(Request $request, string $signingRequest): JsonResponse
+    {
+        return ApiCaller::answer($this->results->result(ApiCaller::identity($request), $signingRequest));
+    }
+
+    public function validation(Request $request, string $signingRequest): JsonResponse
+    {
+        return ApiCaller::answer($this->results->validation(ApiCaller::identity($request), $signingRequest));
+    }
+
+    public function signedDocument(Request $request, string $signingRequest): Response
+    {
+        $content = $this->results->content(ApiCaller::identity($request), $signingRequest);
+
+        $response = DocumentFileController::response($content);
+        $response->headers->set('Cache-Control', 'private, no-store');
+
+        return $response;
     }
 }

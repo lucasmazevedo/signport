@@ -25,7 +25,14 @@ export default function SignatureShow({ request, timeline }: Props) {
   const { flash } = usePage<SharedProps>().props;
   const path = `${base}/assinaturas/${request.id}`;
   const open = request.status === "open";
-  const attempt = request.attempt === "signing" && request.resultReceived ? "received" : request.attempt;
+  const attempt =
+    request.attempt === "signing" && request.resultState === "reconciliation"
+      ? "reconciliation_required"
+      : request.attempt === "signing" && request.resultReceived
+        ? "received"
+        : request.attempt === "failed" && request.resultState === "not_confirmed"
+          ? "not_confirmed"
+          : request.attempt;
   const next = !open
     ? request.status === "cancelled"
       ? d.nextCancelled
@@ -69,6 +76,11 @@ export default function SignatureShow({ request, timeline }: Props) {
 
       <Alert tone="notice" className="mb-6">
         <strong className="font-medium">{d.nextTitle}.</strong> {next}
+        {request.resultReceived || request.status === "closed" ? (
+          <Link className="mt-2 block font-medium text-brand underline underline-offset-2" href={`${path}/resultado`}>
+            {t.result.openResult}
+          </Link>
+        ) : null}
         {open && request.attemptId ? (
           // Server-rendered pages outside the single-page app: a full navigation.
           <span className="mt-2 block">

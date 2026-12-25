@@ -19,5 +19,6 @@ final readonly class OutgoingRequest
         public string $signerEmail,
         public string $createdAt,
         public string $expiresAt,
+        public string $resultState = 'awaiting_signature',
     ) {}
 }

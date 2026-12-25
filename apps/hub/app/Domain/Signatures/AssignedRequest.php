@@ -27,5 +27,6 @@ final readonly class AssignedRequest
         public ?string $attemptId,
         public bool $resultReceived,
         public ?string $returnUrl,
+        public string $resultState = 'awaiting_signature',
     ) {}
 }

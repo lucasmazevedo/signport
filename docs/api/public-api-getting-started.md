@@ -8,7 +8,7 @@ Contrato canônico: [`packages/protocol/openapi/hub-public.v1.yaml`](../../packa
 
 ## O que existe hoje
 
-Todas as operações do contrato estão implementadas: confirmar a credencial, enviar documentos e versões, criar, consultar e cancelar solicitações de assinatura e gerar um novo link. **Ainda não é possível assinar**: a página aberta pelo link avisa que a assinatura chega em uma próxima entrega e não consome o link.
+Todas as operações do contrato estão implementadas: confirmar a credencial, enviar documentos e versões, criar, consultar e cancelar solicitações de assinatura e gerar um novo link. Há também três leituras do resultado (`result`, `validation` e `signed-document`, escopo `artifacts:read`). **Ainda não é possível assinar de verdade neste ambiente**: a assinatura operacional está desligada e o adaptador do Engine para a finalização ainda não está ligado. Por isso nenhuma solicitação real chega a `signed` aqui; os exemplos abaixo mostram o formato que ela terá, e os testes usam resultados sintéticos de fixture.
 
 ## Conceitos
 
@@ -84,11 +84,29 @@ signport -X POST "$API/signing-requests/ID_DA_SOLICITACAO/cancel"
 
 Sem `return_url` registrado na aplicação, omita o campo; quando informado, precisa ser idêntico a um endereço registrado. O prazo (`expires_in_seconds`) vai de 3600 a 2592000; o padrão é 7 dias. Expirada ou cancelada, a solicitação não reabre.
 
+## Resultado e documento assinado
+
+Três leituras, todas `GET`, sem efeito colateral e com o escopo `artifacts:read` (a credencial precisa tê-lo; credenciais antigas não o ganham sozinhas):
+
+```sh
+signport "$API/signing-requests/ID_DA_SOLICITACAO/result"
+signport "$API/signing-requests/ID_DA_SOLICITACAO/validation"
+signport -o assinado.pdf "$API/signing-requests/ID_DA_SOLICITACAO/signed-document"
+```
+
+- `result` diz o `status`, a decisão da validação (`validation_decision`) e, **só quando `status` é `signed`**, os dados do arquivo (`signed_document`: tamanho, SHA-256, quando foi publicado).
+- `validation` traz a decisão e o resultado de cada dimensão conferida (integridade, assinatura, certificado, cadeia, revogação, política). Não traz certificado, bytes da assinatura, caminhos nem dados pessoais. Antes de o Engine responder, `validation` é `null`.
+- `signed-document` entrega o PDF (`application/pdf`, `attachment`, `nosniff`, sem cache). O Hub confere tamanho e SHA-256 do arquivo guardado antes de enviar o primeiro byte. Sem `signed`, a resposta é `409 CONFLICT`: uma assinatura inválida, não confirmada, cancelada ou expirada **nunca** vira PDF assinado. `503` significa que o Hub não pode servir agora (recuperação em andamento, arquivo em revisão); tente depois, nada se perdeu.
+- O documento assinado é uma cópia derivada. A versão original continua intacta e baixável pelo documento.
+- Consulte com espaçamento crescente (3 s até 30 s) enquanto o estado for `finalizing` ou `validating`; pare em qualquer estado final. Nenhuma dessas chamadas inicia ou repete uma assinatura.
+- Solicitação de outra aplicação responde como uma que não existe (`404`).
+- Tudo é sandbox: o resultado não é prova de validade jurídica, de conformidade ICP-Brasil nem de aprovação operacional.
+
 ## Estados
 
-`awaiting_signer` (aguarda o signatário), `cancelled` e `expired` são os que uma integração vê hoje. Os demais do contrato pertencem à assinatura, que ainda não existe. O cancelamento é repetível; uma solicitação encerrada de outra forma ou em assinatura responde `409 CONFLICT`.
+`awaiting_signer` (aguarda o signatário), `awaiting_certificate`, `preparing`, `awaiting_consent`, `awaiting_signature`, `finalizing` (assinatura recebida, documento sendo montado), `validating`, `signed`, `failed`, `validation_indeterminate` ("não confirmado": sem PDF assinado), `cancelled` e `expired`. `signed` só existe depois de uma validação válida e da publicação do arquivo. O cancelamento é repetível; uma solicitação encerrada de outra forma ou em assinatura responde `409 CONFLICT`.
 
-Em um Hub de desenvolvimento, [`tools/dev/demo-api.sh`](../../tools/dev/demo-api.sh) percorre essa jornada com dados sintéticos, sem escrever credenciais ou links.
+Em um Hub de desenvolvimento, [`tools/dev/demo-api.sh`](../../tools/dev/demo-api.sh) percorre a jornada de criação com dados sintéticos, sem escrever credenciais ou links.
 
 ## Erros
 

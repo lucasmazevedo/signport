@@ -86,20 +86,6 @@
       "reason": "no scope allows consent or signing"
     },
     {
-      "name": "artifacts:read is added by a later milestone",
-      "base": 0,
-      "patch": [
-        {
-          "op": "replace",
-          "path": "/scopes",
-          "value": [
-            "artifacts:read"
-          ]
-        }
-      ],
-      "reason": "artifacts:read is added by a later milestone"
-    },
-    {
       "name": "extra /secret",
       "base": 0,
       "patch": [
@@ -145,6 +131,20 @@
         }
       ],
       "reason": "credential ids are lowercase"
+    },
+    {
+      "name": "webhooks:manage is added by a later milestone",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/scopes",
+          "value": [
+            "webhooks:manage"
+          ]
+        }
+      ],
+      "reason": "webhooks:manage is added by a later milestone"
     }
   ]
 }

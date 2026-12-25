@@ -380,6 +380,111 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/signing-requests/{request_id}/result:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [signing-requests]
+      operationId: getSigningResult
+      summary: The outcome of a request created by this application
+      description: |
+        A read: it starts nothing and can be repeated and polled with a reasonable interval (3 seconds growing to 30). `signed_document`
+        is non-null only when the request is `signed`, which the Hub reports only after the signature was validated
+        and the signed file was published. In every other state, including `validation_indeterminate`, it is null.
+        Sandbox only: the result is not legal, ICP-Brasil or operational evidence. A request of another application
+        is answered exactly as a request that does not exist.
+      x-signport-availability: implemented
+      x-signport-scope: artifacts:read
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The outcome.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningResult' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/signing-requests/{request_id}/signed-document:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [signing-requests]
+      operationId: downloadSignedDocument
+      summary: Download the signed PDF of a request created by this application
+      description: |
+        Only for a request that is `signed`: the Hub checks the stored file against its recorded size and SHA-256 before
+        sending a single byte. The signed document is a derivative; the original version is unchanged and still
+        downloadable from the document. A request that is not `signed` (not yet, or never) answers 409 `CONFLICT`:
+        an invalid, indeterminate, cancelled or expired request has no signed document. 503 `SERVICE_UNAVAILABLE` means the
+        Hub cannot serve it now (recovery in progress, a file under review); try again later, nothing was lost.
+        The answer is the PDF itself: `Content-Type: application/pdf`, `Content-Disposition: attachment`,
+        `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`. Authentication is the bearer
+        credential only; there is no URL that works without it.
+      x-signport-availability: implemented
+      x-signport-scope: artifacts:read
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The signed PDF.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/PrivateNoStore' }
+            Content-Disposition:
+              description: '`attachment` with a safe file name.'
+              schema: { type: string }
+            X-Content-Type-Options:
+              description: Always `nosniff`.
+              schema: { type: string, enum: [nosniff] }
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/signing-requests/{request_id}/validation:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [signing-requests]
+      operationId: getSigningValidation
+      summary: The validation summary of a request created by this application
+      description: |
+        What the Engine reported, as recorded by the Hub: the decision and one outcome per dimension (integrity,
+        signature, certificate, chain, revocation, policy). `validation` is null until the Engine has reported.
+        It carries no certificate, no signature bytes, no path and no personal data. Sandbox only: it is not
+        evidence of legal validity, ICP-Brasil conformity or operational approval.
+      x-signport-availability: implemented
+      x-signport-scope: artifacts:read
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The summary.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '../schemas/v1/hub/public-api.schema.json#/$defs/SigningValidation' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   securitySchemes:
     applicationCredential:
@@ -433,6 +538,10 @@ components:
         enum: ['true']
     NoStore:
       description: Always `no-store`.
+      schema:
+        type: string
+    PrivateNoStore:
+      description: Always `private, no-store`.
       schema:
         type: string
     WwwAuthenticate:

@@ -122,6 +122,7 @@ const sent = (over: Partial<SentRow> = {}): SentRow => ({
   purpose: "Assinatura de documento",
   status: "awaiting_signer",
   signerEmail: "bia@example.test",
+  resultState: "awaiting_signature",
   createdAt: "2026-12-20T12:00:00Z",
   expiresAt: "2026-12-27T12:00:00Z",
   ...over,
@@ -159,6 +160,7 @@ const row = (over: Partial<SignatureRow> = {}): SignatureRow => ({
   attemptId: null,
   resultReceived: false,
   returnUrl: null,
+  resultState: "awaiting_signature",
   ...over,
 });
 
@@ -171,6 +173,11 @@ describe("signing states", () => {
   it.each([
     [{ attempt: "signing" }, /em processamento\. Não repita/],
     [{ attempt: "signing", resultReceived: true }, /O documento ainda não está assinado/],
+    [
+      { attempt: "signing", resultReceived: true, resultState: "reconciliation" },
+      /está em verificação e não será repetida/,
+    ],
+    [{ attempt: "failed", resultState: "not_confirmed" }, /validação da última assinatura não foi confirmada/],
     [{ attempt: "reconciliation_required" }, /está em verificação e não será repetida/],
     [{ attempt: "failed" }, /Nenhum documento foi assinado/],
     [{ status: "expired" }, /O prazo deste pedido terminou/],

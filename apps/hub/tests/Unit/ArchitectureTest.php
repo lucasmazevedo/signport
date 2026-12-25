@@ -270,7 +270,8 @@ it('pins the paths of the web surfaces and of the public API, which has its own 
         ->and($paths('routes/public-api.php'))->toBe([
             'GET /api/v1/application', 'POST /api/v1/documents', 'POST /api/v1/signing-requests', 'GET /api/v1/documents/{document}',
             'POST /api/v1/documents/{document}/versions', 'GET /api/v1/signing-requests/{signingRequest}',
-            'POST /api/v1/signing-requests/{signingRequest}/cancel', 'POST /api/v1/signing-requests/{signingRequest}/signing-url',
+            'POST /api/v1/signing-requests/{signingRequest}/cancel', 'GET /api/v1/signing-requests/{signingRequest}/result',
+            'GET /api/v1/signing-requests/{signingRequest}/validation', 'GET /api/v1/signing-requests/{signingRequest}/signed-document', 'POST /api/v1/signing-requests/{signingRequest}/signing-url',
         ])
         // The signing link: the landing has no session; the rest has CSRF, and accepting needs a signed-in person.
         ->and($paths('routes/sign.php'))->toBe([
@@ -359,6 +360,7 @@ it('keeps the signature routes behind the same guard and pins their paths', func
         ->and(preg_match_all('/^Route::/m', $source))->toBe(1)
         ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
             'GET /assinaturas', 'GET /assinaturas/{signing}', 'GET /assinaturas/{signing}/documento', 'GET /assinaturas/{signing}/arquivo',
+            'GET /assinaturas/{signing}/resultado', 'GET /assinaturas/{signing}/resultado/estado', 'GET /assinaturas/{signing}/assinado',
             'POST /assinaturas/{signing}/cancelar', 'POST /documentos/{document}/versoes/{number}/assinatura',
             'GET /documentos/{document}/versoes/{number}/convite', 'POST /documentos/{document}/versoes/{number}/convite',
             'GET /assinaturas/enviadas/{signing}', 'POST /assinaturas/enviadas/{signing}/cancelar',

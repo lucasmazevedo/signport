@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatBytes } from "@/documents/format";
-import { boundedScale, MAX_CANVAS_PIXELS } from "@/documents/pdf-engine";
+import { boundedScale, MAX_CANVAS_PIXELS, openDocument } from "@/documents/pdf-engine";
 import type { DocumentDetail, DocumentSummary } from "@/documents/types";
 import { checkFile, uploadPdf } from "@/documents/upload";
 import type { SharedProps } from "@/lib/types";
@@ -337,8 +337,28 @@ describe("document detail page", () => {
   });
 
   it("lists signing requests exactly as recorded", () => {
-    render(<Show {...props} document={detail({ requests: [{ version: 1, status: "open" }] })} />);
+    render(
+      <Show {...props} document={detail({ requests: [{ id: "r1", version: 1, status: "open", signed: false }] })} />,
+    );
     expect(screen.getByText("Versão 1 · Em andamento")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Consultar validação" })).toHaveAttribute(
+      "href",
+      "/assinaturas/r1/resultado",
+    );
+    expect(screen.queryByRole("link", { name: "Baixar documento assinado" })).toBeNull();
+  });
+
+  it("offers the signed copy only for a published result, apart from the original", () => {
+    render(
+      <Show {...props} document={detail({ requests: [{ id: "r2", version: 1, status: "closed", signed: true }] })} />,
+    );
+    expect(screen.getByText("Versão 1 · Assinado e validado")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Baixar documento assinado" })).toHaveAttribute(
+      "href",
+      "/assinaturas/r2/assinado",
+    );
+    expect(screen.getByRole("link", { name: "Visualizar documento assinado" })).toBeInTheDocument();
+    expect(screen.getByText(/O original, acima, não muda/)).toBeInTheDocument();
   });
 
   it("asks before archiving, then posts once", async () => {
@@ -377,6 +397,28 @@ describe("home", () => {
     expect(screen.getByText("Nenhum documento ainda")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Enviar documento" })).toBeInTheDocument();
   });
+
+  it("shows signature counts only when there is something to count", () => {
+    const { rerender } = render(
+      <Home
+        recent={[]}
+        counts={{ open: 0, archived: 0 }}
+        limits={{ maxBytes: LIMIT }}
+        signatureCounts={{ pending: 0, processing: 0, done: 0, problem: 0 }}
+      />,
+    );
+    expect(screen.queryByText("Suas assinaturas")).toBeNull();
+    rerender(
+      <Home
+        recent={[]}
+        counts={{ open: 0, archived: 0 }}
+        limits={{ maxBytes: LIMIT }}
+        signatureCounts={{ pending: 1, processing: 2, done: 3, problem: 4 }}
+      />,
+    );
+    expect(screen.getByText("Suas assinaturas")).toBeInTheDocument();
+    expect(screen.getByText("Com problema").nextSibling).toHaveTextContent("4");
+  });
 });
 
 describe("pdf engine limits", () => {
@@ -392,4 +434,15 @@ describe("pdf engine limits", () => {
     }
     expect(boundedScale(1, 612, 792, 2)).toBe(2);
   });
+});
+
+it("identifies throttled PDF previews without treating the document as damaged", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ status: 429, ok: false }));
+  try {
+    await expect(openDocument("/assinado?preview=1", new AbortController().signal)).rejects.toMatchObject({
+      kind: "limited",
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
