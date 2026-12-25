@@ -535,7 +535,8 @@ it('stops asking for another validation round once the window is gone', function
     $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', ValidationRead::decided('indeterminate', false, true, true, [], []))
         ->after('start', fn () => fzAgeDeadline($attempt));
 
-    fzRun($attempt);
+    // The second pass reads the report and must hold immediately.
+    fzRun($attempt, 2);
 
     expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'finalization_deadline', 'attempt' => 'reconciliation_required', 'published' => false, 'usage' => 'reserved'])
         ->and(DB::table('validation_reports')->where('attempt_id', $attempt)->count())->toBeLessThanOrEqual(1)
@@ -566,6 +567,81 @@ it('holds a validation still running when the window closes', function (): void 
 
     expect(fzState($attempt))->toMatchArray(['finalization' => 'held', 'failure' => 'finalization_deadline', 'attempt' => 'reconciliation_required', 'usage' => 'reserved']);
 });
+
+/** A short window from admission on, with every guard trigger enabled. */
+function fzShortWindow(): void
+{
+    DB::unprepared(<<<'SQL'
+        CREATE OR REPLACE FUNCTION fz_short() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.finalization_deadline := clock_timestamp() + interval '5 seconds';
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER fz_short BEFORE INSERT ON signing_finalizations FOR EACH ROW EXECUTE FUNCTION fz_short();
+        SQL);
+}
+
+/** Scripts the Engine so that the named call, and only it, answers Unknown. */
+function fzUnknownAt(string $attempt, string $call): void
+{
+    $fake = test()->fake;
+    if ($call === 'complete') {
+        $fake->script('complete', CompletionResult::unknown());
+
+        return;
+    }
+    $fake->script('complete', fzArtifact($attempt));
+    if ($call === 'start') {
+        $fake->script('start', ValidationStart::unknown());
+
+        return;
+    }
+    $fake->script('start', ValidationStart::accepted('val_1'))->script('read', ValidationRead::unknown());
+}
+
+it('holds in the same pass an unknown answer that arrives after the window', function (string $call, string $code): void {
+    fzShortWindow();
+    try {
+        $attempt = fzAdmitted();
+        fzUnknownAt($attempt, $call);
+        $openWhenAsked = null;
+        $this->fake->after($call, function () use ($attempt, &$openWhenAsked): void {
+            $openWhenAsked = DB::selectOne('SELECT clock_timestamp() < finalization_deadline AS open FROM signing_finalizations WHERE attempt_id = ?', [$attempt])->open;
+            DB::select('SELECT pg_sleep_until(finalization_deadline) FROM signing_finalizations WHERE attempt_id = ?', [$attempt]);
+        });
+        // A validation is read one pass after it was asked.
+        if ($call === 'read') {
+            fzRun($attempt, 1);
+            expect($this->fake->count('read'))->toBe(0);
+        }
+
+        fzRun($attempt, 1);
+
+        expect($openWhenAsked)->toBeTrue()
+            ->and($this->fake->count($call))->toBe(1)
+            ->and(fzState($attempt))->toBe(['finalization' => 'held', 'failure' => $code, 'attempt' => 'reconciliation_required', 'request' => 'open', 'usage' => 'reserved', 'published' => false])
+            ->and(DB::table('outbox_events')->where('kind', 'signature.signed')->count())->toBe(0)
+            ->and(app(Finalizer::class)->runOne($attempt))->toBeFalse();
+    } finally {
+        DB::unprepared('DROP TRIGGER fz_short ON signing_finalizations; DROP FUNCTION fz_short()');
+    }
+})->with([['complete', 'completion_unknown'], ['start', 'validation_unknown'], ['read', 'validation_unknown']]);
+
+it('repeats later an unknown answer that arrives inside the window', function (string $call, string $finalization): void {
+    $attempt = fzAdmitted();
+    fzUnknownAt($attempt, $call);
+    if ($call === 'read') {
+        fzRun($attempt, 1);
+    }
+
+    fzRun($attempt, 1);
+
+    $row = DB::table('signing_finalizations')->where('attempt_id', $attempt)->first();
+    expect($this->fake->count($call))->toBe(1)
+        ->and(fzState($attempt))->toBe(['finalization' => $finalization, 'failure' => null, 'attempt' => 'signing', 'request' => 'open', 'usage' => 'reserved', 'published' => false])
+        ->and((int) $row->attempts)->toBe(1)
+        ->and($row->lease_token)->toBeNull();
+})->with([['complete', 'admitted'], ['start', 'validating'], ['read', 'validating']]);
 
 it('refuses in the publication itself once the window is closed', function (): void {
     [$result, $state] = fzPublishUnder(fn (string $attempt) => fzAgeDeadline($attempt));
