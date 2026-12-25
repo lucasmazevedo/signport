@@ -5,6 +5,14 @@ Status: survey only. D5 (`signHash` wiring and operational signing) is **not** i
 
 Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks production. "Synthetic" = can be built and tested now with synthetic data only. "External" = needs hardware, a legal or normative decision, or a person outside the code.
 
+## D4 update (2026-12-25, main c92773b)
+
+The entries below retain the original survey baseline except where updated. The handoff (#110) limits worker digest bookkeeping to correlation. It cannot prove single use or consent. The dispatcher (#113) exposes selection only on protocol 2 with the trust actions and selection service composed. The Desktop checks authorization for signing selection and rechecks trust before disclosure. A selection does not authorize a signature.
+
+- The Hub laboratory path (#117, #118) issues a selection JWS, accepts a receipt transactionally and binds the leaf fingerprint to the request. The key is ephemeral and the service is testing-only. This does not establish holder identity, operational key custody or possession.
+- The distribution host inventory change (#105) still requires a decision. Recheck the final host composition and run targeted Desktop CI on the synchronized branch. Only the dedicated acceptance host should retain enumeration under that plan.
+- D3 Windows evidence, extension stage 4, App integration and the physical selection window remain separate gates. A synthetic lifecycle diagnostic cannot satisfy the physical selection or signing gates. No D5 work or release is authorized.
+
 ## 1. Trust directory ACL and ownership
 - **Requirement:** the trust directory, `trust.json`, `trust.anchor`, `trust.lock` and temporaries are user-only, owner checked, in non-roaming LocalAppData, checked at every read in the browser-launched host.
 - **Component:** Desktop (`SignPort.Security`, `TrustStore`; `TrustCommandLine`).
@@ -29,7 +37,7 @@ Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks productio
 - **Existing code:** Hub `SuspendAuthority`, `StageGate`/`AuthorizationAction` operating-mode checks on issue and consume; Desktop `removeTrust` with native confirmation and G1 pin identity.
 - **Automated evidence:** Hub tests of the operating mode and consume; Desktop removal and re-enrollment tests.
 - **Physical evidence:** none required.
-- **Missing:** to be confirmed by the Hub session that a revoked instance refuses consume **and selection receipts** for already issued tokens (limit (b) of M4). The selection receipt endpoint does not exist yet (MVP-4b).
+- **Missing:** to be confirmed by the Hub session that a revoked instance refuses consume **and selection receipts** for already issued tokens (limit (b) of M4). The laboratory ledger is internal. Outstanding-token refusal still needs verification at the deployed receipt boundary.
 - **Dev:** blocks (consume part); receipts block the selection stage. **Prod:** blocks. **Synthetic:** yes. **External:** operator procedure text.
 
 ## 4. Refusal of pending authorizations
@@ -38,7 +46,7 @@ Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks productio
 - **Existing code:** consume checks status and `exp` with the Hub clock (`ConsumeAuthorization`).
 - **Automated evidence:** consume refusal tests for operating mode; per-case coverage of "revoked while outstanding" to be confirmed.
 - **Physical evidence:** none.
-- **Missing:** selection receipt refusal (no endpoint), explicit test per outstanding state.
+- **Missing:** end-to-end refusal at the receipt boundary for each outstanding state, including key retirement. The laboratory ledger alone cannot establish this.
 - **Dev:** blocks. **Prod:** blocks. **Synthetic:** yes. **External:** no.
 
 ## 5. Rotation and retirement of kid
