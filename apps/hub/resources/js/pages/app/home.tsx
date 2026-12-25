@@ -14,10 +14,11 @@ type Props = {
   recent: DocumentSummary[];
   counts: { open: number; archived: number };
   pendingSignatures?: number;
+  signatureCounts?: { pending: number; processing: number; done: number; problem: number };
   limits: Limits;
 };
 
-export default function Home({ recent, counts, pendingSignatures = 0 }: Props) {
+export default function Home({ recent, counts, pendingSignatures = 0, signatureCounts }: Props) {
   const { auth, workspace } = usePage<SharedProps>().props;
   const base = useBase();
   const upload = (
@@ -44,6 +45,25 @@ export default function Home({ recent, counts, pendingSignatures = 0 }: Props) {
             {t.home.pendingOpen}
           </Link>
         </div>
+      ) : null}
+      {signatureCounts && Object.values(signatureCounts).some((n) => n > 0) ? (
+        <section aria-labelledby="situacao" className="mb-8">
+          <h2 id="situacao" className="mb-3 text-base font-semibold">
+            {t.home.signatures}
+          </h2>
+          <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {(["pending", "processing", "done", "problem"] as const).map((key) => (
+              <Link
+                key={key}
+                href={`${base}/assinaturas`}
+                className="rounded-panel border border-line bg-surface px-4 py-3 hover:bg-canvas/60"
+              >
+                <dt className="text-sm text-ink-muted">{t.signatures.filters[key]}</dt>
+                <dd className="mt-1 text-2xl font-semibold">{signatureCounts[key]}</dd>
+              </Link>
+            ))}
+          </dl>
+        </section>
       ) : null}
       {recent.length === 0 ? (
         <EmptyState icon={FileText} title={t.home.emptyTitle} body={t.home.emptyBody} />

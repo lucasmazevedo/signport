@@ -26,6 +26,10 @@ return [
     // Write-once originals shared with the Engine: an absolute directory outside the repository.
     'document_storage_dir' => env('SIGNPORT_DOCUMENT_STORAGE_DIR'),
     'max_document_bytes' => 20 * 1024 * 1024,
+    // MVP-5: signed artifacts, in a directory of the Hub alone (never the one the Engine uses), outside the repository;
+    // and where the Engine exports its artifacts (default: the shared directory above).
+    'signed_storage_dir' => env('SIGNPORT_SIGNED_STORAGE_DIR'),
+    'engine_artifact_dir' => env('SIGNPORT_ENGINE_ARTIFACT_DIR'),
     // Uploads of one person (a document or a version), per minute.
     'uploads_per_minute_per_user' => 30,
     // MVP-3: self_hosted or cloud, no default, recorded at initialization: missing, unknown or different from the
@@ -52,6 +56,10 @@ return [
         // P: the lifetime requested for a preparation (and so for the attempt), at most 900 s.
         'preparation_lifetime_seconds' => env('SIGNPORT_PREPARATION_LIFETIME_SECONDS', 600),
     ],
+
+    // MVP-5 (D1): how long an admitted result may keep being finalized after it was received. At most half of what the
+    // Engine keeps of an idempotent operation (idempotency_retention_assumed_seconds), so that a repeat is still recognised.
+    'finalization_window_seconds' => env('SIGNPORT_FINALIZATION_WINDOW_SECONDS', 3600),
 
     // Lifetime of a local authorization, 30 to 300 s; the preparation and the attempt can shorten it (plan §9.3).
     'authorization_ttl_seconds' => env('SIGNPORT_AUTHORIZATION_TTL_SECONDS', 120),

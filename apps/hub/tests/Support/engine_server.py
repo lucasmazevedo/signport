@@ -46,6 +46,12 @@ def main() -> int:
     parser.add_argument("--lease", default="300")
     parser.add_argument("--retention", default="86400")
     parser.add_argument("--sample-pdf", default=None)
+    parser.add_argument(
+        "--lab-profile",
+        choices=["lab-synthetic"],
+        default=None,
+        help="laboratory profile: a lab- trust bundle and pinned CRLs of the synthetic CAs (instance creation only)",
+    )
     parser.add_argument("--crash-at", default=None, help="exit the process at this Engine fault point (test only)")
     parser.add_argument(
         "--official-basis", default=None,
@@ -65,6 +71,7 @@ def main() -> int:
     from cryptography.hazmat.primitives import serialization
     from support import normative
     from support.engine import engine_env, service
+    from support.lab import evidence_env as write_lab_evidence
     from support.pdfs import synthetic_pdf
     from support.pki import LabPki, build_lab_pki
 
@@ -73,7 +80,7 @@ def main() -> int:
     official = basis._ACTIVE  # pyright: ignore[reportPrivateUsage]
 
     state = Path(args.state)
-    state.mkdir(parents=True, exist_ok=True)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
     stored = state / "instance.json"
     if stored.exists():
         doc = json.loads(stored.read_text())
@@ -85,7 +92,14 @@ def main() -> int:
         basis._ACTIVE = normative.synthetic_basis(pa, anchors)  # pyright: ignore[reportPrivateUsage]
     else:
         pki: LabPki = build_lab_pki()
-        synthetic = normative.build(pki, state)
+        lab = args.lab_profile is not None
+        synthetic = normative.build(
+            pki,
+            state,
+            **({"trust_bundle_id": "lab-synthetic", "trust_version": "lab-2026.12"} if lab else {}),
+        )
+        if lab:
+            synthetic.env.update(write_lab_evidence(state / "lab-revocation", pki))
         basis._ACTIVE = synthetic.basis  # pyright: ignore[reportPrivateUsage]
         normative.ACTIVE = synthetic
         token = secrets.token_urlsafe(32)
@@ -104,8 +118,9 @@ def main() -> int:
                 serialization.NoEncryption(),
             ).decode(),
         }
-        stored.write_text(json.dumps(doc))
-        stored.chmod(0o600)
+        descriptor = os.open(stored, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)  # never readable by others, not even briefly
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(json.dumps(doc))
     normative.ACTIVE = normative.SyntheticNormative(basis._ACTIVE, None, b"", env_extra)  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
 
     env = engine_env(state / "engine", key=key_b64)

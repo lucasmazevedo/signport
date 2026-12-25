@@ -100,7 +100,7 @@ final readonly class SigningWorkflow
             $this->requireCancellable($actor->tenantId, $requestId);
             $attempts = $this->database->select(
                 'SELECT id FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? '
-                ."AND status NOT IN ('failed', 'cancelled', 'expired') ORDER BY id FOR NO KEY UPDATE",
+                ."AND status NOT IN ('failed', 'cancelled', 'expired', 'signed') ORDER BY id FOR NO KEY UPDATE",
                 [$actor->tenantId, $requestId],
             );
             foreach ($attempts as $attempt) {
@@ -123,7 +123,7 @@ final readonly class SigningWorkflow
             "SELECT EXISTS (SELECT 1 FROM application_signing_requests i WHERE i.tenant_id = r.tenant_id AND i.request_id = r.id
                     AND i.expires_at <= clock_timestamp()) AS expired,
                 EXISTS (SELECT 1 FROM signing_attempts a WHERE a.tenant_id = r.tenant_id AND a.signing_request_id = r.id
-                    AND a.status NOT IN ('failed', 'cancelled', 'expired')) AS active,
+                    AND a.status NOT IN ('failed', 'cancelled', 'expired', 'signed')) AS active,
                 EXISTS (SELECT 1 FROM signing_usage u JOIN signing_attempts a ON a.tenant_id = u.tenant_id AND a.signing_request_id = u.request_id
                     JOIN local_authorizations l ON l.tenant_id = a.tenant_id AND l.attempt_id = a.id AND l.status = 'consumed'
                     WHERE u.tenant_id = r.tenant_id AND u.request_id = r.id AND u.state = 'reserved'
@@ -153,7 +153,7 @@ final readonly class SigningWorkflow
                 'SELECT status FROM signing_attempts WHERE tenant_id = ? AND id = ? AND signing_request_id = ? FOR NO KEY UPDATE',
                 [$actor->tenantId, $attemptId, Row::of($request)->string('id')],
             ));
-            if (in_array($attempt->string('status'), ['failed', 'cancelled', 'expired'], true)) {
+            if (in_array($attempt->string('status'), ['failed', 'cancelled', 'expired', 'signed'], true)) {
                 throw DomainRefused::conflict('the attempt is already terminal');
             }
             $this->cancelLocked($actor, $attemptId, null);

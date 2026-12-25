@@ -1,0 +1,135 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/SigningValidation",
+  "description": "GET /signing-requests/{id}/validation response (synthetic, sandbox).",
+  "valid": [
+    {
+      "name": "valid",
+      "data": {
+        "request_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "status": "signed",
+        "environment": "sandbox",
+        "validation": {
+          "decision": "valid",
+          "validated_at": "2026-12-20T12:00:00Z",
+          "signature_valid": true,
+          "certificate_bound": true,
+          "policy_passed": true,
+          "dimensions": {
+            "integrity": "passed",
+            "signature": "passed",
+            "certificate": "passed",
+            "chain": "passed",
+            "revocation": "passed",
+            "policy": "passed"
+          },
+          "reason_codes": []
+        }
+      }
+    },
+    {
+      "name": "not decided yet",
+      "data": {
+        "request_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "status": "validating",
+        "environment": "sandbox",
+        "validation": null
+      }
+    },
+    {
+      "name": "invalid with reasons",
+      "data": {
+        "request_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "status": "failed",
+        "environment": "sandbox",
+        "validation": {
+          "decision": "invalid",
+          "validated_at": "2026-12-20T12:00:00Z",
+          "signature_valid": false,
+          "certificate_bound": true,
+          "policy_passed": true,
+          "dimensions": {
+            "integrity": "failed"
+          },
+          "reason_codes": [
+            "INTEGRITY"
+          ]
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "no certificate",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/validation/certificate_der",
+          "value": "AAAA"
+        }
+      ],
+      "reason": "no certificate or raw signature"
+    },
+    {
+      "name": "no signature bytes",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/validation/signature",
+          "value": "AAAA"
+        }
+      ],
+      "reason": "no raw signature"
+    },
+    {
+      "name": "reason codes are codes",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/validation/reason_codes",
+          "value": [
+            "see /var/log/x"
+          ]
+        }
+      ],
+      "reason": "reason codes are upper-case tokens, never text or paths"
+    },
+    {
+      "name": "decision required",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/validation/decision"
+        }
+      ],
+      "reason": "decision is always present"
+    },
+    {
+      "name": "unknown dimension",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/validation/dimensions/storage",
+          "value": "passed"
+        }
+      ],
+      "reason": "only the six dimensions of the report"
+    },
+    {
+      "name": "unknown outcome",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/validation/dimensions/integrity",
+          "value": "skipped"
+        }
+      ],
+      "reason": "an outcome is passed, failed, indeterminate or not_checked"
+    }
+  ]
+}

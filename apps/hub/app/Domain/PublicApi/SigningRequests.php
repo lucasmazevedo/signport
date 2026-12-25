@@ -133,6 +133,14 @@ final readonly class SigningRequests
         });
     }
 
+    /** The public status of a request the caller has already been shown to own. */
+    public function statusOf(string $tenantId, string $requestId): string
+    {
+        $status = $this->view($tenantId, $requestId)['status'];
+
+        return is_string($status) ? $status : throw new \LogicException('a request has a status');
+    }
+
     /** @return array<string, mixed> */
     public function cancel(ApplicationIdentity $who, string $requestId): array
     {
@@ -218,45 +226,53 @@ final readonly class SigningRequests
      *
      * @return list<array<string, mixed>>
      */
-    public function listForConsole(string $tenantId, int $limit = 100): array
+    public function listForConsole(DeveloperContext $context, int $limit = 100): array
     {
-        $rows = $this->database->select($this->select().' WHERE a.tenant_id = ? ORDER BY a.request_id DESC LIMIT ?', [$tenantId, $limit]);
+        return Locks::decision($this->database, function () use ($context, $limit): array {
+            $this->developers->requireStill($context);
+            $tenantId = $context->tenantId;
+            $rows = $this->database->select($this->select().' WHERE a.tenant_id = ? ORDER BY a.request_id DESC LIMIT ?', [$tenantId, $limit]);
 
-        return array_values(array_map(fn (mixed $row): array => $this->shape(Row::of($row), console: true), $rows));
+            return array_values(array_map(fn (mixed $row): array => $this->shape(Row::of($row), console: true), $rows));
+        });
     }
 
     /** @return array<string, mixed>|null a request with its timeline, built only from recorded facts */
-    public function findForConsole(string $tenantId, string $requestId): ?array
+    public function findForConsole(DeveloperContext $context, string $requestId): ?array
     {
-        $row = $this->database->selectOne($this->select().' WHERE a.tenant_id = ? AND a.request_id = ?', [$tenantId, $requestId]);
-        if ($row === null) {
-            return null;
-        }
-        $found = Row::of($row);
-        $request = $this->shape($found, console: true);
-        $timeline = [['event' => 'created', 'at' => $request['created_at']]];
-        $links = $this->database->select(
-            'SELECT '.sprintf(self::TIME, 'issued_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? ORDER BY issued_at, id',
-            [$tenantId, $requestId],
-        );
-        foreach (array_slice($links, 1) as $link) {
-            $timeline[] = ['event' => 'link_issued', 'at' => Row::of($link)->string('at')];
-        }
-        $claimed = $this->database->selectOne(
-            'SELECT '.sprintf(self::TIME, 'claimed_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? AND claimed_at IS NOT NULL',
-            [$tenantId, $requestId],
-        );
-        if ($claimed !== null) {
-            $timeline[] = ['event' => 'signer_claimed', 'at' => Row::of($claimed)->string('at')];
-        }
-        if ($request['cancelled_at'] !== null) {
-            $timeline[] = ['event' => 'cancelled_by_'.$found->string('cancelled_by'), 'at' => $request['cancelled_at']];
-        }
-        if ($request['status'] === 'expired') {
-            $timeline[] = ['event' => 'expired', 'at' => $request['expires_at']];
-        }
+        return Locks::decision($this->database, function () use ($context, $requestId): ?array {
+            $this->developers->requireStill($context);
+            $tenantId = $context->tenantId;
+            $row = $this->database->selectOne($this->select().' WHERE a.tenant_id = ? AND a.request_id = ?', [$tenantId, $requestId]);
+            if ($row === null) {
+                return null;
+            }
+            $found = Row::of($row);
+            $request = $this->shape($found, console: true);
+            $timeline = [['event' => 'created', 'at' => $request['created_at']]];
+            $links = $this->database->select(
+                'SELECT '.sprintf(self::TIME, 'issued_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? ORDER BY issued_at, id',
+                [$tenantId, $requestId],
+            );
+            foreach (array_slice($links, 1) as $link) {
+                $timeline[] = ['event' => 'link_issued', 'at' => Row::of($link)->string('at')];
+            }
+            $claimed = $this->database->selectOne(
+                'SELECT '.sprintf(self::TIME, 'claimed_at').' AS at FROM signing_invitations WHERE tenant_id = ? AND request_id = ? AND claimed_at IS NOT NULL',
+                [$tenantId, $requestId],
+            );
+            if ($claimed !== null) {
+                $timeline[] = ['event' => 'signer_claimed', 'at' => Row::of($claimed)->string('at')];
+            }
+            if ($request['cancelled_at'] !== null) {
+                $timeline[] = ['event' => 'cancelled_by_'.$found->string('cancelled_by'), 'at' => $request['cancelled_at']];
+            }
+            if ($request['status'] === 'expired') {
+                $timeline[] = ['event' => 'expired', 'at' => $request['expires_at']];
+            }
 
-        return $request + ['timeline' => $timeline];
+            return $request + ['timeline' => $timeline];
+        });
     }
 
     /** The application's own request, else "not found": another application or tenant is indistinguishable. */
@@ -307,7 +323,7 @@ final readonly class SigningRequests
         }
         // Once the signer is at work, the application cannot interrupt: the attempt ends by itself.
         if ($this->database->selectOne(
-            "SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? AND status NOT IN ('failed', 'cancelled', 'expired') LIMIT 1",
+            "SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? AND status NOT IN ('failed', 'cancelled', 'expired', 'signed') LIMIT 1",
             [$tenantId, $requestId],
         ) !== null) {
             throw DomainRefused::conflict('the request is being signed');
@@ -336,7 +352,11 @@ final readonly class SigningRequests
             '.sprintf(self::TIME, 'a.created_at').' AS created_at, '.sprintf(self::TIME, 'a.expires_at').' AS expires_at,
             '.sprintf(self::TIME, 'a.cancelled_at')." AS cancelled_at, a.expires_at <= clock_timestamp() AS expired,
             (SELECT s.status FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id
-                AND s.status NOT IN ('failed', 'cancelled', 'expired') LIMIT 1) AS attempt_status
+                AND s.status NOT IN ('failed', 'cancelled', 'expired', 'signed') LIMIT 1) AS attempt_status,
+            (SELECT f.state FROM signing_finalizations f JOIN signing_attempts s ON s.tenant_id = f.tenant_id AND s.id = f.attempt_id
+                WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id AND s.status = 'signing') AS finalization_state,
+            (SELECT s.failure_code FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id
+                AND s.status = 'failed' AND (s.failure_code LIKE 'validation\_%' OR s.failure_code LIKE 'completion\_%') ORDER BY s.id DESC LIMIT 1) AS last_failure
             FROM application_signing_requests a
             JOIN signing_requests r ON r.tenant_id = a.tenant_id AND r.id = a.request_id
             JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id
@@ -349,7 +369,7 @@ final readonly class SigningRequests
     {
         $public = [
             'id' => $row->string('id'),
-            'status' => RequestStatus::of($row->string('status'), $row->bool('expired'), $row->nullableString('attempt_status')),
+            'status' => RequestStatus::of($row->string('status'), $row->bool('expired'), $row->nullableString('attempt_status'), $row->nullableString('finalization_state'), $row->nullableString('last_failure')),
             'document_id' => $row->string('document_id'),
             'document_version_id' => $row->string('document_version_id'),
             'purpose_code' => $row->string('purpose_code'),

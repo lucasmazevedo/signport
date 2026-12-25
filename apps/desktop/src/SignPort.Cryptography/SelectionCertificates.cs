@@ -23,6 +23,13 @@ public sealed record SelectableCertificate(
     byte[] Der,
     IReadOnlyList<byte[]> Intermediates)
 {
+    /// <summary>
+    /// False when a certificate of the chain has equal subject and issuer names and this host cannot show whether it is a self-signed
+    /// root (RSA-PSS or another algorithm it does not verify): the contract says no root is released, so the certificate is never
+    /// offered for a signing selection. Identification discloses no chain and is not affected.
+    /// </summary>
+    public bool ChainDeterminate { get; init; } = true;
+
     public override string ToString() => nameof(SelectableCertificate);
 }
 
@@ -86,6 +93,7 @@ public sealed class CatalogSelectionProvider(ICertificateStore store, TimeProvid
                 continue;
             }
 
+            IReadOnlyList<byte[]> issuers = store.Chain(found);
             offered.Add(new SelectableCertificate(
                 summary.Sha256,
                 summary.Subject,
@@ -95,7 +103,10 @@ public sealed class CatalogSelectionProvider(ICertificateStore store, TimeProvid
                 summary.NotAfter,
                 summary.KeyAlgorithm,
                 found.Der,
-                SelectionChain.Intermediates(store.Chain(found))));
+                SelectionChain.Intermediates(issuers))
+            {
+                ChainDeterminate = SelectionChain.Determinate(issuers),
+            });
         }
 
         return offered;
@@ -132,6 +143,16 @@ public static class SelectionChain
 
         return kept;
     }
+
+    /// <summary>
+    /// False if any certificate of the chain might be a self-signed root that is not shown to be one here (equal names, signature
+    /// algorithm not verified). The contract omits roots, so such a chain is refused for signing rather than released with a root.
+    /// </summary>
+    public static bool Determinate(IReadOnlyList<byte[]> issuers)
+    {
+        ArgumentNullException.ThrowIfNull(issuers);
+        return issuers.All(der => !SelectionLimits.IsDer(der) || SelfSignedRoot.Classify(der) != RootKind.Undetermined);
+    }
 }
 
 /// <summary>What a certificate is for the purpose of building a signing selection's intermediates.</summary>
@@ -143,6 +164,12 @@ public enum RootKind
     /// <summary>The subject and issuer names are equal and the signature verifies under the certificate's own public key.</summary>
     SelfSigned,
 
+    /// <summary>
+    /// The names are equal but the signature algorithm is one this host does not verify (RSA-PSS, for instance): it may be a self-signed
+    /// root, so a chain holding it is not released in a signing selection.
+    /// </summary>
+    Undetermined,
+
     /// <summary>Anything else: a readable certificate that is not verified here to be self-signed (cross-certificates, rollovers, unsupported signature algorithms).</summary>
     Other,
 }
@@ -150,8 +177,9 @@ public enum RootKind
 /// <summary>
 /// The determination that a certificate is a self-signed root: the subject and issuer names are equal and the signature over the
 /// TBSCertificate verifies with the certificate's own public key, using the platform's RSA and ECDSA verification (no primitive of
-/// ours). A readable certificate that is not verified to be self-signed, including one whose signature algorithm is not verified
-/// here (RSA-PSS, for instance), is <see cref="RootKind.Other"/> and is kept: omitting is reserved for what is shown to be a root.
+/// ours). A readable certificate whose names differ, or whose signature is shown not to verify under its own key, is
+/// <see cref="RootKind.Other"/> and is kept. One with equal names whose signature algorithm is not verified here (RSA-PSS, for
+/// instance) is <see cref="RootKind.Undetermined"/>: the contract releases no root, so a chain holding it is not released for signing.
 /// </summary>
 public static class SelfSignedRoot
 {
@@ -170,7 +198,17 @@ public static class SelfSignedRoot
         {
             using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
             bool selfNamed = certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData);
-            return selfNamed && SignatureVerifies(der, certificate) ? RootKind.SelfSigned : RootKind.Other;
+            if (!selfNamed)
+            {
+                return RootKind.Other;
+            }
+
+            return Verifies(der, certificate) switch
+            {
+                Check.Verified => RootKind.SelfSigned,
+                Check.Unsupported => RootKind.Undetermined,
+                _ => RootKind.Other,
+            };
         }
         catch (CryptographicException)
         {
@@ -178,7 +216,14 @@ public static class SelfSignedRoot
         }
     }
 
-    private static bool SignatureVerifies(byte[] der, X509Certificate2 certificate)
+    private enum Check
+    {
+        Verified,
+        Failed,
+        Unsupported,
+    }
+
+    private static Check Verifies(byte[] der, X509Certificate2 certificate)
     {
         try
         {
@@ -188,39 +233,60 @@ public static class SelfSignedRoot
             byte[] signature = outer.ReadBitString(out int unusedBits);
             if (unusedBits != 0)
             {
-                return false;
+                return Check.Failed;
             }
 
             switch (algorithm)
             {
                 case RsaSha1 or RsaSha256 or RsaSha384 or RsaSha512:
-                    using (RSA? rsa = certificate.GetRSAPublicKey())
+                    using (RSA? rsa = PublicKey(certificate.GetRSAPublicKey))
                     {
-                        return rsa is not null && rsa.VerifyData(tbs.Span, signature, HashOf(algorithm), RSASignaturePadding.Pkcs1);
+                        // No usable RSA key (an RSA-PSS key, a key the platform cannot import): not shown to be anything, so Unsupported.
+                        return rsa is null
+                            ? Check.Unsupported
+                            : rsa.VerifyData(tbs.Span, signature, HashOf(algorithm), RSASignaturePadding.Pkcs1) ? Check.Verified : Check.Failed;
                     }
 
                 case EcdsaSha256 or EcdsaSha384 or EcdsaSha512:
-                    using (ECDsa? ecdsa = certificate.GetECDsaPublicKey())
+                    using (ECDsa? ecdsa = PublicKey(certificate.GetECDsaPublicKey))
                     {
-                        return ecdsa is not null && ecdsa.VerifyData(tbs.Span, signature, HashOf(algorithm), DSASignatureFormat.Rfc3279DerSequence);
+                        return ecdsa is null
+                            ? Check.Unsupported
+                            : ecdsa.VerifyData(tbs.Span, signature, HashOf(algorithm), DSASignatureFormat.Rfc3279DerSequence) ? Check.Verified : Check.Failed;
                     }
 
                 default:
-                    return false;
+                    return Check.Unsupported;
             }
         }
         catch (AsnContentException)
         {
-            return false;
+            // The loader accepted a certificate this strict DER reader cannot parse: not shown to be anything, so Unsupported.
+            return Check.Unsupported;
         }
         catch (CryptographicException)
         {
-            return false;
+            return Check.Failed;
         }
         catch (NotSupportedException)
         {
-            // A platform that cannot verify this key type (PlatformNotSupportedException included): not shown to be a root, so kept.
-            return false;
+            // A platform that cannot verify this key type (PlatformNotSupportedException included): not shown to be a root nor to be
+            // anything else, so the chain is not released for signing.
+            return Check.Unsupported;
+        }
+    }
+
+    /// <summary>The public key, or null when the platform has none of this type or cannot import it.</summary>
+    private static T? PublicKey<T>(Func<T?> get)
+        where T : class, IDisposable
+    {
+        try
+        {
+            return get();
+        }
+        catch (CryptographicException)
+        {
+            return null;
         }
     }
 

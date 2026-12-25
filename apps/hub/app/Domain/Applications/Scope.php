@@ -18,6 +18,7 @@ enum Scope: string
     case DocumentsWrite = 'documents:write';
     case RequestsRead = 'requests:read';
     case RequestsWrite = 'requests:write';
+    case ArtifactsRead = 'artifacts:read';
 
     /** @return list<self> every scope this build can grant; later milestones add the rest of the database's list */
     public static function granted(): array

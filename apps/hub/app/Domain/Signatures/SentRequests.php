@@ -13,6 +13,7 @@ use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
+use App\Domain\Finalization\ResultState;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\PublicApi\Entitlements;
 use App\Domain\PublicApi\InstallationSecrets;
@@ -41,9 +42,12 @@ final readonly class SentRequests
         ."a.expires_at <= clock_timestamp() AS expired, to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, "
         ."to_char(a.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS expires_at, "
         .'EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id '
-        ."AND s.status NOT IN ('failed', 'cancelled', 'expired')) AS active "
+        ."AND s.status NOT IN ('failed', 'cancelled', 'expired', 'signed')) AS active "
+        .', f.state AS finalization, l.status AS attempt_raw, l.failure_code AS attempt_failure '
         .'FROM application_signing_requests a '
         .'JOIN signing_requests r ON r.tenant_id = a.tenant_id AND r.id = a.request_id '
+        .'LEFT JOIN LATERAL (SELECT id, status, failure_code FROM signing_attempts WHERE tenant_id = r.tenant_id AND signing_request_id = r.id ORDER BY id DESC LIMIT 1) l ON true '
+        .'LEFT JOIN signing_finalizations f ON f.tenant_id = r.tenant_id AND f.attempt_id = l.id '
         .'JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id '
         .'JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id '
         .'WHERE a.tenant_id = ? AND a.created_by_user_id = ?';
@@ -184,6 +188,7 @@ final readonly class SentRequests
             $row->string('id'), $row->string('file_name'), $row->int('version_number'),
             Purpose::tryFrom($row->string('purpose_code'))?->label() ?? 'Assinatura', $status,
             $this->secrets->open($row->string('signer_email_sealed')), $row->string('created_at'), $row->string('expires_at'),
+            ResultState::of($row->string('status'), $status === 'expired', $row->nullableString('attempt_raw'), $row->nullableString('attempt_failure'), $row->nullableString('finalization')),
         );
     }
 

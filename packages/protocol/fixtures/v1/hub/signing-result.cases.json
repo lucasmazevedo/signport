@@ -1,0 +1,115 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/hub/public-api.schema.json#/$defs/SigningResult",
+  "description": "GET /signing-requests/{id}/result response (synthetic, sandbox).",
+  "valid": [
+    {
+      "name": "signed and valid",
+      "data": {
+        "request_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "status": "signed",
+        "environment": "sandbox",
+        "signed_document": {
+          "content_type": "application/pdf",
+          "size_bytes": 4096,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "published_at": "2026-12-20T12:00:00Z"
+        },
+        "validation_decision": "valid"
+      }
+    },
+    {
+      "name": "still validating",
+      "data": {
+        "request_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "status": "validating",
+        "environment": "sandbox",
+        "signed_document": null,
+        "validation_decision": null
+      }
+    },
+    {
+      "name": "not confirmed",
+      "data": {
+        "request_id": "0198a1c2-7b3e-7c11-8f20-5d3a9e4b6c02",
+        "status": "validation_indeterminate",
+        "environment": "sandbox",
+        "signed_document": null,
+        "validation_decision": "indeterminate"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "no extra path",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/storage_ref",
+          "value": "signed/x.pdf"
+        }
+      ],
+      "reason": "no internal reference is ever returned"
+    },
+    {
+      "name": "no live environment",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/environment",
+          "value": "live"
+        }
+      ],
+      "reason": "sandbox is the only environment"
+    },
+    {
+      "name": "signed document is a closed object",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/signed_document/path",
+          "value": "/tmp/x"
+        }
+      ],
+      "reason": "no filesystem path"
+    },
+    {
+      "name": "sha256 is lowercase hex",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/signed_document/sha256",
+          "value": "ZZ"
+        }
+      ],
+      "reason": "a digest is 64 hex characters"
+    },
+    {
+      "name": "unknown decision",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/validation_decision",
+          "value": "approved"
+        }
+      ],
+      "reason": "decision is valid, invalid or indeterminate"
+    },
+    {
+      "name": "unknown status",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/status",
+          "value": "published"
+        }
+      ],
+      "reason": "status is the public status"
+    }
+  ]
+}

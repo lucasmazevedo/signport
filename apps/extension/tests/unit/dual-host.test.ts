@@ -57,9 +57,39 @@ describe("the D1 client against the golden answers of a dual-version host", () =
   });
 
   it("never accepts a protocol 2 answer: it is an invalid response, not a result", async () => {
-    const second = dual.filter((line) => line.response.protocol === 2);
-    // Guards the loop below: the golden file has these protocol 2 answers, successes and refusals.
-    expect(second).toHaveLength(13);
+    const selection = lines("responses.selection.jsonl");
+    expect(selection).toMatchObject([
+      {
+        name: "selectCertificateUnavailable",
+        response: { protocol: 2, success: false, error: { code: "DRIVER_UNAVAILABLE" } },
+      },
+    ]);
+    const second = [...dual, ...selection].filter((line) => line.response.protocol === 2);
+    // Guards the loop below: the golden files have exactly these protocol 2 answers, successes and refusals.
+    const identifiers = second.map((line) => {
+      const response = line.response as Line["response"] & { error?: { code: string } };
+      if (!response.success) return `${line.name}:${response.error?.code}`;
+      const trusted = (response.result as { trusted?: boolean } | undefined)?.trusted;
+      return trusted === undefined ? `${line.name}:ok` : `${line.name}:ok:trusted=${trusted}`;
+    });
+    expect(identifiers.sort()).toEqual(
+      [
+        "getCapabilities:ok",
+        "getTrustStatus:ok:trusted=true",
+        "getTrustStatus:ok:trusted=false",
+        "removeTrust:INSTANCE_UNTRUSTED",
+        "removeTrust:CONSENT_DECLINED",
+        "removeTrust:ok",
+        "getTrustStatus:ok:trusted=false",
+        "removeTrust:INSTANCE_UNTRUSTED",
+        "listCertificates:DRIVER_UNAVAILABLE",
+        "signHash:DRIVER_UNAVAILABLE",
+        "getVersionInProtocol2:INVALID_MESSAGE",
+        "unknownAction:INVALID_MESSAGE",
+        "keyInRemoval:INVALID_MESSAGE",
+        "selectCertificateUnavailable:DRIVER_UNAVAILABLE",
+      ].sort(),
+    );
     expect(second.some((line) => line.response.success)).toBe(true);
     expect(second.some((line) => !line.response.success)).toBe(true);
     for (const line of second) {

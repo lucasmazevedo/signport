@@ -38,7 +38,7 @@ final readonly class ConsoleController
 
         $done = $this->credentials->progress($context->tenantId);
 
-        $requests = $this->requests->listForConsole($context->tenantId, 5);
+        $requests = $this->requests->listForConsole($context, 5);
 
         return Inertia::render('console/overview', [
             'recentRequests' => $requests,

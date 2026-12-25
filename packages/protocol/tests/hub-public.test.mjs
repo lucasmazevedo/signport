@@ -28,7 +28,7 @@ describe('Hub public API contract (MVP-3)', () => {
     expect(JSON.stringify(pub)).not.toMatch(/sessionCookie|csrfHeader|X-XSRF-TOKEN/);
   });
 
-  it('exposes exactly the milestone 3 operations, every one under /api/v1', () => {
+  it('exposes exactly the milestone 3 and 5 operations, every one under /api/v1', () => {
     expect(ops.map((o) => o.key).sort()).toEqual(
       [
         'GET /api/v1/application',
@@ -39,6 +39,9 @@ describe('Hub public API contract (MVP-3)', () => {
         'GET /api/v1/signing-requests/{request_id}',
         'POST /api/v1/signing-requests/{request_id}/cancel',
         'POST /api/v1/signing-requests/{request_id}/signing-url',
+        'GET /api/v1/signing-requests/{request_id}/result',
+        'GET /api/v1/signing-requests/{request_id}/signed-document',
+        'GET /api/v1/signing-requests/{request_id}/validation',
       ].sort(),
     );
   });
@@ -53,6 +56,9 @@ describe('Hub public API contract (MVP-3)', () => {
       'GET /api/v1/signing-requests/{request_id}': ['implemented', 'requests:read'],
       'POST /api/v1/signing-requests/{request_id}/cancel': ['implemented', 'requests:write'],
       'POST /api/v1/signing-requests/{request_id}/signing-url': ['implemented', 'requests:write'],
+      'GET /api/v1/signing-requests/{request_id}/result': ['implemented', 'artifacts:read'],
+      'GET /api/v1/signing-requests/{request_id}/signed-document': ['implemented', 'artifacts:read'],
+      'GET /api/v1/signing-requests/{request_id}/validation': ['implemented', 'artifacts:read'],
     };
     const scopes = readJson(join(ROOT, 'schemas/v1/hub/public-api.schema.json')).$defs.Scope.enum;
     for (const o of ops) {
@@ -75,6 +81,9 @@ describe('Hub public API contract (MVP-3)', () => {
       'GET /api/v1/signing-requests/{request_id}': ['200', ...common, '403'],
       'POST /api/v1/signing-requests/{request_id}/cancel': ['200', ...common, '403', '409'],
       'POST /api/v1/signing-requests/{request_id}/signing-url': ['201', ...common, '403', '409'],
+      'GET /api/v1/signing-requests/{request_id}/result': ['200', ...common, '403'],
+      'GET /api/v1/signing-requests/{request_id}/signed-document': ['200', ...common, '403', '409'],
+      'GET /api/v1/signing-requests/{request_id}/validation': ['200', ...common, '403'],
     };
     for (const o of ops) {
       expect(Object.keys(o.op.responses).sort(), o.key).toEqual([...expected[o.key]].sort());
@@ -134,7 +143,7 @@ describe('Hub public API contract (MVP-3)', () => {
     for (const o of ops) {
       for (const [status, r] of Object.entries(o.op.responses)) {
         if (status === '201' || (status === '200' && o.method === 'get')) {
-          expect(r.headers?.['Cache-Control'], `${o.key} ${status}`).toEqual({ $ref: '#/components/headers/NoStore' });
+          expect(['#/components/headers/NoStore', '#/components/headers/PrivateNoStore'], `${o.key} ${status}`).toContain(r.headers?.['Cache-Control']?.$ref);
         }
       }
     }

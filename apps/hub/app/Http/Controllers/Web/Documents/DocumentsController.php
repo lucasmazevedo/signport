@@ -121,7 +121,7 @@ final readonly class DocumentsController
         return [
             ...self::summary($detail->document),
             'versions' => array_map(static fn ($v): array => ['number' => $v->number, 'sizeBytes' => $v->sizeBytes, 'sha256' => $v->sha256, 'createdAt' => $v->createdAt], $detail->versions),
-            'requests' => array_map(static fn ($r): array => ['version' => $r->versionNumber, 'status' => $r->status], $detail->requests),
+            'requests' => array_map(static fn ($r): array => ['id' => $r->id, 'version' => $r->versionNumber, 'status' => $r->status, 'signed' => $r->signed], $detail->requests),
         ];
     }
 }

@@ -38,6 +38,7 @@ const row = (over: Partial<SignatureRow> = {}): SignatureRow => ({
   attemptId: null,
   resultReceived: false,
   returnUrl: null,
+  resultState: "awaiting_signature",
   ...over,
 });
 
@@ -55,6 +56,42 @@ beforeEach(() => {
 });
 afterEach(() => {
   document.body.innerHTML = "";
+});
+
+describe("signatures list filters", () => {
+  const rows = [
+    row({ id: "a", name: "a.pdf", resultState: "awaiting_signature" }),
+    row({ id: "b", name: "b.pdf", status: "closed", resultState: "signed" }),
+    row({ id: "c", name: "c.pdf", resultState: "validating" }),
+    row({ id: "d", name: "d.pdf", resultState: "invalid" }),
+    row({ id: "e", name: "e.pdf", status: "cancelled", resultState: "cancelled" }),
+  ];
+
+  it("names the seven categories and counts them", () => {
+    render(<Index pending={[rows[0] as SignatureRow]} history={rows.slice(1)} sent={[]} />);
+    for (const name of [
+      "Pendentes (1)",
+      "Enviadas (0)",
+      "Em processamento (1)",
+      "Concluídas (1)",
+      "Canceladas (1)",
+      "Expiradas (0)",
+      "Com problema (1)",
+    ]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    }
+  });
+
+  it("shows only the chosen category, in words, and says when it is empty", async () => {
+    render(<Index pending={[rows[0] as SignatureRow]} history={rows.slice(1)} sent={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: /Com problema/ }));
+    expect(screen.getByText("d.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("a.pdf")).toBeNull();
+    expect(screen.getByText("Assinatura inválida")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Expiradas/ }));
+    expect(screen.getByText("Nenhuma assinatura nesta categoria.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Expiradas/ })).toHaveAttribute("aria-pressed", "true");
+  });
 });
 
 describe("signatures list", () => {

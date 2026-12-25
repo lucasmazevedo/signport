@@ -58,6 +58,14 @@ export default function Sent({ request }: { request: SentRow }) {
       ) : null}
       <Alert tone="notice" className="mb-6">
         <strong className="font-medium">{d.nextTitle}.</strong> {next ?? s.nextClosed}
+        {request.status !== "awaiting_signer" ? (
+          <Link
+            className="mt-2 block font-medium text-brand underline underline-offset-2"
+            href={`${base}/assinaturas/${request.id}/resultado`}
+          >
+            {t.result.openResult}
+          </Link>
+        ) : null}
       </Alert>
 
       {request.status === "awaiting_signer" ? (

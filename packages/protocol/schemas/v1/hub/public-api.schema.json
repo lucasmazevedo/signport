@@ -5,13 +5,14 @@
   "description": "Request and response bodies of openapi/hub-public.v1.yaml. These are the public DTOs of the integration API; they are not the internal Engine DTOs and not the local authorization bodies. Every object is closed. Sandbox is the only environment. Which operations are implemented is stated in the OpenAPI document (x-signport-availability), not here.",
   "$defs": {
     "Scope": {
-      "description": "What a credential may do. A route requires exactly one scope. `documents:*` and `requests:*` belong to milestone 3; `artifacts:read` and `webhooks:manage` are added by a later milestone, additively. No scope allows consent, starting an attempt, obtaining or consuming a local authorization, delivering a result or reaching the Engine: those are never API operations.",
+      "description": "What a credential may do. A route requires exactly one scope. `documents:*` and `requests:*` belong to milestone 3; `artifacts:read` (the result, the signed document and the validation summary of the application's own requests) is added by milestone 5, additively; `webhooks:manage` is added by a later milestone. No scope allows consent, starting an attempt, obtaining or consuming a local authorization, delivering a result or reaching the Engine: those are never API operations.",
       "type": "string",
       "enum": [
         "documents:read",
         "documents:write",
         "requests:read",
-        "requests:write"
+        "requests:write",
+        "artifacts:read"
       ]
     },
     "Environment": {
@@ -459,6 +460,184 @@
           "const": true
         }
       }
+    },
+    "SignedDocument": {
+      "description": "The signed derivative of a request, present only when it was published after a valid validation. It never replaces the original document version, which is unchanged. Download it with `GET /signing-requests/{request_id}/signed-document`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "content_type",
+        "size_bytes",
+        "sha256",
+        "published_at"
+      ],
+      "properties": {
+        "content_type": {
+          "const": "application/pdf"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "$ref": "../common.schema.json#/$defs/Sha256Hex"
+        },
+        "published_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "ValidationSummary": {
+      "description": "What the Engine reported about the signature of a request, as recorded by the Hub. A sandbox result: it says nothing about legal validity, ICP-Brasil conformity or operational approval. Contains no certificate, no signature bytes, no path and no personal data.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision",
+        "validated_at",
+        "signature_valid",
+        "certificate_bound",
+        "policy_passed",
+        "dimensions",
+        "reason_codes"
+      ],
+      "properties": {
+        "decision": {
+          "description": "`null` while the Engine has not decided.",
+          "enum": [
+            "valid",
+            "invalid",
+            "indeterminate",
+            null
+          ]
+        },
+        "validated_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "signature_valid": {
+          "type": "boolean"
+        },
+        "certificate_bound": {
+          "type": "boolean"
+        },
+        "policy_passed": {
+          "type": "boolean"
+        },
+        "dimensions": {
+          "description": "One outcome per dimension the Engine reported. A dimension it did not report is absent.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "integrity": {
+              "$ref": "#/$defs/ValidationOutcome"
+            },
+            "signature": {
+              "$ref": "#/$defs/ValidationOutcome"
+            },
+            "certificate": {
+              "$ref": "#/$defs/ValidationOutcome"
+            },
+            "chain": {
+              "$ref": "#/$defs/ValidationOutcome"
+            },
+            "revocation": {
+              "$ref": "#/$defs/ValidationOutcome"
+            },
+            "policy": {
+              "$ref": "#/$defs/ValidationOutcome"
+            }
+          }
+        },
+        "reason_codes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9_]{1,64}$"
+          }
+        }
+      }
+    },
+    "SigningResult": {
+      "description": "The outcome of one signing request of the calling application. `signed_document` is non-null only for `status = signed`; for `failed`, `validation_indeterminate`, `cancelled` and `expired` there is no signed document.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "status",
+        "environment",
+        "signed_document",
+        "validation_decision"
+      ],
+      "properties": {
+        "request_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "status": {
+          "$ref": "#/$defs/PublicStatus"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment"
+        },
+        "signed_document": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/SignedDocument"
+            }
+          ]
+        },
+        "validation_decision": {
+          "enum": [
+            "valid",
+            "invalid",
+            "indeterminate",
+            null
+          ]
+        }
+      }
+    },
+    "SigningValidation": {
+      "description": "The validation summary of one signing request of the calling application. `validation` is null until the Engine has reported.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "status",
+        "environment",
+        "validation"
+      ],
+      "properties": {
+        "request_id": {
+          "$ref": "../common.schema.json#/$defs/Uuid"
+        },
+        "status": {
+          "$ref": "#/$defs/PublicStatus"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment"
+        },
+        "validation": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ValidationSummary"
+            }
+          ]
+        }
+      }
+    },
+    "ValidationOutcome": {
+      "description": "`passed`, `failed`, `indeterminate` (the Engine could not decide) or `not_checked`.",
+      "enum": [
+        "passed",
+        "failed",
+        "indeterminate",
+        "not_checked"
+      ]
     }
   }
 }

@@ -121,6 +121,6 @@ final readonly class SentRequestsController
     public static function row(OutgoingRequest $r): array
     {
         return ['id' => $r->id, 'name' => $r->fileName, 'version' => $r->versionNumber, 'purpose' => $r->purpose, 'status' => $r->status,
-            'signerEmail' => $r->signerEmail, 'createdAt' => $r->createdAt, 'expiresAt' => $r->expiresAt];
+            'signerEmail' => $r->signerEmail, 'createdAt' => $r->createdAt, 'expiresAt' => $r->expiresAt, 'resultState' => $r->resultState];
     }
 }

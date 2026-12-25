@@ -130,11 +130,13 @@ export function PdfViewer({
 
   if (state.status === "failed") {
     const message =
-      state.kind === "password"
-        ? [t.documents.viewer.passwordTitle, t.documents.viewer.passwordBody]
-        : state.kind === "unavailable"
-          ? [t.documents.viewer.unavailableTitle, t.documents.viewer.unavailableBody]
-          : [t.documents.viewer.failedTitle, t.documents.viewer.failedBody];
+      state.kind === "limited"
+        ? [t.documents.viewer.limitedTitle, t.documents.viewer.limitedBody]
+        : state.kind === "password"
+          ? [t.documents.viewer.passwordTitle, t.documents.viewer.passwordBody]
+          : state.kind === "unavailable"
+            ? [t.documents.viewer.unavailableTitle, t.documents.viewer.unavailableBody]
+            : [t.documents.viewer.failedTitle, t.documents.viewer.failedBody];
     return (
       <div
         role="alert"
@@ -145,7 +147,7 @@ export function PdfViewer({
         </span>
         <h2 className="text-base font-semibold">{message[0]}</h2>
         <p className="mt-1 max-w-md text-ink-muted">{message[1]}</p>
-        {state.kind === "unavailable" ? null : (
+        {state.kind === "unavailable" || state.kind === "limited" ? null : (
           <Button asChild className="mt-5">
             <a href={downloadHref}>
               <Download aria-hidden className="size-4" />

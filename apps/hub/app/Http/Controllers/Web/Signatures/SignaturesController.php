@@ -123,7 +123,7 @@ final readonly class SignaturesController
             'id' => $r->id, 'name' => $r->fileName, 'version' => $r->versionNumber, 'sizeBytes' => $r->sizeBytes,
             'purpose' => $r->purpose, 'status' => $r->status, 'own' => $r->ownDocument, 'versionAt' => $r->versionAt,
             'expiresAt' => $r->expiresAt, 'attempt' => $r->attempt, 'attemptId' => $r->attemptId,
-            'resultReceived' => $r->resultReceived, 'returnUrl' => $r->returnUrl,
+            'resultReceived' => $r->resultReceived, 'returnUrl' => $r->returnUrl, 'resultState' => $r->resultState,
         ];
     }
 }

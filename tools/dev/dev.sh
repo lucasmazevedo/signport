@@ -126,7 +126,7 @@ init() {
   say "PostgreSQL 18 (home $home_dir)"
   "$here/pg18.sh" setup
   umask 077
-  for dir in keyring recovery sealing hmac documents; do mkdir -p "$home_dir/$dir"; done
+  for dir in keyring recovery sealing hmac documents signed; do mkdir -p "$home_dir/$dir"; done
   cp "$hub/.env.example" "$hub/.env"
   env_dir="$hub/.env"
   while IFS='=' read -r key value; do set_env "$env_dir" "$key" "$value"; done < <("$here/pg18.sh" env)
@@ -143,6 +143,7 @@ init() {
   set_env "$env_dir" SIGNPORT_RESPONSE_SEALING_KEYRING_DIR "$home_dir/sealing"
   set_env "$env_dir" SIGNPORT_IDEMPOTENCY_HMAC_KEYRING_DIR "$home_dir/hmac"
   set_env "$env_dir" SIGNPORT_DOCUMENT_STORAGE_DIR "$home_dir/documents"
+  set_env "$env_dir" SIGNPORT_SIGNED_STORAGE_DIR "$home_dir/signed"
   set_env "$env_dir" MAIL_PORT "$smtp_port"
   set_env "$env_dir" SESSION_DRIVER signport
   set_env "$env_dir" CACHE_STORE file

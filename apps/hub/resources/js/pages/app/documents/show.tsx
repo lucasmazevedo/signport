@@ -202,10 +202,35 @@ export default function DocumentShow({ document: doc, viewing, canArchive, limit
               <p className="text-sm text-ink-muted">{d.requestsEmpty}</p>
             ) : (
               <ul className="divide-y divide-line rounded-panel border border-line bg-surface text-sm">
-                {doc.requests.map((r, i) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: rows have no stable id of their own on this page
-                  <li key={i} className="px-3 py-2">
-                    {d.requestRow(r.version, d.requestStatus[r.status] ?? r.status)}
+                {doc.requests.map((r) => (
+                  <li key={r.id} className="px-3 py-2">
+                    <p>{d.requestRow(r.version, d.requestStatus[r.status] ?? r.status)}</p>
+                    <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                      <Link
+                        className="font-medium text-brand underline underline-offset-2"
+                        href={`${base}/assinaturas/${r.id}/resultado`}
+                      >
+                        {d.viewResult}
+                      </Link>
+                      {r.signed ? (
+                        <>
+                          <Link
+                            className="font-medium text-brand underline underline-offset-2"
+                            href={`${base}/assinaturas/${r.id}/resultado#assinado`}
+                          >
+                            {d.viewSigned}
+                          </Link>
+                          <a
+                            className="font-medium text-brand underline underline-offset-2"
+                            href={`${base}/assinaturas/${r.id}/assinado`}
+                            download
+                          >
+                            {d.downloadSigned}
+                          </a>
+                        </>
+                      ) : null}
+                    </p>
+                    {r.signed ? <p className="mt-1 text-xs text-ink-muted">{d.signedNote}</p> : null}
                   </li>
                 ))}
               </ul>

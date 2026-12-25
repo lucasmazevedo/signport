@@ -127,6 +127,8 @@ def make_end_entity(
     crl_dp: bool = True,
     eku: tuple[x509.ObjectIdentifier, ...] | None = None,
     eku_critical: bool = False,
+    holder_oid: x509.ObjectIdentifier = ICP_HOLDER_OID,
+    holder_value: bytes = SYNTHETIC_HOLDER_VALUE,
 ) -> Issued:
     key = new_key(bits)
     builder = (
@@ -145,7 +147,7 @@ def make_end_entity(
             critical=True,
         )
         .add_extension(
-            x509.SubjectAlternativeName([x509.OtherName(ICP_HOLDER_OID, SYNTHETIC_HOLDER_VALUE)]),
+            x509.SubjectAlternativeName([x509.OtherName(holder_oid, holder_value)]),
             critical=False,
         )
         .add_extension(subject_key_id(key), critical=False)

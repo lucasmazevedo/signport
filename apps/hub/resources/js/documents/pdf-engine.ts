@@ -20,7 +20,7 @@ export const MAX_DOCUMENT_BYTES = 21 * 1024 * 1024;
 export const MIN_ZOOM = 0.5;
 export const MAX_ZOOM = 3;
 
-export type OpenFailure = "password" | "unavailable" | "unreadable";
+export type OpenFailure = "limited" | "password" | "unavailable" | "unreadable";
 
 export class OpenError extends Error {
   constructor(readonly kind: OpenFailure) {
@@ -62,6 +62,7 @@ export async function openDocument(href: string, signal: AbortSignal): Promise<P
     if (signal.aborted) throw error;
     throw new OpenError("unavailable");
   }
+  if (response.status === 429) throw new OpenError("limited");
   if (response.status === 503) throw new OpenError("unavailable");
   if (!response.ok || !/^application\/pdf/.test(response.headers.get("Content-Type") ?? ""))
     throw new OpenError("unreadable");
