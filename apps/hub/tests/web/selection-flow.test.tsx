@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignatureRow } from "@/documents/types";
 import type { SharedProps } from "@/lib/types";
 import type { SelectionMaterial } from "@/signatures/selection-bridge";
-import type { SelectionGrant } from "@/signatures/selection-flow";
+import type { LabSelectionDependencies, SelectionGrant } from "@/signatures/selection-flow";
 
 let shared: SharedProps;
 
@@ -76,17 +76,20 @@ function fakeWindow(origin = ORIGIN) {
   return { target, posted, listeners, emit };
 }
 
-function laboratory(over: Partial<SelectionGrant> = {}) {
+type Recover = NonNullable<LabSelectionDependencies["recover"]>;
+type Recovered = Awaited<ReturnType<Recover>>;
+
+function laboratory(over: Partial<SelectionGrant> = {}, recover?: Recover) {
   const page = fakeWindow();
   const submit = vi.fn<(material: SelectionMaterial, signal: AbortSignal) => Promise<"accepted" | "refused">>(
     async () => "accepted",
   );
-  const authorize = vi.fn(async (_requestId: string, _signal: AbortSignal) => ({
+  const authorize = vi.fn<LabSelectionDependencies["authorize"]>(async () => ({
     authorization: JWS,
     submit,
     ...over,
   }));
-  const dependencies = { window: page.target, authorize };
+  const dependencies = { window: page.target, authorize, recover };
   const view = (request: SignatureRow = row()) => (
     <LabSigningSelection.Provider value={dependencies}>
       <Show request={request} timeline={[]} />
@@ -341,6 +344,112 @@ describe("laboratory certificate selection", () => {
     render(lab.view());
     expect(screen.queryByRole("button", { name: "Verificar conexão" })).toBeNull();
     expect(lab.posted).toHaveLength(0);
+  });
+
+  it("issues nothing until the service confirms the request is clear", async () => {
+    let confirm: (state: Recovered) => void = () => {};
+    const recover = vi.fn<Recover>(
+      () =>
+        new Promise((done) => {
+          confirm = done;
+        }),
+    );
+    const lab = laboratory({}, recover);
+    render(lab.view());
+    expect(recover).toHaveBeenCalledWith(row().id, expect.any(AbortSignal));
+    expect(shown()).toContain("Consultando");
+    await toSelecting(lab);
+    expect(lab.authorize).not.toHaveBeenCalled();
+    await act(async () => confirm("clear"));
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an accepted selection closed", async () => {
+    const lab = laboratory({}, async () => "accepted");
+    render(lab.view());
+    await toSelecting(lab);
+    expect(shown()).toContain("Nada foi assinado");
+    expect(screen.queryByRole("button", { name: "Consultar novamente" })).toBeNull();
+    expect(lab.authorize).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Recover]>([
+    ["is pending", async () => "uncertain"],
+    ["is a strange value", async () => "done" as unknown as Recovered],
+    ["fails", () => Promise.reject(new Error("synthetic"))],
+    ["never arrives", () => new Promise(() => {})],
+  ])("stays blocked when the answer %s, until a later query says clear", async (_, first) => {
+    const recover = vi.fn<Recover>(async () => "clear").mockImplementationOnce(first);
+    const lab = laboratory({}, recover);
+    render(lab.view());
+    await detect(lab);
+    await wait(HUB_TIMEOUT_MS);
+    expect(shown()).toContain("Não sabemos");
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    expect(lab.authorize).not.toHaveBeenCalled();
+    fireEvent.click(button("Consultar novamente"));
+    await flush();
+    expect(shown()).toBe("");
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it("learns after an uncertain hand over that it was accepted, without sending again", async () => {
+    const submit = vi.fn<SelectionGrant["submit"]>(() => Promise.reject(new Error("synthetic")));
+    const recover = vi.fn<Recover>(async () => "accepted").mockImplementationOnce(async () => "clear");
+    const lab = laboratory({ submit }, recover);
+    render(lab.view());
+    await toSelecting(lab);
+    await answer(lab);
+    expect(shown()).toContain("Não sabemos");
+    fireEvent.click(button("Consultar novamente"));
+    await flush();
+    expect(shown()).toContain("Nada foi assinado");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores the answer about a request that was left", async () => {
+    const pending: { signal: AbortSignal; confirm: (state: Recovered) => void }[] = [];
+    const recover = vi.fn<Recover>(
+      (_, signal) =>
+        new Promise((confirm) => {
+          pending.push({ signal, confirm });
+        }),
+    );
+    const lab = laboratory({}, recover);
+    const rendered = render(lab.view());
+    const other = "0190a000-0000-7000-8000-0000000000dd";
+    rendered.rerender(lab.view(row({ id: other })));
+    expect(pending[0]?.signal.aborted).toBe(true);
+    expect(recover).toHaveBeenLastCalledWith(other, expect.any(AbortSignal));
+    await act(async () => pending[0]?.confirm("accepted"));
+    expect(shown()).toContain("Consultando");
+    rendered.unmount();
+    expect(pending[1]?.signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("posts nothing when the authorization arrives after cancel", async () => {
+    let issue: (grant: SelectionGrant) => void = () => {};
+    const lab = laboratory();
+    lab.authorize.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          issue = done;
+        }),
+    );
+    render(lab.view());
+    await toSelecting(lab);
+    fireEvent.click(button("Cancelar espera"));
+    await act(async () => issue({ authorization: JWS, submit: lab.submit }));
+    await flush();
+    expect(lab.posted.map((p) => p.message.operation)).toEqual(["detect"]);
+    expect(shown()).toContain("Espera cancelada");
   });
 
   it("is provided by no production source", () => {

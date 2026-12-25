@@ -27,6 +27,8 @@ export type SelectionGrant = {
 export type LabSelectionDependencies = {
   window: BridgeWindow;
   authorize: (requestId: string, signal: AbortSignal) => Promise<SelectionGrant>;
+  /** What the service confirms about an earlier selection of the request. Only "clear" allows a new issuance. */
+  recover?: (requestId: string, signal: AbortSignal) => Promise<"accepted" | "clear" | "uncertain">;
 };
 
 /** The laboratory integration. No production code provides it: only trusted test code may. */
@@ -34,6 +36,7 @@ export const LabSigningSelection = createContext<LabSelectionDependencies | null
 
 type Phase =
   | "idle"
+  | "recovering"
   | "authorizing"
   | "selecting"
   | "submitting"
@@ -85,10 +88,10 @@ export function LabSelectionPanel({ lab, requestId }: { lab: LabSelectionDepende
   const d = t.signatures.detail.selection;
   const bridge = useMemo(() => createWindowBridge(lab.window), [lab.window]);
   const [ready, setReady] = useState(false);
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<Phase>(lab.recover ? "recovering" : "idle");
   const active = useRef<AbortController | null>(null);
-  // Set once something was handed to the Hub; only a definite refusal releases it. Nothing is ever sent again.
-  const handed = useRef(false);
+  // Set while the service may hold a selection: only its definite refusal or "clear" releases it. Nothing is sent again.
+  const handed = useRef(lab.recover !== undefined);
   const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(
@@ -99,6 +102,30 @@ export function LabSelectionPanel({ lab, requestId }: { lab: LabSelectionDepende
     },
     [],
   );
+
+  const consult = async () => {
+    if (!lab.recover || active.current) return;
+    const run = new AbortController();
+    active.current = run;
+    handed.current = true;
+    setPhase("recovering");
+    let state: unknown;
+    try {
+      state = await bounded(run.signal, HUB_TIMEOUT_MS, async (signal) => lab.recover?.(requestId, signal));
+    } catch {
+      state = "uncertain";
+    }
+    if (active.current !== run) return;
+    active.current = null;
+    handed.current = state !== "clear";
+    setPhase(state === "accepted" ? "accepted" : state === "clear" ? "idle" : "uncertain");
+  };
+
+  // The panel is keyed by request ID. Re-rendering must never restart the initial lookup.
+  const initialConsult = useRef(consult);
+  useEffect(() => {
+    void initialConsult.current();
+  }, []);
 
   const select = async () => {
     if (!ready || active.current || handed.current) return;
@@ -139,7 +166,7 @@ export function LabSelectionPanel({ lab, requestId }: { lab: LabSelectionDepende
     trigger.current?.focus();
   };
 
-  const busy = phase === "authorizing" || phase === "selecting" || phase === "submitting";
+  const busy = phase === "recovering" || phase === "authorizing" || phase === "selecting" || phase === "submitting";
   const locked = phase === "accepted" || phase === "uncertain";
 
   return (
@@ -163,6 +190,16 @@ export function LabSelectionPanel({ lab, requestId }: { lab: LabSelectionDepende
             {phase === "authorizing" || phase === "selecting" ? (
               <Button variant="ghost" onClick={cancel}>
                 {d.cancel}
+              </Button>
+            ) : null}
+            {lab.recover && (phase === "uncertain" || phase === "recovering") ? (
+              <Button
+                variant="secondary"
+                className="aria-disabled:opacity-60"
+                aria-disabled={phase === "recovering"}
+                onClick={consult}
+              >
+                {d.retry}
               </Button>
             ) : null}
           </div>

@@ -325,6 +325,8 @@ export const t = {
         timeout: "Sem resposta no tempo esperado. Nenhum certificado foi enviado.",
         failed: "Não foi possível preparar ou receber a seleção. Nenhum certificado foi enviado.",
         cancelled: "Espera cancelada. Se a janela do aplicativo continuar aberta, feche-a.",
+        recovering: "Consultando o estado da seleção…",
+        retry: "Consultar novamente",
         uncertain:
           "Não sabemos se o certificado foi recebido. Ele não será enviado de novo; recarregue a página para consultar a solicitação.",
       },
