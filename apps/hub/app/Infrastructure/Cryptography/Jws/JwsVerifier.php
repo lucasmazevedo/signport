@@ -83,7 +83,8 @@ final readonly class JwsVerifier
         return new VerifiedJws($kid, $payload, $this->claims($claims));
     }
 
-    private function parse(#[SensitiveParameter] string $bytes, JwsRejection $onFailure): mixed
+    /** @internal the strict parsing shared by the typed verifiers; it decides nothing about a token's type */
+    public static function parse(#[SensitiveParameter] string $bytes, JwsRejection $onFailure): mixed
     {
         try {
             return StrictJson::decode($bytes, JsonProfile::authorization());
@@ -92,7 +93,8 @@ final readonly class JwsVerifier
         }
     }
 
-    private function signatureValid(#[SensitiveParameter] string $signature, #[SensitiveParameter] string $signingInput, Es256PublicKey $key): bool
+    /** @internal the ES256 R||S check shared by the typed verifiers */
+    public static function signatureValid(#[SensitiveParameter] string $signature, #[SensitiveParameter] string $signingInput, Es256PublicKey $key): bool
     {
         if ($signature === '' || $signingInput === '' || $key->pem === '') {
             return false;
