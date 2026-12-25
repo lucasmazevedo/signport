@@ -99,6 +99,22 @@ final readonly class StartAttempt
         if ($installation->string('service_state') !== 'serving') {
             throw DomainRefused::unavailable('the installation is recovering');
         }
+        // Issuance takes FOR NO KEY UPDATE on this same request. Under our share lock a new
+        // selection cannot race the decision to reserve. Legacy requests have no selection history.
+        $selection = $this->database->selectOne(
+            'SELECT 1 FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ?',
+            [$actor->tenantId, $requestId],
+        );
+        if ($selection !== null) {
+            $this->database->selectOne(
+                'SELECT 1 FROM selection_authorizations a '
+                .'JOIN selection_receipts r USING (tenant_id, signing_request_id, jti) '
+                .'JOIN installation i ON i.instance_id = a.instance_id AND i.restore_epoch = a.restore_epoch AND i.issuer_origin = a.origin '
+                ."WHERE a.tenant_id = ? AND a.signing_request_id = ? AND a.status = 'accepted' "
+                .'AND a.origin = ? AND r.certificate_sha256 = ?',
+                [$actor->tenantId, $requestId, $origin, $certificateSha256],
+            ) ?? throw DomainRefused::conflict('the selection does not authorize this certificate');
+        }
         if ($this->incidents->globalGateClosed()) {
             throw DomainRefused::unavailable('an Engine integrity incident is open');
         }
