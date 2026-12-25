@@ -179,7 +179,10 @@ it('lets the signer withdraw, and stops serving the document afterwards', functi
 it('never says a request was cancelled when it had already been closed', function (): void {
     $request = sgInvite();
     sgSignIn('bia@example.test');
+    // `closed` is only reachable through a signed attempt (MVP-5); the state is placed here without the guard.
+    DB::unprepared('ALTER TABLE signing_requests DISABLE TRIGGER USER');
     DB::table('signing_requests')->where('id', $request)->update(['status' => 'closed']);
+    DB::unprepared('ALTER TABLE signing_requests ENABLE TRIGGER USER');
     $response = sg('POST', "/assinaturas/$request/cancelar");
     expect($response->getStatusCode())->toBe(303)
         ->and(DB::table('signing_requests')->where('id', $request)->value('status'))->toBe('closed')

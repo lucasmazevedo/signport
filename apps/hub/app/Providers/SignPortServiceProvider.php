@@ -13,6 +13,10 @@ use App\Domain\Audit\AuditRecorder;
 use App\Domain\Documents\ApplicationDocumentPolicy;
 use App\Domain\Engine\EngineObservations;
 use App\Domain\Engine\EngineTiming;
+use App\Domain\Finalization\FinalizationEngine;
+use App\Domain\Finalization\HolderPolicy;
+use App\Domain\Finalization\UnconfiguredFinalizationEngine;
+use App\Domain\Finalization\UnimplementedHolderPolicy;
 use App\Domain\Installation\IdentityConfiguration;
 use App\Domain\Installation\IdentityUnavailable;
 use App\Domain\Installation\InstallationGate;
@@ -46,6 +50,7 @@ use App\Infrastructure\Mail\InvitationMailHandler;
 use App\Infrastructure\Outbox\Outbox;
 use App\Infrastructure\Outbox\OutboxWorker;
 use App\Infrastructure\Storage\OriginalStorage;
+use App\Infrastructure\Storage\SignedArtifactStorage;
 use Closure;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Mail\Mailer;
@@ -91,6 +96,18 @@ final class SignPortServiceProvider extends ServiceProvider
 
         $this->app->bind(OriginalStorage::class, fn (): OriginalStorage => new OriginalStorage(
             $this->path('document_storage_dir'),
+            $this->repository(),
+            config()->integer('signport.max_document_bytes'),
+        ));
+
+        $this->app->bind(FinalizationEngine::class, UnconfiguredFinalizationEngine::class);
+        $this->app->bind(HolderPolicy::class, UnimplementedHolderPolicy::class);
+
+        // MVP-5: the Hub's private copy of signed artifacts. The Engine reads and writes only the shared directory; this
+        // one is the Hub's alone. The Engine's exported artifacts are read from where the Engine writes them.
+        $this->app->bind(SignedArtifactStorage::class, fn (): SignedArtifactStorage => new SignedArtifactStorage(
+            $this->path('signed_storage_dir'),
+            $this->path('engine_artifact_dir') ?? $this->path('document_storage_dir'),
             $this->repository(),
             config()->integer('signport.max_document_bytes'),
         ));

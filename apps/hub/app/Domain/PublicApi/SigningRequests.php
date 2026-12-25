@@ -307,7 +307,7 @@ final readonly class SigningRequests
         }
         // Once the signer is at work, the application cannot interrupt: the attempt ends by itself.
         if ($this->database->selectOne(
-            "SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? AND status NOT IN ('failed', 'cancelled', 'expired') LIMIT 1",
+            "SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? AND status NOT IN ('failed', 'cancelled', 'expired', 'signed') LIMIT 1",
             [$tenantId, $requestId],
         ) !== null) {
             throw DomainRefused::conflict('the request is being signed');
@@ -336,7 +336,11 @@ final readonly class SigningRequests
             '.sprintf(self::TIME, 'a.created_at').' AS created_at, '.sprintf(self::TIME, 'a.expires_at').' AS expires_at,
             '.sprintf(self::TIME, 'a.cancelled_at')." AS cancelled_at, a.expires_at <= clock_timestamp() AS expired,
             (SELECT s.status FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id
-                AND s.status NOT IN ('failed', 'cancelled', 'expired') LIMIT 1) AS attempt_status
+                AND s.status NOT IN ('failed', 'cancelled', 'expired', 'signed') LIMIT 1) AS attempt_status,
+            (SELECT f.state FROM signing_finalizations f JOIN signing_attempts s ON s.tenant_id = f.tenant_id AND s.id = f.attempt_id
+                WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id AND s.status = 'signing') AS finalization_state,
+            (SELECT s.failure_code FROM signing_attempts s WHERE s.tenant_id = r.tenant_id AND s.signing_request_id = r.id
+                AND s.status = 'failed' AND (s.failure_code LIKE 'validation\_%' OR s.failure_code LIKE 'completion\_%') ORDER BY s.id DESC LIMIT 1) AS last_failure
             FROM application_signing_requests a
             JOIN signing_requests r ON r.tenant_id = a.tenant_id AND r.id = a.request_id
             JOIN document_versions v ON v.tenant_id = r.tenant_id AND v.id = r.document_version_id
@@ -349,7 +353,7 @@ final readonly class SigningRequests
     {
         $public = [
             'id' => $row->string('id'),
-            'status' => RequestStatus::of($row->string('status'), $row->bool('expired'), $row->nullableString('attempt_status')),
+            'status' => RequestStatus::of($row->string('status'), $row->bool('expired'), $row->nullableString('attempt_status'), $row->nullableString('finalization_state'), $row->nullableString('last_failure')),
             'document_id' => $row->string('document_id'),
             'document_version_id' => $row->string('document_version_id'),
             'purpose_code' => $row->string('purpose_code'),

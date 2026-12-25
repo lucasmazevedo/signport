@@ -520,7 +520,8 @@ $mutations = [
     [$workflow, "if (\$state->bool('ambiguous')) {", 'if (false) {', $journeyTests],
     [$workflow, "if (\$state->bool('expired') && ! \$state->bool('active')) {", 'if (false) {', $invitationTests],
     [$startAttempt, 'least(t0 + make_interval(secs => ?), ', 'greatest(t0 + make_interval(secs => ?), ', $journeyTests],
-    [$entitlements, "                       AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = u.tenant_id AND s.signing_request_id = u.request_id\n                           AND s.status NOT IN ('failed', 'cancelled', 'expired'))\",", '",', ['tests/Integration/InvitationRaceTest.php']],
+    // The candidate query's own NOT EXISTS is a pre-filter: the locked re-check below it and the database refuse alike (equivalent).
+    [$entitlements, 'if ($held !== null) {', 'if (false) {', ['tests/Integration/InvitationRaceTest.php']],
     [$admission, "\$state->string('status') !== 'signing' => 'attempt_not_signing',", '', $journeyTests],
     [$admission, "\$state->bool('integrity_hold') => 'integrity_hold',", '', $journeyTests],
     // Not mutated: the attempt's restore_epoch arm. The consumed authorization carries the same epoch and refuses alike (equivalent).
@@ -737,6 +738,47 @@ $mutations = array_merge($mutations, [
     [$surface, "config(['session.cookie' => \$this->surfaces->cookieName(\$surface)]);", '', $accountsHttp],
     [$webUser, '$session->get(self::SURFACE) === SelectSurface::of($request)', 'true', $accountsHttp],
     [$credentials, 'strlen($password) > self::MAX_PASSWORD_BYTES', 'false', ['tests/Unit/CredentialsTest.php']],
+]);
+
+// MVP-5 part A: finalization, publication and the private copy of the signed file.
+$finalizer = 'app/Domain/Finalization/Finalizer.php';
+$publication = 'app/Domain/Finalization/Publication.php';
+$holderPolicy = 'app/Domain/Finalization/UnimplementedHolderPolicy.php';
+$signedStorage = 'app/Infrastructure/Storage/SignedArtifactStorage.php';
+$finalizationTests = ['tests/Integration/FinalizationTest.php'];
+$signedStorageTests = ['tests/Integration/SignedArtifactStorageTest.php'];
+$mutations = array_merge($mutations, [
+    [$finalizer, "'invalid' => \$this->failAttempt(\$work, 'validation_invalid', AuditEvent::SignatureValidated),", "'invalid' => \$this->publish(\$work, \$state),", $finalizationTests],
+    [$finalizer, 'private const int MAX_VALIDATION_ROUNDS = 3;', 'private const int MAX_VALIDATION_ROUNDS = 30;', $finalizationTests],
+    // A late inconclusive report must be held on the pass that reads it.
+    [$finalizer, "private function another(Work \$work, Row \$state): bool\n    {\n        if (\$this->expired(\$work)) {", "private function another(Work \$work, Row \$state): bool\n    {\n        if (false) {", $finalizationTests],
+    [$finalizer, "if (\$state->bool('past_deadline') && \$state->string('state') !== 'validating') {", 'if (false) {', $finalizationTests],
+    [$finalizer, 'if ($verdict === HolderVerdict::Missing) {', 'if (false) {', $finalizationTests],
+    [$finalizer, 'if ($verdict === HolderVerdict::Mismatch) {', 'if (false) {', $finalizationTests],
+    [$finalizer, "CompletionKind::Contradiction => \$this->hold(\$work, 'completion_contradiction'),", 'CompletionKind::Contradiction => $this->later($work, 2),', $finalizationTests],
+    // Not mutated: the recorded-copy digest comparison in Finalizer::copyAndAsk. The artifact guard trigger refuses any other digest first (equivalent).
+    // The publication check of the stored copy; the same hold also guards the completion and the copy.
+    [$finalizer, "} catch (StorageProblem) {\n            return \$this->hold(\$work, 'artifact_mismatch');", "} catch (StorageProblem) {\n            return false;", $finalizationTests],
+    [$finalizer, "|| \$answer->artifactRef !== 'artifacts/'.\$preparationId.'/'.\$answer->sha256.'.bin'", '', $finalizationTests],
+    // An unknown answer that arrives after the window is held in the same pass: the window is read after the answer, not before the call.
+    [$finalizer, 'self::MAX_UNKNOWN || $this->expired($work)', "self::MAX_UNKNOWN || \$state->bool('past_deadline')", $finalizationTests],
+    [$holderPolicy, 'return $sandbox ? HolderVerdict::SandboxNotEnforced : HolderVerdict::Missing;', 'return HolderVerdict::SandboxNotEnforced;', $finalizationTests],
+    // Not mutated: the mode list in UnimplementedHolderPolicy. A mode outside development and testing already fails `modeRefusalReason() === null` (equivalent).
+    [$publication, 'if ($installation->serviceState !== ServiceState::Serving) {', 'if (false) {', $finalizationTests],
+    [$publication, "|| \$a->bool('integrity_hold') || \$requestRow->string('status') !== 'open'", "|| \$requestRow->string('status') !== 'open'", $finalizationTests],
+    [$publication, '|| $this->outcomes->hasUnclearedIncident($tenantId, $attemptId)) {', ') {', $finalizationTests],
+    [$publication, "Row::of(\$report)->nullableString('decision') !== 'valid'", 'false', $finalizationTests],
+    [$publication, "\$a->int('restore_epoch') !== \$installation->restoreEpoch || ", '', $finalizationTests],
+    [$publication, "'reason' => 'holder_'.\$holder", "'reason' => 'holder_satisfied'", $finalizationTests],
+    [$publication, 'if ($captured !== 1) {', 'if (false) {', $finalizationTests],
+    [$signedStorage, "\$bytes === false || strlen(\$bytes) !== \$size || ! hash_equals(\$sha256, hash('sha256', \$bytes))", '$bytes === false || strlen($bytes) !== $size', $signedStorageTests],
+    [$signedStorage, 'if ($total !== $size || ! hash_equals($sha256, hash_final($hash))) {', 'if ($total !== $size) {', $signedStorageTests],
+    [$signedStorage, "|| \$size < 1 || \$size > \$this->maxBytes) {\n            throw new StorageProblem('the artifact file is not available');", "|| \$size < 1) {\n            throw new StorageProblem('the artifact file is not available');", $signedStorageTests],
+    // A file swapped and swapped back is caught by the handle alone; one swapped after the open, by the second look.
+    [$signedStorage, "[\$stat['dev'], \$stat['ino']] !== \$before[count(\$before) - 1]", 'false', $signedStorageTests],
+    [$signedStorage, '|| self::inspect($root, $path) !== $before', '', $signedStorageTests],
+    ['app/Domain/Engine/AttemptOutcomes.php', 'AND f.finalization_deadline > clock_timestamp(), false) AS finalizing', 'AND f.finalization_deadline > clock_timestamp() AND false, false) AS finalizing', $finalizationTests],
+    ['app/Domain/PublicApi/RequestStatus.php', "\$request === 'closed' => 'signed',", "\$request === 'closed' => 'validating',", $finalizationTests],
 ]);
 
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */

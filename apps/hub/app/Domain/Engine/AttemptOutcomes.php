@@ -75,8 +75,10 @@ final readonly class AttemptOutcomes
         }
         $found = $this->database->selectOne(
             'SELECT a.status, a.expires_at <= clock_timestamp() AS past, '
-            ."coalesce(a.status IN ('awaiting_consent', 'awaiting_signature') AND p.expires_at <= clock_timestamp(), false) AS preparation_past "
+            ."coalesce(a.status IN ('awaiting_consent', 'awaiting_signature') AND p.expires_at <= clock_timestamp(), false) AS preparation_past, "
+            ."coalesce(f.state IN ('admitted', 'completed', 'validating') AND f.finalization_deadline > clock_timestamp(), false) AS finalizing "
             .'FROM signing_attempts a LEFT JOIN engine_preparations p ON p.tenant_id = a.tenant_id AND p.attempt_id = a.id '
+            .'LEFT JOIN signing_finalizations f ON f.tenant_id = a.tenant_id AND f.attempt_id = a.id '
             ."WHERE a.tenant_id = ? AND a.id = ? AND a.status IN ('preparing', 'awaiting_consent', 'awaiting_signature', 'signing')",
             [$tenantId, $attemptId],
         );
@@ -88,6 +90,11 @@ final readonly class AttemptOutcomes
             return false;
         }
         if ($row->string('status') === 'signing') {
+            // An admitted result keeps its own deadline (D1): the Engine preparation's end does not abandon it.
+            if ($row->bool('finalizing')) {
+                return false;
+            }
+
             return $this->requireReconciliation($tenantId, $attemptId, 'result_deadline');
         }
         $code = $row->bool('past') ? 'attempt_expired' : 'preparation_expired';

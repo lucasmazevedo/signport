@@ -15,6 +15,7 @@ use App\Domain\Engine\AttemptOutcomes;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\ServiceState;
+use App\Domain\PublicApi\InstallationSecrets;
 use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\TenantContext;
 use App\Infrastructure\Database\Locks;
@@ -38,6 +39,7 @@ final readonly class ResultAdmission
         private OperatingMode $operatingMode,
         private AttemptOutcomes $outcomes,
         private AuditRecorder $audit,
+        private InstallationSecrets $secrets,
     ) {}
 
     /**
@@ -129,9 +131,17 @@ final readonly class ResultAdmission
                 if ($received !== null) {
                     return Row::of($received)->string('signature_sha256') === $hash ? false : throw new InadmissibleResult('another_result', $requestId);
                 }
+                // Sealed at rest, never logged; wiped once the artifact is recorded. The finalization it starts has its own
+                // deadline (D1), bounded by what the Engine keeps of an operation.
                 $this->database->insert(
-                    "INSERT INTO signing_results (attempt_id, tenant_id, authorization_id, restore_epoch, signature, signature_sha256) VALUES (?, ?, ?, ?, decode(?, 'base64'), ?)",
-                    [$attemptId, $actor->tenantId, $state->string('authorization_id'), $installation->restoreEpoch, base64_encode($signature), $hash],
+                    'INSERT INTO signing_results (attempt_id, tenant_id, authorization_id, restore_epoch, signature_enc, signature_sha256) VALUES (?, ?, ?, ?, ?, ?)',
+                    [$attemptId, $actor->tenantId, $state->string('authorization_id'), $installation->restoreEpoch, $this->secrets->seal($signature), $hash],
+                );
+                $this->database->insert(
+                    'INSERT INTO signing_finalizations (attempt_id, tenant_id, signing_request_id, document_version_id, restore_epoch, finalization_deadline, complete_key) '
+                    ."SELECT a.id, a.tenant_id, a.signing_request_id, a.document_version_id, a.restore_epoch, clock_timestamp() + make_interval(secs => ?), 'fin-' || replace(a.id::text, '-', '') "
+                    .'FROM signing_attempts a WHERE a.tenant_id = ? AND a.id = ?',
+                    [min(config()->integer('signport.finalization_window_seconds'), intdiv(config()->integer('signport.engine.idempotency_retention_assumed_seconds'), 2)), $actor->tenantId, $attemptId],
                 );
                 $this->audit->record(AuditEvent::SignatureResultReceived, ActorType::User, $attemptId, [], $actor->userId, $actor->tenantId);
 

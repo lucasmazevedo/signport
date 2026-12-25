@@ -55,22 +55,90 @@ it('scopes every tenant-owned table and every reference between them by tenant',
     $owned = array_column(DB::select(
         "SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'tenant_id' AND is_nullable = 'NO'"
     ), 'table_name');
-    expect($owned)->toHaveCount(22);
+    sort($owned);
+    // Exact names: a new tenant table, or one that loses its mandatory tenant, is a decision taken here.
+    expect($owned)->toBe([
+        'api_idempotency_records',
+        'application_credentials',
+        'application_documents',
+        'application_return_urls',
+        'application_signing_requests',
+        'applications',
+        'consents',
+        'document_type_labels',
+        'document_versions',
+        'documents',
+        'engine_dispatches',
+        'engine_observation_state_summary',
+        'engine_observations',
+        'engine_preparations',
+        'idempotency_records',
+        'local_authorizations',
+        'signed_artifacts',
+        'signing_attempts',
+        'signing_finalizations',
+        'signing_invitations',
+        'signing_requests',
+        'signing_results',
+        'signing_usage',
+        'tenant_memberships',
+        'validation_reports',
+        'validation_requests',
+    ]);
+    // Both column lists in the order of the key: the n-th column of the child points at the n-th of the parent.
     $foreign = DB::select(<<<'SQL'
-        SELECT c.conname, c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent,
-            EXISTS (SELECT 1 FROM unnest(c.conkey) k JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k
-                    WHERE a.attname = 'tenant_id') AS scoped
-        FROM pg_constraint c WHERE c.contype = 'f'
+        SELECT c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent,
+            (SELECT string_agg(a.attname, ',' ORDER BY k.n) FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, n)
+                JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum) AS source,
+            (SELECT string_agg(a.attname, ',' ORDER BY k.n) FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, n)
+                JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum) AS target
+        FROM pg_constraint c WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace
         SQL);
     $unscoped = [];
+    $summaryLinks = [];
+    $misaligned = [];
+    $finalization = [];
     foreach ($foreign as $key) {
-        if (in_array($key->child, $owned, true) && in_array($key->parent, $owned, true) && ! $key->scoped) {
-            $unscoped[] = "$key->child -> $key->parent";
+        $link = "$key->child($key->source) -> $key->parent($key->target)";
+        $scoped = false;
+        foreach (array_map(null, explode(',', $key->source), explode(',', $key->target)) as [$from, $to]) {
+            if ($from === 'tenant_id' && $to === 'tenant_id') {
+                $scoped = true;
+            } elseif (($from === 'tenant_id' || $to === 'tenant_id') && ! ($from === 'tenant_id' && $key->parent === 'tenants' && $to === 'id')) {
+                $misaligned[] = $link;
+            }
+        }
+        if (in_array($key->child, $owned, true) && in_array($key->parent, $owned, true) && ! $scoped) {
+            $unscoped[] = $link;
+        }
+        if ($key->child === 'engine_observation_state_summary' && $scoped) {
+            $summaryLinks[] = $link;
+        }
+        if (in_array($key->child, ['signed_artifacts', 'signing_finalizations', 'validation_reports', 'validation_requests'], true)) {
+            $finalization[] = $link;
         }
     }
-    // The two that name another column set carry the tenant through a second, composite key of the same row.
+    expect($misaligned)->toBe([]);
+    // Both witness references share an attempt with this tenant-scoped preparation.
+    expect($summaryLinks)->toContain('engine_observation_state_summary(tenant_id,attempt_id) -> engine_preparations(tenant_id,attempt_id)');
     sort($unscoped);
-    expect($unscoped)->toBe(['engine_observation_state_summary -> engine_observations', 'engine_observation_state_summary -> engine_observations']);
+    expect($unscoped)->toBe([
+        'engine_observation_state_summary(attempt_id,restore_epoch,state,earliest_witness_id,earliest_response_seq) -> engine_observations(attempt_id,restore_epoch,summary_state,id,response_seq)',
+        'engine_observation_state_summary(attempt_id,restore_epoch,state,latest_witness_id,latest_request_seq) -> engine_observations(attempt_id,restore_epoch,summary_state,id,request_seq)',
+    ]);
+    $expected = [
+        'signed_artifacts(tenant_id,attempt_id) -> signing_finalizations(tenant_id,attempt_id)',
+        'signed_artifacts(tenant_id,attempt_id,signing_request_id,document_version_id) -> signing_attempts(tenant_id,id,signing_request_id,document_version_id)',
+        'signed_artifacts(tenant_id,attempt_id,validation_report_id) -> validation_reports(tenant_id,attempt_id,id)',
+        'signing_finalizations(tenant_id,attempt_id) -> signing_results(tenant_id,attempt_id)',
+        'signing_finalizations(tenant_id,attempt_id,restore_epoch) -> signing_attempts(tenant_id,id,restore_epoch)',
+        'signing_finalizations(tenant_id,attempt_id,signing_request_id,document_version_id) -> signing_attempts(tenant_id,id,signing_request_id,document_version_id)',
+        'validation_reports(tenant_id,attempt_id) -> signing_finalizations(tenant_id,attempt_id)',
+        'validation_requests(tenant_id,attempt_id) -> signing_finalizations(tenant_id,attempt_id)',
+    ];
+    sort($expected);
+    sort($finalization);
+    expect($finalization)->toBe($expected);
 });
 
 it('refuses duplicate and invalid identities, tenants and memberships', function (): void {
@@ -150,16 +218,18 @@ it('allows exactly the transitions of plan §10', function (): void {
         'preparing' => ['awaiting_consent', 'failed', 'expired', 'reconciliation_required', 'cancelled'],
         'awaiting_consent' => ['awaiting_signature', 'reconciliation_required', 'cancelled', 'expired'],
         'awaiting_signature' => ['cancelled', 'signing', 'reconciliation_required', 'expired'],
-        'signing' => ['reconciliation_required', 'cancelled', 'expired'],
+        'signing' => ['reconciliation_required', 'cancelled', 'expired', 'failed'],
         'reconciliation_required' => ['failed', 'cancelled'],
-        'failed' => [], 'cancelled' => [], 'expired' => [],
+        // `signing -> signed` exists, but only through a published artifact (FinalizationSchemaTest): bare, it is refused.
+        'failed' => [], 'cancelled' => [], 'expired' => [], 'signed' => [],
     ];
     $states = array_keys($allowed);
     $attempt = $this->a->attempt();
     $move = fn (string $to) => fn () => DB::update(
         'UPDATE signing_attempts SET status = ?, state_version = state_version + 1, integrity_hold = integrity_hold OR ?, '
-        ."cancelled_at = CASE WHEN ? = 'cancelled' THEN clock_timestamp() ELSE cancelled_at END WHERE id = ?",
-        [$to, $to === 'reconciliation_required' ? 'true' : 'false', $to, $attempt]);
+        ."cancelled_at = CASE WHEN ? = 'cancelled' THEN clock_timestamp() ELSE cancelled_at END, "
+        ."failure_code = CASE WHEN ? = 'failed' THEN coalesce(failure_code, 'refused') ELSE failure_code END WHERE id = ?",
+        [$to, $to === 'reconciliation_required' ? 'true' : 'false', $to, $to, $attempt]);
 
     foreach ($states as $from) {
         // Placed in the state without the guard, to try every way out of it.

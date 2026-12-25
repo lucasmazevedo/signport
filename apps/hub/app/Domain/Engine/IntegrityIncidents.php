@@ -69,7 +69,7 @@ final readonly class IntegrityIncidents
     {
         $candidates = $this->database->select(
             "SELECT a.tenant_id, a.id FROM signing_attempts a CROSS JOIN installation i
-             WHERE a.integrity_generation < i.integrity_generation AND a.status NOT IN ('failed', 'cancelled', 'expired')
+             WHERE a.integrity_generation < i.integrity_generation AND a.status NOT IN ('failed', 'cancelled', 'expired', 'signed')
                 AND NOT (a.status = 'reconciliation_required' AND a.integrity_hold)
                 AND a.restore_epoch = i.restore_epoch AND i.service_state = 'serving'
              ORDER BY a.id LIMIT 100",

@@ -6,17 +6,24 @@
 declare(strict_types=1);
 
 /**
- * MVP-5 preparation: completion and validation exist in the infrastructure client only. No route, job, command or domain
- * service calls them; the MVP-5 implementation authorization changes this list together with its callers.
+ * MVP-5: completion and validation are called only by the finalization adapter, and nothing in the application uses the
+ * adapter yet. The increment that persists the expectations and binds it changes these lists.
  */
-it('has no caller of completion or validation in the application yet', function (): void {
+it('calls completion and validation only from the adapter, which nothing uses yet', function (): void {
     $app = dirname(__DIR__, 2).'/app';
+    $adapter = 'Infrastructure/Engine/EngineFinalizationAdapter.php';
     $callers = [];
+    $users = [];
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($app, FilesystemIterator::SKIP_DOTS)) as $file) {
-        if (preg_match('/(?:->|::)(?:completePreparation|createValidation|getValidation)\s*\(/', (string) file_get_contents((string) $file)) === 1) {
-            $callers[] = substr((string) $file, strlen($app) + 1);
+        $name = substr((string) $file, strlen($app) + 1);
+        $source = (string) file_get_contents((string) $file);
+        if (preg_match('/(?:->|::)(?:completePreparation|createValidation|getValidation)\s*\(/', $source) === 1) {
+            $callers[] = $name;
+        }
+        if ($name !== $adapter && str_contains($source, 'EngineFinalizationAdapter')) {
+            $users[] = $name;
         }
     }
 
-    expect($callers)->toBe([]);
+    expect($callers)->toBe([$adapter])->and($users)->toBe([]);
 });

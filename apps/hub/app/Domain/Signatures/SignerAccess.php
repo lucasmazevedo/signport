@@ -47,7 +47,7 @@ final readonly class SignerAccess
     /** An invitation past its deadline with nothing under way: it has ended, whatever the stored state still says. */
     private const string LAPSED = 'EXISTS (SELECT 1 FROM application_signing_requests i WHERE i.tenant_id = r.tenant_id AND i.request_id = r.id '
         .'AND i.expires_at <= clock_timestamp()) AND NOT EXISTS (SELECT 1 FROM signing_attempts s WHERE s.tenant_id = r.tenant_id '
-        ."AND s.signing_request_id = r.id AND s.status NOT IN ('failed', 'cancelled', 'expired'))";
+        ."AND s.signing_request_id = r.id AND s.status NOT IN ('failed', 'cancelled', 'expired', 'signed'))";
 
     public function __construct(
         private Connection $database,
