@@ -180,8 +180,8 @@ public static class SelectionResults
 }
 
 /// <summary>
-/// The isolated selection service (ADR-0021, ADR-0022 stage 3). NOT reachable from the production dispatcher: nothing constructs it
-/// outside tests until a separate authorization wires it. It enumerates public certificate data only (no key is opened, no PIN
+/// The selection service (ADR-0021, ADR-0022). The dispatcher serves it in protocol 2 only, beside the trust actions, and the
+/// composition root builds it; nothing else reaches it (SelectionArchitectureTests). It enumerates public certificate data only (no key is opened, no PIN
 /// is asked, nothing is signed), shows one native window under the signing turn, applies the disclosure gate and writes a result
 /// only after the gate. A selection does not authorize a signature and does not establish that the user holds the key.
 /// </summary>
@@ -278,7 +278,7 @@ public sealed class SelectionService(
         IReadOnlyList<SelectableCertificate> offers;
         try
         {
-            offers = [.. provider.Eligible().Where(c => SelectionLimits.Fits(c) && (command.Purpose == SelectionPurpose.Identify || c.KeyAlgorithm == "RSA"))];
+            offers = [.. provider.Eligible().Where(c => SelectionLimits.Fits(c) && (command.Purpose == SelectionPurpose.Identify || (c.KeyAlgorithm == "RSA" && c.ChainDeterminate)))];
         }
 #pragma warning disable CA1031 // A provider that fails offers nothing and discloses nothing.
         catch (Exception exception) when (exception is not OperationCanceledException)

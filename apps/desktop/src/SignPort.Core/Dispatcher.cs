@@ -39,8 +39,15 @@ public sealed class Dispatcher(
     ISigner? signer = null,
     bool pkcs11 = false,
     TrustActions? trust = null,
+    SelectionService? selection = null,
     InventoryAccess inventory = InventoryAccess.Served)
 {
+    /// <summary>
+    /// selectCertificate exists in protocol 2 only, and only where the service was composed together with the trust actions (one
+    /// store, one protocol 2). Without it the action is refused as unavailable and nothing falls back to enumerating certificates.
+    /// </summary>
+    private bool Selects => trust is not null && selection is not null;
+
     /// <summary>A host that refuses the inventory has no catalog to serve it from: both at once is a composition error.</summary>
     private readonly bool inventoryRefused = RefusesInventory(inventory, certificates);
 
@@ -195,6 +202,11 @@ public sealed class Dispatcher(
 
                         writer.WriteStringValue(Actions.GetTrustStatus);
                         writer.WriteStringValue(Actions.RemoveTrust);
+                        if (Selects)
+                        {
+                            writer.WriteStringValue(Actions.SelectCertificate);
+                        }
+
                         writer.WriteEndArray();
                     }
                 });
@@ -257,9 +269,38 @@ public sealed class Dispatcher(
                 return refused is null
                     ? Succeed(protocol, requestId, writer => writer.WriteBoolean("removed", true))
                     : Refuse(requestId, refused, protocol, Actions.RemoveTrust);
+            case Actions.SelectCertificate when Selects && protocol == Protocol.TrustVersion:
+                return Select(requestId, payload, protocol, cancel);
             default:
                 return Refuse(requestId, ErrorCodes.DriverUnavailable, protocol);
         }
+    }
+
+    /// <summary>
+    /// The purpose is the one of the closed shape the validator accepted (an authorization is present exactly for
+    /// select-signing-certificate); every decision belongs to the service, and its result is copied member by member.
+    /// </summary>
+    private byte[] Select(string requestId, JsonElement payload, int protocol, CancellationToken cancel)
+    {
+        bool signing = payload.GetProperty("purpose").GetString() == "select-signing-certificate";
+        var command = new SelectionCommand(
+            signing ? SelectionPurpose.Signing : SelectionPurpose.Identify,
+            payload.GetProperty("origin").GetString()!,
+            signing ? payload.GetProperty("authorization").GetString()! : null);
+        SelectionOutcome outcome = selection!.Select(command, cancel);
+        if (!outcome.Succeeded)
+        {
+            return Refuse(requestId, outcome.Code!, protocol, Actions.SelectCertificate);
+        }
+
+        using JsonDocument result = JsonDocument.Parse(outcome.ResultJson!);
+        return Succeed(protocol, requestId, writer =>
+        {
+            foreach (JsonProperty member in result.RootElement.EnumerateObject())
+            {
+                member.WriteTo(writer);
+            }
+        });
     }
 
     private static void WriteList(Utf8JsonWriter writer, IReadOnlyList<CertificateSummary> listed)

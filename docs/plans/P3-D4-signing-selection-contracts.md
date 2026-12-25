@@ -18,7 +18,7 @@ Stage 1 of ADR-0022, contracts only (maintainer authorization, Prompt 38.8.1). N
 | Earlier extension or Desktop (no signing purpose) | the unknown purpose is not enabled by anything; `selectCertificate` stays unavailable (`DRIVER_UNAVAILABLE`) until a host lists it |
 | Protocol 1 | no `selectCertificate`; frozen |
 | Existing signing authorization (claims, header, consume, G1) | untouched; refused by the selection schemas and the reverse (disjoint closed claims, `typ` constant) |
-| Desktop request validator | accepts exactly the two request shapes (parity with the fixtures); the host answers `DRIVER_UNAVAILABLE` and never lists the action |
+| Desktop request validator | accepts exactly the two request shapes (parity with the fixtures); a host without the selection service answers `DRIVER_UNAVAILABLE` and never lists the action; the dispatcher wiring (`P3-D4-dispatcher-wiring.md`) serves it in protocol 2 where the service is composed |
 
 ## 3. Guaranteed by the schemas
 Shape and closed members of the header, claims, request, result and bridge payload; the constants (`typ`, `aud`, `purpose`, `disclosure`); the canonical origin and UUID forms; integer NumericDates; the compact JWS form and size; the leaf and chain as DER Base64 with their size limits and at most 10 intermediates; no member of the selection claims that belongs to the signing authorization, and the reverse; the two purposes of the request being distinct shapes (a disclosure cannot be asked through `identify`, and a signing selection cannot omit its authorization); the maximum encoded result fitting the 256 KiB message (tested); C0 control characters excluded from the title and label.

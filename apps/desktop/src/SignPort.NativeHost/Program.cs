@@ -66,9 +66,10 @@ internal static class Program
             log.Write(HostEvent.Started, "OK");
             // The distribution host never enumerates certificates for a browser (ADR-0021, decision O-1): no catalog is composed and the
             // legacy inventory actions are refused. A page asks for a selection; the hardware acceptance host is another executable.
+            TrustActions? trust = Trust(arguments, log);
             var dispatcher = new Dispatcher(
-                identity, log, certificates: null, Signer(arguments, providers, log), Pkcs11Modules.Verified.Count > 0, Trust(arguments, log),
-                InventoryAccess.Refused);
+                identity, log, certificates: null, signer: Signer(arguments, providers, log), pkcs11: Pkcs11Modules.Verified.Count > 0,
+                trust: trust, selection: Selection(arguments, providers, log, trust), inventory: InventoryAccess.Refused);
             return HostSession.Run(streams.Input, streams.Output, policy.Allows(arguments), dispatcher, log);
         }
 #pragma warning disable CA1031 // Last resort: no runtime dump, one sanitized record, a fixed exit code.
@@ -108,6 +109,20 @@ internal static class Program
             return null;
         }
     }
+
+    /// <summary>
+    /// The certificate selection service (ADR-0021, ADR-0022): public certificate data and one native window, under the session's
+    /// signing turn. It exists only beside the trust actions (one store, protocol 2). It opens no key, asks no PIN and signs nothing.
+    /// </summary>
+    private static SelectionService? Selection(string[] arguments, FallbackProvider providers, HostLog log, TrustActions? trust) =>
+        trust is null
+            ? null
+            : new SelectionService(
+                new TrustStore(DataDirectory()),
+                new CatalogSelectionProvider(providers, TimeProvider.System),
+                new WpfSelectionPrompt(ParentWindow(arguments)),
+                SigningTurn.Named(SigningTurn.SessionName),
+                log);
 
     /// <summary>The browser's window, or 0 when the caller is a service worker or says nothing usable.</summary>
     private static nint ParentWindow(string[] arguments)
