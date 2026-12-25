@@ -52,6 +52,13 @@ export default function SignatureResult({ result }: Props) {
   const path = `${base}/assinaturas/${result.id}`;
   const { status, now } = useResultPoll(`${path}/resultado/estado`, result.state, result.moving);
   const v = result.validation;
+  // The Engine reports the signature decision and the certificate match separately from its checks.
+  // A false flag alone cannot distinguish a failed check from an inconclusive one.
+  const checks: Record<string, string> = {
+    signature: v?.signatureValid ? "passed" : "indeterminate",
+    certificate: v?.certificateBound ? "passed" : "indeterminate",
+    ...v?.dimensions,
+  };
 
   return (
     <AppLayout title={`${d.title} · ${result.name}`}>
@@ -137,7 +144,7 @@ export default function SignatureResult({ result }: Props) {
                     <li key={key} className="flex justify-between gap-3 py-1.5">
                       <span>{label}</span>
                       <span className="font-medium">
-                        {d.dimensionStatus[v.dimensions[key] ?? "not_checked"] ?? d.dimensionStatus.not_checked}
+                        {d.dimensionStatus[checks[key] ?? "not_checked"] ?? d.dimensionStatus.not_checked}
                       </span>
                     </li>
                   ))}

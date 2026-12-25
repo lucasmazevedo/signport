@@ -136,6 +136,28 @@ describe("signature result", () => {
     expect(screen.getByText("Motivo técnico registrado")).toBeInTheDocument();
   });
 
+  it("uses separate signature and certificate evidence without overriding explicit failures", () => {
+    const validation = {
+      decision: "valid",
+      executionStatus: "completed",
+      validatedAt: "2026-12-20T12:00:00Z",
+      signatureValid: true,
+      certificateBound: true,
+      policyPassed: true,
+      dimensions: { integrity: "passed", chain: "passed", revocation: "passed", policy: "passed" },
+      reasonCodes: [],
+    };
+    const page = render(<Result result={result({ state: "signed", validation })} />);
+    expect(screen.getAllByText("Conferido")).toHaveLength(6);
+    expect(screen.queryByText("Não conferido")).toBeNull();
+    const uncertain = { ...validation, decision: "indeterminate", signatureValid: false, certificateBound: false };
+    page.rerender(<Result result={result({ state: "not_confirmed", validation: uncertain })} />);
+    expect(screen.getAllByText("Não confirmado")).toHaveLength(2);
+    const explicit = { ...validation, decision: "invalid", dimensions: { signature: "failed", certificate: "failed" } };
+    page.rerender(<Result result={result({ state: "invalid", validation: explicit })} />);
+    expect(screen.getAllByText("Falhou")).toHaveLength(2);
+  });
+
   it("never presents a valid check as success before publication, nor an unavailable file as invalid", () => {
     const validation = {
       decision: "valid",

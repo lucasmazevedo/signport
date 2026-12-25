@@ -132,7 +132,7 @@ export const t = {
     dimensions: {
       integrity: "Integridade do documento",
       signature: "Assinatura",
-      certificate: "Certificado",
+      certificate: "Vínculo com o certificado",
       chain: "Cadeia de confiança",
       revocation: "Revogação",
       policy: "Política de assinatura",
