@@ -750,7 +750,8 @@ $signedStorageTests = ['tests/Integration/SignedArtifactStorageTest.php'];
 $mutations = array_merge($mutations, [
     [$finalizer, "'invalid' => \$this->failAttempt(\$work, 'validation_invalid', AuditEvent::SignatureValidated),", "'invalid' => \$this->publish(\$work, \$state),", $finalizationTests],
     [$finalizer, 'private const int MAX_VALIDATION_ROUNDS = 3;', 'private const int MAX_VALIDATION_ROUNDS = 30;', $finalizationTests],
-    // Not mutated: `|| past_deadline` in Finalizer::another(). Lines 231/236 already fail a validating attempt past its window before any read, and a window that closes after the read is held by the evidence write; the check only matters for a window closing inside one step (defense in depth, not reachable deterministically).
+    // A late inconclusive report must be held on the pass that reads it.
+    [$finalizer, "private function another(Work \$work, Row \$state): bool\n    {\n        if (\$this->expired(\$work)) {", "private function another(Work \$work, Row \$state): bool\n    {\n        if (false) {", $finalizationTests],
     [$finalizer, "if (\$state->bool('past_deadline') && \$state->string('state') !== 'validating') {", 'if (false) {', $finalizationTests],
     [$finalizer, 'if ($verdict === HolderVerdict::Missing) {', 'if (false) {', $finalizationTests],
     [$finalizer, 'if ($verdict === HolderVerdict::Mismatch) {', 'if (false) {', $finalizationTests],
@@ -759,7 +760,8 @@ $mutations = array_merge($mutations, [
     // The publication check of the stored copy; the same hold also guards the completion and the copy.
     [$finalizer, "} catch (StorageProblem) {\n            return \$this->hold(\$work, 'artifact_mismatch');", "} catch (StorageProblem) {\n            return false;", $finalizationTests],
     [$finalizer, "|| \$answer->artifactRef !== 'artifacts/'.\$preparationId.'/'.\$answer->sha256.'.bin'", '', $finalizationTests],
-    // Not mutated: `past_deadline` in the unknown-answer bound. The window check at the top of every step holds a result past its window before an answer can be unknown (equivalent).
+    // An unknown answer that arrives after the window is held in the same pass: the window is read after the answer, not before the call.
+    [$finalizer, 'self::MAX_UNKNOWN || $this->expired($work)', "self::MAX_UNKNOWN || \$state->bool('past_deadline')", $finalizationTests],
     [$holderPolicy, 'return $sandbox ? HolderVerdict::SandboxNotEnforced : HolderVerdict::Missing;', 'return HolderVerdict::SandboxNotEnforced;', $finalizationTests],
     // Not mutated: the mode list in UnimplementedHolderPolicy. A mode outside development and testing already fails `modeRefusalReason() === null` (equivalent).
     [$publication, 'if ($installation->serviceState !== ServiceState::Serving) {', 'if (false) {', $finalizationTests],

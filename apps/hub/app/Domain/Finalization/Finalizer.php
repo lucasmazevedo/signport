@@ -631,7 +631,8 @@ final readonly class Finalizer
     /** The outcome of this step is unknown: repeat later with the same operation; held after too many or past the window. */
     private function unknown(Work $work, Row $state, string $code): bool
     {
-        if ($state->int('attempts') + 1 >= self::MAX_UNKNOWN || $state->bool('past_deadline')) {
+        // The window is read again: it may have closed while the answer was awaited.
+        if ($state->int('attempts') + 1 >= self::MAX_UNKNOWN || $this->expired($work)) {
             return $this->hold($work, $code);
         }
         $this->inDecision(fn (): int => $this->database->update(
