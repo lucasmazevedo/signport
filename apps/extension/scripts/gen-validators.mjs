@@ -11,6 +11,7 @@ import { isMain } from "./entry.mjs";
 const root = new URL("../", import.meta.url);
 const schemas = new URL("../../../packages/protocol/schemas/", import.meta.url);
 const NATIVE = "https://signport.invalid/schemas/v1/native/";
+const NATIVE2 = `${NATIVE}protocol-2/`;
 
 /** What the service worker imports. */
 export const PRODUCT = {
@@ -18,6 +19,12 @@ export const PRODUCT = {
   validateResponse: `${NATIVE}response.schema.json`,
   validateGetVersionResult: `${NATIVE}results.schema.json#/$defs/GetVersionResult`,
   validateGetCapabilitiesResult: `${NATIVE}results.schema.json#/$defs/GetCapabilitiesResult`,
+  // Protocol 2 (P3-D2 contracts), used by the trust actions of the options page only.
+  validateRequest2: `${NATIVE2}request.schema.json`,
+  validateResponse2: `${NATIVE2}response.schema.json`,
+  validateGetCapabilitiesResult2: `${NATIVE2}results.schema.json#/$defs/GetCapabilitiesResult`,
+  validateGetTrustStatusResult2: `${NATIVE2}results.schema.json#/$defs/GetTrustStatusResult`,
+  validateRemoveTrustResult2: `${NATIVE2}results.schema.json#/$defs/RemoveTrustResult`,
 };
 /** Results of operations D1 does not send: generated for the fixture tests only, never bundled. */
 const TEST_ONLY = {

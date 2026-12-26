@@ -2,6 +2,17 @@
 
 Extensão SignPort para Chrome e Edge (WXT, Manifest V3, TypeScript). Licença: `GPL-3.0-or-later`. Plano: [P3](../../docs/plans/P3-browser-extension.md). Consulte AGENTS.md e SPEC.md na raiz.
 
+## Estado (P3-D3)
+
+**P3-D3 (conexão, diagnóstico e confiança; em desenvolvimento, validação sintética em nível Node; sem aceite formal).** Além do diagnóstico do D1, a extensão tem uma **página de opções em português** (`options.html`, em aba) onde uma pessoa: vê se o SignPort Desktop está instalado, disponível e compatível; informa o endereço exato de um site (HTTPS, sem curingas, credenciais, caminho, endereço IP; porta faz parte da identidade); verifica se o Desktop reconhece o site; **libera o acesso do navegador a esse único site, em um clique separado** (só um gesto do usuário pode pedir a permissão); lista os sites conectados; e desconecta um site, com remoção da confiança no Desktop mediante a **janela de confirmação nativa** do próprio Desktop.
+
+Limites que não mudam: a extensão **nunca adiciona confiança**, nunca executa `trust add`/`add-key`/`migrate`/`recover`, nunca registra o host e nunca escolhe o issuer por conta própria (a inscrição de uma instalação continua sendo do operador, pela linha de comando). Não há ponte de página, certificados nem assinatura (D4 e D5). O script de conteúdo registrado por origem aprovada é **inerte**: não escuta, não envia e não lê nada. O manifesto passa a pedir `storage`, `scripting` e `optional_host_permissions: ["https://*/*"]` (nada é concedido na instalação); nada além disso.
+
+- **P3-Q13:** só nomes DNS são aceitos em qualquer artefato construído (`candidate` e `synthetic`, que diferem apenas no nome do host); `localhost` só numa execução de desenvolvimento da ferramenta (`wxt`); nenhum build aceita endereço IP nem outros nomes de loopback. A verificação de artefatos exige que os dois artefatos carreguem a política que recusa `localhost`.
+- **Revogação** (ordem do plano P3 §6): para novas requisições (apaga a aprovação), encerra portas pendentes, desregistra o script e remove a permissão, e só então pede ao Desktop que remova o registro dele. O lado da extensão fica revogado qualquer que seja a resposta; se o Desktop não for alcançado ou a pessoa recusar, a tela diz que o registro nativo continua. A mensagem sobre a garantia segue o ADR-0019: a remoção vale para as próximas operações e não desfaz assinaturas já feitas ou entregues.
+- **Reconciliação** (instalação, atualização, início, mudança de permissão): uma permissão removida fora da extensão apaga a aprovação (conceder de novo no navegador não a revive), registros órfãos saem, registros ausentes de aprovações íntegras são refeitos, e um estado ilegível remove todos os registros.
+- Nenhuma capacidade de D4 ou D5 foi antecipada. **Experimentos de concessão em Chrome e Edge** (porta, subdomínios, reinício, atualização, `sender.origin`) **não foram executados**: dependem do ambiente protegido `browser-runtime`; se uma concessão se mostrar mais ampla que a porta pedida, o estágio para (plano P3 §4).
+
 ## Estado (P3-D1)
 
 Fundação apenas: service worker, popup de diagnóstico e transporte Native Messaging com `getVersion` e `getCapabilities` (protocolo 1). Não há content script, ponte de página, permissão de host, acesso a certificados, assinatura, confiança de instância nem publicação em loja. O manifesto pede só `nativeMessaging`.
@@ -22,6 +33,7 @@ pnpm run lint
 pnpm test                # Vitest: transporte, fronteira interna, fixtures e golden, host sintético, runner (sem navegador), gate de dependências
 pnpm run build           # artefatos candidate (.output/candidate)
 pnpm run evidence        # oito builds: determinismo, equivalência candidate/synthetic, pacotes embutidos; deixa só .output/evidence-pending.json
+pnpm run mutate         # mutações das verificações do D3 (cada mutante deve derrubar seus testes; fontes restauradas); --check só confere as âncoras
 pnpm run check:artifacts # depois de evidence: verificações e controles negativos nos quatro artefatos; só se tudo passar publica .output/evidence.json
 ```
 
@@ -71,3 +83,7 @@ O launch usa `chromiumSandbox: true`; `--no-sandbox` é condição de parada. O 
 ## CI
 
 Job `extension` de `scaffold.yml`: Quick CI quando mudam `apps/extension/`, `packages/protocol/`, `apps/desktop/tests/golden/`, `tools/ci/` ou workflows; ou Targeted CI com escopo `extension` (só depois que o workflow estiver em `main`). Fora do Full Milestone CI. O step `deps:check` exige o código de saída 0 **e** a linha de conclusão exata (`tools/ci/require-completion.sh`): protege só contra um gate que sai 0 sem executar; não autentica nada. O step de navegador roda `tests/browser/run.mjs` sem navegador e exige o código 2 (NOT RUN): CI verde significa verificações estáticas, nunca validação de D1. A classificação do Quick CI falha fechada (`tools/ci/classify-diff.sh`). Execução em navegador numa máquina efêmera: ver DEPENDENCIES.md (proposta, não habilitada).
+
+## P3-D3 browser scenarios (not yet executed)
+
+`tests/browser/d3-scenarios.mjs` holds the options-page scenarios (26 automatic and 13 that need a browser-granted permission, per target), counted apart from the 146 D1 regression scenarios and reported by suite (`d3-permissions`, `d3-onboarding`, `d3-revocation`, `d3-reconciliation`). The granted tier runs only if the browser is observed to grant the access request; otherwise it is listed as unavailable and the campaign is reported incomplete. Seven properties need a person in a branded browser and are listed, never executed. See `docs/plans/P3-D3-browser-validation.md`. Zero of these scenarios have run in a browser so far.

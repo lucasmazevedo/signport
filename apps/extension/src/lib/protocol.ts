@@ -4,9 +4,14 @@
 
 import {
   validateGetCapabilitiesResult,
+  validateGetCapabilitiesResult2,
+  validateGetTrustStatusResult2,
   validateGetVersionResult,
+  validateRemoveTrustResult2,
   validateRequest,
+  validateRequest2,
   validateResponse,
+  validateResponse2,
 } from "../generated/validators.js";
 import { CLIENT_PROTOCOL_VERSIONS, MAX_MESSAGE_BYTES } from "./config";
 import { type Failure, failure } from "./errors";
@@ -113,8 +118,93 @@ function readEnvelope<K extends Operation>(operation: K, requestId: string, resp
 }
 
 /** The highest version both sides implement (SPEC §8.4). */
-export function selectVersion(host: readonly number[]): Outcome<number> {
-  const common = host.filter((version) => CLIENT_PROTOCOL_VERSIONS.includes(version));
-  if (common.length === 0) return failure("VERSION_UNSUPPORTED", { client: CLIENT_PROTOCOL_VERSIONS, host });
+export function selectVersion(
+  host: readonly number[],
+  client: readonly number[] = CLIENT_PROTOCOL_VERSIONS,
+): Outcome<number> {
+  const common = host.filter((version) => client.includes(version));
+  if (common.length === 0) return failure("VERSION_UNSUPPORTED", { client, host });
   return { ok: true, value: Math.max(...common) };
+}
+
+// ---- Protocol 2 (P3-D2 contracts): the two trust actions, and nothing else of it ---------------------------------
+
+/** What a host that lists protocol 2 answers to getCapabilities of protocol 2. */
+export interface Capabilities2Result extends CapabilitiesResult {
+  capabilities: string[];
+}
+
+/** The status of one issuer: trusted with the instance id the host pinned, or not trusted. Never keys or a list. */
+export type TrustStatusResult = { trusted: false } | { trusted: true; instanceId: string };
+
+export interface RemoveTrustResult {
+  removed: true;
+}
+
+export type TrustAction = "getTrustStatus" | "removeTrust";
+
+export interface NativeRequest2 {
+  protocol: 2;
+  requestId: string;
+  action: "getCapabilities" | TrustAction;
+  payload: Record<string, string>;
+}
+
+/** Builds a protocol 2 request and refuses one that the canonical schema would not accept (a malformed issuer included). */
+export function buildRequest2(
+  action: NativeRequest2["action"],
+  requestId: string,
+  payload: Record<string, string> = {},
+): NativeRequest2 {
+  const request: NativeRequest2 = { protocol: 2, requestId, action, payload };
+  if (!validateRequest2(request)) throw new Error("request does not match the protocol 2 schema");
+  return request;
+}
+
+const RESULT_VALIDATORS_2: Record<NativeRequest2["action"], (data: unknown) => boolean> = {
+  getCapabilities: validateGetCapabilitiesResult2,
+  getTrustStatus: validateGetTrustStatusResult2,
+  removeTrust: validateRemoveTrustResult2,
+};
+
+interface Envelope2 {
+  requestId: string | null;
+  success: boolean;
+  result?: unknown;
+  error?: { code: string; supportedProtocolVersions?: number[] };
+}
+
+/**
+ * The only reading of a protocol 2 answer. A host that cannot serve protocol 2 answers a protocol 2 request with the
+ * protocol 1 failure VERSION_UNSUPPORTED (plan P3 §6.5): that, and only that, is read from a protocol 1 envelope.
+ */
+export function interpret2<T>(
+  action: NativeRequest2["action"],
+  requestId: string,
+  response: unknown,
+  client: readonly number[],
+): Outcome<T> {
+  if (tooLarge(response)) return failure("INVALID_MESSAGE");
+  try {
+    if (!validateResponse2(response)) {
+      if (validateResponse(response)) {
+        const refusal = response as Envelope2;
+        if (refusal.requestId === requestId && !refusal.success && refusal.error?.code === "VERSION_UNSUPPORTED") {
+          return failure(
+            "VERSION_UNSUPPORTED",
+            { client, host: refusal.error.supportedProtocolVersions ?? [] },
+            "host",
+          );
+        }
+      }
+      return failure("INVALID_MESSAGE");
+    }
+    const envelope = response as Envelope2;
+    if (envelope.requestId !== requestId) return failure("INVALID_MESSAGE");
+    if (!envelope.success) return failure((envelope.error as { code: string }).code, undefined, "host");
+    if (!RESULT_VALIDATORS_2[action](envelope.result)) return failure("INVALID_MESSAGE");
+    return { ok: true, value: envelope.result as T };
+  } catch {
+    return failure("INVALID_MESSAGE");
+  }
 }

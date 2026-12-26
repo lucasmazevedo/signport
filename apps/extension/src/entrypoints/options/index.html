@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="manifest.open_in_tab" content="true">
+    <title>SignPort — sites conectados</title>
+    <style>
+      :root { color-scheme: light dark; --ok: #0a6b2d; --warn: #8a5a00; --error: #a4161a; --info: #0b5cab; --primary: #0b5cab; }
+      @media (prefers-color-scheme: dark) { :root { --ok: #5ad18a; --warn: #f0b24a; --error: #ff8a8e; --info: #7db9ff; } }
+      body { max-width: 44rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; font: 16px/1.5 system-ui, sans-serif; }
+      h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+      h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
+      p { margin: .25rem 0; }
+      fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+      section { border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); padding-top: .5rem; }
+      label { display: block; font-weight: 600; margin-top: .75rem; }
+      input[type="text"] { box-sizing: border-box; width: 100%; padding: .55rem .6rem; font: inherit; border: 2px solid; border-radius: .4rem; }
+      button { font: inherit; padding: .5rem .9rem; margin: .5rem .5rem 0 0; border: 2px solid; border-radius: .4rem; cursor: pointer; background: Canvas; color: CanvasText; }
+      button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+      button.danger { border-color: var(--error); color: var(--error); }
+      button[disabled] { opacity: .55; cursor: not-allowed; }
+      :focus-visible { outline: 3px solid var(--info); outline-offset: 2px; }
+      .notice { margin-top: .75rem; padding: .6rem .8rem; border-left: .35rem solid; border-radius: .25rem; background: color-mix(in srgb, currentColor 6%, transparent); }
+      .notice strong { display: block; }
+      .tone-ok { border-color: var(--ok); } .tone-ok strong { color: var(--ok); }
+      .tone-warn { border-color: var(--warn); } .tone-warn strong { color: var(--warn); }
+      .tone-error { border-color: var(--error); } .tone-error strong { color: var(--error); }
+      .tone-info { border-color: var(--info); } .tone-info strong { color: var(--info); }
+      ul { list-style: none; margin: 0; padding: 0; }
+      li.site { margin-top: .75rem; padding: .6rem .8rem; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: .4rem; }
+      .origin { font-weight: 600; overflow-wrap: anywhere; }
+      .muted { opacity: .8; }
+      @media (prefers-reduced-motion: no-preference) { button { transition: opacity .15s; } }
+    </style>
+  </head>
+  <body>
+    <h1>Sites conectados</h1>
+    <p class="muted">Escolha quais sites podem pedir assinaturas ao SignPort neste navegador.</p>
+
+    <section aria-labelledby="h-host">
+      <h2 id="h-host">1. Aplicativo SignPort Desktop</h2>
+      <div id="host" class="notice tone-info" role="status" aria-live="polite" aria-busy="true"><strong>Verificando o SignPort Desktop…</strong></div>
+      <button type="button" id="host-refresh">Verificar de novo</button>
+    </section>
+
+    <section aria-labelledby="h-add">
+      <h2 id="h-add">2. Conectar um site</h2>
+      <fieldset aria-labelledby="h-add">
+        <label for="origin">Endereço do site</label>
+        <p id="origin-help" class="muted">Exemplo: https://assinatura.suaempresa.com.br — só o endereço, sem barra no final.</p>
+        <input type="text" id="origin" name="origin" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" aria-describedby="origin-help check-result">
+        <button type="button" id="check" class="primary">Verificar</button>
+      </fieldset>
+      <div id="check-result" role="status" aria-live="polite"></div>
+      <button type="button" id="allow" class="primary" hidden>Permitir acesso</button>
+      <button type="button" id="remove" class="danger" hidden>Remover do SignPort Desktop…</button>
+    </section>
+
+    <section aria-labelledby="h-sites">
+      <h2 id="h-sites">3. Sites conectados</h2>
+      <div id="sites-notice" role="status" aria-live="polite"></div>
+      <p id="sites-empty" class="muted" hidden>Nenhum site conectado.</p>
+      <ul id="sites" aria-label="Sites conectados"></ul>
+    </section>
+
+    <section id="confirm" aria-labelledby="h-confirm" hidden>
+      <h2 id="h-confirm" tabindex="-1">Desconectar e remover</h2>
+      <p class="origin" id="confirm-origin"></p>
+      <div id="confirm-text"></div>
+      <button type="button" id="confirm-go" class="danger">Continuar</button>
+      <button type="button" id="confirm-cancel">Cancelar</button>
+      <div id="confirm-result" role="status" aria-live="polite"></div>
+    </section>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -6,6 +6,8 @@
 
 **P3-D2 — DEVELOPMENT-VALIDATED (synthetic) and INTEGRATED on 19/12/2026 (PR #85); not formally accepted.** The maintainer approved D2-1..D2-14 and the §6.3 exception on 18/12/2026. Record, decisions D2-1..D2-14, the §6.5 matrix and the §6.1 evaluation: [P3-D2 record](P3-D2-contracts-host-trust.md). Formal P3 acceptance stays blocked by P2 and D7; the §6.1 check is evaluated, not implemented; D2b is not started.
 
+**P3-D3 — IMPLEMENTED on a branch (draft PR), Node-level validation only; no browser experiments, not merged.** Record: [P3-D3 implementation](P3-D3-onboarding.md).
+
 **P3-D2b — DESIGN APPROVED for development implementation (19/12/2026).** Maintainer decisions M1 to M9 and [ADR-0019](../architecture/ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md); design and review record: [P3-D2b design](P3-D2b-revocation-design.md). The implementation is a separate branch and PR, not merged before its own security review and the maintainer's decision. Guarantee G1 covers the release authorization only; malicious same-user rollback, restore of a whole directory and snapshots are outside the initial guarantee, and a separate threat-model decision is mandatory before D5.
 
 ## 1. Requirements and scope
@@ -500,6 +502,6 @@ An independent review of the first D0 candidate (14/12/2026) returned "accept wi
 | P3-Q10 | provenance, integrity, licence and fit of the browser binary for the approved driver direction (§11) | P3-D1 authorization |
 | P3-Q11 | disposition of missing or unverified provenance, packages and browser binary | P3-D1 |
 | P3-Q12 | application origin distinct from the Hub issuer origin (§6.1) | before the definitive P4 SDK design |
-| P3-Q13 | IP-address and loopback origins (§4) | before P3-D3 implements origin entry or permission grants |
+| P3-Q13 | IP-address and loopback origins (§4) | decided 19/12/2026 for P3-D3: DNS names only in distributed builds, `localhost` only in a development run of the tool (no built artifact), no IP address ([record](P3-D3-onboarding.md)) |
 
 Approval of a direction is not acceptance of this candidate, a merge, authorization to implement trust changes or formal acceptance of P3. No stage is authorized by this section.

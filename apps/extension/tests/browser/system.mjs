@@ -69,10 +69,11 @@ export function createSystem({ hostScript, locations = registrationDirectories }
         }),
       ),
     clearRegistration: (space) => rm(join(space.registrations, "org.signport.extensiontest.json"), { force: true }),
-    async resetState(space, processes) {
+    // `world` is the synthetic registry of protocol 2 ({ dual, trust }); D1 scenarios pass none.
+    async resetState(space, processes, _scenarioId, world = {}) {
       await rm(space.state, { recursive: true, force: true });
       await mkdir(space.state, { recursive: true, mode: 0o700 });
-      await writeFile(join(space.dir, "scenario"), JSON.stringify({ processes }));
+      await writeFile(join(space.dir, "scenario"), JSON.stringify({ processes, ...world }));
     },
     async readTrace(space) {
       try {

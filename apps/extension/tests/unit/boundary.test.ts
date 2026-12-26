@@ -4,10 +4,23 @@ import { coalesce, internalOperation, MAX_CALLERS } from "../../src/lib/internal
 
 const own = { id: "extension", popupUrl: "chrome-extension://extension/popup.html" };
 const popup = { id: own.id, url: own.popupUrl };
+const options = {
+  id: own.id,
+  url: "chrome-extension://extension/options.html",
+  origin: "chrome-extension://extension",
+  frameId: 0,
+};
 
 const touched: string[] = [];
 const listeners: ((message: unknown, sender: object, reply: (value: unknown) => void) => boolean)[] = [];
+const lifecycle: Record<string, (() => void)[]> = {};
+const store = vi.fn(async () => ({}));
 const native = vi.fn(async () => undefined);
+const event = (name: string) => ({
+  addListener: (listener: () => void) => {
+    lifecycle[name] = [...(lifecycle[name] ?? []), listener];
+  },
+});
 vi.mock("wxt/browser", () => ({
   browser: {
     runtime: new Proxy(
@@ -15,6 +28,8 @@ vi.mock("wxt/browser", () => ({
         id: "extension",
         getURL: (path: string) => `chrome-extension://extension${path}`,
         onMessage: { addListener: (listener: (typeof listeners)[number]) => listeners.push(listener) },
+        onInstalled: event("installed"),
+        onStartup: event("startup"),
         sendNativeMessage: () => native(),
         connectNative: () => native(),
       },
@@ -25,6 +40,18 @@ vi.mock("wxt/browser", () => ({
         },
       },
     ),
+    storage: { local: { get: () => store(), set: async () => undefined } },
+    permissions: {
+      onRemoved: event("permissionRemoved"),
+      onAdded: event("permissionAdded"),
+      contains: async () => false,
+      remove: async () => false,
+    },
+    scripting: {
+      registerContentScripts: async () => undefined,
+      unregisterContentScripts: async () => undefined,
+      getRegisteredContentScripts: async () => [],
+    },
   },
 }));
 
@@ -105,5 +132,71 @@ describe("service worker", () => {
       vi.useRealTimers();
       native.mockImplementation(async () => undefined);
     }
+  });
+});
+
+describe("service worker, sites", () => {
+  async function start() {
+    const { default: background } = await import("../../src/entrypoints/background");
+    listeners.length = 0;
+    for (const name of Object.keys(lifecycle)) lifecycle[name] = [];
+    background.main();
+    const [listener] = listeners;
+    if (!listener) throw new Error("no listener");
+    return listener;
+  }
+
+  it("answers the options page about an origin it refuses, without any native call", async () => {
+    const listener = await start();
+    const replies: unknown[] = [];
+
+    expect(
+      listener({ type: "check", origin: "http://a.example.invalid" }, options, (value) => replies.push(value)),
+    ).toBe(true);
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
+
+    expect(replies[0]).toMatchObject({ ok: false, code: "ORIGIN_INVALID", problem: "not-https" });
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a content script",
+      { id: own.id, url: "https://a.example.invalid/", origin: "https://a.example.invalid", frameId: 0 },
+    ],
+    ["the popup", { ...popup, origin: "chrome-extension://extension", frameId: 0 }],
+    ["another extension", { ...options, id: "other" }],
+    ["a frame of the options page", { ...options, frameId: 2 }],
+  ])("ignores a management request from %s, with no answer and nothing done", async (_name, sender) => {
+    const listener = await start();
+    const reply = vi.fn();
+    store.mockClear();
+
+    for (const type of ["approve", "revoke", "check"]) {
+      expect(listener({ type, origin: "https://a.example.invalid" }, sender, reply)).toBe(false);
+    }
+    expect(listener({ type: "list" }, sender, reply)).toBe(false);
+
+    expect(reply).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it("reconciles at install, start-up and whenever a permission is added or removed", async () => {
+    await start();
+    for (const name of ["installed", "startup", "permissionRemoved", "permissionAdded"]) {
+      store.mockClear();
+      expect(lifecycle[name], name).toHaveLength(1);
+
+      lifecycle[name]?.[0]?.();
+
+      await vi.waitFor(() => expect(store, name).toHaveBeenCalled());
+    }
+  });
+
+  it("registers no other message listener and no external one", async () => {
+    await start();
+    expect(listeners).toHaveLength(1);
+    expect(touched.filter((name) => /External|onConnect/.test(name))).toEqual([]);
   });
 });
