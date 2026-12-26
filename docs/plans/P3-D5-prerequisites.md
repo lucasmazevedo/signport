@@ -3,6 +3,8 @@
 
 Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the development threat-model limitation**, recorded in ADR-0019. It is not an operational risk acceptance and authorizes neither production nor real signing. Section 2 (issuer-origin) was integrated in #109 (8acced8). D5 stays blocked until the controls required before D5 (section 1) and the evidence of section 3 are in place; production needs the additional controls listed there. Related: ADR-0019 (G1), ADR-0020 (single signing origin), `docs/plans/P3-D2b-revocation-design.md` (decision M4), `docs/plans/P3-D2-contracts-host-trust.md` (issuer-origin check), `docs/plans/MVP-product-architecture.md` (P3-Q12).
 
+See the [D5 readiness matrix](P3-D5-readiness-matrix.md) for the status of each control.
+
 ## 1. Threat-model decision for M4 (accepted for development)
 
 **Decision.** For the initial development direction, the following remain **outside the G1 guarantee**, and the product must never claim resistance to them:
