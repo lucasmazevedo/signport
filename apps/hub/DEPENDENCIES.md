@@ -70,6 +70,18 @@ Assessed on 23/12/2026. `composer audit --locked` reports GHSA-3jp3-hwvj-8g9p (P
 - Publisher authenticity is not established (D-A15 pending): the 2.11.1 tag and commit carry a signature that GitHub reports as valid, the release was published on the day it was adopted by a single maintainer, and no attestation was verified.
 - **The MD-04 approval above names the previous `composer.lock` hash and does not cover this one.** This update needs its own maintainer approval before merge; nothing here records it.
 
+## Security update: `nesbot/carbon` 3.15.2 to 3.17.0 (approval pending)
+
+Assessed on 26/12/2026. `composer audit --locked` reports two advisories on 3.15.2, both affecting `<3.17.0` and reported that day: PKSA-b3p7-s4gx-q5h5 (GHSA-5cvh-686p-h46c, medium, quadratic CPU time in `Carbon::translateTimeString()`) and PKSA-nd2j-dhbc-377c (GHSA-3hfg-7jjg-93f8, low, the same in `CarbonInterval::createFromFormat()`). 3.17.0 is the lowest fixed version.
+
+- One package changes: `nesbot/carbon` 3.15.2 (`43b160763c066ffa86450b215fde6253e5c866b1`) to 3.17.0 (`05dde16e4a413e72ac500454b4890fb5e4c27057`), updated with `composer update nesbot/carbon --with nesbot/carbon:3.17.0`. `composer.json`, the `content-hash`, its `require` and the other 125 packages are unchanged; the package's funding list loses one link. Licence MIT. No plugin, no script.
+- `composer.lock` SHA-256 `1c1fbad6a2aa7c18f6594d4e5cea92282fac683cf505e00d3114de9cfacd117d` becomes `888655d3e407fc724df655a5475091b10407408a7350b6f8aa4073cb2ada7bc3`; `vendor-manifest.sources.txt` `1d015d6ce42a72dc96d628ec8a4914f4444b70d1aa113187008f9e6cd735fd93` becomes `267b47267562f300455f696cb844c81dd772bdfe3bb6f48903885fcd1fc571aa`, changing only under `nesbot/carbon` and in Composer's `installed.json` and `installed.php`; `vendor-manifest.generated.txt` is unchanged (`59fa880638cb59008297030cda6f71764132368b5016b5118dac18bacfa5a166`).
+- Both manifests were generated from a copy outside Git with Composer 2.11.4 (pinned SHA-256; release attestation verified in both identity forms, wrong commit rejected). **Not the reviewed image:** macOS, PHP 8.4.26, GitHub CLI 2.92.0. The same environment first reproduced both previous manifests. The CI job in the derived image is the check that counts.
+- The installed `vendor/nesbot/carbon` is identical to `git archive` of the locked commit, which the 3.17.0 tag names.
+- Hub code calls neither method. The package is used by the framework.
+- Publisher authenticity is not established (D-A15 pending): GitHub reports the commit signature as valid, the version was adopted on the day it was published, and no attestation was verified.
+- **The MD-04 approval above does not cover this `composer.lock`, and the maintainer's approval of the new lock is PENDING.** It is needed before merge; nothing here records it.
+
 ## Before any distribution
 
 The built bundle carries no third-party notices. Add them, review the MPL-2.0 build tooling and verify attestation identities before distributing a build or an image.
