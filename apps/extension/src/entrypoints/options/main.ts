@@ -14,6 +14,7 @@ import {
   REMOVAL_EXPLANATION,
   revokeNotice,
   siteRows,
+  watchSiteAccess,
 } from "../../lib/options-view";
 import { parseOrigin } from "../../lib/origin";
 import type { Outcome, VersionResult } from "../../lib/protocol";
@@ -246,6 +247,8 @@ element("confirm-cancel").addEventListener("click", closeConfirm);
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !element("confirm").hidden) closeConfirm();
 });
+
+watchSiteAccess(browser.permissions, () => void showSites());
 
 void Promise.all([showHost(), showSites()]).finally(() => {
   document.body.dataset.done = "true";

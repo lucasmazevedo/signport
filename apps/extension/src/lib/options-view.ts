@@ -277,3 +277,19 @@ function formatDate(iso: string): string {
     ? ""
     : date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" });
 }
+
+interface ChangeEvent {
+  addListener(listener: () => void): void;
+}
+
+/**
+ * Site access can be removed or granted outside this page: the browser's own settings, or another tab. An open page
+ * must not keep showing what it read when it was opened.
+ */
+export function watchSiteAccess(
+  permissions: { onAdded: ChangeEvent; onRemoved: ChangeEvent },
+  refresh: () => void,
+): void {
+  permissions.onAdded.addListener(() => refresh());
+  permissions.onRemoved.addListener(() => refresh());
+}

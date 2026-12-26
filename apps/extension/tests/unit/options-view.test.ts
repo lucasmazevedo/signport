@@ -13,6 +13,7 @@ import {
   REMOVAL_EXPLANATION,
   revokeNotice,
   siteRows,
+  watchSiteAccess,
 } from "../../src/lib/options-view";
 import type { OriginProblem } from "../../src/lib/origin";
 import { INSTANCE_A, SITE_A } from "./site-fakes";
@@ -258,5 +259,23 @@ describe("the list of sites", () => {
     const failed = siteRows({ ok: false, code: "STORAGE", source: "extension" });
     expect(failed.rows).toEqual([]);
     expect(failed.notice).toMatchObject({ tone: "error" });
+  });
+});
+
+describe("an open options page follows access changed outside it", () => {
+  it("reads the list again when site access is removed or granted", () => {
+    const heard: Record<string, Array<() => void>> = { added: [], removed: [] };
+    const event = (name: "added" | "removed") => ({
+      addListener: (listener: () => void) => heard[name]?.push(listener),
+    });
+    let refreshed = 0;
+    watchSiteAccess({ onAdded: event("added"), onRemoved: event("removed") }, () => {
+      refreshed += 1;
+    });
+    expect(refreshed).toBe(0);
+    for (const listener of heard.removed ?? []) listener();
+    expect(refreshed).toBe(1);
+    for (const listener of heard.added ?? []) listener();
+    expect(refreshed).toBe(2);
   });
 });

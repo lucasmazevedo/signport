@@ -477,6 +477,20 @@ export const MUTANTS = [
     "O site foi removido.",
     [T("options-view")],
   ],
+  [
+    "view: access removed outside does not refresh the list",
+    VIEW,
+    "permissions.onRemoved.addListener(() => refresh());",
+    "",
+    [T("options-view")],
+  ],
+  [
+    "view: access granted outside does not refresh the list",
+    VIEW,
+    "permissions.onAdded.addListener(() => refresh());",
+    "",
+    [T("options-view")],
+  ],
   // The worker
   [
     "worker: a permission change does not reconcile",
