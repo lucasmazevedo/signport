@@ -6,6 +6,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Web\Signatures\ResultController;
+use App\Http\Controllers\Web\Signatures\SelectionController;
 use App\Http\Controllers\Web\Signatures\SentRequestsController;
 use App\Http\Controllers\Web\Signatures\SignaturesController;
 use Illuminate\Support\Facades\Route;
@@ -21,6 +22,10 @@ Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', '
         Route::get('/assinaturas/{signing}/resultado/estado', [ResultController::class, 'state']);
         Route::get('/assinaturas/{signing}/assinado', [ResultController::class, 'file']);
         Route::post('/assinaturas/{signing}/cancelar', [SignaturesController::class, 'cancel']);
+        // The signing selection (ADR-0022): development and testing, and only when switched on.
+        Route::get('/assinaturas/{signing}/selecao', [SelectionController::class, 'state'])->middleware('signport.browser-selection');
+        Route::post('/assinaturas/{signing}/selecao', [SelectionController::class, 'authorize'])->middleware(['signport.browser-selection', 'signport.gate:issue']);
+        Route::post('/assinaturas/{signing}/selecao/certificado', [SelectionController::class, 'receive'])->middleware(['signport.browser-selection', 'signport.gate:issue']);
         Route::post('/documentos/{document}/versoes/{number}/assinatura', [SignaturesController::class, 'store'])->whereNumber('number');
         Route::get('/documentos/{document}/versoes/{number}/convite', [SentRequestsController::class, 'create'])->whereNumber('number');
         Route::post('/documentos/{document}/versoes/{number}/convite', [SentRequestsController::class, 'store'])->whereNumber('number');

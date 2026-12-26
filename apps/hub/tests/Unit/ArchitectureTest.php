@@ -94,6 +94,8 @@ const HTTP_SIGNATURE_ENTRY_POINTS = [
     // authorization under locks; accepting binds one membership to one request and starts nothing.
     'App\Domain\Signatures\HostedInvitation', 'App\Domain\Signatures\SentRequests', 'App\Domain\Signatures\OutgoingRequest',
     'App\Domain\Signatures\Purpose',
+    // ADR-0022: the signer's own certificate selection. It records and accepts a selection and starts nothing.
+    'App\Domain\Signatures\BrowserSelection',
 ];
 
 foreach (['App\Domain\Engine', 'App\Domain\Reconciliation', 'App\Domain\Signatures', 'App\Domain\LocalAuthorization\AuthorizationRevocation'] as $subject) {
@@ -361,7 +363,9 @@ it('keeps the signature routes behind the same guard and pins their paths', func
         ->and(array_map(static fn (array $m): string => strtoupper($m[1]).' '.$m[2], $found))->toBe([
             'GET /assinaturas', 'GET /assinaturas/{signing}', 'GET /assinaturas/{signing}/documento', 'GET /assinaturas/{signing}/arquivo',
             'GET /assinaturas/{signing}/resultado', 'GET /assinaturas/{signing}/resultado/estado', 'GET /assinaturas/{signing}/assinado',
-            'POST /assinaturas/{signing}/cancelar', 'POST /documentos/{document}/versoes/{number}/assinatura',
+            'POST /assinaturas/{signing}/cancelar',
+            'GET /assinaturas/{signing}/selecao', 'POST /assinaturas/{signing}/selecao', 'POST /assinaturas/{signing}/selecao/certificado',
+            'POST /documentos/{document}/versoes/{number}/assinatura',
             'GET /documentos/{document}/versoes/{number}/convite', 'POST /documentos/{document}/versoes/{number}/convite',
             'GET /assinaturas/enviadas/{signing}', 'POST /assinaturas/enviadas/{signing}/cancelar',
             'POST /assinaturas/enviadas/{signing}/reenviar',

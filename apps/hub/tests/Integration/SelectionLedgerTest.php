@@ -342,3 +342,16 @@ it('refuses an empty issue result and an ambient transaction before releasing a 
         ->and(DB::transaction(fn () => sltRefusal(fn () => sltIssue($this->a->user, $this->request))))->toBe(Refusal::Conflict)
         ->and(sltStatuses($this->request))->toBe([]);
 });
+
+it('tells only the signer whether a selection was accepted', function (): void {
+    expect($this->ledger->accepted($this->a->user, $this->request))->toBeFalse();
+    $jti = sltIssue($this->a->user, $this->request)->jti;
+    expect($this->ledger->accepted($this->a->user, $this->request))->toBeFalse();
+    $this->ledger->accept($this->a->user, $this->request, $jti, sltBind(...));
+    expect($this->ledger->accepted($this->a->user, $this->request))->toBeTrue();
+
+    $colleague = Domain::user('colleague@example.test');
+    Domain::member($this->a->tenant, $colleague);
+    expect(sltRefusal(fn () => $this->ledger->accepted($colleague, $this->request)))->toBe(Refusal::NotFound)
+        ->and(sltRefusal(fn () => $this->ledger->accepted($this->b->user, $this->request)))->toBe(Refusal::NotFound);
+});
