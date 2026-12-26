@@ -9,6 +9,9 @@ return [
     // production | development | testing | prealpha. No default: missing or unknown is closed.
     'operating_mode' => env('SIGNPORT_OPERATING_MODE'),
     'max_body_bytes' => 65536,
+    // The signing selection from the signer's page (ADR-0022): off unless set to the literal true, and even then only in
+    // development and testing. No holder policy (H-1) is applied: synthetic material only.
+    'browser_selection' => env('SIGNPORT_BROWSER_SELECTION') === true,
 
     // Installation identity. Authoritative: it must match what signport:installation:init recorded.
     'issuer_origin' => env('SIGNPORT_ISSUER_ORIGIN'),

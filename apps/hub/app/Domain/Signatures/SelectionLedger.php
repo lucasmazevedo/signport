@@ -44,17 +44,20 @@ final readonly class SelectionLedger
      * Records a new pending selection for the signed-in user's own request, superseding the pending one.
      *
      * @template T
+     * @template K
      *
-     * @param  Closure(SelectionBinding): T  $emit
+     * @param  Closure(SelectionBinding, K|null): T  $emit
+     * @param  (Closure(): K)|null  $lockKey  run first in the transaction: a key lock (L3) precedes every row lock
      * @return T
      *
      * @throws DomainRefused
      */
-    public function issue(string $userId, string $requestId, Closure $emit): mixed
+    public function issue(string $userId, string $requestId, Closure $emit, ?Closure $lockKey = null): mixed
     {
         $this->requireOperable();
 
-        return Locks::decision($this->database, function () use ($userId, $requestId, $emit): mixed {
+        return Locks::decision($this->database, function () use ($userId, $requestId, $emit, $lockKey): mixed {
+            $key = $lockKey === null ? null : $lockKey();
             $scope = $this->eligible($userId, $requestId);
             $accepted = $this->database->selectOne(
                 "SELECT 1 FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ? AND status = 'accepted'",
@@ -85,7 +88,7 @@ final readonly class SelectionLedger
                 [$binding->jti, $binding->tenantId, $binding->requestId, $binding->membershipId, $binding->documentVersionId,
                     $binding->instanceId, $binding->origin, $binding->restoreEpoch, $binding->issuedAt, $binding->expiresAt],
             );
-            $result = $emit($binding);
+            $result = $emit($binding, $key);
             if ($result === null || $result === false || $result === '') {
                 throw DomainRefused::conflict('the selection was not issued');
             }
@@ -153,6 +156,35 @@ final readonly class SelectionLedger
             // What the step answered is not evidence: the receipt must be there (the database checks again at commit).
             $this->database->selectOne('SELECT 1 FROM selection_receipts WHERE jti = ? AND tenant_id = ?', [$jti, $scope['tenant']])
                 ?? throw DomainRefused::conflict('the selection was not bound');
+        });
+    }
+
+    /**
+     * Whether a selection of this person's own request was already accepted. Reads only; a pending one is not reported:
+     * a new issuance supersedes it, and its receipt is then refused.
+     *
+     * @throws DomainRefused
+     */
+    public function accepted(string $userId, string $requestId): bool
+    {
+        $this->requireOperable();
+        if (preg_match(self::UUID, $userId) !== 1 || preg_match(self::UUID, $requestId) !== 1) {
+            throw DomainRefused::notFound();
+        }
+
+        return Locks::decision($this->database, function () use ($userId, $requestId): bool {
+            $tenantId = Row::of($this->database->selectOne('SELECT tenant_id FROM signing_requests WHERE id = ?', [$requestId])
+                ?? throw DomainRefused::notFound())->string('tenant_id');
+            $membership = $this->tenancy->requireActiveMembership(new Actor($tenantId, $userId));
+            $this->database->selectOne(
+                'SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? AND signer_membership_id = ?',
+                [$tenantId, $requestId, $membership->id],
+            ) ?? throw DomainRefused::notFound();
+
+            return $this->database->selectOne(
+                "SELECT 1 FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ? AND status = 'accepted'",
+                [$tenantId, $requestId],
+            ) !== null;
         });
     }
 

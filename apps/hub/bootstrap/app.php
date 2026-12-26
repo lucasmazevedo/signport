@@ -46,6 +46,7 @@ use App\Http\Middleware\PageSecurity;
 use App\Http\Middleware\RefuseMethodOverride;
 use App\Http\Middleware\RequireApiHost;
 use App\Http\Middleware\RequireAuthorizationAction;
+use App\Http\Middleware\RequireBrowserSelection;
 use App\Http\Middleware\RequireCsrfToken;
 use App\Http\Middleware\RequireDeveloperAccess;
 use App\Http\Middleware\RequireIssuerHost;
@@ -146,6 +147,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
             'signport.page' => PageSecurity::class,
             'signport.surface' => SelectSurface::class,
             'signport.web-user' => RequireWebUser::class,
+            'signport.browser-selection' => RequireBrowserSelection::class,
             'signport.developer' => RequireDeveloperAccess::class,
             'signport.console-limit' => ThrottleConsoleMutation::class,
             'signport.api' => RequireApiHost::class,
