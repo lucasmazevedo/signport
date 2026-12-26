@@ -11,6 +11,23 @@ namespace SignPort.Core;
 public sealed record HostIdentity(string ApplicationVersion, string Platform);
 
 /// <summary>
+/// Whether the enumeration actions of the legacy certificate inventory are served (ADR-0021, decision O-1). Chosen once by the
+/// composition root of each executable, as a constant of that executable: nothing reads it from a file, an argument or the
+/// environment, and the distribution host composes <see cref="Refused"/>.
+/// </summary>
+public enum InventoryAccess
+{
+    /// <summary>Served when a catalog is composed: the test host, the probes and the separate hardware acceptance host.</summary>
+    Served = 0,
+
+    /// <summary>
+    /// Refused to the caller of this host: not listed in any capability list, and answered ORIGIN_DENIED in every protocol version
+    /// that has them. A page asks for a selection instead; the Desktop's own code keeps using the catalog.
+    /// </summary>
+    Refused,
+}
+
+/// <summary>
 /// One request, one response. Order: strict JSON, protocol number, closed schema, action. What the
 /// composition root does not provide is refused: without a catalog no certificate is read, without a
 /// signer nothing is signed.
@@ -21,8 +38,29 @@ public sealed class Dispatcher(
     CertificateCatalog? certificates = null,
     ISigner? signer = null,
     bool pkcs11 = false,
-    TrustActions? trust = null)
+    TrustActions? trust = null,
+    SelectionService? selection = null,
+    InventoryAccess inventory = InventoryAccess.Served)
 {
+    /// <summary>
+    /// selectCertificate exists in protocol 2 only, and only where the service was composed together with the trust actions (one
+    /// store, one protocol 2). Without it the action is refused as unavailable and nothing falls back to enumerating certificates.
+    /// </summary>
+    private bool Selects => trust is not null && selection is not null;
+
+    /// <summary>A host that refuses the inventory has no catalog to serve it from: both at once is a composition error.</summary>
+    private readonly bool inventoryRefused = RefusesInventory(inventory, certificates);
+
+    private static bool RefusesInventory(InventoryAccess inventory, CertificateCatalog? catalog)
+    {
+        if (inventory != InventoryAccess.Refused)
+        {
+            return false;
+        }
+
+        return catalog is null ? true : throw new ArgumentException("A host that refuses the inventory composes no catalog.", nameof(catalog));
+    }
+
     /// <summary>Protocol 2 exists only where the trust actions were composed; otherwise the host is protocol 1 only.</summary>
     private int[] Supported => trust is null ? [Protocol.Version] : [Protocol.Version, Protocol.TrustVersion];
 
@@ -164,9 +202,16 @@ public sealed class Dispatcher(
 
                         writer.WriteStringValue(Actions.GetTrustStatus);
                         writer.WriteStringValue(Actions.RemoveTrust);
+                        if (Selects)
+                        {
+                            writer.WriteStringValue(Actions.SelectCertificate);
+                        }
+
                         writer.WriteEndArray();
                     }
                 });
+            case Actions.ListCertificates or Actions.ReadCertificate when inventoryRefused:
+                return Refuse(requestId, ErrorCodes.OriginDenied, protocol, action);
             case Actions.ListCertificates when certificates is not null:
                 bool includeExpired = payload.TryGetProperty("includeExpired", out JsonElement include) && include.GetBoolean();
                 IReadOnlyList<CertificateSummary> listed = certificates.List(includeExpired);
@@ -224,9 +269,38 @@ public sealed class Dispatcher(
                 return refused is null
                     ? Succeed(protocol, requestId, writer => writer.WriteBoolean("removed", true))
                     : Refuse(requestId, refused, protocol, Actions.RemoveTrust);
+            case Actions.SelectCertificate when Selects && protocol == Protocol.TrustVersion:
+                return Select(requestId, payload, protocol, cancel);
             default:
                 return Refuse(requestId, ErrorCodes.DriverUnavailable, protocol);
         }
+    }
+
+    /// <summary>
+    /// The purpose is the one of the closed shape the validator accepted (an authorization is present exactly for
+    /// select-signing-certificate); every decision belongs to the service, and its result is copied member by member.
+    /// </summary>
+    private byte[] Select(string requestId, JsonElement payload, int protocol, CancellationToken cancel)
+    {
+        bool signing = payload.GetProperty("purpose").GetString() == "select-signing-certificate";
+        var command = new SelectionCommand(
+            signing ? SelectionPurpose.Signing : SelectionPurpose.Identify,
+            payload.GetProperty("origin").GetString()!,
+            signing ? payload.GetProperty("authorization").GetString()! : null);
+        SelectionOutcome outcome = selection!.Select(command, cancel);
+        if (!outcome.Succeeded)
+        {
+            return Refuse(requestId, outcome.Code!, protocol, Actions.SelectCertificate);
+        }
+
+        using JsonDocument result = JsonDocument.Parse(outcome.ResultJson!);
+        return Succeed(protocol, requestId, writer =>
+        {
+            foreach (JsonProperty member in result.RootElement.EnumerateObject())
+            {
+                member.WriteTo(writer);
+            }
+        });
     }
 
     private static void WriteList(Utf8JsonWriter writer, IReadOnlyList<CertificateSummary> listed)

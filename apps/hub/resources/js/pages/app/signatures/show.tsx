@@ -1,6 +1,6 @@
 import { Link, usePage } from "@inertiajs/react";
 import { ArrowLeft, Cloud, HardDrive, KeyRound } from "lucide-react";
-import { useContext } from "react";
+import { useContext, useMemo } from "react";
 import { ConfirmCancel } from "@/documents/confirm-cancel";
 import { formatBytes, formatDateTime } from "@/documents/format";
 import { PdfViewer } from "@/documents/pdf-viewer";
@@ -10,12 +10,18 @@ import { AppLayout } from "@/layouts/app-layout";
 import { useBase } from "@/lib/paths";
 import type { SharedProps } from "@/lib/types";
 import { ExtensionCheck, LabDetectTransport } from "@/signatures/extension-check";
+import { hubSelection } from "@/signatures/hub-selection";
 import { mayUseBridge } from "@/signatures/selection-bridge";
 import { LabSelectionPanel, LabSigningSelection } from "@/signatures/selection-flow";
 import { Alert } from "@/ui/alert";
 import { StatusPill } from "./index";
 
-type Props = { request: SignatureRow; timeline: { kind: string; at: string }[] };
+type Props = {
+  request: SignatureRow;
+  timeline: { kind: string; at: string }[];
+  /** The service has the selection switched on. It can only allow: the bridge still has its own conditions. */
+  selectionOpen?: boolean;
+};
 
 const methods = [
   { icon: HardDrive, title: "a1", body: "a1Body" },
@@ -23,7 +29,7 @@ const methods = [
   { icon: Cloud, title: "cloud", body: "cloudBody" },
 ] as const;
 
-export default function SignatureShow({ request, timeline }: Props) {
+export default function SignatureShow({ request, timeline, selectionOpen }: Props) {
   const base = useBase();
   const d = t.signatures.detail;
   const { flash, urls } = usePage<SharedProps>().props;
@@ -32,7 +38,9 @@ export default function SignatureShow({ request, timeline }: Props) {
   const detect = useContext(LabDetectTransport);
   const lab = useContext(LabSigningSelection);
   const prepare = open && request.attempt === null && request.attemptId === null;
-  const selection = lab && mayUseBridge(lab.window, urls) ? lab : null;
+  const hub = useMemo(() => (selectionOpen === true ? hubSelection(window, base) : null), [selectionOpen, base]);
+  const candidate = lab ?? hub;
+  const selection = candidate && mayUseBridge(candidate.window, urls) ? candidate : null;
   const attempt =
     request.attempt === "signing" && request.resultState === "reconciliation"
       ? "reconciliation_required"

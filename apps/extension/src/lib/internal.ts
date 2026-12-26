@@ -9,12 +9,42 @@ export type InternalOperation = "diagnose" | "capabilities";
 export interface Sender {
   id?: string | undefined;
   url?: string | undefined;
+  origin?: string | undefined;
   frameId?: number | undefined;
 }
 
 export interface Own {
   id: string;
   popupUrl: string;
+  /** The page that manages sites (plan P3 §5: the only one that may ask for trust and approval requests). */
+  optionsUrl?: string;
+  /** The extension's own origin, `chrome-extension://<id>`. */
+  origin?: string;
+}
+
+/** What the options page may ask. The origin is always text that the worker checks again; nothing else is carried. */
+export type Management = { type: "host" } | { type: "list" } | { type: "check" | "approve" | "revoke"; origin: string };
+
+const MAX_ORIGIN_TEXT = 512;
+
+/**
+ * A request of the options page, or null. Accepted only from the extension's own options page, in its top frame, with
+ * the browser's own sender fields (plan P3 §5): a content script, another extension, a page or any other extension page
+ * is ignored without an answer. The message carries a type and, for three of them, one text; any other member rejects it.
+ */
+export function managementOperation(message: unknown, sender: Sender, own: Own): Management | null {
+  if (own.optionsUrl === undefined || own.origin === undefined) return null;
+  if (sender.id !== own.id || sender.origin !== own.origin || sender.url !== own.optionsUrl) return null;
+  if (sender.frameId !== 0) return null;
+  if (typeof message !== "object" || message === null || Array.isArray(message)) return null;
+  const keys = Object.keys(message).sort().join();
+  const { type, origin } = message as { type?: unknown; origin?: unknown };
+  if (type === "host" || type === "list") return keys === "type" ? { type } : null;
+  if (type === "check" || type === "approve" || type === "revoke") {
+    if (keys !== "origin,type" || typeof origin !== "string" || origin.length > MAX_ORIGIN_TEXT) return null;
+    return { type, origin };
+  }
+  return null;
 }
 
 export function internalOperation(message: unknown, sender: Sender, own: Own): InternalOperation | null {

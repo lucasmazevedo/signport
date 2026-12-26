@@ -834,3 +834,102 @@ describe("approved browser identity", () => {
     ).toBeUndefined();
   });
 });
+
+describe("the P3-D3 suites in the campaign accounting", () => {
+  /** A D3 runner that records `auto` passing scenarios per target, and `granted` more when the grant was observed. */
+  const d3 = ({ auto = 3, granted = 2, observed = "granted", skip = 0, throws = false } = {}) => ({
+    auto,
+    granted,
+    humanRequired: [{ property: "native prompt", status: "not executed: needs a person in a branded browser" }],
+    suiteCounts: (scenarios) => ({ seen: scenarios.length }),
+    async run(ctx) {
+      if (throws) throw new Error("driver exploded");
+      ctx.evidence.grant = observed;
+      ctx.evidence.unavailable = [];
+      const entry = (n, suite, tier) => ({
+        id: `${ctx.target}: d3 ${n}`,
+        group: `d3-${suite}`,
+        suite,
+        tier,
+        target: ctx.target,
+      });
+      for (let n = 0; n < auto - skip; n += 1) ctx.record(entry(n, "onboarding", "auto"), []);
+      for (let n = 0; n < granted; n += 1) {
+        if (observed === "granted") ctx.record(entry(`g${n}`, "revocation", "granted"), []);
+        else
+          ctx.evidence.unavailable.push({ id: `${ctx.target}: d3 g${n}`, suite: "revocation", reason: "not granted" });
+      }
+    },
+  });
+  const D1 = 2 * SCENARIOS_PER_TARGET;
+
+  it("counts the auto and the granted scenarios as planned when the grant was observed, and lists the human tier", async () => {
+    const w = world();
+    const { exitCode, evidence } = await run({ ...w.deps, d3: d3() });
+    expect(evidence.reasons).toEqual([]);
+    expect(exitCode).toBe(EXIT.PASSED);
+    expect(evidence.counts).toEqual({ passed: D1 + 2 * (3 + 2), failed: 0, skipped: 0, blocked: 0 });
+    expect(evidence.d3.plan).toEqual({ auto: 3, granted: 2, humanRequired: 1 });
+    expect(evidence.d3.targets.chrome.grant).toBe("granted");
+    expect(evidence.d3.humanRequired[0].status).toMatch(/^not executed/);
+    expect(evidence.suites).toEqual({ seen: D1 + 10 });
+  });
+  it("in the limited mode plans only the executed scenarios, needs no grant, and still fails when one is missing", async () => {
+    const limited = (n) => ({
+      ...d3({ auto: 3, granted: 0, observed: "not-attempted", skip: n }),
+      mode: "limited",
+      executed: 3,
+      deferred: 2,
+    });
+    const w = world();
+    const ok = await run({ ...w.deps, d3: limited(0) });
+    expect(ok.evidence.reasons).toEqual([]);
+    expect([ok.exitCode, ok.evidence.d3.mode, ok.evidence.d3.readiness]).toEqual([
+      EXIT.PASSED,
+      "limited",
+      "PENDING_HUMAN",
+    ]);
+    expect(ok.evidence.d3.plan).toEqual({ mode: "limited", executed: 3, deferred: 2, humanRequired: 1 });
+    const short = await run({ ...world().deps, d3: limited(1) });
+    expect([short.exitCode, short.evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(short.evidence.reasons.join()).toMatch(/incomplete: 2 planned scenarios were not recorded/);
+  });
+  it("the smoke scope (isolation only) is not an incomplete D3 campaign and runs no D3 suite", async () => {
+    const w = world();
+    const { exitCode, evidence } = await run({ ...w.deps, scope: "smoke", d3: d3({ observed: "refused" }) });
+    expect([exitCode, evidence.status, evidence.scope]).toEqual([EXIT.PASSED, STATUS.PASSED, "smoke"]);
+    expect(evidence.reasons).toEqual([]);
+    expect(evidence.counts.passed).toBe(3);
+  });
+  it("does not plan, and never counts, the granted scenarios a browser did not grant", async () => {
+    const w = world();
+    const { exitCode, evidence } = await run({ ...w.deps, d3: d3({ observed: "refused" }) });
+    // Incomplete, so never PASSED: the harness's own status must not be the claim people quote.
+    expect([exitCode, evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(evidence.reasons.join()).toMatch(/incomplete: chrome-targeted artifact/);
+    expect(evidence.counts).toEqual({ passed: D1 + 2 * 3, failed: 0, skipped: 0, blocked: 0 });
+    expect(evidence.d3.targets.edge.unavailable).toHaveLength(2);
+  });
+  it("blocks an auto scenario that was planned and did not run: the campaign is not complete", async () => {
+    const w = world();
+    const { exitCode, evidence } = await run({ ...w.deps, d3: d3({ skip: 1 }) });
+    expect([exitCode, evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(evidence.reasons.join()).toMatch(/2 planned scenarios were not recorded/);
+    expect(evidence.counts.blocked).toBe(2);
+    expect(evidence.counts.passed).toBe(D1 + 2 * (2 + 2));
+  });
+  it("reports a failing D3 run as a failed campaign, with the reason, and still cleans up", async () => {
+    const w = world();
+    const { exitCode, evidence } = await run({ ...w.deps, d3: d3({ throws: true }) });
+    expect([exitCode, evidence.status]).toEqual([EXIT.FAILED, STATUS.FAILED]);
+    expect(evidence.reasons.join()).toMatch(/driver exploded/);
+    expect(w.removed.sort()).toEqual(w.created.sort());
+  });
+  it("leaves the D1 accounting exactly as it was when no D3 runner is supplied", async () => {
+    const w = world();
+    const { evidence } = await run(w.deps);
+    expect(evidence.d3).toBeUndefined();
+    expect(evidence.suites).toBeUndefined();
+    expect(evidence.counts).toEqual({ passed: D1, failed: 0, skipped: 0, blocked: 0 });
+  });
+});

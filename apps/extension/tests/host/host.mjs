@@ -9,12 +9,20 @@
 // fixture id takes the id of the request (and null stays null); { "silent": true } no answer;
 // { "exit": true } ends the process. Beyond its list a process answers with the plain fixture result.
 //
-// Every request is appended to the trace (JSONL) named by the third argument: process ordinal, action and
+// Protocol 2 (P3-D3 campaign): a scenario may add "dual": true (getVersion lists [1, 2]) and "trust": { issuer:
+// instanceId } (the issuers this synthetic host "trusts"). Steps of the two trust actions additionally take
+// { "status": "trusted" | "untrusted" } (getTrustStatus answers that, whatever the registry says),
+// { "remove": "confirmed" | "declined" | "changed" } (removeTrust: the person confirms, declines, or the registry
+// was changed by someone else in the meantime), { "error": CODE } (a canonical failure), and
+// { "capabilities": [...] } (what getCapabilities of protocol 2 lists). The registry is synthetic data in the state
+// directory (`trust.json`), shared by the processes of one scenario; it is never a real trust store.
+//
+// Every request is appended to the trace (JSONL) named by the third argument: process ordinal, action, protocol 2 marker, the schema verdict, the issuer of a protocol 2 trust action (synthetic) and
 // request id only. Nothing else is recorded and nothing is ever logged: the only diagnostics are fixed
 // strings on stderr, never any part of what was received.
-import { appendFileSync, closeSync, openSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { validateRequest } from "../generated/validators.js";
+import { validateRequest, validateRequest2 } from "../generated/validators.js";
 
 export const FIXTURE_ID = "01936f3c-0000-7000-8000-00000000000b";
 export const VERSION = {
@@ -32,6 +40,15 @@ export const CAPABILITIES = {
 export const LIMIT = 262_144;
 /** The operations of D1. Anything else, signing included, is refused and never performed. */
 const SUPPORTED = new Set(["getVersion", "getCapabilities"]);
+export const VERSION_DUAL = { ...VERSION, supportedProtocolVersions: [1, 2] };
+export const CAPABILITIES_2 = { ...CAPABILITIES, capabilities: ["getCapabilities", "getTrustStatus", "removeTrust"] };
+/** The synthetic failures of protocol 2: code, message and retryable exactly as the Desktop golden answers carry them. */
+const FAILURES_2 = {
+  INSTANCE_UNTRUSTED: ["The installation is not trusted on this computer.", false],
+  CONSENT_DECLINED: ["The removal was not approved.", false],
+  INTERNAL_ERROR: ["An internal error occurred.", false],
+  INVALID_MESSAGE: ["The message is not valid.", false],
+};
 /** Canonical error responses (the Desktop golden responses "unknownAction" and "unparsable"). */
 const UNKNOWN_ACTION = { code: "INVALID_MESSAGE", message: "The message is not valid.", retryable: false };
 
@@ -61,11 +78,13 @@ export function adapt(response, requestId) {
  * What to write for one request: a Buffer, an empty Buffer for silence, or null to end the process.
  * `step` is the scenario step for this request, or undefined for the plain answer.
  */
-export function answer(step, request) {
+export function answer(step, request, world = { dual: false, trust: {} }) {
+  if (world.dual && request && typeof request === "object" && request.protocol === 2)
+    return answer2(step, request, world);
   if (!validateRequest(request)) return frame(failure(null, UNKNOWN_ACTION));
   const { requestId, action } = request;
   if (!SUPPORTED.has(action)) return frame(failure(requestId, UNKNOWN_ACTION));
-  const result = action === "getVersion" ? VERSION : CAPABILITIES;
+  const result = action === "getVersion" ? (world.dual ? VERSION_DUAL : VERSION) : CAPABILITIES;
   if (step?.exit) return null;
   if (step?.silent) return Buffer.alloc(0);
   if (step && "respond" in step) return frame(adapt(step.respond, requestId));
@@ -73,6 +92,59 @@ export function answer(step, request) {
   const body = action === "getVersion" ? { ...result, ...versions } : result;
   return frame({ protocol: 1, requestId: step?.requestId ?? requestId, success: true, result: body });
 }
+
+const failure2 = (requestId, code) => ({
+  protocol: 2,
+  requestId,
+  success: false,
+  error: { code, message: FAILURES_2[code][0], retryable: FAILURES_2[code][1] },
+});
+
+/**
+ * Protocol 2 (getCapabilities, getTrustStatus, removeTrust). `world` is the synthetic registry of this scenario:
+ * { dual, trust: { issuer: instanceId }, changed: boolean }. A host that is not dual never reaches this: it answers a
+ * protocol 2 request exactly as the host of D1 did (the canonical unparsable response). `changed` is set when removeTrust altered it, and the
+ * caller persists it. Nothing here touches a real trust store, certificate or key.
+ */
+export function answer2(step, request, world) {
+  if (!validateRequest2(request)) return frame(failure2(null, "INVALID_MESSAGE"));
+  const { requestId, action, payload } = request;
+  // The synthetic host serves these three and nothing else: certificates and signing are valid actions of the
+  // contract, and are refused here, never performed (not even as a canned success).
+  if (!["getCapabilities", "getTrustStatus", "removeTrust"].includes(action)) {
+    return frame(failure2(requestId, "INVALID_MESSAGE"));
+  }
+  if (step?.exit) return null;
+  if (step?.silent) return Buffer.alloc(0);
+  if (step && "respond" in step) return frame(adapt(step.respond, requestId));
+  const replyId = step?.requestId ?? requestId;
+  if (step?.error) return frame(failure2(replyId, step.error));
+  const ok = (result) => frame({ protocol: 2, requestId: replyId, success: true, result });
+  if (action === "getCapabilities") {
+    return ok(step?.capabilities ? { ...CAPABILITIES_2, capabilities: step.capabilities } : CAPABILITIES_2);
+  }
+  const held = world.trust[payload.issuer];
+  if (action === "getTrustStatus") {
+    const trusted = step?.status ? step.status === "trusted" : held !== undefined;
+    return ok(
+      trusted
+        ? { trusted: true, instanceId: held ?? Object.values(world.trust)[0] ?? ID_FALLBACK }
+        : { trusted: false },
+    );
+  }
+  // removeTrust: only the instance the host pinned for this issuer, and only with the person's confirmation.
+  if (step?.remove === "changed") {
+    delete world.trust[payload.issuer];
+    world.changed = true;
+    return frame(failure2(replyId, "INSTANCE_UNTRUSTED"));
+  }
+  if (held === undefined || held !== payload.instanceId) return frame(failure2(replyId, "INSTANCE_UNTRUSTED"));
+  if (step?.remove === "declined") return frame(failure2(replyId, "CONSENT_DECLINED"));
+  delete world.trust[payload.issuer];
+  world.changed = true;
+  return ok({ removed: true });
+}
+const ID_FALLBACK = "01936f3c-0000-7000-8000-0000000000aa";
 
 /** Parses one frame body. Anything that is not a JSON value is `undefined`; the payload is never reported. */
 export function parse(body) {
@@ -100,6 +172,17 @@ function main(scenarioFile, traceFile) {
   const scenario = scenarioFile ? JSON.parse(readFileSync(scenarioFile, "utf8")) : { processes: [] };
   const process_ = scenarioFile && traceFile ? ordinal(join(traceFile, "..")) : 1;
   const steps = scenario.processes?.[process_ - 1] ?? [];
+  // The synthetic registry of protocol 2: the scenario's initial state, or what an earlier process of this scenario
+  // left in the state directory.
+  const registryFile = traceFile ? join(traceFile, "..", "trust.json") : null;
+  const world = { dual: scenario.dual === true, trust: { ...(scenario.trust ?? {}) }, changed: false };
+  if (registryFile) {
+    try {
+      world.trust = JSON.parse(readFileSync(registryFile, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
   let handled = 0;
   let buffered = Buffer.alloc(0);
   process.stdin.on("data", (chunk) => {
@@ -119,11 +202,19 @@ function main(scenarioFile, traceFile) {
         line.requestId = typeof requestId === "string" ? requestId.slice(0, 40) : null;
         // Bounded synthetic metadata only: the action and requestId (each cut to 40 characters) and whether the
         // request passed the canonical request schema. No payload, and never a raw invalid request, is recorded.
-        line.valid = validateRequest(request) === true;
+        if (request.protocol === 2) line.protocol = 2;
+        line.valid = (request.protocol === 2 ? validateRequest2(request) : validateRequest(request)) === true;
+        if (line.valid && request.protocol === 2 && typeof request.payload?.issuer === "string") {
+          line.issuer = request.payload.issuer.slice(0, 120);
+        }
         appendFileSync(traceFile, `${JSON.stringify(line)}\n`);
       }
-      const reply = answer(steps[handled], request);
+      const reply = answer(steps[handled], request, world);
       handled += 1;
+      if (world.changed && registryFile) {
+        writeFileSync(registryFile, JSON.stringify(world.trust));
+        world.changed = false;
+      }
       if (reply === null) process.exit(0);
       process.stdout.write(reply);
     }

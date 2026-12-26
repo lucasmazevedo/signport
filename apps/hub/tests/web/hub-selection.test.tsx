@@ -1,0 +1,209 @@
+// @vitest-environment-options {"url": "https://app.example.test/"}
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Lucas Azevedo
+
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SignatureRow } from "@/documents/types";
+import type { SharedProps } from "@/lib/types";
+
+let shared: SharedProps;
+
+vi.mock("@inertiajs/react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@inertiajs/react")>();
+  return {
+    ...actual,
+    usePage: () => ({ props: shared, url: "/assinaturas" }),
+    Head: () => null,
+    router: { visit: () => {}, post: () => {}, get: () => {} },
+  };
+});
+vi.mock("@/documents/pdf-viewer", () => ({ PdfViewer: () => <div /> }));
+
+const { default: Show } = await import("@/pages/app/signatures/show");
+
+const ORIGIN = "https://app.example.test";
+const ID = "0190a000-0000-7000-8000-0000000000aa";
+const PATH = `/assinaturas/${ID}/selecao`;
+const JWS = "c3ludGhldGlj.cGF5bG9hZA.c2lnbmF0dXJl";
+// A DER SEQUENCE that is no certificate.
+const DER = btoa("\x30\x03\x02\x01\x01");
+
+const request: SignatureRow = {
+  id: ID,
+  name: "sintetico.pdf",
+  version: 1,
+  sizeBytes: 2048,
+  purpose: "Assinatura de documento",
+  status: "open",
+  own: true,
+  versionAt: "2026-12-19T12:00:00Z",
+  expiresAt: null,
+  attempt: null,
+  attemptId: null,
+  resultReceived: false,
+  returnUrl: null,
+  resultState: "awaiting_signature",
+};
+
+/** The content script of the extension, answering what the page posts to itself. */
+function extension() {
+  const operations: string[] = [];
+  const listener = (event: MessageEvent) => {
+    const message = event.data;
+    if (message?.direction !== "request") return;
+    operations.push(message.operation);
+    const result =
+      message.operation === "detect"
+        ? { extensionVersion: "0.1.0", host: { available: true, applicationVersion: "0.2.0", protocolVersion: 2 } }
+        : { selectionId: "0190a000-0000-7000-8000-0000000000ee", certificateDerB64: DER, chainDerB64: [DER] };
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          channel: "signport",
+          version: 1,
+          direction: "response",
+          requestId: message.requestId,
+          operation: message.operation,
+          success: true,
+          result,
+        },
+        origin: ORIGIN,
+        source: window,
+      }),
+    );
+  };
+  return { operations, listener };
+}
+
+type Call = { url: string; init: RequestInit };
+
+/** The three routes, with the given answers. */
+function hub(answers: { state?: string; receipt?: Response; issue?: Response }) {
+  const calls: Call[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    if (url.endsWith("/certificado")) return answers.receipt ?? json({ state: "accepted" });
+    if (init.method === "GET") return json({ state: answers.state ?? "clear" });
+    return answers.issue ?? json({ authorization: JWS, jti: "synthetic-jti" });
+  });
+  return calls;
+}
+
+let host: ReturnType<typeof extension>;
+// jsdom delivers postMessage without origin or source, so the delivery is made here.
+beforeEach(() => {
+  host = extension();
+  vi.spyOn(window, "postMessage").mockImplementation((message: unknown) => {
+    host.listener({ data: message } as MessageEvent);
+  });
+  document.cookie = "XSRF-TOKEN=synthetic%3Dtoken";
+  shared = {
+    surface: "app",
+    basePath: "",
+    development: true,
+    urls: { app: ORIGIN, console: "https://console.example.test" },
+    auth: { user: { name: "Pessoa Sintética", email: "pessoa@example.test" } },
+    workspace: { name: "Espaço pessoal", kind: "personal" },
+    flash: { status: null },
+  } as unknown as SharedProps;
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const page = (selectionOpen?: boolean) =>
+  render(<Show request={request} timeline={[]} selectionOpen={selectionOpen} />);
+const button = (name: string) => screen.getByRole("button", { name });
+const shown = () => screen.getByTestId("selection-result").textContent;
+const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 20))));
+
+async function choose() {
+  await settle();
+  fireEvent.click(button("Verificar conexão"));
+  await settle();
+  fireEvent.click(button("Selecionar certificado"));
+  await settle();
+}
+
+describe("certificate selection against the Hub routes", () => {
+  it("consults, asks for an authorization and hands the certificate back once", async () => {
+    const calls = hub({});
+    const rendered = page(true);
+    await choose();
+
+    expect(calls.map((c) => [c.init.method, c.url])).toEqual([
+      ["GET", PATH],
+      ["POST", PATH],
+      ["POST", `${PATH}/certificado`],
+    ]);
+    expect(host.operations).toEqual(["detect", "selectCertificate"]);
+    expect(JSON.parse(String(calls[2]?.init.body))).toStrictEqual({
+      jti: "synthetic-jti",
+      certificateDerB64: DER,
+      chainDerB64: [DER],
+    });
+    for (const { init } of calls) {
+      expect(init.redirect).toBe("manual");
+      expect(init.credentials).toBe("same-origin");
+      expect(init.cache).toBe("no-store");
+      expect((init.headers as Record<string, string>)["X-XSRF-TOKEN"]).toBe(
+        init.method === "POST" ? "synthetic=token" : undefined,
+      );
+    }
+    expect(shown()).toContain("Nada foi assinado");
+    expect(rendered.container.innerHTML).not.toContain(DER);
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it("does nothing at all where the service did not offer it", async () => {
+    const calls = hub({});
+    for (const open of [undefined, false]) {
+      const rendered = page(open);
+      await settle();
+      expect(screen.queryByRole("button", { name: "Verificar conexão" })).toBeNull();
+      rendered.unmount();
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("offers nothing where the Console shares the App host, whatever the service says", async () => {
+    const calls = hub({});
+    shared = { ...shared, urls: { app: ORIGIN, console: `${ORIGIN}/console` } };
+    page(true);
+    await settle();
+    expect(screen.queryByRole("button", { name: "Verificar conexão" })).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("shows an earlier acceptance and asks for nothing new", async () => {
+    const calls = hub({ state: "accepted" });
+    page(true);
+    await choose();
+    expect(shown()).toContain("Nada foi assinado");
+    expect(calls).toHaveLength(1);
+    expect(host.operations).toEqual(["detect"]);
+  });
+
+  it.each([
+    [422, "não foi aceito"],
+    [409, "Não sabemos"],
+    [503, "Não sabemos"],
+    [302, "Não sabemos"],
+  ])("reads a receipt answered with %i", async (status, text) => {
+    hub({ receipt: new Response(null, { status }) });
+    page(true);
+    await choose();
+    expect(shown()).toContain(text);
+  });
+
+  it("does not reach the extension when no authorization is issued", async () => {
+    hub({ issue: new Response(null, { status: 429 }) });
+    page(true);
+    await choose();
+    expect(host.operations).toEqual(["detect"]);
+    expect(shown()).toContain("Nenhum certificado foi enviado");
+  });
+});

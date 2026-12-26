@@ -299,3 +299,26 @@ Backlog desta entrega: automatizar o inventário externo confiável de revogaç�
 - **Admissão do resultado** (`ResultAdmission`, `000032`). Serviço interno, **sem rota**: aceita uma vez os bytes brutos (entrada
   não confiável) só de tentativa `signing` com autorização consumida e ainda elegível. É um recibo: não verifica a assinatura,
   não conclui, não valida e não publica (MVP-5). Exercitado apenas pelos testes, com bytes sintéticos.
+
+## Seleção de certificado pela página (ADR-0022)
+
+Desligada por padrão. Só existe com `SIGNPORT_BROWSER_SELECTION=true` e modo `development` ou `testing`; fora disso as rotas
+respondem como inexistentes. **Somente dados sintéticos:** nenhuma política de titular (H-1) é aplicada e nada verifica que o
+certificado é sintético, então não ligue onde houver contas ou certificados reais.
+
+A tela do signatário (`/assinaturas/{id}`) usa estas rotas quando a seleção está aberta e a Console está em outro host, em HTTPS.
+
+| Rota (superfície App, sessão e CSRF do signatário) | Efeito |
+|---|---|
+| `GET /assinaturas/{id}/selecao` | `{"state":"accepted"\|"clear"}` |
+| `POST /assinaturas/{id}/selecao` | `{"authorization","jti"}`, assinada com a chave ES256 da instalação; substitui a pendente |
+| `POST /assinaturas/{id}/selecao/certificado` | corpo fechado `{"jti","certificateDerB64","chainDerB64"}`; guarda só o SHA-256 |
+
+Limite de 10 emissões e 10 recibos por minuto por pessoa; corpo de no máximo 64 KiB. Nenhuma preparação ou assinatura começa aqui.
+
+Limites conhecidos, a resolver antes de sair de desenvolvimento:
+
+- Um recibo aceito é definitivo e passa a ser o único certificado que `StartAttempt` admite para o pedido. Para trocar, cancele o
+  pedido e crie outro. Depois de restauração ou troca de origem, idem.
+- O registro da seleção não guarda o `kid`: revogar a chave não invalida seleções pendentes (até 210 s) nem aceitas.
+- Emissão e recibo não geram evento de auditoria.

@@ -1,0 +1,125 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# P3-D5 readiness matrix (22/12/2026)
+
+Status: survey only. D5 (`signHash` wiring and operational signing) is **not** implemented or authorized; `OperationalSigning` stays false and the PKCS#11 allow-list empty. Source of the controls: `docs/plans/P3-D5-prerequisites.md` §1 to §3, ADR-0019, ADR-0020, ADR-0022, the H-1 policy. "Existing code" was read on `origin/main` at `8acced8` plus the Desktop selection work; "automated evidence" is what CI runs today. Nothing here was run on hardware.
+
+Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks production. "Synthetic" = can be built and tested now with synthetic data only. "External" = needs hardware, a legal or normative decision, or a person outside the code.
+
+## D4 update (2026-12-25, main e627446)
+
+The entries below retain the original survey baseline except where updated. The handoff (#110) limits worker digest bookkeeping to correlation. It cannot prove single use or consent. The dispatcher (#113) exposes selection only on protocol 2 with the trust actions and selection service composed. The Desktop checks authorization for signing selection and rechecks trust before disclosure. A selection does not authorize a signature.
+
+- The Hub laboratory path (#117, #118) issues a selection JWS, accepts a receipt transactionally and binds the leaf fingerprint to the request. The key is ephemeral and the service is testing-only. This does not establish holder identity, operational key custody or possession.
+- The distribution host inventory change (#105, decision O-1) is merged: the distribution host composes no catalog and answers `listCertificates` and `readCertificate` with `ORIGIN_DENIED`; only the dedicated acceptance host keeps enumeration. A signed, installed distribution binary has not been checked (O-1 A5/A6).
+- D3 Windows evidence, extension stage 4, App integration and the physical selection window remain separate gates. A synthetic lifecycle diagnostic cannot satisfy the physical selection or signing gates. No D5 work or release is authorized.
+
+## 1. Trust directory ACL and ownership
+- **Requirement:** the trust directory, `trust.json`, `trust.anchor`, `trust.lock` and temporaries are user-only, owner checked, in non-roaming LocalAppData, checked at every read in the browser-launched host.
+- **Component:** Desktop (`SignPort.Security`, `TrustStore`; `TrustCommandLine`).
+- **Existing code:** atomic writes, anchor, lock and recovery (`TrustStore`); ACL, owner and reparse checks exist only for the PKCS#11 module path (`Pkcs11Modules`), **not** for the trust directory.
+- **Automated evidence:** store behavior on Linux and Windows; a Windows ACL test exists for module files, none for the trust directory.
+- **Physical evidence:** an ACL and owner audit on a real Windows 11 profile (roaming/redirection/sync-client cases).
+- **Missing:** the whole check, in the browser host.
+- **Dev:** blocks. **Prod:** blocks. **Now with synthetic data:** yes (temporary directories, reparse points and junctions created in the Windows job). **External:** only the roaming/redirection audit.
+
+## 2. Temporary files and reparse points
+- **Requirement:** temporaries created with the restrictive ACL, in the same directory, never followed through junctions, symlinks or reparse points; stray temporaries cleaned.
+- **Component:** Desktop `TrustStore`.
+- **Existing code:** `CleanStrayTemporaries` and temp-then-rename writes; no reparse refusal for the trust directory.
+- **Automated evidence:** recovery and stray-copy tests (mutants killed).
+- **Physical evidence:** none beyond item 1.
+- **Missing:** reparse/junction refusal, ACL on temporaries.
+- **Dev:** blocks. **Prod:** blocks. **Synthetic:** yes (Windows job). **External:** no.
+
+## 3. Revocation of an instance
+- **Requirement:** the Hub stops issuing for an instance **and** refuses consumption and receipts for outstanding authorizations; the Desktop removal (`removeTrust`) remains local only.
+- **Component:** Hub (authority/operating mode), Desktop (local removal).
+- **Existing code:** Hub `SuspendAuthority`, `StageGate`/`AuthorizationAction` operating-mode checks on issue and consume; Desktop `removeTrust` with native confirmation and G1 pin identity.
+- **Automated evidence:** Hub tests of the operating mode and consume; Desktop removal and re-enrollment tests.
+- **Physical evidence:** none required.
+- **Missing:** to be confirmed by the Hub session that a revoked instance refuses consume **and selection receipts** for already issued tokens (limit (b) of M4). The laboratory ledger is internal. Outstanding-token refusal still needs verification at the deployed receipt boundary.
+- **Dev:** blocks (consume part); receipts block the selection stage. **Prod:** blocks. **Synthetic:** yes. **External:** operator procedure text.
+
+## 4. Refusal of pending authorizations
+- **Requirement:** outstanding signing (up to 300 s + 30 s) and selection (180 s + skew) authorizations are refused at consume/receipt after revocation or kid retirement.
+- **Component:** Hub.
+- **Existing code:** consume checks status and `exp` with the Hub clock (`ConsumeAuthorization`).
+- **Automated evidence:** consume refusal tests for operating mode; per-case coverage of "revoked while outstanding" to be confirmed.
+- **Physical evidence:** none.
+- **Missing:** end-to-end refusal at the receipt boundary for each outstanding state, including key retirement. The laboratory ledger alone cannot establish this.
+- **Dev:** blocks. **Prod:** blocks. **Synthetic:** yes. **External:** no.
+
+## 5. Rotation and retirement of kid
+- **Requirement:** key rotation with a documented operator procedure; retired `kid` tokens refused; Desktop re-enrolls through the trust command.
+- **Component:** Hub (keys), Desktop (provisioning).
+- **Existing code:** Hub commands `GenerateKey`, `ActivateKey`, `RotateKey`, `QuarantineKey`, `RetireKeys`, `RevokeKey`; Desktop provisioning and pins.
+- **Automated evidence:** Hub key lifecycle tests; Desktop provisioning tests.
+- **Physical evidence:** none.
+- **Missing:** an end-to-end rehearsal (rotate, outstanding token refused, Desktop re-enrolled) on synthetic data, and the written operator procedure.
+- **Dev:** blocks (rehearsal). **Prod:** blocks (procedure). **Synthetic:** yes. **External:** the procedure needs an owner.
+
+## 6. Atomic online consumption
+- **Requirement:** consume before `signHash`, atomically, no offline mode (limit (d)), Hub clock for `exp`.
+- **Component:** Hub (`ConsumeAuthorization`), Desktop (`HttpConsumeClient`, pipeline order).
+- **Existing code:** both; the Desktop pipeline consumes after consent and before any key use.
+- **Automated evidence:** `ConsumeTests`, `PipelineTests`, Hub consume tests, integration job with real flows (synthetic).
+- **Physical evidence:** none.
+- **Missing:** a guard that no offline consumption path can be added (architecture test on the pipeline), already partly covered by order tests.
+- **Dev:** satisfied apart from the guard. **Prod:** satisfied apart from the same. **Synthetic:** yes. **External:** no.
+
+## 7. Protection of the Hub's keys
+- **Requirement:** the Hub signing key protected by KMS or an HSM-class control.
+- **Component:** Hub infrastructure.
+- **Existing code:** key management commands and sealing keys; no HSM/KMS integration found in `apps/hub`.
+- **Automated evidence:** key lifecycle tests with software keys.
+- **Physical evidence:** the deployment's key custody.
+- **Missing:** a decision and an implementation for custody (infrastructure phase P8).
+- **Dev:** does not block development with synthetic keys. **Prod:** blocks. **Synthetic:** the interface only. **External:** yes (provider/HSM decision).
+
+## 8. Audit and alerts
+- **Requirement:** append-only or tamper-evident Hub audit; alerts for receipts on unknown or superseded `jti`, consumption under a revoked instance or retired kid, "already used"; Desktop logs redacted.
+- **Component:** Hub (`Domain/Audit`), Desktop `HostLog`.
+- **Existing code:** audit events with retention pruning (minimum days); Desktop redacted log with fixed vocabulary.
+- **Automated evidence:** Hub audit tests; Desktop log tests.
+- **Physical evidence:** none.
+- **Missing:** tamper evidence (chain or external sink), the alert rules and their tests.
+- **Dev:** partly blocks (events for the named cases). **Prod:** blocks. **Synthetic:** yes for events; alert delivery needs infrastructure. **External:** alert channel and on-call.
+
+## 9. Consent
+- **Requirement:** native consent for every signature; the selection window distinct from the signing and removal windows; no PIN storage.
+- **Component:** Desktop `SignPort.Consent`, `Consent.cs`, `Selection.cs`.
+- **Existing code:** signing consent window, trust-removal window, selection window with issuer and fingerprint.
+- **Automated evidence:** UI-automation tests of the windows on Windows; text tests; no PIN or key opened by the selection (tests and architecture rules).
+- **Physical evidence:** focus, keyboard, screen reader, a real browser, real provider (Windows 11).
+- **Missing:** the physical campaign.
+- **Dev:** physical evidence blocks D5 integration; **Prod:** blocks. **Synthetic:** UI-automation already done. **External:** a person on Windows 11 (same campaign as D3).
+
+## 10. H-1 holder policy
+- **Requirement:** `expected_cpf` direction approved; legal, normative and operational validation before any real CPF; Hub-side enforcement through the Engine.
+- **Component:** Hub, Engine; policy text.
+- **Existing code:** policy document only (`P3-H1-holder-identity-policy.md`); no enforcement implemented.
+- **Automated evidence:** none yet (a test matrix is specified in the document).
+- **Physical evidence:** none.
+- **Missing:** the enforcement (stage 5, MVP-4b session) and the validation.
+- **Dev:** the enforcement blocks browser signing; a synthetic-CPF implementation can proceed. **Prod:** blocks (legal validation). **Synthetic:** the enforcement, with synthetic CPFs only. **External:** yes (legal, LGPD, normative).
+
+## 11. Physical evidence
+- **Requirement:** Windows 11 evidence of the window, the real provider and a real or dedicated test certificate; D3 human campaign (#90).
+- **Component:** Desktop, extension, a person.
+- **Existing code:** hardware acceptance host and procedures (unshipped).
+- **Automated evidence:** none can replace it.
+- **Missing:** the campaigns.
+- **Dev:** blocks D5. **Prod:** blocks. **Synthetic:** no. **External:** yes.
+
+## 12. Signed distribution
+- **Requirement:** a signed, installed distribution binary that refuses the inventory (O-1 A5/A6), code signing, installer review, refusal of downgrade to pre-gate hosts, integrity of the native-messaging registration (HKCU path and `allowed_origins`).
+- **Component:** Desktop packaging (P8), infrastructure.
+- **Existing code:** developer registration scripts only; build-output evidence (`NativeHostTests` runs on the Windows job, 0 skipped).
+- **Automated evidence:** registration test on build output.
+- **Missing:** signing, installer, update channel.
+- **Dev:** does not block (development uses the dev host). **Prod:** blocks. **Synthetic:** no. **External:** yes (certificate for code signing, release process).
+
+## Summary
+- **Can be implemented now with synthetic data:** 1, 2 (Desktop trust directory hardening, Windows job), 3 and 4 (Hub refusal of outstanding tokens, apart from the receipt endpoint), 5 (rotation rehearsal), 6 (offline-consumption guard), 8 (audit events), 10 (enforcement with synthetic CPF).
+- **Needs hardware or an external decision:** 7, 9 (physical part), 10 (validation), 11, 12.
+- **Order that unblocks D5 development:** 1 and 2, then 3 to 5, then the controls of 6 and 8; the physical items 9 and 11 gate integration, not development.

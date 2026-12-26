@@ -176,13 +176,42 @@ export async function run(deps) {
     counts: { passed: 0, failed: 0, skipped: 0, blocked: 0 },
     cleanup: { results: [], ok: null },
   };
-  const planned = deps.targets.length * (BASIC("").length + DEDICATED.length + deps.plan.scenarios.length);
+  // P3-D3 (deps.d3): the auto scenarios are always planned; the granted ones only for a target whose browser was OBSERVED
+  // to grant the access. A granted scenario that could not run is listed as unavailable, never counted as planned.
+  if (deps.d3) {
+    evidence.d3 = {
+      mode: deps.d3.mode ?? "native",
+      plan:
+        deps.d3.mode === "limited"
+          ? {
+              mode: "limited",
+              executed: deps.d3.executed,
+              deferred: deps.d3.deferred,
+              humanRequired: deps.d3.humanRequired.length,
+            }
+          : { auto: deps.d3.auto, granted: deps.d3.granted, humanRequired: deps.d3.humanRequired.length },
+      // What this harness claims about the D3 readiness; the supervisor computes its own and never takes this one.
+      readiness: "PENDING_HUMAN",
+      targets: {},
+      humanRequired: deps.d3.humanRequired,
+    };
+  }
+  const d3Planned = () =>
+    deps.d3?.mode === "limited"
+      ? deps.targets.length * deps.d3.executed
+      : deps.d3
+        ? deps.targets.length * deps.d3.auto +
+          deps.targets.filter((target) => evidence.d3.targets[target]?.grant === "granted").length * deps.d3.granted
+        : 0;
+  const planned = () =>
+    deps.targets.length * (BASIC("").length + DEDICATED.length + deps.plan.scenarios.length) + d3Planned();
   const finish = (status, exitCode) => {
     evidence.status = status;
+    if (deps.d3) evidence.suites = deps.d3.suiteCounts(evidence.scenarios);
     for (const scenario of evidence.scenarios) evidence.counts[scenario.status] += 1;
     // Scenarios that did not run are counted, never dropped: skipped when nothing was executed or the run was
     // interrupted, blocked when a precondition or the isolation experiment stopped it.
-    const unrun = planned - evidence.scenarios.length;
+    const unrun = planned() - evidence.scenarios.length;
     const kind =
       evidence.status === STATUS.NOT_RUN || evidence.reasons.some((reason) => reason.startsWith("interrupted"))
         ? "skipped"
@@ -315,13 +344,19 @@ export async function run(deps) {
       await deps.fs.mkdir(space.registrations);
       await deps.fs.mkdir(space.state);
       await deps.fs.writeHostWrapper(space);
+      const launched = await launchIn(name, target, space);
+      const opened = { ...launched, space, target, name };
+      opened.register = (allowed) => deps.fs.writeRegistration(space, allowed ?? [`${opened.origin}/`]);
+      return opened;
+    };
+    // The launch is owned from the moment it starts: the disposer waits for it, so a browser that finishes starting after
+    // an interruption is closed (and the directory is only removed after that, or the failure to close it in time is
+    // reported). It is registered after the directory disposer, so it runs before it.
+    const launchIn = async (name, target, space) => {
       if (interrupted) throw new Error("interrupted before the browser was started");
-      // The launch is owned from the moment it starts: the disposer waits for it, so a browser that finishes
-      // starting after an interruption is closed (and the directory is only removed after that, or the failure to
-      // close it in time is reported). It is registered after the directory disposer, so it runs before it.
       const launching = deps.driver.launch({
         ...launchOptions(space.profile, deps.artifacts.directory(`synthetic/${target}-mv3`)),
-        env: { HOME: dir, PATH: "/usr/bin:/bin", TMPDIR: dir },
+        env: { HOME: space.dir, PATH: "/usr/bin:/bin", TMPDIR: space.dir },
       });
       launching.catch(() => {}); // a failed launch is reported by the await below
       cleanup.add(`close ${name}`, async () => {
@@ -331,13 +366,15 @@ export async function run(deps) {
       const session = await launching;
       const version = await session.version();
       if (version !== deps.pin.version) throw new Error(`browser reports ${version}, expected ${deps.pin.version}`);
-      const origin = await session.origin();
-      return {
-        session,
-        space,
-        origin,
-        register: (allowed) => deps.fs.writeRegistration(space, allowed ?? [`${origin}/`]),
-      };
+      return { session, origin: await session.origin() };
+    };
+    // The same profile, a new browser process: what "restarting the browser" means for a scenario.
+    const reopen = async (opened) => {
+      await opened.session.close();
+      const again = await launchIn(`${opened.name} (restarted)`, opened.target, opened.space);
+      opened.session = again.session;
+      opened.origin = again.origin;
+      return opened;
     };
     const popup = async (opened, scenario) => {
       await deps.fs.resetState(opened.space, scenario.processes ?? [], scenario.id);
@@ -456,6 +493,23 @@ export async function run(deps) {
         record({ id: `${target}: ${scenario.id}`, group: "basic", target, label }, result.failures);
         await dedicated.session.close();
       }
+      // P3-D3: the options page of this artifact, in the browser, against the protocol 2 synthetic host.
+      if (deps.d3 && !interrupted) {
+        evidence.d3.targets[target] = {};
+        await deps.d3.run({
+          target,
+          label,
+          deps,
+          open: (name) => open(name, target),
+          reopen,
+          registerHost: (opened) => opened.register(),
+          clearHost: (opened) => deps.fs.clearRegistration(opened.space),
+          record,
+          stopped: () => Boolean(interrupted),
+          evidence: evidence.d3.targets[target],
+          mode: deps.d3.mode,
+        });
+      }
     }
   };
 
@@ -524,6 +578,24 @@ export async function run(deps) {
   if (!interrupted && evidence.scenarios.length === 0 && code === EXIT.PASSED) {
     evidence.reasons.push("no scenario ran");
     code = EXIT.FAILED;
+  }
+  // A campaign whose planned scenarios did not all run is not PASSED, whatever the counters say (P3-D3): a browser that did
+  // not grant the access request leaves the granted tier unavailable, and that is an incomplete campaign.
+  if (deps.d3 && deps.scope !== "smoke" && !interrupted && evidence.executed) {
+    for (const target of deps.d3.mode === "limited" ? [] : deps.targets) {
+      const grant = evidence.d3.targets[target]?.grant;
+      if (grant !== "granted") {
+        evidence.reasons.push(
+          `incomplete: ${target}-targeted artifact: the browser's answer to the access request is ${JSON.stringify(grant ?? null)}, so the granted D3 scenarios did not run`,
+        );
+        code = code || EXIT.FAILED;
+      }
+    }
+    const recorded = evidence.scenarios.length;
+    if (recorded < planned()) {
+      evidence.reasons.push(`incomplete: ${planned() - recorded} planned scenarios were not recorded`);
+      code = code || EXIT.FAILED;
+    }
   }
   const status = interrupted || code !== EXIT.PASSED ? STATUS.FAILED : STATUS.PASSED;
   return finish(status, code);

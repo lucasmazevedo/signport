@@ -10,6 +10,8 @@
 // runner owns the signals. Playwright's `exit` handler, which kills a browser left running, is not optional and
 // stays as a safety net.
 
+import { createKit } from "./d3-driver.mjs";
+
 const IDS = ["status", "application", "protocol", "platform", "algorithms", "providers", "error", "source"];
 const WORKER_TIMEOUT_MS = 25_000;
 const CLOSE_TIMEOUT_MS = 5000;
@@ -91,8 +93,14 @@ export function createDriver({
         const browser = context.browser();
         if (!browser) throw new Error("the launched context has no Browser object, so no version can be read");
         const version = normalizeVersion(browser.version());
+        let kit = null;
         return {
           version: async () => version,
+          // P3-D3: the view of the browser that the options-page scenarios use (see d3-driver.mjs). Built on demand.
+          kit: async () => {
+            kit ??= await createKit({ context, extensionId: new URL(worker.url()).host });
+            return kit;
+          },
           origin: async () => `chrome-extension://${new URL(worker.url()).host}`,
           async runPopup({ timeoutMs }) {
             const page = await context.newPage();

@@ -805,6 +805,17 @@ $mutations = array_merge($mutations, [
     ['app/Domain/PublicApi/ApiResults.php', "'signed_document' => \$status === 'signed' ? ", "'signed_document' => ", ['tests/Integration/PublicApiResultsTest.php']],
     // Not mutated: the 409 on `statusOf(...) !== 'signed'` in ApiResults is covered by PublicApiResultsTest (a request that is not signed answers 409; an open incident of a signed one answers 503 from the download itself).
 ]);
+// ADR-0022: the browser routes of the signing selection.
+$selectionTests = ['tests/Integration/SelectionHttpTest.php', 'tests/Integration/SelectionLedgerTest.php'];
+$mutations = array_merge($mutations, [
+    ['app/Domain/Signatures/BrowserSelection.php', '$configuration->get(\'signport.browser_selection\') !== true', 'false', $selectionTests],
+    ['app/Domain/Signatures/SelectionLedger.php', '\'SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? AND signer_membership_id = ?\',', '\'SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? AND (signer_membership_id = ? OR true)\',', $selectionTests],
+    ['app/Domain/Signatures/SelectionLedger.php', "AND signing_request_id = ? AND status = 'accepted'\",\n                [\$tenantId, \$requestId],\n            ) !== null;", "AND signing_request_id = ?\",\n                [\$tenantId, \$requestId],\n            ) !== null;", $selectionTests],
+    ['app/Http/Controllers/Web/Signatures/SelectionController.php', '$this->limiter->hit($key, 60) > self::PER_MINUTE', 'false', $selectionTests],
+    ['app/Http/Middleware/RequireBrowserSelection.php', 'BrowserSelection::requireOpen($this->configuration, $this->operatingMode);', '', $selectionTests],
+    ['app/Http/Controllers/Web/Signatures/SelectionController.php', '$members !== [\'certificateDerB64\', \'chainDerB64\', \'jti\']', 'false', $selectionTests],
+    ['app/Http/Controllers/Web/Signatures/SelectionController.php', 'new HttpException(503) : new UnprocessableEntityHttpException(\'certificate refused\')', 'new UnprocessableEntityHttpException(\'certificate refused\') : new UnprocessableEntityHttpException(\'certificate refused\')', $selectionTests],
+]);
 
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
 $baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown, $signingApi, $invitationTests, $journeyTests];

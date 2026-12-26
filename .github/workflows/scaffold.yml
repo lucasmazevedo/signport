@@ -469,6 +469,10 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm run lint
       - run: pnpm test
+      # Outside Quick CI: each mutant rewrites one source line and must make its tests fail; the sources are restored.
+      - name: Targeted mutations of the site checks (P3-D3)
+        if: inputs.mode != 'quick'
+        run: pnpm run mutate
       - name: Eight builds (determinism, candidate and synthetic equivalence, bundled packages)
         run: pnpm run evidence
       - name: Artifact checks and negative controls

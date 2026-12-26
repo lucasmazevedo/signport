@@ -31,9 +31,13 @@ public static class Responses
         {
             writer.WriteStartObject("error");
             writer.WriteString("code", code);
-            writer.WriteString("message", action == Actions.RemoveTrust && code == ErrorCodes.ConsentDeclined
+            writer.WriteString("message", code == ErrorCodes.ConsentDeclined && action == Actions.RemoveTrust
                 ? "The removal was not approved."
-                : Message(code));
+                : code == ErrorCodes.ConsentDeclined && action == Actions.SelectCertificate
+                    ? "The selection was not approved."
+                : action is Actions.ListCertificates or Actions.ReadCertificate && code == ErrorCodes.OriginDenied
+                    ? "The certificate inventory is not available to a browser."
+                    : Message(code));
             writer.WriteBoolean("retryable", false);
             if (code == ErrorCodes.VersionUnsupported)
             {

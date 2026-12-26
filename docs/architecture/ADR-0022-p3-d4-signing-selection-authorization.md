@@ -136,5 +136,16 @@ No new dependency and no licence change. A new authorization type is a new trust
 ## MVP-4b dependencies
 Browser signing needs this ADR accepted, its contracts and runtime (stages 1 to 5), D3 integrated, D4 identify runtime, then D5 (`signHash`) which stays blocked by M4. MVP-4a (server signing) needs none of it.
 
+## Amendment 22/12/2026: worker bookkeeping key (maintainer decision, alternative A)
+
+Decision of the maintainer for the stage 4 plan: the worker cannot authenticate a `jti` (it holds no verification key and receives none). Exactly these texts are replaced: the sentences of decision 8 from "The worker keeps an in-memory set" through "fails closed" (the Hub invariants of decision 8, including persisted issuance, the receipt bound only from the persisted row, one conditional update and the acceptance deadline, are NOT replaced), the worker bullet of the threat boundaries, the extension line of Consequences, the stage 4 entry of the implementation stages, the "jti" wording of the sequence diagram, and the corresponding line of the contracts record, all of which describe an in-memory set "keyed on the authenticated `jti`, never on the JWS bytes". They are replaced by: the worker may key its bookkeeping (one selection in flight per origin and tab, operational deduplication of an identical call, the 5-second cooldown) on the digest of the compact JWS, with these limits:
+
+- The digest is bookkeeping only. It is not a replay control, not an authentication and not a single-use guarantee; RS-08 is unchanged (a second valid signature of the same payload has another digest). Nothing is read from the unverified JWS for a security decision.
+- The cooldown is per origin across all tabs; in flight is per origin and tab; neither depends on the digest. The Desktop's one-window turn bounds parallel requests.
+- The Desktop validates in full and the window and consent of each presentation decide disclosure; the Hub accepts one receipt per issued authorization (single acceptance of a receipt, not single disclosure). A restart of the worker clears the bookkeeping and is never presented as preserving single use.
+- Alternative (b) (a host-returned verified `jti`) is not adopted.
+
+Nothing else in this ADR changes. Details and the negative tests are in `docs/plans/P3-D4-extension-integration-handoff.md` §3.
+
 ## Validation evidence
 None yet. Design review only; no test, run or physical evidence is claimed.

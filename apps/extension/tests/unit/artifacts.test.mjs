@@ -135,14 +135,16 @@ describe("static checks of a minimal artifact", () => {
     name: "SignPort",
     description: "SignPort browser extension (development build).",
     version: "0.0.1",
-    permissions: ["nativeMessaging"],
+    permissions: ["nativeMessaging", "scripting", "storage"],
+    optional_host_permissions: ["https://*/*"],
     minimum_chrome_version: "111",
     background: { service_worker: "background.js" },
     action: { default_title: "SignPort diagnostics", default_popup: "popup.html" },
+    options_ui: { open_in_tab: true, page: "options.html" },
   };
   /** The shape the build emits: one constant, handed on as the `host` option, and calls that pass it through. */
   const background = (artifact, extra = "") =>
-    `const host = "${ARTIFACTS[artifact]}"; const config = { api: { connectNative: (h) => chrome.runtime.connectNative(h) }, host: host }; ${extra}`;
+    `const host = "${ARTIFACTS[artifact]}"; const config = { api: { connectNative: (h) => chrome.runtime.connectNative(h) }, host: host }; const policy = { allowLocalhost: !1 }; ${extra}`;
   const base = (artifact) =>
     new Map([
       ["manifest.json", Buffer.from(JSON.stringify(manifest))],
@@ -154,6 +156,14 @@ describe("static checks of a minimal artifact", () => {
         ),
       ],
       ["chunks/popup-AAAAAAAA.js", Buffer.from("export {};")],
+      [
+        "options.html",
+        Buffer.from(
+          '<!DOCTYPE html><meta charset="utf-8"><meta name="manifest.open_in_tab" content="true"><script type="module" src="/chunks/options-AAAAAAAA.js"></script>',
+        ),
+      ],
+      ["chunks/options-AAAAAAAA.js", Buffer.from("export {};")],
+      ["inert.js", Buffer.from("(function(){var t=()=>{};return t()})();")],
     ]);
   it.each(Object.keys(ARTIFACTS))("passes the %s artifact", (artifact) => {
     expect(checkArtifact(base(artifact), { artifact, version: "0.0.1" })).toEqual([]);

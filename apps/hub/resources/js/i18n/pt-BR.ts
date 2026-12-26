@@ -312,13 +312,13 @@ export const t = {
       selection: {
         title: "Certificado para esta solicitação",
         intro:
-          "A escolha e o consentimento acontecem na janela do aplicativo SignPort. Selecionar um certificado não assina o documento.",
+          "Ambiente de desenvolvimento: use somente certificado de teste. A escolha e o consentimento acontecem na janela do aplicativo SignPort. Selecionar um certificado não assina o documento.",
         select: "Selecionar certificado",
         cancel: "Cancelar espera",
         authorizing: "Preparando o pedido de seleção…",
         selecting: "Aguardando a escolha na janela do aplicativo…",
         submitting: "Enviando o certificado escolhido. Aguarde.",
-        accepted: "O certificado foi recebido no laboratório. Nada foi assinado.",
+        accepted: "O certificado foi recebido. Nada foi assinado.",
         refused: "O certificado não foi aceito para esta solicitação.",
         declined: "A seleção não foi concluída: foi recusada ou fechada no computador.",
         invalid: "A resposta recebida não é válida e nada foi enviado.",
