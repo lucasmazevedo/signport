@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Signatures;
 
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\Keys\SigningKeyring;
@@ -36,6 +37,7 @@ final readonly class BrowserSelection
         private SigningKeyring $keys,
         private SelectionJwsSigner $signer,
         private CertificateInspector $inspector,
+        private AuditRecorder $audit,
     ) {}
 
     /**
@@ -45,18 +47,16 @@ final readonly class BrowserSelection
      */
     public function issue(string $userId, string $requestId): array
     {
-        $ledger = $this->ledger();
         $steps = $this->steps();
 
-        return $this->keys->decide(fn (): array => $ledger->issue(
+        return $this->ledger()->issue(
             $userId,
             $requestId,
             fn (SelectionBinding $binding, ?Es256PrivateKey $key): array => [
                 'authorization' => $this->signer->sign($steps->claims($binding), $key ?? throw DomainRefused::unavailable('no signing key was locked')),
                 'jti' => $binding->jti,
             ],
-            fn (): Es256PrivateKey => $this->keys->lockSigningKey()[1],
-        ));
+        );
     }
 
     /**
@@ -108,7 +108,8 @@ final readonly class BrowserSelection
         self::requireOpen($this->configuration, $this->operatingMode);
         $console = $this->configuration->get('signport.console_origin');
 
-        return new SelectionLedger($this->database, $this->identity, $this->operatingMode, $this->tenancy, is_string($console) ? $console : null);
+        return new SelectionLedger($this->database, $this->identity, $this->operatingMode, $this->tenancy, is_string($console) ? $console : null,
+            $this->audit, $this->keys);
     }
 
     private function steps(): SelectionSteps

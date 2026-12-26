@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\OperatingMode;
@@ -41,7 +42,7 @@ afterEach(function (): void {
 
 function sltLedger(?string $console = 'https://console.example.test'): SelectionLedger
 {
-    return new SelectionLedger(DB::connection(), app(InstallationIdentity::class), app(OperatingMode::class), app(TenantContext::class), $console);
+    return new SelectionLedger(DB::connection(), app(InstallationIdentity::class), app(OperatingMode::class), app(TenantContext::class), $console, app(AuditRecorder::class));
 }
 
 function sltIssue(string $user, string $request): SelectionBinding
