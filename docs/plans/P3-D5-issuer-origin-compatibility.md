@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # P3: issuer-origin equality in the signing authorization verifier (change and compatibility)
 
-Status: implemented in a separate draft PR, **not merged** (authorization of 20/12/2026 permits the implementation and a draft only). It narrows what the Desktop accepts; it adds no schema member, error code, store field or protocol change. `OperationalSigning` stays false.
+Status: integrated in PR #109 (merge 8acced8); it was first authorized (20/12/2026) as a draft only. It narrows what the Desktop accepts; it adds no schema member, error code, store field or protocol change. `OperationalSigning` stays false.
 
 ## The change
 `AuthorizationVerifier.Verify` refuses with `ORIGIN_DENIED` (detail `origin issuer`) an authorization whose `origin` is not exactly the issuer of the trusted record that verified it. It runs after the existing check of `origin` against the origin the extension reports (so that refusal and its detail `origin` are unchanged) and before the consent comparison and any consumption, in every verification of the pipeline. The authorization structure, signature verification, trust identity checks (issuer, instance, key profile, pins) and the error vocabulary are unchanged. The typed selection verifier already enforces `origin == iss`.
