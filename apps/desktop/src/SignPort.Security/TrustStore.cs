@@ -85,6 +85,9 @@ public enum TrustStoreProblem
 
     /// <summary>The writer lock was not obtained in time.</summary>
     Busy,
+
+    /// <summary>The directory or a file is a link, or another account than the current user can reach it: possible tampering.</summary>
+    Unsafe,
 }
 
 /// <summary>The store is missing its integrity: nothing in it may be used.</summary>
@@ -134,7 +137,7 @@ public enum MigrationOutcome
 
 /// <summary>
 /// trust.json in the user's profile (format 2, ADR-0019) and its anchor trust.anchor. Public keys only; integrity
-/// rests on the profile ACL (plan P2 §6.5). Readers see the previous or the next version, never a partial one:
+/// rests on an access list that names the current user only (<see cref="TrustDirectory"/>). Readers see the previous or the next version, never a partial one:
 /// writers are serialized by a lock file and replace each file by renaming a fully written one over it. A reader
 /// takes no lock and reads the anchor first, then the store; a writer writes the store first, then the anchor. A reader
 /// whose pair stays apart on two reads takes the lock for one last read (see ReadSnapshot), which can wait for a writer.
@@ -183,7 +186,7 @@ public sealed class TrustStore
     public void Update(Func<TrustSnapshot, TrustSnapshot> change)
     {
         ArgumentNullException.ThrowIfNull(change);
-        Directory.CreateDirectory(directory);
+        Prepare();
         using FileStream writer = Retry(() => OpenLock(), null, CancellationToken.None);
         TrustSnapshot current = ReadSnapshot(null, holdsLock: true, CancellationToken.None);
         TrustSnapshot next = change(current);
@@ -248,7 +251,7 @@ public sealed class TrustStore
     /// </summary>
     public MigrationOutcome Migrate(Action<string>? checkpoint = null)
     {
-        Directory.CreateDirectory(directory);
+        Prepare();
         using FileStream writer = Retry(() => OpenLock(), null, CancellationToken.None);
         TrustAnchor? anchor = ReadAnchor(null, CancellationToken.None);
         TrustSnapshot? stored = ReadStore(null, CancellationToken.None);
@@ -300,7 +303,7 @@ public sealed class TrustStore
     /// </summary>
     public void Recover()
     {
-        Directory.CreateDirectory(directory);
+        Prepare(discarding: true);
         using FileStream writer = Retry(() => OpenLock(), null, CancellationToken.None);
         long floor = 0;
         try
@@ -332,7 +335,14 @@ public sealed class TrustStore
 
     private static TrustStoreException Inconsistent() => new(TrustStoreProblem.Inconsistent, "The trust store is inconsistent.");
 
-    private FileStream OpenLock() => new(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    /// <summary>The directory and everything above it are judged first: opening the lock creates it.</summary>
+    private FileStream OpenLock()
+    {
+        TrustDirectory.RefuseLinkedDirectory(directory);
+        return TrustDirectory.OpenLock(LockPath);
+    }
+
+    private void Prepare(bool discarding = false) => TrustDirectory.Prepare(directory, StorePath, AnchorPath, LockPath, discarding);
 
     /// <summary>Sharing violations between a reader, a writer and a rename are short; wait them out, up to a deadline or the attempts.</summary>
     private T Retry<T>(Func<T> action, long? until, CancellationToken cancel)
@@ -406,11 +416,30 @@ public sealed class TrustStore
 
     private TrustSnapshot ReadPair(long? until, CancellationToken cancel)
     {
+        VerifyPlace(until, cancel);
         TrustAnchor? anchor = ReadAnchor(until, cancel);
         betweenReads?.Invoke();
         TrustSnapshot? stored = ReadStore(until, cancel);
         return Reconcile(anchor, stored);
     }
+
+    /// <summary>
+    /// Every read starts here: no link anywhere, and once there is a store or an anchor, a directory and a lock file
+    /// that only the current user can reach. An empty place is not judged, since nothing in it is trusted.
+    /// </summary>
+    private void VerifyPlace(long? until, CancellationToken cancel) => Retry(() =>
+    {
+        TrustDirectory.RefuseLinkedDirectory(directory);
+        TrustDirectory.RefuseLink(StorePath);
+        TrustDirectory.RefuseLink(AnchorPath);
+        TrustDirectory.RefuseLink(LockPath);
+        if (TrustDirectory.Attributes(StorePath) is not null || TrustDirectory.Attributes(AnchorPath) is not null)
+        {
+            TrustDirectory.Verify(directory, LockPath);
+        }
+
+        return true;
+    }, until, cancel);
 
     /// <summary>
     /// The store and its anchor must belong together. No store and no anchor is an empty store; a format 1 store is
@@ -455,7 +484,9 @@ public sealed class TrustStore
     {
         try
         {
+            TrustDirectory.RefuseLink(path);
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            TrustDirectory.Verify(file);
             var buffer = new byte[limit + 1];
             int length = file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
             return buffer[..length];
@@ -483,7 +514,7 @@ public sealed class TrustStore
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (FileStream file = TrustDirectory.CreateNew(temporary))
             {
                 file.Write(content);
                 file.Flush(flushToDisk: true);

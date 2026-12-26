@@ -119,8 +119,10 @@ public sealed class SelectionServiceTests : IDisposable
         string legacy = Path.Combine(Path.GetTempPath(), "signport-selection-legacy-" + Guid.NewGuid().ToString("N"));
         try
         {
-            Directory.CreateDirectory(legacy);
+            // Written over a real store, so that the files keep its owner and access list.
+            new TrustStore(legacy).Update(current => current);
             File.WriteAllBytes(Path.Combine(legacy, "trust.json"), FormatOneOf(store));
+            File.Delete(Path.Combine(legacy, "trust.anchor"));
             var old = new SelectionService(new TrustStore(legacy, Fast), new Provider([Leaf]), new Prompt(_ => { windows++; return Leaf.Sha256; }), Free, new HostLog(Stream.Null), time);
             Assert.Equal("INSTANCE_UNTRUSTED", old.Select(Identify(), CancellationToken.None).Code);
             Assert.Equal(0, windows);

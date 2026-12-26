@@ -247,19 +247,40 @@ public sealed class SoftHsmToken : IDisposable
     {
         private readonly IPkcs11Library library;
 
+        private const int Attempts = 40;
+
+        /// <summary>
+        /// SoftHSM keeps a token in files that another process rewrites while it logs in, so a process that starts at the
+        /// same moment can briefly fail to find or open it (two hosts of the concurrency run). Only that is retried.
+        /// </summary>
         public Session(SoftHsmToken token, bool login = true)
         {
-            library = token.Library();
-            Value = token.Find(library).OpenSession(SessionType.ReadWrite);
-            if (login)
+            for (int attempt = 1; ; attempt++)
             {
+                IPkcs11Library opened = token.Library();
                 try
                 {
-                    Value.Login(CKU.CKU_USER, UserPin);
+                    ISession session = token.Find(opened).OpenSession(SessionType.ReadWrite);
+                    if (login)
+                    {
+                        try
+                        {
+                            session.Login(CKU.CKU_USER, UserPin);
+                        }
+                        catch (Pkcs11Exception exception) when (exception.RV == CKR.CKR_USER_ALREADY_LOGGED_IN)
+                        {
+                            // Another session of this process holds the login.
+                        }
+                    }
+
+                    library = opened;
+                    Value = session;
+                    return;
                 }
-                catch (Pkcs11Exception exception) when (exception.RV == CKR.CKR_USER_ALREADY_LOGGED_IN)
+                catch (Exception exception) when (exception is InvalidOperationException or Pkcs11Exception && attempt < Attempts)
                 {
-                    // Another session of this process holds the login.
+                    opened.Dispose();
+                    Thread.Sleep(50);
                 }
             }
         }
