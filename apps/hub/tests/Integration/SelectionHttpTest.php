@@ -208,6 +208,16 @@ it('keeps the selection pending when the Engine cannot answer', function (): voi
     selNothingAccepted();
 });
 
+it('asks the Engine nothing once the key of the authorization is revoked', function (): void {
+    $jti = sel('POST', "/assinaturas/{$this->request}/selecao")->json('jti');
+    Hub::must('signport:keys:revoke', ['kid' => $this->kid, '--reason' => 'compromise', '--force' => true]);
+
+    expect(sel('POST', "/assinaturas/{$this->request}/selecao/certificado", selReceipt($jti))->getStatusCode())->toBe(409)
+        ->and($this->engine->log())->toBe([])
+        ->and(DB::table('audit_events')->where('event_type', 'selection.receipt_refused')->value('details'))->toContain('key_untrusted');
+    selNothingAccepted();
+});
+
 it('bounds the issuances of one person', function (): void {
     $statuses = [];
     for ($i = 0; $i < 11; $i++) {

@@ -7,8 +7,13 @@ declare(strict_types=1);
 
 namespace App\Domain\Engine;
 
+use App\Domain\Audit\ActorType;
+use App\Domain\Audit\AuditEvent;
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\AuthorizationAction;
+use App\Domain\Installation\Keys\SigningKeyring;
+use App\Domain\Installation\Mode;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\TenantContext;
@@ -44,6 +49,8 @@ final readonly class StartAttempt
         private EngineTiming $timing,
         private Checkpoints $checkpoints,
         private IntegrityIncidents $incidents,
+        private SigningKeyring $keys,
+        private AuditRecorder $audit,
     ) {}
 
     /**
@@ -68,12 +75,19 @@ final readonly class StartAttempt
         $sealed = $this->material->seal($certificateDerBase64, $chainDerBase64);
 
         try {
-            $attemptId = Locks::decision($this->database, fn (): string => $this->reserve(
-                $actor, $requestId, $info->certificateSha256, $label, $origin, $certificateDerBase64, $chainDerBase64, $sealed,
+            $reserve = fn (bool $fenced): string|DomainRefused => Locks::decision($this->database, fn (): string|DomainRefused => $this->reserve(
+                $actor, $requestId, $info->certificateSha256, $label, $origin, $certificateDerBase64, $chainDerBase64, $sealed, $fenced,
             ));
+            // A request with a selection also depends on a key: F0 shared is held through the commit (plan §12.3).
+            $attemptId = $this->database->selectOne(
+                'SELECT 1 FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ?', [$actor->tenantId, $requestId],
+            ) === null ? $reserve(false) : $this->keys->decide(fn (): string|DomainRefused => $reserve(true));
         } catch (QueryException $failure) {
             // The one-active-attempt index: another attempt of this request is already running.
             throw $failure->getCode() === '23505' ? DomainRefused::conflict('the request already has an active attempt') : $failure;
+        }
+        if ($attemptId instanceof DomainRefused) {
+            throw $attemptId; // its record committed
         }
         $this->checkpoints->reached('engine.after_reserve');
 
@@ -81,8 +95,15 @@ final readonly class StartAttempt
     }
 
     /** @param  list<string>  $chain */
-    private function reserve(Actor $actor, string $requestId, string $certificateSha256, string $label, string $origin, string $certificate, array $chain, string $sealed): string
+    private function reserve(Actor $actor, string $requestId, string $certificateSha256, string $label, string $origin, string $certificate, array $chain, string $sealed, bool $fenced): string|DomainRefused
     {
+        // L3 before any row lock. The column is immutable; the accepted record is read again below, under the request.
+        $accepted = $this->database->selectOne(
+            "SELECT signing_key_id FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ? AND status = 'accepted'",
+            [$actor->tenantId, $requestId],
+        );
+        $keyId = $accepted === null ? null : Row::of($accepted)->nullableString('signing_key_id');
+        $usable = $keyId !== null && $fenced && $this->keys->lockUsableKey($keyId);
         $membership = $this->tenancy->requireActiveMembership($actor);
         $request = Row::of($this->database->selectOne(
             'SELECT status, document_version_id, policy FROM signing_requests WHERE tenant_id = ? AND id = ? AND signer_membership_id = ? FOR SHARE',
@@ -101,19 +122,35 @@ final readonly class StartAttempt
         }
         // Issuance takes FOR NO KEY UPDATE on this same request. Under our share lock a new
         // selection cannot race the decision to reserve. Legacy requests have no selection history.
+        // The accepted record, or else the latest one, which a refusal names.
         $selection = $this->database->selectOne(
-            'SELECT 1 FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ?',
+            'SELECT jti, kid, status FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ? '
+            ."ORDER BY (status = 'accepted') DESC, jti DESC LIMIT 1",
             [$actor->tenantId, $requestId],
         );
         if ($selection !== null) {
-            $this->database->selectOne(
-                'SELECT 1 FROM selection_authorizations a '
+            $latest = Row::of($selection);
+            $bound = $this->database->selectOne(
+                'SELECT a.signing_key_id FROM selection_authorizations a '
                 .'JOIN selection_receipts r USING (tenant_id, signing_request_id, jti) '
                 .'JOIN installation i ON i.instance_id = a.instance_id AND i.restore_epoch = a.restore_epoch AND i.issuer_origin = a.origin '
                 ."WHERE a.tenant_id = ? AND a.signing_request_id = ? AND a.status = 'accepted' "
                 .'AND a.origin = ? AND r.certificate_sha256 = ?',
                 [$actor->tenantId, $requestId, $origin, $certificateSha256],
-            ) ?? throw DomainRefused::conflict('the selection does not authorize this certificate');
+            );
+            if ($bound === null) {
+                return $this->refuseSelection($actor, $requestId, $latest, match ($latest->string('status')) {
+                    'accepted' => 'selection_mismatch',
+                    'revoked' => 'invalidated',
+                    default => 'not_accepted',
+                }, 'the selection does not authorize this certificate');
+            }
+            // Without a registered key only the laboratory accepts a selection. With one, the key locked above must be
+            // the key of this record and must be neither revoked nor retired.
+            $boundKey = Row::of($bound)->nullableString('signing_key_id');
+            if ($boundKey === null ? $this->operatingMode->mode() !== Mode::Testing : ($boundKey !== $keyId || ! $usable)) {
+                return $this->refuseSelection($actor, $requestId, $latest, 'key_untrusted', 'the key of the selection is not usable');
+            }
         }
         if ($this->incidents->globalGateClosed()) {
             throw DomainRefused::unavailable('an Engine integrity incident is open');
@@ -152,5 +189,16 @@ final readonly class StartAttempt
         );
 
         return $attemptId;
+    }
+
+    /** Recorded in the transaction, which commits, and refused after it. Identifiers only. */
+    private function refuseSelection(Actor $actor, string $requestId, Row $selection, string $reason, string $message): DomainRefused
+    {
+        $kid = $selection->nullableString('kid');
+        $this->audit->record(AuditEvent::SelectionUseRefused, ActorType::User, $requestId,
+            ['jti' => $selection->string('jti'), 'reason' => $reason, ...($kid === null ? [] : ['kid' => $kid])],
+            $actor->userId, $actor->tenantId, 'refused');
+
+        return DomainRefused::conflict($message);
     }
 }

@@ -1,6 +1,6 @@
 # apps/hub
 
-Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a), identidade da instalação com keyring (A2a) persistência de domínio (A2b) e o cliente do Engine (A4a) e despacho durável de `StartAttempt` (A4b), aceitos após o CI pós-merge da PR #55 do plano `docs/plans/P1.5-authorization-foundation.md`. Rotas públicas: `GET /.well-known/jwks.json` e `GET /api/v1/instance`. Os endpoints de autorização (emissão, consumo e revogação) estão descritos nas seções A5 e A6a; produção continua proibida. Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
+Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a), identidade da instalação com keyring (A2a) persistência de domínio (A2b) e o cliente do Engine (A4a) e despacho durável de `StartAttempt` (A4b), aceitos após o CI pós-merge da PR #55 do plano `docs/plans/P1.5-authorization-foundation.md`. Sem autenticação: `GET /.well-known/jwks.json` e `GET /api/v1/instance`; as demais rotas (App, Console, API pública e assinaturas) estão descritas nas seções próprias. Os endpoints de autorização (emissão, consumo e revogação) estão descritos nas seções A5 e A6a; produção continua proibida. Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
 
 ## Runtime
 Tudo roda na imagem derivada revisada (`docker/Dockerfile`: PHP 8.4.28, OpenSSL 3.5.9, `linux/amd64`, por digest de plataforma), com PostgreSQL 18.7. O PHP do host não é usado. A aceitação das imagens base (sem assinatura do publisher) vale somente para desenvolvimento e CI pré-alpha (M-A06).
@@ -199,7 +199,7 @@ Apagar arquivo não é apagamento seguro; cópias históricas em WAL e backup pe
 
 Falha de consistência ou de contrato na construção dos claims responde 500 e grava `authorization.integrity_failed`. `revoked_at` e `expired_at` usam o instante amostrado da decisão.
 
-Backlog aceito, sem bloquear: limite de login por conta (hoje por e-mail e endereço); CSRF só por cabeçalho na rota de API; não há rota HTTP para criar versões e solicitações (P5); `StartAttempt` aceita qualquer origem https e a divergência só é recusada na emissão.
+Backlog aceito, sem bloquear: limite de login por conta (hoje por e-mail e endereço); CSRF só por cabeçalho na rota de API; na data desse aceite não havia rota HTTP para criar versões e solicitações (hoje há, no App e na API pública); `StartAttempt` aceita qualquer origem https e a divergência só é recusada na emissão.
 
 ## Consumo e revogação (A6a)
 
@@ -221,7 +221,7 @@ Limite conhecido: a espera da conexão de resolução é limitada pelos timeouts
 ## Notas para etapas futuras
 - **A4a/A5/A6a:** `StrictJsonException` não tem mapeamento HTTP global (também lê dados armazenados e do Engine). A fronteira que lê o corpo da requisição converte para `ValidationException` (422); a reabertura de resposta selada responde 409 e revoga (§15.1); resposta inválida do Engine, 503. `zend.exception_ignore_args` não está ligado na imagem: argumentos sensíveis usam `#[SensitiveParameter]`.
 - **A4a:** a validação de schemas usa Opis com o formato `uri` restrito a escapes percentuais válidos (`app/Infrastructure/Contracts/SchemaValidator.php`); usar essa classe (AC-42). Guzzle 8 não aceita `CURLOPT_PROTOCOLS` em `curl`; usar a opção `protocols` (A0S-REV-04).
-- **A5:** entregue (seção acima). Troca de método é recusada; `Domain/Documents` e `Domain/Signatures` exigem papel `admin` e são auditadas; A4R-04 resolvido: falha sem número do curl nunca conta como requisição não enviada. Ainda não há rota HTTP de criação de versões e solicitações (P5).
+- **A5:** entregue (seção acima). Troca de método é recusada; `Domain/Documents` e `Domain/Signatures` exigem papel `admin` e são auditadas; A4R-04 resolvido: falha sem número do curl nunca conta como requisição não enviada. A criação de versões e solicitações por HTTP veio depois, no App e na API pública.
 - **A4b:** o cancelamento só grava `cancel_requested_at`; o `DELETE` no Engine segue o protocolo de despacho. A sequência `engine_observation_seq` pertence a A7a e não existe ainda.
 - **A6b:** comandos de recuperação, uso de `RecoveryJournal::append` e mudança de `service_state`; A2a só guarda o journal e fecha o gate se ele contradisser o banco. Também é A6b que garante "nunca confiar automaticamente" num keyring restaurado (§14.4, §14.6): hoje `generation` atrás do banco só aparece em `signport:readiness`. `installation:fork` conflita com o `instance_id` imutável e precisa de decisão própria.
 - **A7a:** `OperatingMode` ainda não consulta o gate global de integridade.
@@ -230,7 +230,7 @@ Limite conhecido: a espera da conexão de resolução é limitada pelos timeouts
 - Corpos `multipart` são recusados; a etapa que precisar deles deve rever o limite de corpo.
 
 ## Cliente do Engine e despacho durável (A4a, A4b)
-**Estado: implementados no PR consolidado; não formalmente concluídos até o merge e o aceite pós-merge.** O gate de estágio continua só de teste: nenhuma rota HTTP nem comando expõe `StartAttempt`.
+**Estado: integrados e aceitos com a PR #55.** O gate de estágio continua só de teste: nenhuma rota HTTP nem comando expõe `StartAttempt`.
 
 - **Configuração:** `ENGINE_BASE_URL` (origem sem credenciais; `http` só em desenvolvimento/teste para loopback ou IP privado), `ENGINE_SERVICE_TOKEN` (obrigatório, nunca em URL, log, erro ou dump), `ENGINE_CA_BUNDLE`, `ENGINE_CLIENT_CERTIFICATE`/`ENGINE_CLIENT_KEY` (mTLS), `ENGINE_OPERATION_DEADLINE_ASSUMED_SECONDS` (D, deve ser igual ao Engine; 120), `ENGINE_IDEMPOTENCY_RETENTION_ASSUMED_SECONDS` (R, ≥ 3600; 86400) e `SIGNPORT_PREPARATION_LIFETIME_SECONDS` (P, 120–900; 600). `EngineTiming` recusa a combinação inconsistente (`P + τ + 300 < R`, τ = D + 10). O Engine exige idempotency lease ≥ D + 10 s; o Hub não lê essas configurações do Engine, então D e R são suposições operacionais a conferir.
 - **Fronteira entre transporte e orquestração:** o transporte e o cliente só classificam (`ReplyKind`, `TransportFailureKind`); o que cada resposta significa para uma chamada mutante é decisão do `EngineDispatcher` (tabela de desfechos do plano §15.3). `POST`/`DELETE` são enviados uma vez por despacho; só leituras seguras (GET, inspeção) repetem, no máximo 2 vezes.
@@ -294,7 +294,7 @@ Backlog desta entrega: automatizar o inventário externo confiável de revogaç�
   por `Entitlements::releaseExpired`, chamado a cada passada de `signport:outbox:work`; nada é liberado enquanto houver tentativa
   não encerrada, e o signatário não cancela um pedido em reconciliação com autorização consumida.
 - **Jornada no servidor.** P1.5 sem mudanças: `StartAttempt` → despacho → consentimento (`/consent/{tentativa}`) → emissão →
-  consumo. O certificado vem do dispositivo da pessoa, que ainda não existe (MVP-4b): a página informa que o ambiente de
+  consumo. O certificado vem do dispositivo da pessoa; a seleção pelo navegador existe só em desenvolvimento e testes (MVP-4b) e a assinatura não: a página informa que o ambiente de
   assinatura está indisponível.
 - **Admissão do resultado** (`ResultAdmission`, `000032`). Serviço interno, **sem rota**: aceita uma vez os bytes brutos (entrada
   não confiável) só de tentativa `signing` com autorização consumida e ainda elegível. É um recibo: não verifica a assinatura,
@@ -316,9 +316,33 @@ A tela do signatário (`/assinaturas/{id}`) usa estas rotas quando a seleção e
 
 Limite de 10 emissões e 10 recibos por minuto por pessoa; corpo de no máximo 64 KiB. Nenhuma preparação ou assinatura começa aqui.
 
+**Chave e revogação.** A seleção emitida pela tela guarda a chave e o `kid` (o recibo repete o `kid`). O recibo só é
+aceito enquanto o Hub ainda verificaria um token daquele `kid`, a mesma regra do consumo: chave `active`, ou
+`verify_only` dentro da janela, e sem tombstone. Chave revogada, aposentada ou com janela vencida recusa com 409, antes
+de qualquer chamada ao Engine. `StartAttempt` recusa o pedido cuja seleção aceita foi emitida sob chave revogada,
+aposentada ou com tombstone: uma chave aposentada já não pode ser revogada. A chave apenas superada (`verify_only`) não
+desfaz o que já foi aceito; depois de `signport:keys:retire`, invalide a seleção e peça outra. Seleções anteriores a estas migrations
+não têm `kid`: não são aceitas pela tela e, fora do modo `testing` (laboratório), não iniciam tentativa.
+
+**Invalidação.** `php artisan signport:selection:invalidate <pedido> --reason=wrong_certificate|security|restore|operator`
+(`--force` sem confirmação) retira a seleção pendente ou aceita do pedido, e o signatário pode selecionar de novo. Nada é
+apagado: o registro passa a `revoked` com instante e motivo, e o recibo permanece. Repetir não muda nem registra nada.
+Com `--jti=<jti>` (o da auditoria) só retira se aquela ainda for a
+seleção viva do pedido: repetir o comando não retira uma seleção feita depois.
+Com tentativa em andamento o comando recusa: cancele o pedido ou a tentativa antes. Só reduz confiança, então funciona em
+qualquer modo operacional.
+
+**Auditoria.** `selection.issued`, `superseded`, `accepted`, `receipt_refused` (motivo `unknown_jti`, `superseded`,
+`already_used`, `revoked`, `binding_changed`, `expired` ou `key_untrusted`), `invalidated` e `use_refused` (`StartAttempt`
+recusado: `not_accepted`, `invalidated`, `selection_mismatch` ou `key_untrusted`), na transação da decisão, com
+pedido, `jti`, `kid` e motivo; o SHA-256 do certificado fica só em `selection_receipts`. Recusas anteriores à
+identificação do signatário e do pedido elegível não são auditadas. Não há alerta.
+
 Limites conhecidos, a resolver antes de sair de desenvolvimento:
 
-- Um recibo aceito é definitivo e passa a ser o único certificado que `StartAttempt` admite para o pedido. Para trocar, cancele o
-  pedido e crie outro. Depois de restauração ou troca de origem, idem.
-- O registro da seleção não guarda o `kid`: revogar a chave não invalida seleções pendentes (até 210 s) nem aceitas.
-- Emissão e recibo não geram evento de auditoria.
+- Não existe estado de "instância revogada" no Hub: retirar a confiança nos tokens já emitidos é revogar as chaves
+  (`signport:keys:revoke`).
+- Revogar uma chave não retira as seleções aceitas sob ela (só impede iniciar tentativa); use a invalidação. Uma
+  tentativa já iniciada segue as regras da autorização de assinatura, com a chave que a emitir.
+- Depois de restauração ou troca de origem, a seleção aceita não vale e precisa ser invalidada.
+- Expiração de uma seleção pendente não vira evento: a emissão seguinte a substitui.
