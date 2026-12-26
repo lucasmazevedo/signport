@@ -16,6 +16,7 @@ SELGATE = "src/SignPort.Core/DisclosureGate.cs"
 SELBIND = "src/SignPort.Security/TrustRecordBinding.cs"
 SELCRYPTO = "src/SignPort.Cryptography/SelectionCertificates.cs"
 PROVISIONER = "src/SignPort.Security/TrustProvisioner.cs"
+PLACE = "src/SignPort.Security/TrustDirectory.cs"
 PIPELINE = "src/SignPort.Core/SigningPipeline.cs"
 CONSUME = "src/SignPort.Security/HttpConsumeClient.cs"
 CONSENT = "src/SignPort.Core/Consent.cs"
@@ -179,6 +180,11 @@ MUTANTS = [
     # Issuer-origin equality of the signing authorization (ADR-0020): one signing origin per installation.
     ("signing origin not compared with the issuer", VERIFIER, "if (claims.Origin != instance.Issuer)", "if (claims.Origin != instance.Issuer && claims.Origin.Length < 0)", "VerifierTests"),
     # P3-D4 hardening (ADR-0021, ADR-0022): lock coverage, disclosure checks, size limits, the window clock and the root determination.
+    # P3-D5 control 1: links. The owner and access-list checks exist on Windows only, which this tool does not run on.
+    ("lock created behind a linked directory", STORE, "        TrustDirectory.RefuseLinkedDirectory(directory);\n        return TrustDirectory.OpenLock(LockPath);", "        return TrustDirectory.OpenLock(LockPath);", "TrustDirectoryTests"),
+    ("linked directory accepted", PLACE, "        RefuseLink(directory);\n        if", "        if", "TrustDirectoryTests"),
+    ("linked trust.json accepted", PLACE, "found.HasFlag(FileAttributes.ReparsePoint))", "found.HasFlag(FileAttributes.ReparsePoint) && !path.EndsWith(\"trust.json\", StringComparison.Ordinal))", "TrustDirectoryTests"),
+    ("linked anchor accepted", PLACE, "found.HasFlag(FileAttributes.ReparsePoint))", "found.HasFlag(FileAttributes.ReparsePoint) && !path.EndsWith(\"trust.anchor\", StringComparison.Ordinal))", "TrustDirectoryTests"),
     ("selection gate reads without the lock", STORE, "        using (writer)\n        {\n            return decide(ReadSnapshot(until, holdsLock: true, cancel));\n        }",
      "        writer.Dispose();\n        return decide(ReadSnapshot(until, holdsLock: true, cancel));", "SelectionServiceTests"),
     ("disclosure gate skips the cancellation check under the lock", SELGATE, "underLock?.Invoke(snapshot);\n                    if (cancel.IsCancellationRequested)",

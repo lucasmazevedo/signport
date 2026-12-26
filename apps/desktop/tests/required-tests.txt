@@ -14,3 +14,5 @@ SignPort.Core.Tests/RequiredTestInventoryTests.cs RequiredTestInventoryTests 4
 SignPort.Windows.Tests/SelectionWindowTests.cs SelectionWindowTests 8
 SignPort.Core.Tests/InventoryRefusalTests.cs InventoryRefusalTests 6
 SignPort.Core.Tests/InventoryCompositionTests.cs InventoryCompositionTests 6
+SignPort.Core.Tests/TrustDirectoryTests.cs TrustDirectoryTests 9
+SignPort.Windows.Tests/TrustDirectoryAclTests.cs TrustDirectoryAclTests 9

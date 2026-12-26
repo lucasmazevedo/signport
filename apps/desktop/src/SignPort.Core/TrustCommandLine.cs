@@ -101,7 +101,7 @@ public static class TrustCommandLine
 
         log.Write(HostEvent.Provisioning, Code(result.Status), exception: result.Failure);
         output.WriteLine(Text(result.Status));
-        if (result.Failure is TrustStoreException { Problem: TrustStoreProblem.Rollback } mismatch)
+        if (result.Failure is TrustStoreException { Problem: TrustStoreProblem.Rollback or TrustStoreProblem.Unsafe } mismatch)
         {
             output.WriteLine(StoreHint(mismatch));
         }
@@ -214,9 +214,12 @@ public static class TrustCommandLine
         }
     }
 
-    private static string StoreHint(Exception exception) => exception is TrustStoreException { Problem: TrustStoreProblem.Rollback }
-        ? "The store and its anchor do not match (a restored, replaced or half-written store). Run trust recover --confirm to start again with an empty store."
-        : "Inspect trust.json.";
+    private static string StoreHint(Exception exception) => (exception as TrustStoreException)?.Problem switch
+    {
+        TrustStoreProblem.Rollback => "The store and its anchor do not match (a restored, replaced or half-written store). Run trust recover --confirm to start again with an empty store.",
+        TrustStoreProblem.Unsafe => "Inconsistency, possible tampering: the trust directory or one of its files is a link, or is not restricted to the current user (a store made by an earlier version is not). Nothing in it is used. If the access list or a link inside the data directory is the cause, check it, then run trust recover --confirm and enroll each installation again. A profile reached through a junction or another reparse point (for example FSLogix, VDI or a relocated profile) is not supported: trust recover refuses it too, and such a link must not be removed.",
+        _ => "Inspect trust.json.",
+    };
 
     private sealed class NoTurn : IDisposable
     {
@@ -250,6 +253,11 @@ public static class TrustCommandLine
         {
             log.Write(HostEvent.TrustStoreRejected, "STORE_REJECTED", exception: exception);
             output.WriteLine(Text(ProvisionStatus.StoreRejected));
+            if (exception.Problem is TrustStoreProblem.Unsafe)
+            {
+                output.WriteLine(StoreHint(exception));
+            }
+
             return Failed;
         }
     }
