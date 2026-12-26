@@ -63,12 +63,13 @@ internal static class Program
             }
 
             using FallbackProvider providers = SigningServices.Providers();
-            var certificates = new CertificateCatalog(providers, TimeProvider.System);
             log.Write(HostEvent.Started, "OK");
+            // The distribution host never enumerates certificates for a browser (ADR-0021, decision O-1): no catalog is composed and the
+            // legacy inventory actions are refused. A page asks for a selection; the hardware acceptance host is another executable.
             TrustActions? trust = Trust(arguments, log);
             var dispatcher = new Dispatcher(
-                identity, log, certificates, Signer(arguments, providers, log), Pkcs11Modules.Verified.Count > 0, trust,
-                Selection(arguments, providers, log, trust));
+                identity, log, certificates: null, signer: Signer(arguments, providers, log), pkcs11: Pkcs11Modules.Verified.Count > 0,
+                trust: trust, selection: Selection(arguments, providers, log, trust), inventory: InventoryAccess.Refused);
             return HostSession.Run(streams.Input, streams.Output, policy.Allows(arguments), dispatcher, log);
         }
 #pragma warning disable CA1031 // Last resort: no runtime dump, one sanitized record, a fixed exit code.

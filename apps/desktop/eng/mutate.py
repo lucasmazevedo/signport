@@ -143,6 +143,11 @@ MUTANTS = [
      "Actions.GetTrustStatus => Closed(payload, [\"issuer\"], [])\n            || Matches(", "ProtocolTests"),
     ("caller policy skipped", SESSION, "if (!callerAllowed)", "if (!callerAllowed && next.Message.Length < 0)", "SessionTests"),
     # P3-D2b (ADR-0019): release gate, pin identity, format 2, anchor, migration, recovery.
+    # P3-D4 O-1 (ADR-0021): the distribution host refuses the legacy inventory.
+    ("inventory refusal skipped", DISPATCHER, "case Actions.ListCertificates or Actions.ReadCertificate when inventoryRefused:", "case Actions.ListCertificates or Actions.ReadCertificate when inventoryRefused && certificates is not null:", "InventoryRefusalTests"),
+    ("inventory refusal answers the wrong code", DISPATCHER, "return Refuse(requestId, ErrorCodes.OriginDenied, protocol, action);", "return Refuse(requestId, ErrorCodes.DriverUnavailable, protocol, action);", "InventoryRefusalTests"),
+    ("refusal composed with a catalog accepted", DISPATCHER, "return catalog is null ? true : throw new ArgumentException(\"A host that refuses the inventory composes no catalog.\", nameof(catalog));", "return true;", "InventoryRefusalTests"),
+    ("refusal not applied", DISPATCHER, "if (inventory != InventoryAccess.Refused)", "if (inventory != InventoryAccess.Refused || true)", "InventoryRefusalTests"),
     # P3-D4 stage 2 (ADR-0022): the typed verifier of the selection authorization.
     ("selection type not checked", SELSCH, "|| !Constant(header.GetProperty(\"typ\"), TokenType)", "|| !Constant(header.GetProperty(\"typ\"), \"signport-local-selection+jwt\") && false", "SelectionVerifierTests"),
     ("selection purpose not constant", SELSCH, "|| !Constant(value.GetProperty(\"purpose\"), Purpose)", "|| value.GetProperty(\"purpose\").ValueKind != JsonValueKind.String", "SelectionVerifierTests"),

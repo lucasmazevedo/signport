@@ -38,6 +38,7 @@ Details, tables and tests: `docs/plans/P3-D4-contracts.md`. The contracts are in
 - **Point 10:** a signing selection reaches the Hub as an untrusted receipt accepted once; neither consent nor key possession is proven by it (ADR-0022 point 8).
 - **Point 12:** design (a) (the worker fills the fingerprint so the page never sees it) is moot for signing: the page receives the DER and the Hub derives the fingerprint.
 - **O-3:** answered by the chain release of ADR-0022 point 13 (leaf plus intermediates, no self-signed root).
+- **O-1 scope (clarification, 20/12/2026):** point 2 and the contract-stage decision apply to the **distribution host**. The separate hardware acceptance host (`org.signport.hardwareacceptance`) is a test harness that is itself launched by a browser extension, keeps its own composition and enumerates; it is never part of a distribution artifact and no distribution host has a switch that enables it. Which browser paths enumerate is therefore: none in a distribution artifact.
 - **Holder identity:** the relation between the certificate holder and the authenticated signer is open decision H-1 and is not settled by this ADR or ADR-0022.
 
 ## Alternatives
