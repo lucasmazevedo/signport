@@ -2,12 +2,13 @@
 // SPDX-FileCopyrightText: 2026 Lucas Azevedo
 import { cp, mkdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // The PDF viewer's worker and data files are served by this origin under /build/pdfjs/<version>/, with their own names
 // (the engine looks them up by name). Only what the viewer needs is copied: no WebAssembly and no scripting sandbox.
 export function pdfjsAssets() {
-  const root = new URL("../node_modules/pdfjs-dist/", import.meta.url).pathname;
-  let outDir = new URL("../public/build/", import.meta.url).pathname;
+  const root = fileURLToPath(new URL("../node_modules/pdfjs-dist/", import.meta.url));
+  let outDir = fileURLToPath(new URL("../public/build/", import.meta.url));
   const copy = async () => {
     const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     // The version names a folder that is removed and written: only the form the Hub serves, never a path.
