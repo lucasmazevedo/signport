@@ -4,7 +4,7 @@ Extensão SignPort para Chrome e Edge (WXT, Manifest V3, TypeScript). Licença: 
 
 ## Estado (P3-D4, etapa 4)
 
-Ponte de página para origem aprovada: `detect` e `selectCertificate` (`src/lib/carrier.ts` na página, `src/lib/bridge.ts` no worker). O script registrado por origem passa a ser `bridge.js`; o que a seção P3-D3 diz sobre script inerte e ausência de ponte vale só até essa etapa. A origem vem do navegador; a autorização do Hub segue para o host sem ser lida. Uma seleção por aba e origem, 5 s de espera por origem após recusa ou timeout, no máximo 8 pedidos (4 por origem), sem fila nem repetição. Revogar o site fecha a porta e cancela a janela. `signHash` não é oferecido. O Desktop ainda não liga o `selectCertificate` no despachante, então fora do host sintético a resposta é `DRIVER_UNAVAILABLE`. Sem campanha em navegador real para esta etapa.
+Ponte de página para origem aprovada: `detect` e `selectCertificate` (`src/lib/carrier.ts` na página, `src/lib/bridge.ts` no worker). O script registrado por origem passa a ser `bridge.js`; o que a seção P3-D3 diz sobre script inerte e ausência de ponte vale só até essa etapa. A origem vem do navegador; a autorização do Hub segue para o host sem ser lida. Uma seleção por aba e origem, 5 s de espera por origem após recusa ou timeout, no máximo 8 pedidos (4 por origem), sem fila nem repetição. Revogar o site fecha a porta e cancela a janela. `signHash` não é oferecido. O Desktop atende `selectCertificate` desde o #113 quando as ações de confiança existem; um host sem o serviço responde `DRIVER_UNAVAILABLE`. A comunicação com o Desktop real ainda não foi exercitada. Sem campanha em navegador real para esta etapa.
 
 ## Estado (P3-D3)
 

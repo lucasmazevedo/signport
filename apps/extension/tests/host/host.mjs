@@ -128,7 +128,7 @@ export function answer2(step, request, world) {
     return ok(step?.capabilities ? { ...CAPABILITIES_2, capabilities: step.capabilities } : CAPABILITIES_2);
   }
   if (action === "selectCertificate") {
-    // Listed only when a scenario says so (step.capabilities): the golden getCapabilities does not list it yet.
+    // Listed only when a scenario says so (step.capabilities): the dual-host golden, a host without the selection service, does not list it.
     // The scripted outcome of the person at the window. Trust is by issuer, as the Desktop requires origin == issuer.
     // Declined, expired and the rest are `error` steps, above. Nothing here is a certificate, a key or a PIN.
     if (world.trust[payload.origin] === undefined) return frame(failure2(replyId, "INSTANCE_UNTRUSTED"));
