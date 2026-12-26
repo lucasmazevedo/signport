@@ -5,12 +5,12 @@ Status: survey only. D5 (`signHash` wiring and operational signing) is **not** i
 
 Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks production. "Synthetic" = can be built and tested now with synthetic data only. "External" = needs hardware, a legal or normative decision, or a person outside the code.
 
-## D4 update (2026-12-25, main c92773b)
+## D4 update (2026-12-25, main e627446)
 
 The entries below retain the original survey baseline except where updated. The handoff (#110) limits worker digest bookkeeping to correlation. It cannot prove single use or consent. The dispatcher (#113) exposes selection only on protocol 2 with the trust actions and selection service composed. The Desktop checks authorization for signing selection and rechecks trust before disclosure. A selection does not authorize a signature.
 
 - The Hub laboratory path (#117, #118) issues a selection JWS, accepts a receipt transactionally and binds the leaf fingerprint to the request. The key is ephemeral and the service is testing-only. This does not establish holder identity, operational key custody or possession.
-- The distribution host inventory change (#105) still requires a decision. Recheck the final host composition and run targeted Desktop CI on the synchronized branch. Only the dedicated acceptance host should retain enumeration under that plan.
+- The distribution host inventory change (#105, decision O-1) is merged: the distribution host composes no catalog and answers `listCertificates` and `readCertificate` with `ORIGIN_DENIED`; only the dedicated acceptance host keeps enumeration. A signed, installed distribution binary has not been checked (O-1 A5/A6).
 - D3 Windows evidence, extension stage 4, App integration and the physical selection window remain separate gates. A synthetic lifecycle diagnostic cannot satisfy the physical selection or signing gates. No D5 work or release is authorized.
 
 ## 1. Trust directory ACL and ownership
