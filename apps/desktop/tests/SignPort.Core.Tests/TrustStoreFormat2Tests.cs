@@ -347,8 +347,8 @@ public sealed class TrustStoreFormat2Tests : IDisposable
     {
         using var a = new Installation("a", "kid-a", InstanceA);
         Store().Update(_ => a.Trust);
-        byte[] anchor = File.ReadAllBytes(AnchorPath);
-        File.Delete(AnchorPath);
+        // Moved aside and back, not rewritten: the file keeps its owner and access list.
+        File.Move(AnchorPath, AnchorPath + ".aside");
         using var writer = new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         int passes = 0;
         bool lockedDuringLastRead = false;
@@ -356,7 +356,7 @@ public sealed class TrustStoreFormat2Tests : IDisposable
         {
             if (++passes == 2)
             {
-                File.WriteAllBytes(AnchorPath, anchor);
+                File.Move(AnchorPath + ".aside", AnchorPath);
                 writer.Dispose();
             }
             else if (passes == 3)
