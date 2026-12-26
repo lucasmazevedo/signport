@@ -5,6 +5,35 @@ Status: survey only. D5 (`signHash` wiring and operational signing) is **not** i
 
 Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks production. "Synthetic" = can be built and tested now with synthetic data only. "External" = needs hardware, a legal or normative decision, or a person outside the code.
 
+## D5 round update (2026-12-26, main d5818fd plus the two D5 branches)
+
+This table supersedes the statuses below. "Branch" means the change is not on main and has not run in CI yet. Nothing here was run on hardware, and `OperationalSigning` stays false.
+
+| id | Requirement | Status | Note |
+|---|---|---|---|
+| 1 | Trust directory ACL and owner | implemented, validation pending | Desktop branch; Windows tests only compiled; physical audit in [the procedure](P3-D5-trust-directory-audit.md). Refusing every reparse ancestor awaits a maintainer decision |
+| 2 | Temporaries and reparse points | implemented, validation pending | Desktop branch, as above |
+| 3 | Revocation of an instance | partial | Hub branch: receipts and start refuse revoked keys. No per-instance revocation state exists (decision) |
+| 4 | Outstanding authorizations refused | implemented, validation pending | Hub branch: selection receipts and start refuse revoked and retired keys. Key revocation does not yet withdraw accepted selections or block consumption for attempts already started (decision) |
+| 5 | Rotation and retirement of kid | partial | No end-to-end re-enrollment rehearsal, no operator procedure |
+| 6 | Online single consumption, short lifetime, no offline mode | partial | No architecture guard against an offline mode |
+| 7 | Hub key in KMS or HSM (production) | blocked by decision | |
+| 8 | Tamper-evident audit, alerts, redacted logs | partial | Hub branch adds selection events; no hash chain, no alerts |
+| 9 | Native consent, no PIN storage | implemented, validation pending | Physical evidence missing |
+| 10a | H-1 holder enforcement | pending | |
+| 10b | H-1 legal and normative validation | blocked by decision | |
+| 11 | Windows 11 window, provider and token | blocked by physical environment | |
+| 12 | Signed installed binary refuses inventory (O-1) | blocked by decision | Needs a signing certificate and an installer |
+| X1 | Gates closed: `OperationalSigning`, empty PKCS#11 list | implemented and verified | |
+| X2 | Fail-closed store reported as inconsistency | implemented, validation pending | |
+| X3 | Production controls (profiles, updates, registration, multi-user, incident and operator documents) | pending | |
+| issuer | Origin equals issuer | implemented and verified | #109 |
+| ADR-0019 | Release gate, store format 2, pin ids | implemented and verified | #89 |
+| ADR-0020 | Separate Console origin | implemented, validation pending | Enforced for selection only |
+| ADR-0022 | Selection authorization and receipt | implemented, validation pending | Development and testing only |
+
+Totals (20): 3 implemented and verified; 7 implemented, validation pending; 4 partial; 2 pending; 3 blocked by decision; 1 blocked by physical environment. The D3 Windows campaign listed in the prerequisites §3 was run and accepted with the merge of PR #90.
+
 ## D4 update (2026-12-25, main e627446)
 
 The entries below retain the original survey baseline except where updated. The handoff (#110) limits worker digest bookkeeping to correlation. It cannot prove single use or consent. The dispatcher (#113) exposes selection only on protocol 2 with the trust actions and selection service composed. The Desktop checks authorization for signing selection and rechecks trust before disclosure. A selection does not authorize a signature.
