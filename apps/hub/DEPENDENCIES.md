@@ -70,7 +70,7 @@ Assessed on 23/12/2026. `composer audit --locked` reports GHSA-3jp3-hwvj-8g9p (P
 - Publisher authenticity is not established (D-A15 pending): the 2.11.1 tag and commit carry a signature that GitHub reports as valid, the release was published on the day it was adopted by a single maintainer, and no attestation was verified.
 - **The MD-04 approval above names the previous `composer.lock` hash and does not cover this one.** This update needs its own maintainer approval before merge; nothing here records it.
 
-## Security update: `nesbot/carbon` 3.15.2 to 3.17.0 (approval pending)
+## Security update: `nesbot/carbon` 3.15.2 to 3.17.0
 
 Assessed on 26/12/2026. `composer audit --locked` reports two advisories on 3.15.2, both affecting `<3.17.0` and reported that day: PKSA-b3p7-s4gx-q5h5 (GHSA-5cvh-686p-h46c, medium, quadratic CPU time in `Carbon::translateTimeString()`) and PKSA-nd2j-dhbc-377c (GHSA-3hfg-7jjg-93f8, low, the same in `CarbonInterval::createFromFormat()`). 3.17.0 is the lowest fixed version.
 
@@ -80,7 +80,7 @@ Assessed on 26/12/2026. `composer audit --locked` reports two advisories on 3.15
 - The installed `vendor/nesbot/carbon` is identical to `git archive` of the locked commit, which the 3.17.0 tag names.
 - Hub code calls neither method. The package is used by the framework.
 - Publisher authenticity is not established (D-A15 pending): GitHub reports the commit signature as valid, the version was adopted on the day it was published, and no attestation was verified.
-- **The MD-04 approval above does not cover this `composer.lock`, and the maintainer's approval of the new lock is PENDING.** It is needed before merge; nothing here records it.
+- The MD-04 approval above does not cover this `composer.lock`. The maintainer approved the new lock (SHA-256 above) on 26/12/2026, before the commit; it was merged in #127, and the CI jobs in the derived image passed on the pull request and on main `ac86b6b3`.
 
 ## Before any distribution
 
