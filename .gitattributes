@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+# Same line endings on every system: a Windows clone must not turn LF into CRLF.
+* text=auto eol=lf
