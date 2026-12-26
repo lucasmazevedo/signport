@@ -163,7 +163,7 @@ describe("static checks of a minimal artifact", () => {
         ),
       ],
       ["chunks/options-AAAAAAAA.js", Buffer.from("export {};")],
-      ["inert.js", Buffer.from("(function(){var t=()=>{};return t()})();")],
+      ["bridge.js", Buffer.from("(function(){var t=()=>{};return t()})();")],
     ]);
   it.each(Object.keys(ARTIFACTS))("passes the %s artifact", (artifact) => {
     expect(checkArtifact(base(artifact), { artifact, version: "0.0.1" })).toEqual([]);

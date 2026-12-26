@@ -2,7 +2,7 @@
 // Native transport (SPEC §8.3, plan P3 §4). Every request is settled exactly once: by its response, by a
 // disconnection or by its deadline. Nothing is retried and nothing outlives the worker.
 
-import { REMOVE_TRUST_TIMEOUT_MS, REQUEST_TIMEOUT_MS, TRUST_PROTOCOL_VERSIONS } from "./config";
+import { REMOVE_TRUST_TIMEOUT_MS, REQUEST_TIMEOUT_MS, SELECT_TIMEOUT_MS, TRUST_PROTOCOL_VERSIONS } from "./config";
 import { browserErrorCode, failure } from "./errors";
 import {
   buildRequest,
@@ -15,6 +15,7 @@ import {
   type Outcome,
   type RemoveTrustResult,
   type Results,
+  type SelectionPurpose,
   selectVersion,
   type TrustAction,
   type TrustStatusResult,
@@ -125,6 +126,12 @@ class Session {
     this.close(code);
   };
 
+  /** The caller gave up (the page is gone): whatever is pending ends now and the port closes, so the host cancels. */
+  abort(): void {
+    this.pending?.settle({ failed: "NATIVE_DISCONNECTED" });
+    this.close();
+  }
+
   close(reason = "NATIVE_DISCONNECTED"): void {
     if (this.closed !== null) return;
     this.closed = reason;
@@ -220,11 +227,13 @@ const PROBE_ID = "00000000-0000-4000-8000-000000000000";
  * action that the host lists and this client implements is sent. A host that speaks protocol 1 only answers
  * DRIVER_UNAVAILABLE: the action is never emulated. Nothing is retried.
  */
-async function trustExchange<T>(
+async function negotiatedExchange<T>(
   given: TransportOptions,
-  action: TrustAction,
+  action: TrustAction | "selectCertificate",
   payload: Record<string, string>,
   actionTimeoutMs: number,
+  signal?: AbortSignal,
+  purpose: SelectionPurpose = "identify",
 ): Promise<Outcome<T>> {
   const { api, host, requestId, timeoutMs } = options(given);
   // A payload that the schema would refuse never opens a port: nothing is sent for it, and no host process starts.
@@ -233,12 +242,15 @@ async function trustExchange<T>(
   } catch {
     return failure("INVALID_MESSAGE");
   }
+  if (signal?.aborted) return failure("NATIVE_DISCONNECTED");
   let session: Session;
   try {
     session = new Session(api, api.connectNative(host), timeoutMs);
   } catch {
     return failure("NATIVE_DISCONNECTED");
   }
+  const abort = (): void => session.abort();
+  signal?.addEventListener("abort", abort, { once: true });
   try {
     const version = await session.request("getVersion", requestId());
     if (!version.ok) return version;
@@ -254,19 +266,20 @@ async function trustExchange<T>(
     const request: NativeRequest2 = buildRequest2(action, requestId(), payload);
     return await session.exchange<T>(
       request,
-      (message) => interpret2(action, request.requestId, message, TRUST_PROTOCOL_VERSIONS),
+      (message) => interpret2(action, request.requestId, message, TRUST_PROTOCOL_VERSIONS, purpose),
       actionTimeoutMs,
     );
   } catch {
     return failure("INTERNAL_ERROR");
   } finally {
+    signal?.removeEventListener("abort", abort);
     session.close();
   }
 }
 
 /** Whether the host trusts this issuer, and with which instance. Reads nothing else and changes nothing. */
 export function getTrustStatus(given: TransportOptions, issuer: string): Promise<Outcome<TrustStatusResult>> {
-  return trustExchange<TrustStatusResult>(given, "getTrustStatus", { issuer }, options(given).timeoutMs);
+  return negotiatedExchange<TrustStatusResult>(given, "getTrustStatus", { issuer }, options(given).timeoutMs);
 }
 
 /** Asks the host to remove one installation. The host shows its own window; this waits for the person. */
@@ -275,5 +288,22 @@ export function removeTrust(
   issuer: string,
   instanceId: string,
 ): Promise<Outcome<RemoveTrustResult>> {
-  return trustExchange<RemoveTrustResult>(given, "removeTrust", { issuer, instanceId }, REMOVE_TRUST_TIMEOUT_MS);
+  return negotiatedExchange<RemoveTrustResult>(given, "removeTrust", { issuer, instanceId }, REMOVE_TRUST_TIMEOUT_MS);
+}
+
+/**
+ * Asks the host to show its selection window (ADR-0021, ADR-0022) and waits for the person. `origin` is the one the
+ * browser reported for the page; the authorization is forwarded unchanged and never read here. Aborting closes the
+ * port, which cancels the window.
+ */
+export function selectCertificate(
+  given: TransportOptions,
+  origin: string,
+  authorization: string | undefined,
+  signal: AbortSignal,
+): Promise<Outcome<object>> {
+  const purpose: SelectionPurpose = authorization === undefined ? "identify" : "select-signing-certificate";
+  const payload: Record<string, string> =
+    authorization === undefined ? { origin, purpose } : { origin, purpose, authorization };
+  return negotiatedExchange<object>(given, "selectCertificate", payload, SELECT_TIMEOUT_MS, signal, purpose);
 }

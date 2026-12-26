@@ -10,7 +10,7 @@ Mensagens conforme `packages/protocol/schemas/v1/native/` (protocolo 1). Negocia
 
 ## P3-D3
 
-Estado: conexão, diagnóstico e confiança (plano P3 §7, D3). Página de opções em português; aprovação por origem exata (`src/lib/origin.ts`, P3-Q13); o worker é o único dono do estado (`src/lib/manager.ts`) e do transporte nativo; a página de opções só pergunta (mensagens aceitas apenas dela, `managementOperation`). Protocolo 2 só para `getTrustStatus` e `removeTrust`; o diagnóstico do popup continua no protocolo 1. Nunca adicionar confiança, migrar, recuperar ou registrar host a partir da extensão; o script de conteúdo é inerte (D4 traz a ponte). Qualquer permissão nova, listener externo, `host_permissions` ou ampliação de operações exige autorização da etapa. Antes de entregar: `pnpm run mutate` além dos comandos do D1.
+Estado: conexão, diagnóstico e confiança (plano P3 §7, D3). Página de opções em português; aprovação por origem exata (`src/lib/origin.ts`, P3-Q13); o worker é o único dono do estado (`src/lib/manager.ts`) e do transporte nativo; a página de opções só pergunta (mensagens aceitas apenas dela, `managementOperation`). Protocolo 2 só para `getTrustStatus` e `removeTrust`; o diagnóstico do popup continua no protocolo 1. Nunca adicionar confiança, migrar, recuperar ou registrar host a partir da extensão; o script de conteúdo é só a ponte de página da D4 etapa 4 (transporta, não decide, não lê a página). Qualquer permissão nova, listener externo, `host_permissions` ou ampliação de operações exige autorização da etapa. Antes de entregar: `pnpm run mutate` além dos comandos do D1.
 
 ## P3-D1
 

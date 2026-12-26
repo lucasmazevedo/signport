@@ -21,7 +21,7 @@ export function expectedManifest(version) {
     name: "SignPort",
     description: "SignPort browser extension (development build).",
     version,
-    // P3-D3 (plan P3 §4): storage for the approvals, scripting for the inert registrations, and an optional host
+    // P3-D3 (plan P3 §4): storage for the approvals, scripting for the bridge registrations, and an optional host
     // permission that is only a declaration of what may be requested, one origin at a time, from a click.
     permissions: ["nativeMessaging", "scripting", "storage"],
     optional_host_permissions: ["https://*/*"],
@@ -41,16 +41,16 @@ const ALLOWED_FILES = [
   /^background\.js$/,
   /^popup\.html$/,
   /^options\.html$/,
-  /^inert\.js$/,
+  /^bridge\.js$/,
   /^chunks\/(?:popup|options|browser)-[\w-]{8}\.js$/,
 ];
 
 /**
- * The script that is registered into approved pages must be inert in this stage (plan P3 §4): it names no API through
- * which a page could reach the extension or the extension could reach a page, and reads nothing from the page.
+ * The script registered into approved pages is the page bridge, a carrier only (plan P3 §4, §5): it names nothing that
+ * reads the document, keeps data, reaches the network or the host, or posts to any origin but the page's own.
  */
-const INERT_FORBIDDEN =
-  /\b(?:addEventListener|dispatchEvent|postMessage|sendMessage|connect|connectNative|onMessage|runtime|storage|document|location|window|self|top|parent|frames|opener|globalThis|chrome|browser|fetch|localStorage|sessionStorage|indexedDB|cookie|Reflect|Proxy|import|eval|Function|constructor|XMLHttpRequest|WebSocket|WebAssembly)\b/;
+const BRIDGE_FORBIDDEN =
+  /\b(?:sendMessage|sendNativeMessage|connectNative|onMessageExternal|onConnectExternal|storage|document|cookie|localStorage|sessionStorage|indexedDB|parent|frames|opener|innerHTML|querySelector|fetch|XMLHttpRequest|WebSocket|WebAssembly|eval|Function|constructor|Reflect|Proxy|import)\b|(["'`])\*\1/;
 
 /** `allowLocalhost:` as the bundler leaves it: a literal that is the build's P3-Q13 policy. */
 const LOCALHOST_FLAG = /allowLocalhost\s*:\s*([^,}\s;)]+)/g;
@@ -77,7 +77,6 @@ const FORBIDDEN_NAMES = new Set([
   "Image",
   "onMessageExternal",
   "onConnectExternal",
-  "onConnect",
 ]);
 
 function walk(node, visit) {
@@ -138,6 +137,10 @@ function checkScript(path, text, failures, host) {
     if (node.type === "MemberExpression" && node.computed) {
       const key = staticString(node.property);
       if (key !== undefined && FORBIDDEN_NAMES.has(key)) failures.push(`${path}: uses ${key}`);
+    }
+    // The port listener of the page bridge: the worker's alone (plan P3 §5).
+    if (path !== "background.js" && node.type === "MemberExpression" && node.property?.name === "onConnect") {
+      failures.push(`${path}: uses onConnect`);
     }
     if (node.type === "ImportExpression") failures.push(`${path}: dynamic import`);
     const source = /^(Import|Export)\w*Declaration$/.test(node.type) ? node.source?.value : undefined;
@@ -447,7 +450,7 @@ export function checkArtifact(input, { artifact, version }) {
   for (const path of files.keys()) {
     if (!ALLOWED_FILES.some((allowed) => allowed.test(path))) failures.push(`${path}: unexpected file`);
   }
-  for (const required of ["manifest.json", "background.js", "popup.html", "options.html", "inert.js"]) {
+  for (const required of ["manifest.json", "background.js", "popup.html", "options.html", "bridge.js"]) {
     if (!files.has(required)) failures.push(`${required}: missing`);
   }
   const manifest = JSON.parse(files.get("manifest.json") ?? "{}");
@@ -466,9 +469,9 @@ export function checkArtifact(input, { artifact, version }) {
     if (path.endsWith(".html")) checkPage(path, text, failures);
   }
   if (hosts.size !== 1 || !hosts.has(host)) failures.push(`native host: expected only ${host}, found ${[...hosts]}`);
-  const inert = files.get("inert.js") ?? "";
-  const named = INERT_FORBIDDEN.exec(inert);
-  if (named) failures.push(`inert.js: not inert, it names ${named[0]}`);
+  const bridge = files.get("bridge.js") ?? "";
+  const named = BRIDGE_FORBIDDEN.exec(bridge);
+  if (named) failures.push(`bridge.js: more than a carrier, it names ${named[0]}`);
   // P3-Q13: no built artifact accepts `localhost`, the synthetic one included (it differs from the candidate in the host
   // name only). The flag is read from the output, where the worker and the options page each carry the policy.
   const flags = [
@@ -515,15 +518,20 @@ export const CONTROLS = [
   ],
   ["options page not in a tab", /unexpected options_ui/, key("options_ui", { page: "options.html" })],
   [
-    "static content script of the inert file",
+    "static content script of the bridge file",
     /unexpected content_scripts/,
-    key("content_scripts", [{ matches: ["https://*/*"], js: ["inert.js"] }]),
+    key("content_scripts", [{ matches: ["https://*/*"], js: ["bridge.js"] }]),
   ],
-  ["inert script listens", /inert\.js: not inert/, append("inert.js", 'window.addEventListener("message", () => {});')],
-  ["inert script messages the worker", /inert\.js: not inert/, append("inert.js", "chrome.runtime.sendMessage({});")],
-  ["inert script reads the page", /inert\.js: not inert/, append("inert.js", "const t = document.title;")],
-  ["inert script reaches the global object", /inert\.js: not inert/, append("inert.js", "globalThis.x = 1;")],
-  ["inert script missing", /inert\.js: missing/, (files) => files.delete("inert.js")],
+  [
+    "port listener outside the worker",
+    /bridge\.js: uses onConnect/,
+    append("bridge.js", "chrome.runtime.onConnect.addListener(() => {});"),
+  ],
+  ["bridge reads the document", /bridge\.js: more than/, append("bridge.js", "const t = document.title;")],
+  ["bridge keeps data", /bridge\.js: more than/, append("bridge.js", "localStorage.setItem('a','b');")],
+  ["bridge reaches the host", /bridge\.js: more than/, append("bridge.js", "chrome.runtime.connectNative('x');")],
+  ["bridge posts to any origin", /bridge\.js: more than/, append("bridge.js", 'window.postMessage({}, "*");')],
+  ["bridge script missing", /bridge\.js: missing/, (files) => files.delete("bridge.js")],
   ["options page missing", /options\.html: missing/, (files) => files.delete("options.html")],
   ["options page inline script", /options\.html: inline script/, append("options.html", "<script>1</script>")],
   ["options page form", /options\.html: unexpected element/, append("options.html", "<form></form>")],

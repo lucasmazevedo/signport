@@ -13,6 +13,16 @@ export const CLIENT_PROTOCOL_VERSIONS: readonly number[] = [1];
 export const TRUST_PROTOCOL_VERSIONS: readonly number[] = [1, 2];
 /** Above the 120 s life of the native removal window and its 5 s margin: a timeout earlier would close the port and cancel it. */
 export const REMOVE_TRUST_TIMEOUT_MS = 150_000;
+/** Above the host's turn wait (5 s), enumeration, window (120 s) and gate lock (3 s), so the window is never cut short. */
+export const SELECT_TIMEOUT_MS = 150_000;
+/** After a cancel, a decline or a timeout, one origin waits this long before another window (ADR-0022, amendment). */
+export const SELECT_COOLDOWN_MS = 5_000;
+/** Page requests answered at once, over all tabs; more are refused, never queued. */
+export const MAX_BRIDGE_REQUESTS = 8;
+/** Of those, how many one origin may hold, so that one site cannot take them all. */
+export const MAX_ORIGIN_REQUESTS = 4;
+/** The name of the port that the registered content script opens. */
+export const BRIDGE_PORT = "signport-bridge";
 
 /**
  * Injected at build time (P3-Q13): true only in a development run of the tool, which then also accepts the host name

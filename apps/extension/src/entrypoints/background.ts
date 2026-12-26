@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Sole owner of native transport and of the state of connected sites. No content script, page bridge or external
-// message listener exists: the only listener answers this extension's own popup and options page (plan P3 §5).
+// Sole owner of native transport and of the state of connected sites. One listener answers this extension's own popup
+// and options page; the other takes the ports of its own page bridge (plan P3 §5). No external listener exists.
 
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
-import { ALLOW_LOCALHOST, NATIVE_HOST } from "../lib/config";
+import { Bridge } from "../lib/bridge";
+import { ALLOW_LOCALHOST, BRIDGE_PORT, NATIVE_HOST } from "../lib/config";
 import { coalesce, internalOperation, managementOperation, serve } from "../lib/internal";
 import { SiteManager } from "../lib/manager";
 import {
@@ -14,6 +15,7 @@ import {
   type Outstanding,
   readCapabilities,
   removeTrust,
+  selectCertificate,
 } from "../lib/transport";
 
 export default defineBackground(() => {
@@ -40,6 +42,41 @@ export default defineBackground(() => {
     },
     policy: { allowLocalhost: ALLOW_LOCALHOST },
     now: () => new Date(),
+    closeOperations: (origin) => bridge.close(origin),
+  });
+
+  // The page's own diagnostic state: a page that loops on detect never makes the options page wait or be refused.
+  const pageOutstanding: Outstanding = { busy: false };
+  const pageHost = coalesce(() => diagnose({ ...transport, outstanding: pageOutstanding }));
+  const bridge: Bridge = new Bridge({
+    extensionId: browser.runtime.id,
+    extensionVersion: browser.runtime.getManifest().version,
+    approved: (origin) => manager.approved(origin),
+    host: () => pageHost(),
+    select: (origin, authorization, signal) => selectCertificate(transport, origin, authorization, signal),
+    // Monotonic: a change of the wall clock neither skips nor stretches a cooldown.
+    now: () => performance.now(),
+  });
+
+  // One request per port: the port lives as long as the document that asked, so its end cancels the request.
+  browser.runtime.onConnect.addListener((port) => {
+    if (port.name !== BRIDGE_PORT) return;
+    const gone = new AbortController();
+    let taken = false;
+    port.onDisconnect.addListener(() => gone.abort());
+    port.onMessage.addListener((message: unknown) => {
+      if (taken) return;
+      taken = true;
+      void bridge.handle(message, port.sender ?? {}, gone.signal).then((reply) => {
+        if (gone.signal.aborted) return;
+        try {
+          if (reply !== null) port.postMessage(reply);
+          else port.disconnect();
+        } catch {
+          // The document left between the answer and its delivery: nothing is delivered.
+        }
+      });
+    });
   });
 
   // Registrations and approvals are made to agree at install, update, start-up and whenever a permission changes,

@@ -12,6 +12,7 @@ const root = new URL("../", import.meta.url);
 const schemas = new URL("../../../packages/protocol/schemas/", import.meta.url);
 const NATIVE = "https://signport.invalid/schemas/v1/native/";
 const NATIVE2 = `${NATIVE}protocol-2/`;
+const BRIDGE = "https://signport.invalid/schemas/v1/bridge/";
 
 /** What the service worker imports. */
 export const PRODUCT = {
@@ -25,9 +26,14 @@ export const PRODUCT = {
   validateGetCapabilitiesResult2: `${NATIVE2}results.schema.json#/$defs/GetCapabilitiesResult`,
   validateGetTrustStatusResult2: `${NATIVE2}results.schema.json#/$defs/GetTrustStatusResult`,
   validateRemoveTrustResult2: `${NATIVE2}results.schema.json#/$defs/RemoveTrustResult`,
+  // The page bridge (P3-D4): the only reading of what a page posts, and of the two closed selection results.
+  validateBridgeRequest: `${BRIDGE}request.schema.json`,
+  validateSelectCertificateResult2: `${NATIVE2}results.schema.json#/$defs/SelectCertificateResult`,
+  validateSelectSigningCertificateResult2: `${NATIVE2}results.schema.json#/$defs/SelectSigningCertificateResult`,
 };
 /** Results of operations D1 does not send: generated for the fixture tests only, never bundled. */
 const TEST_ONLY = {
+  validateBridgeResponse: `${BRIDGE}response.schema.json`,
   validateListCertificatesResult: `${NATIVE}results.schema.json#/$defs/ListCertificatesResult`,
   validateReadCertificateResult: `${NATIVE}results.schema.json#/$defs/ReadCertificateResult`,
   validateSignHashResult: `${NATIVE}results.schema.json#/$defs/SignHashResult`,

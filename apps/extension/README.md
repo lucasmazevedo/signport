@@ -2,6 +2,10 @@
 
 Extensão SignPort para Chrome e Edge (WXT, Manifest V3, TypeScript). Licença: `GPL-3.0-or-later`. Plano: [P3](../../docs/plans/P3-browser-extension.md). Consulte AGENTS.md e SPEC.md na raiz.
 
+## Estado (P3-D4, etapa 4)
+
+Ponte de página para origem aprovada: `detect` e `selectCertificate` (`src/lib/carrier.ts` na página, `src/lib/bridge.ts` no worker). O script registrado por origem passa a ser `bridge.js`; o que a seção P3-D3 diz sobre script inerte e ausência de ponte vale só até essa etapa. A origem vem do navegador; a autorização do Hub segue para o host sem ser lida. Uma seleção por aba e origem, 5 s de espera por origem após recusa ou timeout, no máximo 8 pedidos (4 por origem), sem fila nem repetição. Revogar o site fecha a porta e cancela a janela. `signHash` não é oferecido. O Desktop atende `selectCertificate` desde o #113 quando as ações de confiança existem; um host sem o serviço responde `DRIVER_UNAVAILABLE`. A comunicação com o Desktop real ainda não foi exercitada. Sem campanha em navegador real para esta etapa.
+
 ## Estado (P3-D3)
 
 **P3-D3 (conexão, diagnóstico e confiança; em desenvolvimento, validação sintética em nível Node; sem aceite formal).** Além do diagnóstico do D1, a extensão tem uma **página de opções em português** (`options.html`, em aba) onde uma pessoa: vê se o SignPort Desktop está instalado, disponível e compatível; informa o endereço exato de um site (HTTPS, sem curingas, credenciais, caminho, endereço IP; porta faz parte da identidade); verifica se o Desktop reconhece o site; **libera o acesso do navegador a esse único site, em um clique separado** (só um gesto do usuário pode pedir a permissão); lista os sites conectados; e desconecta um site, com remoção da confiança no Desktop mediante a **janela de confirmação nativa** do próprio Desktop.
