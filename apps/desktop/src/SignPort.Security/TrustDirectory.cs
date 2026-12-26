@@ -126,8 +126,10 @@ internal static class TrustDirectory
             target.SetAccessControl(Restricted(new DirectorySecurity(), user, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit));
         }
 
+        // Always rewritten here: restricting the directory has just propagated to the lock, so it can already name this
+        // user only and still hold inherited entries, which would follow a later change of the directory.
         lockFile.Refresh();
-        if (lockFile.Exists && !IsRestricted(lockFile.GetAccessControl()))
+        if (lockFile.Exists)
         {
             RequireOwner(lockFile.GetAccessControl(), user, administrators);
             lockFile.SetAccessControl(Restricted(new FileSecurity(), user, InheritanceFlags.None));
