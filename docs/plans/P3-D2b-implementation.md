@@ -1,6 +1,6 @@
 # P3-D2b — implementation record
 
-**Status: IMPLEMENTED on branch `feat/p3-d2b-release-gate` (PR #89, draft), development-validated on synthetic evidence, one independent security review done. NOT integrated: it stays unmerged until the maintainer's decision. Not formally accepted. Not an operational risk acceptance.** Controlling documents: [ADR-0019](../architecture/ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md), [design and decisions M1 to M9](P3-D2b-revocation-design.md), plan P3 §6.4 and §7 D2b. Base: `main` `8017cc8`.
+**Status: IMPLEMENTED on branch `feat/p3-d2b-release-gate` (PR #89), development-validated on synthetic evidence, one independent security review done. Integrated later in PR #89 (merge 114e432). Not formally accepted. Not an operational risk acceptance.** Controlling documents: [ADR-0019](../architecture/ADR-0019-p3-d2b-release-gate-and-trust-store-format-2.md), [design and decisions M1 to M9](P3-D2b-revocation-design.md), plan P3 §6.4 and §7 D2b. Base: `main` `8017cc8`.
 
 Preserved: `StageGates.OperationalSigning` is `false`; the operational PKCS#11 list is empty; protocol 1 and 2 and every schema are unchanged; no protocol error code was added (a refused release is `INSTANCE_UNTRUSTED`); P2 formal acceptance counts are unchanged; no D3, D4 or D5 work.
 
@@ -63,7 +63,7 @@ No delta review was done: the corrections after the review read the files again,
 
 ## 6. Remaining obligations
 
-- **Not integrated:** the maintainer decides on PR #89.
+- **Integrated:** PR #89 was merged (114e432).
 - **Physical and operational:** the real PIN and provider windows and A3 behaviour (cancellability, protected authentication path) with the gate; Windows 11 evidence of the removal window; neither was run. No hardware campaign was repeated.
 - **Before D5:** the separate threat-model decision (decision M4); D2b implemented and validated.
 - **Open:** the directory flush (N3); a Windows mutation campaign would be a CI change; the optional cancellation observer is deferred (decision M5).
