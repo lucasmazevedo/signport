@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\Mode;
@@ -49,7 +50,7 @@ function lslSelection(): LaboratorySelection
     $client = new EngineClient(new EngineTransport($settings), app(SchemaValidator::class), $settings, static fn (float $seconds) => null);
 
     return new LaboratorySelection(DB::connection(), app(InstallationIdentity::class), app(OperatingMode::class), app(TenantContext::class),
-        app('config'), app(SelectionJwsSigner::class), new CertificateInspector($client));
+        app('config'), app(SelectionJwsSigner::class), new CertificateInspector($client), app(AuditRecorder::class));
 }
 
 /** @return array<string, mixed> */
@@ -111,6 +112,7 @@ it('keeps of a receipt only the digest the Hub computed, once', function (): voi
 
     expect((array) DB::table('selection_receipts')->sole())->toEqual([
         'jti' => $jti, 'tenant_id' => $this->a->tenant, 'signing_request_id' => $this->request, 'certificate_sha256' => hash('sha256', LSL_DER),
+        'kid' => null,
     ])
         ->and(DB::table('selection_authorizations')->value('status'))->toBe('accepted')
         ->and(lslRefusal($receive))->toBe(Refusal::Conflict)

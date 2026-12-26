@@ -817,6 +817,45 @@ $mutations = array_merge($mutations, [
     ['app/Http/Controllers/Web/Signatures/SelectionController.php', 'new HttpException(503) : new UnprocessableEntityHttpException(\'certificate refused\')', 'new UnprocessableEntityHttpException(\'certificate refused\') : new UnprocessableEntityHttpException(\'certificate refused\')', $selectionTests],
 ]);
 
+// P3-D5: revocation, audit and invalidation of the selection.
+$revocationTests = ['tests/Integration/SelectionRevocationTest.php'];
+$ledger = 'app/Domain/Signatures/SelectionLedger.php';
+$invalidation = 'app/Domain/Signatures/SelectionInvalidation.php';
+$selectionKeys = 'database/migrations/2026_12_26_000047_bind_selections_to_their_key_and_allow_invalidation.php';
+$mutations = array_merge($mutations, [
+    [$ledger, '$keyId !== null && $this->keys->lockVerificationKey($keyId) !== null', 'true', $revocationTests],
+    [$ledger, 'return $keyId === null;', 'return true;', $revocationTests],
+    [$ledger, "! \$trusted => 'key_untrusted',", "false => 'key_untrusted',", $revocationTests],
+    [$ledger, '$binding->expiresAt, $keyId, $key?->kid]', '$binding->expiresAt, null, null]', $revocationTests],
+    [$ledger, ': $this->keys->decide(fn (): mixed => Locks::decision($this->database, $work));', ': Locks::decision($this->database, $work);', $revocationTests],
+    [$ledger, "\$this->record(AuditEvent::SelectionSuperseded, \$userId, \$scope['tenant'], \$requestId, \$row->string('jti'), \$row->nullableString('kid'));", '', $revocationTests],
+    [$ledger, '$this->record(AuditEvent::SelectionIssued, $userId, $binding->tenantId, $requestId, $binding->jti, $key?->kid);', '', $revocationTests],
+    [$ledger, "\$this->record(AuditEvent::SelectionAccepted, \$userId, \$scope['tenant'], \$requestId, \$jti, \$kid);", '', $revocationTests],
+    [$ledger, 'if ($reason !== null) {', 'if (false) {', $revocationTests],
+    [$invalidation, 'if ($running !== null) {', 'if (false) {', $revocationTests],
+    [$invalidation, " FOR NO KEY UPDATE', [\$requestId])", "', [\$requestId])", $revocationTests],
+    [$invalidation, "status IN ('pending', 'accepted') RETURNING", "status IN ('accepted') RETURNING", $revocationTests],
+    [$invalidation, "AND signing_request_id = ? AND status IN ('pending', 'accepted')", "AND (signing_request_id = ? OR true) AND status IN ('pending', 'accepted')", $revocationTests],
+    [$invalidation, '$this->audit->record(AuditEvent::SelectionInvalidated,', '(static fn (...$unused) => null)(AuditEvent::SelectionInvalidated,', $revocationTests],
+    ['app/Domain/Installation/Keys/SigningKeyring.php', 'return ! $row->status->isTerminal();', 'return true;', $revocationTests],
+    ['app/Domain/Installation/Keys/SigningKeyring.php', 'return ! $row->status->isTerminal();', 'return $row->status !== KeyStatus::Revoked;', $revocationTests],
+    ['app/Domain/Installation/Keys/SigningKeyring.php', ' || $this->keyring->isTombstoned((string) $kid)', '', $revocationTests],
+    ['app/Domain/Engine/StartAttempt.php', '($boundKey !== $keyId || ! $usable)', 'false', $revocationTests],
+    ['app/Domain/Engine/StartAttempt.php', '$this->operatingMode->mode() !== Mode::Testing', 'false', $revocationTests],
+    ['app/Domain/Engine/StartAttempt.php', '$this->keys->decide(fn (): string|DomainRefused => $reserve(true))', '$reserve(true)', $revocationTests],
+    ['app/Domain/Engine/StartAttempt.php', '$this->audit->record(AuditEvent::SelectionUseRefused,', '(static fn (...$unused) => null)(AuditEvent::SelectionUseRefused,', $revocationTests],
+    ['app/Domain/Engine/StartAttempt.php', "'revoked' => 'invalidated',", '', $revocationTests],
+    [$invalidation, '$named === null || Row::of($named)->string(\'jti\') !== $jti', 'false', $revocationTests],
+    [$invalidation, "OR (status = 'revoked' AND jti = ?)", 'OR (false AND jti = ?)', $revocationTests],
+    [$selectionKeys, "FOR EACH ROW EXECUTE FUNCTION signport_immutable('signing_key_id', 'kid');", "FOR EACH ROW EXECUTE FUNCTION signport_immutable('jti');", $revocationTests],
+    [$selectionKeys, 'IF NEW.kid IS NOT NULL AND NEW.kid IS DISTINCT FROM bound THEN', 'IF false THEN', $revocationTests],
+    [$selectionKeys, 'NEW.kid := bound;', '', $revocationTests],
+    [$selectionKeys, 'AND NEW.revoked_at IS NOT NULL', '', $revocationTests],
+    [$selectionKeys, 'AND NEW.revocation_reason IS NOT NULL AND NEW.settled_at', 'AND NEW.settled_at', $revocationTests],
+    [$selectionKeys, ' AND NEW.settled_at IS NOT DISTINCT FROM OLD.settled_at THEN', ' THEN', $revocationTests],
+    [$selectionKeys, 'IF EXISTS (SELECT 1 FROM public.signing_attempts', 'IF false AND EXISTS (SELECT 1 FROM public.signing_attempts', $revocationTests],
+]);
+
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */
 $baselineSuites = [$accountsHttp, $accountsRaces, $isolated, $lifecycle, $crash, $installation, $public, $schemaTests, $actions, $concurrency, $dispatch, $dispatchCrash, $observationTests, $recoveryTests, $issuanceTests, $issuanceHttp, $reconciliationTests, $shown, $signingApi, $invitationTests, $journeyTests];
 // SIGNPORT_MUTATE_MATCH=<regex> runs only the selected mutations and their baselines.

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Signatures;
 
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\Mode;
@@ -41,12 +42,13 @@ final readonly class LaboratorySelection
         Repository $configuration,
         private SelectionJwsSigner $signer,
         CertificateInspector $inspector,
+        AuditRecorder $audit,
     ) {
         if ($operatingMode->mode() !== Mode::Testing || $operatingMode->modeRefusalReason() !== null) {
             throw DomainRefused::unavailable('this selection exists in the laboratory only');
         }
         $console = $configuration->get('signport.console_origin');
-        $this->ledger = new SelectionLedger($database, $identity, $operatingMode, $tenancy, is_string($console) ? $console : null);
+        $this->ledger = new SelectionLedger($database, $identity, $operatingMode, $tenancy, is_string($console) ? $console : null, $audit);
         $this->steps = new SelectionSteps($database, $inspector);
         $this->key = Es256PrivateKey::generate('lab-selection-'.bin2hex(random_bytes(8)));
     }

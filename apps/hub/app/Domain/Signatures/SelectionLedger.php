@@ -7,12 +7,17 @@ declare(strict_types=1);
 
 namespace App\Domain\Signatures;
 
+use App\Domain\Audit\ActorType;
+use App\Domain\Audit\AuditEvent;
+use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Installation\InstallationIdentity;
+use App\Domain\Installation\Keys\SigningKeyring;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\ServiceState;
 use App\Domain\Tenancy\Actor;
 use App\Domain\Tenancy\TenantContext;
+use App\Infrastructure\Cryptography\Jws\Es256PrivateKey;
 use App\Infrastructure\Database\Locks;
 use App\Infrastructure\Database\Row;
 use Closure;
@@ -25,6 +30,11 @@ use Illuminate\Support\Str;
  * comes from the Hub's own rows, locked until the commit. The caller's step runs inside the same transaction: if it
  * fails, or the request stops being eligible while it runs, nothing is kept. The step must not send anything out of the
  * process: what it returns reaches the caller only after the commit.
+ *
+ * With the keyring, a selection records the key of the installation it is issued under, and is accepted only while the
+ * Hub would still verify a token of that kid (plan §14.2, the rule of consumption); every action then holds F0 shared
+ * through its commit. Without it (the laboratory, whose key is never registered) the record has no kid, and neither
+ * ledger accepts the other's records. Each change is audited in its own transaction, by identifiers only.
  */
 final readonly class SelectionLedger
 {
@@ -38,26 +48,27 @@ final readonly class SelectionLedger
         private OperatingMode $operatingMode,
         private TenantContext $tenancy,
         private ?string $consoleOrigin,
+        private AuditRecorder $audit,
+        private ?SigningKeyring $keys = null,
     ) {}
 
     /**
      * Records a new pending selection for the signed-in user's own request, superseding the pending one.
      *
      * @template T
-     * @template K
      *
-     * @param  Closure(SelectionBinding, K|null): T  $emit
-     * @param  (Closure(): K)|null  $lockKey  run first in the transaction: a key lock (L3) precedes every row lock
+     * @param  Closure(SelectionBinding, Es256PrivateKey|null): T  $emit  given the key the record names, if any
      * @return T
      *
      * @throws DomainRefused
      */
-    public function issue(string $userId, string $requestId, Closure $emit, ?Closure $lockKey = null): mixed
+    public function issue(string $userId, string $requestId, Closure $emit): mixed
     {
         $this->requireOperable();
 
-        return Locks::decision($this->database, function () use ($userId, $requestId, $emit, $lockKey): mixed {
-            $key = $lockKey === null ? null : $lockKey();
+        return $this->decide(function () use ($userId, $requestId, $emit): mixed {
+            // The key lock (L3) precedes every row lock.
+            [$keyId, $key] = $this->keys?->lockSigningKey() ?? [null, null];
             $scope = $this->eligible($userId, $requestId);
             $accepted = $this->database->selectOne(
                 "SELECT 1 FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ? AND status = 'accepted'",
@@ -66,11 +77,15 @@ final readonly class SelectionLedger
             if ($accepted !== null) {
                 throw DomainRefused::conflict('the request already has an accepted selection');
             }
-            $this->database->update(
+            $superseded = $this->database->select(
                 "UPDATE selection_authorizations SET status = 'superseded', settled_at = clock_timestamp() "
-                ."WHERE tenant_id = ? AND signing_request_id = ? AND status = 'pending'",
+                ."WHERE tenant_id = ? AND signing_request_id = ? AND status = 'pending' RETURNING jti, kid",
                 [$scope['tenant'], $requestId],
             );
+            foreach ($superseded as $found) {
+                $row = Row::of($found);
+                $this->record(AuditEvent::SelectionSuperseded, $userId, $scope['tenant'], $requestId, $row->string('jti'), $row->nullableString('kid'));
+            }
             // Whole seconds of the database clock, never past the deadline of an invitation (least() skips a null).
             $times = Row::of($this->database->selectOne(
                 "WITH t AS (SELECT date_trunc('second', clock_timestamp()) AS t0) SELECT extract(epoch FROM t0)::bigint AS iat, "
@@ -84,10 +99,12 @@ final readonly class SelectionLedger
             $binding = $this->binding((string) Str::uuid7(), $requestId, $scope, $times->int('iat'), $times->int('exp'));
             $this->database->insert(
                 'INSERT INTO selection_authorizations (jti, tenant_id, signing_request_id, signer_membership_id, document_version_id, '
-                .'instance_id, origin, restore_epoch, issued_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, to_timestamp(?), to_timestamp(?))',
+                .'instance_id, origin, restore_epoch, issued_at, expires_at, signing_key_id, kid) '
+                .'VALUES (?, ?, ?, ?, ?, ?, ?, ?, to_timestamp(?), to_timestamp(?), ?, ?)',
                 [$binding->jti, $binding->tenantId, $binding->requestId, $binding->membershipId, $binding->documentVersionId,
-                    $binding->instanceId, $binding->origin, $binding->restoreEpoch, $binding->issuedAt, $binding->expiresAt],
+                    $binding->instanceId, $binding->origin, $binding->restoreEpoch, $binding->issuedAt, $binding->expiresAt, $keyId, $key?->kid],
             );
+            $this->record(AuditEvent::SelectionIssued, $userId, $binding->tenantId, $requestId, $binding->jti, $key?->kid);
             $result = $emit($binding, $key);
             if ($result === null || $result === false || $result === '') {
                 throw DomainRefused::conflict('the selection was not issued');
@@ -111,15 +128,15 @@ final readonly class SelectionLedger
             throw DomainRefused::notFound();
         }
 
-        Locks::decision($this->database, function () use ($userId, $requestId, $jti): void {
+        $refusal = $this->decide(function () use ($userId, $requestId, $jti): ?string {
+            $trusted = $this->lockKeyOf($jti);
             $scope = $this->eligible($userId, $requestId);
-            $this->database->selectOne(
-                'SELECT 1 FROM selection_authorizations WHERE jti = ? AND tenant_id = ? AND signing_request_id = ? AND signer_membership_id = ? '
-                ."AND document_version_id = ? AND instance_id = ? AND origin = ? AND restore_epoch = ? AND status = 'pending' "
-                ."AND clock_timestamp() < expires_at + interval '30 seconds'",
-                [$jti, $scope['tenant'], $requestId, $scope['membership'], $scope['version'], $scope['instance'], $scope['origin'], $scope['epoch']],
-            ) ?? throw DomainRefused::conflict('the selection can no longer be accepted');
+
+            return $this->refusal($userId, $requestId, $scope, $jti, $trusted);
         });
+        if ($refusal !== null) {
+            throw DomainRefused::conflict('the selection can no longer be accepted');
+        }
     }
 
     /**
@@ -137,8 +154,13 @@ final readonly class SelectionLedger
             throw DomainRefused::notFound();
         }
 
-        Locks::decision($this->database, function () use ($userId, $requestId, $jti, $bind): void {
+        $refusal = $this->decide(function () use ($userId, $requestId, $jti, $bind): ?string {
+            $trusted = $this->lockKeyOf($jti);
             $scope = $this->eligible($userId, $requestId);
+            $refused = $this->refusal($userId, $requestId, $scope, $jti, $trusted);
+            if ($refused !== null) {
+                return $refused; // the refusal is recorded, so it commits
+            }
             $accepted = $this->database->selectOne(
                 "UPDATE selection_authorizations SET status = 'accepted', settled_at = clock_timestamp() "
                 .'WHERE jti = ? AND tenant_id = ? AND signing_request_id = ? AND signer_membership_id = ? AND document_version_id = ? '
@@ -156,7 +178,14 @@ final readonly class SelectionLedger
             // What the step answered is not evidence: the receipt must be there (the database checks again at commit).
             $this->database->selectOne('SELECT 1 FROM selection_receipts WHERE jti = ? AND tenant_id = ?', [$jti, $scope['tenant']])
                 ?? throw DomainRefused::conflict('the selection was not bound');
+            $kid = Row::of($this->database->selectOne('SELECT kid FROM selection_authorizations WHERE jti = ?', [$jti]))->nullableString('kid');
+            $this->record(AuditEvent::SelectionAccepted, $userId, $scope['tenant'], $requestId, $jti, $kid);
+
+            return null;
         });
+        if ($refusal !== null) {
+            throw DomainRefused::conflict('the selection can no longer be accepted');
+        }
     }
 
     /**
@@ -186,6 +215,73 @@ final readonly class SelectionLedger
                 [$tenantId, $requestId],
             ) !== null;
         });
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(): T  $work
+     * @return T
+     */
+    private function decide(Closure $work): mixed
+    {
+        return $this->keys === null
+            ? Locks::decision($this->database, $work)
+            : $this->keys->decide(fn (): mixed => Locks::decision($this->database, $work));
+    }
+
+    /**
+     * L3 on the key of this selection, before any row lock. The column is immutable, so reading it unlocked is safe,
+     * and it says nothing to the caller: refusal() reports only after the signer is known.
+     */
+    private function lockKeyOf(string $jti): bool
+    {
+        $found = $this->database->selectOne('SELECT signing_key_id FROM selection_authorizations WHERE jti = ?', [$jti]);
+        $keyId = $found === null ? null : Row::of($found)->nullableString('signing_key_id');
+        if ($this->keys === null) {
+            return $keyId === null;
+        }
+
+        return $keyId !== null && $this->keys->lockVerificationKey($keyId) !== null;
+    }
+
+    /**
+     * Why this receipt cannot be accepted, recorded for the signer who sent it, or null.
+     *
+     * @param  array{tenant: string, membership: string, document: string, version: string, instance: string, origin: string, epoch: int}  $scope
+     */
+    private function refusal(string $userId, string $requestId, array $scope, string $jti, bool $trusted): ?string
+    {
+        $found = $this->database->selectOne(
+            'SELECT status, kid, signer_membership_id, document_version_id, instance_id, origin, restore_epoch, '
+            ."clock_timestamp() < expires_at + interval '30 seconds' AS live FROM selection_authorizations "
+            .'WHERE jti = ? AND tenant_id = ? AND signing_request_id = ?',
+            [$jti, $scope['tenant'], $requestId],
+        );
+        $row = $found === null ? null : Row::of($found);
+        $reason = match (true) {
+            $row === null => 'unknown_jti',
+            $row->string('status') === 'accepted' => 'already_used',
+            $row->string('status') !== 'pending' => $row->string('status'),
+            [$row->string('signer_membership_id'), $row->string('document_version_id'), $row->string('instance_id'),
+                $row->string('origin'), $row->int('restore_epoch')]
+                !== [$scope['membership'], $scope['version'], $scope['instance'], $scope['origin'], $scope['epoch']] => 'binding_changed',
+            ! $row->bool('live') => 'expired',
+            ! $trusted => 'key_untrusted',
+            default => null,
+        };
+        if ($reason !== null) {
+            $this->record(AuditEvent::SelectionReceiptRefused, $userId, $scope['tenant'], $requestId, $jti, $row?->nullableString('kid'), $reason);
+        }
+
+        return $reason;
+    }
+
+    private function record(AuditEvent $event, string $userId, string $tenantId, string $requestId, string $jti, ?string $kid, ?string $reason = null): void
+    {
+        $this->audit->record($event, ActorType::User, $requestId,
+            ['jti' => $jti, ...($kid === null ? [] : ['kid' => $kid]), ...($reason === null ? [] : ['reason' => $reason])],
+            $userId, $tenantId, $reason === null ? 'success' : 'refused');
     }
 
     private function requireOperable(): void

@@ -17,6 +17,7 @@ use App\Console\Commands\Incidents\Investigate;
 use App\Console\Commands\Incidents\Materialize;
 use App\Console\Commands\Incidents\Resolve;
 use App\Console\Commands\InitializeInstallation;
+use App\Console\Commands\InvalidateSelection;
 use App\Console\Commands\Keys\ActivateKey;
 use App\Console\Commands\Keys\CleanupKeys;
 use App\Console\Commands\Keys\GenerateKey;
@@ -122,6 +123,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
         ExpireAuthorizationsCommand::class,
         Reconcile::class,
         SuspendAuthority::class,
+        InvalidateSelection::class,
         CreateAccount::class,
         RunOutbox::class,
         RecordDeployment::class,

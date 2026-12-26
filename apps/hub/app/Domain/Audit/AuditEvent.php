@@ -91,6 +91,12 @@ enum AuditEvent: string
     case CredentialRevoked = 'credential.revoked';
     case CredentialRefused = 'credential.refused';
     case OutboxEventFailed = 'outbox.event_failed';
+    case SelectionIssued = 'selection.issued';
+    case SelectionSuperseded = 'selection.superseded';
+    case SelectionAccepted = 'selection.accepted';
+    case SelectionReceiptRefused = 'selection.receipt_refused';
+    case SelectionInvalidated = 'selection.invalidated';
+    case SelectionUseRefused = 'selection.use_refused';
 
     /** An authority suspension names its own target type when it is recorded. */
     public function target(): string
@@ -108,7 +114,7 @@ enum AuditEvent: string
             str_starts_with($this->value, 'credential.') => 'credential',
             $this === self::OutboxEventFailed => 'outbox',
             str_starts_with($this->value, 'account.') => 'user',
-            str_starts_with($this->value, 'signing_request.') => 'signing_request',
+            str_starts_with($this->value, 'signing_request.'), str_starts_with($this->value, 'selection.') => 'signing_request',
             str_starts_with($this->value, 'engine.incident_') => 'incident',
             str_starts_with($this->value, 'key.'), str_starts_with($this->value, 'secret.') => 'key',
             default => 'attempt',

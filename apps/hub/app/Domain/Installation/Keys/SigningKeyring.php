@@ -112,6 +112,23 @@ final class SigningKeyring
         return $kid === null ? null : $this->verificationKey($kid);
     }
 
+    /**
+     * Inside decide() and a transaction: L3 on a key, and whether what was accepted under it may still be used: not
+     * revoked, not retired and not tombstoned. A superseded key still may, until it is retired, although past its
+     * window it verifies no token any more. A retired key can no longer be revoked, so it vouches for nothing.
+     */
+    public function lockUsableKey(string $keyId): bool
+    {
+        $kid = $this->keys->lock($keyId);
+        $row = $kid === null ? null : ($this->keys->all()[$kid] ?? null);
+
+        if ($row === null || $this->keyring->isTombstoned((string) $kid)) {
+            return false;
+        }
+
+        return ! $row->status->isTerminal();
+    }
+
     /** Inside decide(): the key a token names, or null when it is not trusted. Suits JwsVerifier. */
     public function verificationKey(string $kid): ?Es256PublicKey
     {
