@@ -9,8 +9,10 @@ namespace App\Http\Controllers\Web\Signatures;
 
 use App\Domain\Accounts\Workspaces;
 use App\Domain\DomainRefused;
+use App\Domain\Installation\OperatingMode;
 use App\Domain\Refusal;
 use App\Domain\Signatures\AssignedRequest;
+use App\Domain\Signatures\BrowserSelection;
 use App\Domain\Signatures\OwnSigning;
 use App\Domain\Signatures\SentRequests;
 use App\Domain\Signatures\SignerAccess;
@@ -18,6 +20,7 @@ use App\Http\Controllers\Web\Documents\ActingUser;
 use App\Http\Controllers\Web\Documents\DocumentFileController;
 use App\Http\Middleware\RequireWebUser;
 use App\Infrastructure\Storage\StorageProblem;
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -60,13 +63,14 @@ final readonly class SignaturesController
         ]);
     }
 
-    public function show(Request $request, string $signing): Response
+    public function show(Request $request, string $signing, Repository $configuration, OperatingMode $operatingMode): Response
     {
         $user = RequireWebUser::profile($request)['id'];
 
         return Inertia::render('app/signatures/show', [
             'request' => self::row($this->signer->find($user, $signing)),
             'timeline' => $this->signer->timeline($user, $signing),
+            'selectionOpen' => BrowserSelection::isOpen($configuration, $operatingMode),
             'errors' => (object) [],
         ]);
     }

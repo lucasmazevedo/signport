@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Lucas Azevedo
+
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SignatureRow } from "@/documents/types";
+import type { SharedProps } from "@/lib/types";
+import type { SelectionMaterial } from "@/signatures/selection-bridge";
+import type { LabSelectionDependencies, SelectionGrant } from "@/signatures/selection-flow";
+
+let shared: SharedProps;
+
+vi.mock("@inertiajs/react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@inertiajs/react")>();
+  return {
+    ...actual,
+    usePage: () => ({ props: shared, url: "/assinaturas" }),
+    Head: () => null,
+    router: { visit: () => {}, post: () => {}, get: () => {} },
+  };
+});
+vi.mock("@/documents/pdf-viewer", () => ({ PdfViewer: () => <div /> }));
+
+const { default: Show } = await import("@/pages/app/signatures/show");
+const { LabSigningSelection, HUB_TIMEOUT_MS, SELECT_TIMEOUT_MS } = await import("@/signatures/selection-flow");
+
+const ORIGIN = "https://a.test";
+const JWS = "c3ludGhldGlj.cGF5bG9hZA.c2lnbmF0dXJl";
+// A DER SEQUENCE that is no certificate.
+const DER = btoa("\x30\x03\x02\x01\x01");
+
+const row = (over: Partial<SignatureRow> = {}): SignatureRow => ({
+  id: "0190a000-0000-7000-8000-0000000000aa",
+  name: "sintetico.pdf",
+  version: 1,
+  sizeBytes: 2048,
+  purpose: "Assinatura de documento",
+  status: "open",
+  own: true,
+  versionAt: "2026-12-19T12:00:00Z",
+  expiresAt: null,
+  attempt: null,
+  attemptId: null,
+  resultReceived: false,
+  returnUrl: null,
+  resultState: "awaiting_signature",
+  ...over,
+});
+
+type Posted = { message: { requestId: string; operation: string; payload: unknown }; target: string };
+
+function fakeWindow(origin = ORIGIN) {
+  const listeners = new Set<(event: MessageEvent) => void>();
+  const posted: Posted[] = [];
+  const emit = (data: unknown, over: { origin?: string; source?: unknown } = {}) => {
+    for (const listener of [...listeners]) {
+      listener({ data, origin, source: target, ...over } as unknown as MessageEvent);
+    }
+  };
+  const target = {
+    location: { origin },
+    top: null as unknown,
+    postMessage(message: unknown, targetOrigin: string) {
+      posted.push({ message: message as Posted["message"], target: targetOrigin });
+      // A page also receives what it posts to itself.
+      emit(message);
+    },
+    addEventListener(_: "message", listener: (event: MessageEvent) => void) {
+      listeners.add(listener);
+    },
+    removeEventListener(_: "message", listener: (event: MessageEvent) => void) {
+      listeners.delete(listener);
+    },
+  };
+  target.top = target;
+  return { target, posted, listeners, emit };
+}
+
+type Recover = NonNullable<LabSelectionDependencies["recover"]>;
+type Recovered = Awaited<ReturnType<Recover>>;
+
+function laboratory(over: Partial<SelectionGrant> = {}, recover?: Recover) {
+  const page = fakeWindow();
+  const submit = vi.fn<(material: SelectionMaterial, signal: AbortSignal) => Promise<"accepted" | "refused">>(
+    async () => "accepted",
+  );
+  const authorize = vi.fn<LabSelectionDependencies["authorize"]>(async () => ({
+    authorization: JWS,
+    submit,
+    ...over,
+  }));
+  const dependencies = { window: page.target, authorize, recover };
+  const view = (request: SignatureRow = row()) => (
+    <LabSigningSelection.Provider value={dependencies}>
+      <Show request={request} timeline={[]} />
+    </LabSigningSelection.Provider>
+  );
+  const last = () => {
+    const found = page.posted.at(-1);
+    if (!found) throw new Error("nothing posted");
+    return found;
+  };
+  return { ...page, submit, authorize, view, last };
+}
+
+const reply = (requestId: string, operation: string, result: unknown) => ({
+  channel: "signport",
+  version: 1,
+  direction: "response",
+  requestId,
+  operation,
+  success: true,
+  result,
+});
+const selected = { selectionId: "0190a000-0000-7000-8000-0000000000ee", certificateDerB64: DER, chainDerB64: [DER] };
+const detected = (protocolVersion: number) => ({
+  extensionVersion: "0.1.0",
+  host: { available: true, applicationVersion: "0.2.0", protocolVersion },
+});
+
+const flush = () => act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const button = (name: string) => screen.getByRole("button", { name });
+const shown = () => screen.getByTestId("selection-result").textContent;
+type Lab = ReturnType<typeof laboratory>;
+
+async function detect(lab: Lab, protocolVersion = 2) {
+  fireEvent.click(button("Verificar conexão"));
+  await act(async () => lab.emit(reply(lab.last().message.requestId, "detect", detected(protocolVersion))));
+}
+
+async function toSelecting(lab: Lab) {
+  await detect(lab);
+  fireEvent.click(button("Selecionar certificado"));
+  await flush();
+}
+
+async function answer(lab: Lab, result: unknown = selected) {
+  await act(async () => lab.emit(reply(lab.last().message.requestId, "selectCertificate", result)));
+  await flush();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  shared = {
+    surface: "app",
+    basePath: "",
+    development: true,
+    urls: { app: ORIGIN, console: "https://c.test" },
+    auth: { user: { name: "Pessoa Sintética", email: "pessoa@example.test" } },
+    workspace: { name: "Espaço pessoal", kind: "personal" },
+    flash: { status: null },
+  } as unknown as SharedProps;
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("laboratory certificate selection", () => {
+  it("posts only to its own origin, hands the material over once and keeps nothing", async () => {
+    const log = vi.spyOn(console, "log");
+    const lab = laboratory();
+    const rendered = render(lab.view());
+    expect(lab.posted).toHaveLength(0);
+    expect(lab.listeners.size).toBe(0);
+    await toSelecting(lab);
+    expect(lab.authorize).toHaveBeenCalledWith(row().id, expect.any(AbortSignal));
+    expect(lab.last().target).toBe(ORIGIN);
+    expect(lab.last().message).toStrictEqual({
+      channel: "signport",
+      version: 1,
+      direction: "request",
+      requestId: expect.any(String),
+      operation: "selectCertificate",
+      payload: { authorization: JWS },
+    });
+    await answer(lab);
+    expect(lab.submit).toHaveBeenCalledTimes(1);
+    expect(lab.submit.mock.calls[0]?.[0]).toStrictEqual({ certificateDerB64: DER, chainDerB64: [DER] });
+    expect(shown()).toContain("Nada foi assinado");
+    expect(rendered.container.innerHTML).not.toContain(JWS);
+    expect(rendered.container.innerHTML).not.toContain(DER);
+    expect(log).not.toHaveBeenCalled();
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+    expect(lab.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    fireEvent.click(button("Selecionar certificado"));
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no selection to an application that does not speak protocol 2", async () => {
+    const lab = laboratory();
+    render(lab.view());
+    await detect(lab, 1);
+    expect(screen.queryByRole("button", { name: "Selecionar certificado" })).toBeNull();
+  });
+
+  it("ignores other sources, origins, identifiers and its own message", async () => {
+    const lab = laboratory();
+    render(lab.view());
+    await toSelecting(lab);
+    const good = reply(lab.last().message.requestId, "selectCertificate", selected);
+    await act(async () => {
+      lab.emit(good, { source: {} });
+      lab.emit(good, { origin: "https://c.test" });
+      lab.emit({ ...good, requestId: "0190a000-0000-7000-8000-0000000000cc" });
+      lab.emit({ ...good, direction: "request" });
+    });
+    expect(lab.submit).not.toHaveBeenCalled();
+    expect(shown()).toContain("Aguardando");
+  });
+
+  it.each<[string, unknown]>([
+    [
+      "an identification result",
+      { selectionId: selected.selectionId, keyAlgorithm: "RSA", expiresOn: "2030-01-01", label: "A1" },
+    ],
+    ["an extra member", { ...selected, certificateSha256: "0".repeat(64) }],
+    ["trailing bytes", { ...selected, certificateDerB64: btoa("\x30\x03\x02\x01\x01\x00") }],
+    ["a chain element that is no DER", { ...selected, chainDerB64: ["AAAAAAAA"] }],
+    ["a chain that is too long", { ...selected, chainDerB64: Array(11).fill(DER) }],
+  ])("refuses %s and hands nothing over", async (_, result) => {
+    const lab = laboratory();
+    render(lab.view());
+    await toSelecting(lab);
+    await answer(lab, result);
+    expect(shown()).toContain("não é válida");
+    expect(lab.submit).not.toHaveBeenCalled();
+    expect(lab.listeners.size).toBe(0);
+  });
+
+  it("posts nothing for a malformed authorization", async () => {
+    const lab = laboratory({ authorization: "not-a-token" });
+    render(lab.view());
+    await toSelecting(lab);
+    expect(lab.posted.map((p) => p.message.operation)).toEqual(["detect"]);
+    expect(shown()).toContain("Nenhum certificado foi enviado");
+  });
+
+  it("reports a refusal on the computer", async () => {
+    const lab = laboratory();
+    render(lab.view());
+    await toSelecting(lab);
+    const { result: _, ...envelope } = reply(lab.last().message.requestId, "selectCertificate", null);
+    await act(async () =>
+      lab.emit({ ...envelope, success: false, error: { code: "CONSENT_DECLINED", message: "x", retryable: false } }),
+    );
+    await flush();
+    expect(shown()).toContain("recusada ou fechada");
+    expect(lab.submit).not.toHaveBeenCalled();
+  });
+
+  it("gives up on the deadline or on cancel, and a late reply changes nothing", async () => {
+    const lab = laboratory();
+    render(lab.view());
+    await toSelecting(lab);
+    const late = reply(lab.last().message.requestId, "selectCertificate", selected);
+    await wait(SELECT_TIMEOUT_MS);
+    expect(shown()).toContain("Sem resposta");
+    await act(async () => lab.emit(late));
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    fireEvent.click(button("Cancelar espera"));
+    await flush();
+    expect(shown()).toContain("Espera cancelada");
+    expect(button("Selecionar certificado")).toHaveFocus();
+    expect(lab.submit).not.toHaveBeenCalled();
+    expect(lab.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each<[string, () => Promise<"accepted" | "refused">]>([
+    ["fails", () => Promise.reject(new Error("synthetic"))],
+    ["never answers", () => new Promise(() => {})],
+  ])("leaves the result uncertain when the hand over %s, without sending again", async (_, submit) => {
+    const spy = vi.fn(submit);
+    const lab = laboratory({ submit: spy });
+    render(lab.view());
+    await toSelecting(lab);
+    await answer(lab);
+    await wait(HUB_TIMEOUT_MS);
+    expect(shown()).toContain("Não sabemos");
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows a new, explicit selection after a definite refusal, one at a time", async () => {
+    const lab = laboratory({ submit: async () => "refused" });
+    render(lab.view());
+    await toSelecting(lab);
+    fireEvent.click(button("Selecionar certificado"));
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+    await answer(lab);
+    expect(shown()).toContain("não foi aceito");
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    expect(lab.authorize).toHaveBeenCalledTimes(2);
+  });
+
+  it("removes its listener and aborts on request change and unmount", async () => {
+    const lab = laboratory();
+    const rendered = render(lab.view());
+    await toSelecting(lab);
+    rendered.rerender(lab.view(row({ id: "0190a000-0000-7000-8000-0000000000dd" })));
+    expect(lab.listeners.size).toBe(0);
+    await toSelecting(lab);
+    rendered.unmount();
+    expect(lab.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(lab.submit).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (lab: Lab) => void]>([
+    [
+      "inside a frame",
+      (lab) => {
+        lab.target.top = {};
+      },
+    ],
+    [
+      "off HTTPS",
+      (lab) => {
+        lab.target.location.origin = "http://a.test";
+      },
+    ],
+    [
+      "on another origin",
+      (lab) => {
+        lab.target.location.origin = "https://x.test";
+      },
+    ],
+    [
+      "with a Console on the same host",
+      () => {
+        shared.urls.console = `${ORIGIN}/console`;
+      },
+    ],
+  ])("stays inert %s", (_, arrange) => {
+    const lab = laboratory();
+    arrange(lab);
+    render(lab.view());
+    expect(screen.queryByRole("button", { name: "Verificar conexão" })).toBeNull();
+    expect(lab.posted).toHaveLength(0);
+  });
+
+  it("issues nothing until the service confirms the request is clear", async () => {
+    let confirm: (state: Recovered) => void = () => {};
+    const recover = vi.fn<Recover>(
+      () =>
+        new Promise((done) => {
+          confirm = done;
+        }),
+    );
+    const lab = laboratory({}, recover);
+    render(lab.view());
+    expect(recover).toHaveBeenCalledWith(row().id, expect.any(AbortSignal));
+    expect(shown()).toContain("Consultando");
+    await toSelecting(lab);
+    expect(lab.authorize).not.toHaveBeenCalled();
+    await act(async () => confirm("clear"));
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an accepted selection closed", async () => {
+    const lab = laboratory({}, async () => "accepted");
+    render(lab.view());
+    await toSelecting(lab);
+    expect(shown()).toContain("Nada foi assinado");
+    expect(screen.queryByRole("button", { name: "Consultar novamente" })).toBeNull();
+    expect(lab.authorize).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Recover]>([
+    ["is pending", async () => "uncertain"],
+    ["is a strange value", async () => "done" as unknown as Recovered],
+    ["fails", () => Promise.reject(new Error("synthetic"))],
+    ["never arrives", () => new Promise(() => {})],
+  ])("stays blocked when the answer %s, until a later query says clear", async (_, first) => {
+    const recover = vi.fn<Recover>(async () => "clear").mockImplementationOnce(first);
+    const lab = laboratory({}, recover);
+    render(lab.view());
+    await detect(lab);
+    await wait(HUB_TIMEOUT_MS);
+    expect(shown()).toContain("Não sabemos");
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    expect(lab.authorize).not.toHaveBeenCalled();
+    fireEvent.click(button("Consultar novamente"));
+    await flush();
+    expect(shown()).toBe("");
+    fireEvent.click(button("Selecionar certificado"));
+    await flush();
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it("learns after an uncertain hand over that it was accepted, without sending again", async () => {
+    const submit = vi.fn<SelectionGrant["submit"]>(() => Promise.reject(new Error("synthetic")));
+    const recover = vi.fn<Recover>(async () => "accepted").mockImplementationOnce(async () => "clear");
+    const lab = laboratory({ submit }, recover);
+    render(lab.view());
+    await toSelecting(lab);
+    await answer(lab);
+    expect(shown()).toContain("Não sabemos");
+    fireEvent.click(button("Consultar novamente"));
+    await flush();
+    expect(shown()).toContain("Nada foi assinado");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores the answer about a request that was left", async () => {
+    const pending: { signal: AbortSignal; confirm: (state: Recovered) => void }[] = [];
+    const recover = vi.fn<Recover>(
+      (_, signal) =>
+        new Promise((confirm) => {
+          pending.push({ signal, confirm });
+        }),
+    );
+    const lab = laboratory({}, recover);
+    const rendered = render(lab.view());
+    const other = "0190a000-0000-7000-8000-0000000000dd";
+    rendered.rerender(lab.view(row({ id: other })));
+    expect(pending[0]?.signal.aborted).toBe(true);
+    expect(recover).toHaveBeenLastCalledWith(other, expect.any(AbortSignal));
+    await act(async () => pending[0]?.confirm("accepted"));
+    expect(shown()).toContain("Consultando");
+    rendered.unmount();
+    expect(pending[1]?.signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("posts nothing when the authorization arrives after cancel", async () => {
+    let issue: (grant: SelectionGrant) => void = () => {};
+    const lab = laboratory();
+    lab.authorize.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          issue = done;
+        }),
+    );
+    render(lab.view());
+    await toSelecting(lab);
+    fireEvent.click(button("Cancelar espera"));
+    await act(async () => issue({ authorization: JWS, submit: lab.submit }));
+    await flush();
+    expect(lab.posted.map((p) => p.message.operation)).toEqual(["detect"]);
+    expect(shown()).toContain("Espera cancelada");
+  });
+
+  it("is provided by no production source", () => {
+    const sources = import.meta.glob<string>("../../resources/js/**/*.{ts,tsx}", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    expect(Object.values(sources).filter((code) => /<LabSigningSelection\b/.test(code))).toEqual([]);
+  });
+});

@@ -306,6 +306,8 @@ Desligada por padrão. Só existe com `SIGNPORT_BROWSER_SELECTION=true` e modo `
 respondem como inexistentes. **Somente dados sintéticos:** nenhuma política de titular (H-1) é aplicada e nada verifica que o
 certificado é sintético, então não ligue onde houver contas ou certificados reais.
 
+A tela do signatário (`/assinaturas/{id}`) usa estas rotas quando a seleção está aberta e a Console está em outro host, em HTTPS.
+
 | Rota (superfície App, sessão e CSRF do signatário) | Efeito |
 |---|---|
 | `GET /assinaturas/{id}/selecao` | `{"state":"accepted"\|"clear"}` |

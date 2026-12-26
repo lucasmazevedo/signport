@@ -91,6 +91,18 @@ final readonly class BrowserSelection
         }
     }
 
+    /** Whether the signer page may offer the selection. The routes decide again on their own. */
+    public static function isOpen(Repository $configuration, OperatingMode $operatingMode): bool
+    {
+        try {
+            self::requireOpen($configuration, $operatingMode);
+        } catch (DomainRefused) {
+            return false;
+        }
+
+        return true;
+    }
+
     private function ledger(): SelectionLedger
     {
         self::requireOpen($this->configuration, $this->operatingMode);

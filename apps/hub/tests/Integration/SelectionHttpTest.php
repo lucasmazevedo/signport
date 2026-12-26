@@ -176,6 +176,14 @@ it('needs the session token to change anything', function (): void {
         ->and(DB::table('selection_authorizations')->count())->toBe(0);
 });
 
+it('tells the signer page whether it may offer the selection', function (mixed $switch, bool $open): void {
+    config()->set('signport.browser_selection', $switch);
+    $page = sel('GET', "/assinaturas/{$this->request}", null, ['HTTP_X_INERTIA' => 'true',
+        'HTTP_X_INERTIA_VERSION' => app(HandleInertiaRequests::class)->version(request()) ?? '']);
+
+    expect($page->getStatusCode())->toBe(200)->and($page->json('props.selectionOpen'))->toBe($open);
+})->with([[true, true], [false, false], ['true', false]]);
+
 it('takes only the closed receipt body', function (string $body): void {
     sel('POST', "/assinaturas/{$this->request}/selecao");
 
