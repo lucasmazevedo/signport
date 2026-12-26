@@ -5,7 +5,7 @@
 //   - it answers the https pages of a synthetic host name INSIDE the browser by request interception (d3-intercept.mjs):
 //     nothing leaves the machine, no certificate is trusted, no TLS check is turned off, and no browser flag is added;
 //   - it reads, from the service worker, what the browser says about permissions, registered scripts and storage, and
-//     observes from outside which frames the extension can script and where the inert script was injected;
+//     observes from outside which frames the extension can script and where the bridge script was injected;
 //   - it does NOT click the native permission prompt (a stock browser may not let automation do that); whatever the
 //     browser does with the request is observed, and the granted tier of the scenarios runs only when it granted.
 // UNVERIFIED against a real browser until the separately authorized run: every assumption below is about the

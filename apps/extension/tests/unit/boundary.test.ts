@@ -13,6 +13,7 @@ const options = {
 
 const touched: string[] = [];
 const listeners: ((message: unknown, sender: object, reply: (value: unknown) => void) => boolean)[] = [];
+const ports: ((port: unknown) => void)[] = [];
 const lifecycle: Record<string, (() => void)[]> = {};
 const store = vi.fn(async () => ({}));
 const native = vi.fn(async () => undefined);
@@ -30,6 +31,8 @@ vi.mock("wxt/browser", () => ({
         onMessage: { addListener: (listener: (typeof listeners)[number]) => listeners.push(listener) },
         onInstalled: event("installed"),
         onStartup: event("startup"),
+        onConnect: { addListener: (listener: (typeof ports)[number]) => ports.push(listener) },
+        getManifest: () => ({ version: "0.0.1" }),
         sendNativeMessage: () => native(),
         connectNative: () => native(),
       },
@@ -89,7 +92,9 @@ describe("service worker", () => {
     const { default: background } = await import("../../src/entrypoints/background");
     background.main();
     expect(listeners).toHaveLength(1);
-    expect(touched.filter((name) => /External|onConnect/.test(name))).toEqual([]);
+    expect(touched.filter((name) => /External/.test(name))).toEqual([]);
+    // The one port listener is the page bridge of this extension's own content script.
+    expect(ports).toHaveLength(1);
     const reply = vi.fn();
     const [listener] = listeners;
     expect(listener?.({ type: "diagnose" }, { id: "other", url: own.popupUrl }, reply)).toBe(false);
@@ -140,6 +145,7 @@ describe("service worker, sites", () => {
     const { default: background } = await import("../../src/entrypoints/background");
     listeners.length = 0;
     for (const name of Object.keys(lifecycle)) lifecycle[name] = [];
+    ports.length = 0;
     background.main();
     const [listener] = listeners;
     if (!listener) throw new Error("no listener");
@@ -197,6 +203,84 @@ describe("service worker, sites", () => {
   it("registers no other message listener and no external one", async () => {
     await start();
     expect(listeners).toHaveLength(1);
-    expect(touched.filter((name) => /External|onConnect/.test(name))).toEqual([]);
+    expect(touched.filter((name) => /External/.test(name))).toEqual([]);
+    // The one port listener is the page bridge of this extension's own content script.
+    expect(ports).toHaveLength(1);
+  });
+});
+
+describe("service worker, page bridge", () => {
+  async function connect(name: string, sender: object) {
+    const { default: background } = await import("../../src/entrypoints/background");
+    ports.length = 0;
+    background.main();
+    const received: ((message: unknown) => void)[] = [];
+    const dropped: (() => void)[] = [];
+    const port = {
+      name,
+      sender,
+      posted: [] as { error?: { code: string } }[],
+      disconnects: 0,
+      onMessage: { addListener: (listener: (message: unknown) => void) => received.push(listener) },
+      onDisconnect: { addListener: (listener: () => void) => dropped.push(listener) },
+      postMessage(message: { error?: { code: string } }) {
+        this.posted.push(message);
+      },
+      disconnect() {
+        this.disconnects += 1;
+      },
+    };
+    ports[0]?.(port);
+    const deliver = (message: unknown) => {
+      for (const listener of received) listener(message);
+    };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const drop = () => {
+      for (const listener of dropped) listener();
+    };
+    return { port, received, deliver, settle, drop };
+  }
+  const page = {
+    id: "extension",
+    origin: "https://app.example",
+    url: "https://app.example/",
+    frameId: 0,
+    tab: { id: 1 },
+  };
+  const message = {
+    channel: "signport",
+    version: 1,
+    direction: "request",
+    requestId: "00000000-0000-4000-8000-000000000001",
+    operation: "selectCertificate",
+    payload: {},
+  };
+
+  it("ignores a port of another name", async () => {
+    const world = await connect("other", page);
+    expect(world.received).toEqual([]);
+  });
+  it("answers one request per port and reaches no host for an origin that is not approved", async () => {
+    const calls = native.mock.calls.length;
+    const world = await connect("signport-bridge", page);
+    world.deliver(message);
+    world.deliver(message);
+    await world.settle();
+    expect(world.port.posted.map((reply) => reply.error?.code)).toEqual(["ORIGIN_DENIED"]);
+    expect(native.mock.calls.length).toBe(calls);
+  });
+  it("closes the port without a word to a sender that is not a page of ours", async () => {
+    const world = await connect("signport-bridge", { ...page, frameId: 3 });
+    world.deliver(message);
+    await world.settle();
+    expect(world.port.posted).toEqual([]);
+    expect(world.port.disconnects).toBe(1);
+  });
+  it("posts nothing on a port that was closed meanwhile", async () => {
+    const world = await connect("signport-bridge", page);
+    world.deliver(message);
+    world.drop();
+    await world.settle();
+    expect(world.port.posted).toEqual([]);
   });
 });

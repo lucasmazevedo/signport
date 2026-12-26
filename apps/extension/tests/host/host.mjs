@@ -48,6 +48,10 @@ const FAILURES_2 = {
   CONSENT_DECLINED: ["The removal was not approved.", false],
   INTERNAL_ERROR: ["An internal error occurred.", false],
   INVALID_MESSAGE: ["The message is not valid.", false],
+  AUTHORIZATION_INVALID: ["The authorization is not valid.", false],
+  AUTHORIZATION_EXPIRED: ["The authorization has expired.", false],
+  ORIGIN_DENIED: ["The origin is not allowed.", false],
+  CERT_NOT_FOUND: ["No certificate is available.", false],
 };
 /** Canonical error responses (the Desktop golden responses "unknownAction" and "unparsable"). */
 const UNKNOWN_ACTION = { code: "INVALID_MESSAGE", message: "The message is not valid.", retryable: false };
@@ -111,7 +115,7 @@ export function answer2(step, request, world) {
   const { requestId, action, payload } = request;
   // The synthetic host serves these three and nothing else: certificates and signing are valid actions of the
   // contract, and are refused here, never performed (not even as a canned success).
-  if (!["getCapabilities", "getTrustStatus", "removeTrust"].includes(action)) {
+  if (!["getCapabilities", "getTrustStatus", "removeTrust", "selectCertificate"].includes(action)) {
     return frame(failure2(requestId, "INVALID_MESSAGE"));
   }
   if (step?.exit) return null;
@@ -122,6 +126,13 @@ export function answer2(step, request, world) {
   const ok = (result) => frame({ protocol: 2, requestId: replyId, success: true, result });
   if (action === "getCapabilities") {
     return ok(step?.capabilities ? { ...CAPABILITIES_2, capabilities: step.capabilities } : CAPABILITIES_2);
+  }
+  if (action === "selectCertificate") {
+    // Listed only when a scenario says so (step.capabilities): the golden getCapabilities does not list it yet.
+    // The scripted outcome of the person at the window. Trust is by issuer, as the Desktop requires origin == issuer.
+    // Declined, expired and the rest are `error` steps, above. Nothing here is a certificate, a key or a PIN.
+    if (world.trust[payload.origin] === undefined) return frame(failure2(replyId, "INSTANCE_UNTRUSTED"));
+    return ok(payload.purpose === "identify" ? IDENTIFY_RESULT : SIGNING_RESULT);
   }
   const held = world.trust[payload.issuer];
   if (action === "getTrustStatus") {
@@ -144,6 +155,18 @@ export function answer2(step, request, world) {
   world.changed = true;
   return ok({ removed: true });
 }
+export const IDENTIFY_RESULT = {
+  selectionId: "01936f3c-0000-7000-8000-0000000000bb",
+  keyAlgorithm: "RSA",
+  expiresOn: "2099-01-01",
+  label: "CERTIFICADO SINTÉTICO",
+};
+/** A DER sequence holding the number 1: well formed for the schema, deliberately not a certificate. */
+export const SIGNING_RESULT = {
+  selectionId: "01936f3c-0000-7000-8000-0000000000cc",
+  certificateDerB64: "MAMCAQE=",
+  chainDerB64: [],
+};
 const ID_FALLBACK = "01936f3c-0000-7000-8000-0000000000aa";
 
 /** Parses one frame body. Anything that is not a JSON value is `undefined`; the payload is never reported. */

@@ -137,7 +137,7 @@ export async function connect(k, t, origin = SITE) {
   return given;
 }
 
-/** What the browser actually does for one page: who may script it and where the inert script was injected. */
+/** What the browser actually does for one page: who may script it and where the bridge script was injected. */
 async function reach(k, url) {
   const web = await k.web.open(url);
   try {

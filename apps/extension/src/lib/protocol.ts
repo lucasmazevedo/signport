@@ -12,6 +12,8 @@ import {
   validateRequest2,
   validateResponse,
   validateResponse2,
+  validateSelectCertificateResult2,
+  validateSelectSigningCertificateResult2,
 } from "../generated/validators.js";
 import { CLIENT_PROTOCOL_VERSIONS, MAX_MESSAGE_BYTES } from "./config";
 import { type Failure, failure } from "./errors";
@@ -146,7 +148,7 @@ export type TrustAction = "getTrustStatus" | "removeTrust";
 export interface NativeRequest2 {
   protocol: 2;
   requestId: string;
-  action: "getCapabilities" | TrustAction;
+  action: "getCapabilities" | TrustAction | "selectCertificate";
   payload: Record<string, string>;
 }
 
@@ -165,7 +167,12 @@ const RESULT_VALIDATORS_2: Record<NativeRequest2["action"], (data: unknown) => b
   getCapabilities: validateGetCapabilitiesResult2,
   getTrustStatus: validateGetTrustStatusResult2,
   removeTrust: validateRemoveTrustResult2,
+  // Two closed shapes with disjoint members: which one is read follows what was asked, never what was answered.
+  selectCertificate: validateSelectCertificateResult2,
 };
+
+/** What a selection is for. An authorization is present exactly in a signing selection (ADR-0022). */
+export type SelectionPurpose = "identify" | "select-signing-certificate";
 
 interface Envelope2 {
   requestId: string | null;
@@ -183,7 +190,12 @@ export function interpret2<T>(
   requestId: string,
   response: unknown,
   client: readonly number[],
+  purpose: SelectionPurpose = "identify",
 ): Outcome<T> {
+  const validResult =
+    action === "selectCertificate" && purpose === "select-signing-certificate"
+      ? validateSelectSigningCertificateResult2
+      : RESULT_VALIDATORS_2[action];
   if (tooLarge(response)) return failure("INVALID_MESSAGE");
   try {
     if (!validateResponse2(response)) {
@@ -202,7 +214,7 @@ export function interpret2<T>(
     const envelope = response as Envelope2;
     if (envelope.requestId !== requestId) return failure("INVALID_MESSAGE");
     if (!envelope.success) return failure((envelope.error as { code: string }).code, undefined, "host");
-    if (!RESULT_VALIDATORS_2[action](envelope.result)) return failure("INVALID_MESSAGE");
+    if (!validResult(envelope.result)) return failure("INVALID_MESSAGE");
     return { ok: true, value: envelope.result as T };
   } catch {
     return failure("INVALID_MESSAGE");

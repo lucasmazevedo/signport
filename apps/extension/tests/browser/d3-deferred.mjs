@@ -22,7 +22,7 @@ const MISSING =
 const EVIDENCE = Object.freeze({
   onboarding: "the probe's observation of what the browser did with the request, and the page text",
   permissions:
-    "permissions.contains per pattern, the scriptable hosts and the hosts where the inert script was injected",
+    "permissions.contains per pattern, the scriptable hosts and the hosts where the bridge script was injected",
   revocation: "the approvals, the registered scripts, the granted patterns and the trace of the host after the removal",
   reconciliation:
     "the approvals, the registered scripts and the granted patterns after the restart or the external change",

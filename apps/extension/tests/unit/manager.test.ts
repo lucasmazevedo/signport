@@ -16,7 +16,7 @@ function ready(w: World, origin = SITE_A, instanceId = INSTANCE_A): void {
 }
 
 describe("approving a site", () => {
-  it("records it, registers the inert script for exactly that pattern, and tells the truth about the order", async () => {
+  it("records it, registers the bridge script for exactly that pattern, and tells the truth about the order", async () => {
     const w = world();
     ready(w);
 
@@ -30,7 +30,7 @@ describe("approving a site", () => {
     expect(w.scripting.scripts.size).toBe(1);
     expect(script).toMatchObject({
       matches: [patternFor(SITE_A)],
-      js: ["inert.js"],
+      js: ["bridge.js"],
       allFrames: false,
       world: "ISOLATED",
       runAt: "document_idle",
@@ -578,7 +578,7 @@ describe("reconciliation", () => {
     expect(w.scripting.scripts.get(id)).toMatchObject({
       runAt: "document_idle",
       persistAcrossSessions: true,
-      js: ["inert.js"],
+      js: ["bridge.js"],
       allFrames: false,
       world: "ISOLATED",
     });
@@ -766,5 +766,64 @@ describe("the host double", () => {
   it("does not answer for an origin it does not hold", async () => {
     const host = new FakeHost(world().log);
     expect(await host.status(SITE_A)).toEqual({ ok: true, value: { trusted: false } });
+  });
+});
+
+describe("what the page bridge may serve", () => {
+  async function connected(): Promise<{ w: World; manager: SiteManager }> {
+    const w = world();
+    ready(w);
+    const manager = new SiteManager(w.deps);
+    await manager.approve(SITE_A);
+    return { w, manager };
+  }
+  it("is an approved origin whose permission is still granted, and no other", async () => {
+    const { w, manager } = await connected();
+    w.permissions.granted.add(patternFor(SITE_B));
+    expect(await manager.approved(SITE_A)).toBe(true);
+    expect(await manager.approved(SITE_B)).toBe(false);
+    w.permissions.granted.delete(patternFor(SITE_A));
+    expect(await manager.approved(SITE_A)).toBe(false);
+  });
+  it("is nothing when the approvals cannot be read", async () => {
+    const { w, manager } = await connected();
+    w.deps.storage.get = async () => {
+      throw new Error("broken");
+    };
+    expect(await manager.approved(SITE_A)).toBe(false);
+  });
+  it("asks the host nothing", async () => {
+    const { w, manager } = await connected();
+    w.host.status = async () => {
+      throw new Error("must not be asked");
+    };
+    w.deps.trust.status = w.host.status;
+    expect(await manager.approved(SITE_A)).toBe(true);
+  });
+});
+
+describe("what ends with an approval", () => {
+  async function connected(): Promise<{ w: World; manager: SiteManager; closed: string[] }> {
+    const w = world();
+    ready(w);
+    const closed: string[] = [];
+    w.deps.closeOperations = (origin) => void closed.push(origin);
+    const manager = new SiteManager(w.deps);
+    await manager.approve(SITE_A);
+    return { w, manager, closed };
+  }
+  it("is ended when the permission is removed outside the extension", async () => {
+    const { w, manager, closed } = await connected();
+    await manager.reconcile();
+    expect(closed).toEqual([]);
+    w.permissions.granted.delete(patternFor(SITE_A));
+    await manager.reconcile();
+    expect(closed).toEqual([SITE_A]);
+  });
+  it("is ended when the check finds that the host no longer trusts the instance", async () => {
+    const { w, manager, closed } = await connected();
+    w.host.trusted.delete(SITE_A);
+    await manager.check(SITE_A);
+    expect(closed).toEqual([SITE_A]);
   });
 });

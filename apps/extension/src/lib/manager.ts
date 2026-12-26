@@ -44,7 +44,7 @@ export interface ManagerDeps {
   trust: TrustTransport;
   policy: OriginPolicy;
   now: () => Date;
-  /** Ends what is pending for an origin (plan P3 §6 step 2). Nothing is pending in this stage; page operations add it. */
+  /** Ends what is pending for an origin (plan P3 §6 step 2): the page bridge. */
   closeOperations?: (origin: string) => void;
   /** Native calls that may run at once (plan P3 §4: a small fixed number, the excess refused, not queued). */
   maxNative?: number;
@@ -149,6 +149,20 @@ export class SiteManager {
     return refused;
   }
 
+  /** Whether this exact origin is approved and the browser still grants it. Reads only; anything unreadable is no. */
+  async approved(origin: string): Promise<boolean> {
+    return this.serialized(async () => {
+      try {
+        const { approvals } = await readApprovals(this.deps.storage, this.deps.policy);
+        if (!approvals.some((approval) => approval.origin === origin)) return false;
+        const pattern = patternOf(origin, this.deps.policy);
+        return pattern !== null && (await this.granted(pattern)) === true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
   // ---- reconciliation ----------------------------------------------------------------------------------------
 
   /**
@@ -185,6 +199,7 @@ export class SiteManager {
       const granted = pattern === null ? false : await this.granted(pattern);
       if (granted === false || pattern === null) {
         dropped += 1;
+        this.deps.closeOperations?.(approval.origin);
         continue;
       }
       keep.push(approval);
@@ -273,6 +288,7 @@ export class SiteManager {
         if (changed) {
           await this.serialized(async () => {
             await this.removeApproval(origin);
+            this.deps.closeOperations?.(origin);
             await this.unregister(origin);
           });
           approved = false;

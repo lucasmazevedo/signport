@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The content scripts that the extension registers at run time, one per approved origin (plan P3 §4). In this stage
-// the script is inert: it does nothing, sends nothing and reads nothing, so the page learns nothing from its presence
-// (page operations are P3-D4). It is registered for the main frame only. Unregistering does not remove a script that
+// The content scripts that the extension registers at run time, one per approved origin (plan P3 §4). The script is the
+// page bridge (P3-D4): it only carries messages between the page and the worker, which decides everything. It is
+// registered for the main frame only. Unregistering does not remove a script that
 // is already running in a page: revocation is enforced in the worker, which also refuses an orphaned script.
 
-/** The file of the inert script, built from src/entrypoints/inert.ts. */
-export const SCRIPT_FILE = "inert.js";
+/** The file of the page bridge, built from src/entrypoints/bridge.ts. */
+export const SCRIPT_FILE = "bridge.js";
 
 /** Every id this extension registers starts with this, so that anything else is never touched. */
 export const ID_PREFIX = "signport-site-";
@@ -72,7 +72,7 @@ export async function registeredIds(scripting: ScriptingApi): Promise<string[]> 
 
 /**
  * Whether a registration is exactly the one that this extension would make for the pattern: the same page pattern, the
- * inert file only, the main frame, the isolated world. A registration that differs in any of them is not trusted to be
+ * bridge file only, the main frame, the isolated world. A registration that differs in any of them is not trusted to be
  * what the worker believes it is, and is made again.
  */
 export function isExpected(found: RegisteredScript, expected: ScriptRegistration): boolean {
