@@ -1,23 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 # D5-LAB on Windows 11 (ADR-0024): synthetic data only, no administrator rights. See README.md.
-#   .\lab.ps1 check | up | accounts | desktop | extension | health | collect -Pdf FILE | down
+#   .\lab.ps1 check | up | accounts | desktop | extension | health | collect -Pdf FILE | diagnose | down | recover
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('check', 'up', 'accounts', 'desktop', 'extension', 'health', 'collect', 'down')]
+    [ValidateSet('check', 'up', 'accounts', 'desktop', 'extension', 'health', 'collect', 'diagnose', 'down', 'recover')]
     [string]$Command,
     [string]$Pdf
 )
 $ErrorActionPreference = 'Stop'
 
+# "up", "accounts", "health" and "down" also run on Linux, which is how CI exercises the services.
+$onWindows = $env:OS -eq 'Windows_NT'
+$userHome = if ($onWindows) { $env:USERPROFILE } else { $env:HOME }
+$localData = if ($onWindows) { $env:LOCALAPPDATA } else { Join-Path $userHome '.local/share' }
+. (Join-Path $PSScriptRoot 'lab-certs.ps1')
+
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $desktop = Join-Path $root 'apps\desktop'
 $extension = Join-Path $root 'apps\extension'
-$lab = Join-Path $env:USERPROFILE 'signport-lab'
+$lab = Join-Path $userHome 'signport-lab'
 $stateFile = Join-Path $lab 'state.json'
 $hostExe = Join-Path $desktop 'tests\SignPort.AcceptanceHost\bin\Release\campaign\SignPort.AcceptanceHost.exe'
 $register = Join-Path $desktop 'tests\SignPort.AcceptanceHost\register-acceptance-host.ps1'
-$hostData = Join-Path $env:LOCALAPPDATA 'SignPort-SyntheticAcceptance'
+$hostData = Join-Path $localData 'SignPort-SyntheticAcceptance'
 $env:LAB_DIR = $lab -replace '\\', '/'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
@@ -36,14 +42,10 @@ function Load-State {
     $s
 }
 function Save-State { param($s) Write-Utf8 $stateFile ($s | ConvertTo-Json) }
-function Store { param($name)
-    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($name, 'CurrentUser')
-    $store.Open('ReadWrite'); $store
-}
-
 function Check {
     $problems = @()
-    foreach ($tool in 'git', 'docker', 'node', 'pnpm') {
+    $tools = if ($onWindows) { 'git', 'docker', 'node', 'pnpm' } else { 'git', 'docker' }
+    foreach ($tool in $tools) {
         if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { $problems += "missing: $tool" }
     }
     if (Get-Command docker -ErrorAction SilentlyContinue) {
@@ -55,20 +57,22 @@ function Check {
         Write-Output "SHA $sha"
         if (& git -C $root status --porcelain) { $problems += 'The clone has changes: use a clean one.' }
     }
-    if (-not (Test-Path (Join-Path $desktop '.dotnet\dotnet.exe'))) {
-        $version = (Get-Content (Join-Path $desktop 'global.json') -Raw | ConvertFrom-Json).sdk.version
-        $problems += "Project .NET SDK missing. Install it with Microsoft's dotnet-install.ps1: -Version $version -InstallDir apps\desktop\.dotnet"
-    }
-    if (-not (Test-Path $register)) { $problems += 'This SHA has no acceptance host (PR #135 is not in it).' }
-    if (-not (Test-Path (Join-Path $root 'apps\hub\app\Http\Controllers'))) { $problems += 'Incomplete clone.' }
-    if (-not (Select-String -Path (Join-Path $root 'apps\hub\config\signport.php') -Pattern 'SIGNPORT_LAB_FINALIZATION' -Quiet)) {
-        $problems += 'This SHA cannot finalize a signature (the laboratory finalization binding is not in it).'
-    }
-    if (-not (Test-Path $stateFile)) {
-        foreach ($port in 443, 8880, 8025) {
-            if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { $problems += "port $port is in use" }
+    if ($onWindows) {
+        if (-not (Test-Path (Join-Path $desktop '.dotnet\dotnet.exe'))) {
+            $version = (Get-Content (Join-Path $desktop 'global.json') -Raw | ConvertFrom-Json).sdk.version
+            $problems += "Project .NET SDK missing. Install it with Microsoft's dotnet-install.ps1: -Version $version -InstallDir apps\desktop\.dotnet"
         }
-        if (Test-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\org.signport.syntheticacceptance') { $problems += 'A registration of the acceptance host already exists.' }
+        if (-not (Test-Path $register)) { $problems += 'This SHA has no acceptance host (PR #135 is not in it).' }
+        if (-not (Test-Path (Join-Path $root 'apps\hub\app\Http\Controllers'))) { $problems += 'Incomplete clone.' }
+        if (-not (Select-String -Path (Join-Path $root 'apps\hub\config\signport.php') -Pattern 'SIGNPORT_LAB_FINALIZATION' -Quiet)) {
+            $problems += 'This SHA cannot finalize a signature (the laboratory finalization binding is not in it).'
+        }
+        if (-not (Test-Path $stateFile)) {
+            foreach ($port in 443, 8880, 8025) {
+                if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { $problems += "port $port is in use" }
+            }
+            if (Test-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\org.signport.syntheticacceptance') { $problems += 'A registration of the acceptance host already exists.' }
+        }
     }
     if ($problems) { $problems | ForEach-Object { Write-Output "PROBLEM: $_" }; throw 'Prerequisites not met.' }
     Write-Output 'Prerequisites OK.'
@@ -109,10 +113,19 @@ function Up {
     Write-Output 'Laboratory services are up. Next: lab.ps1 accounts, lab.ps1 desktop, lab.ps1 extension, lab.ps1 health.'
 }
 
+# Synthetic accounts of this laboratory only. The passwords are generated here, kept in the laboratory folder for the
+# person to type at the sign-in page, and removed by "down".
 function Accounts {
-    Write-Output 'Two synthetic accounts. Choose a password of 12+ characters for each; it is typed here, never stored by this script.'
-    Compose exec hub php artisan signport:account:create remetente@signport.test --name=Remetente
-    Compose exec hub php artisan signport:account:create signatario@signport.test --name=Signatario
+    $lines = @()
+    foreach ($account in @(@('remetente@signport.test', 'Remetente'), @('signatario@signport.test', 'Signatario'))) {
+        $password = 'lab-' + (Secret 8)
+        "$password`n$password`n" | & docker compose -f (Join-Path $PSScriptRoot 'compose.yaml') exec -T hub php artisan signport:account:create $account[0] "--name=$($account[1])"
+        if ($LASTEXITCODE) { throw "Could not create $($account[0])" }
+        $lines += "$($account[0])  $password"
+    }
+    Write-Utf8 "$lab\credenciais.txt" (($lines -join "`n") + "`n")
+    Write-Output "Synthetic accounts (also in $lab\credenciais.txt):"
+    $lines
 }
 
 function Desktop-Host {
@@ -123,39 +136,40 @@ function Desktop-Host {
     Write-Output 'Its private key was never stored: it can validate only the laboratory certificate for localhost.'
     if ((Read-Host 'Type CONFIAR to continue') -cne 'CONFIAR') { throw 'Not confirmed; nothing was changed.' }
     foreach ($item in @(@('Root', 'lab-tls-root.cer'), @('CA', 'root.cer'), @('CA', 'intermediate.cer'))) {
-        $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("$lab\tls\$($item[1])")
+        $file = "$lab\tls\$($item[1])"
+        $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($file)
+        # Written down before it is installed, so that an interrupted run can still remove it.
         $state["trusted_$($item[1] -replace '\W', '_')"] = "$($item[0])/$($cert.Thumbprint)"
         Save-State $state
-        $store = Store $item[0]; $store.Add($cert); $store.Close()   # Windows asks to confirm the Root one
+        $null = Add-LabCertificate $item[0] $file
     }
-
-    # The signer key is created here, not exportable, and never leaves this computer.
-    $keyName = "signport-lab-$([guid]::NewGuid().ToString('N'))"
-    $parameters = New-Object System.Security.Cryptography.CngKeyCreationParameters
-    $parameters.ExportPolicy = [System.Security.Cryptography.CngExportPolicies]::None
-    $parameters.Parameters.Add((New-Object System.Security.Cryptography.CngProperty('Length', [BitConverter]::GetBytes(2048), 'None')))
-    $state.keyName = $keyName; Save-State $state
-    $key = [System.Security.Cryptography.CngKey]::Create([System.Security.Cryptography.CngAlgorithm]::Rsa, $keyName, $parameters)
-    $rsa = New-Object System.Security.Cryptography.RSACng($key)
-    $request = New-Object System.Security.Cryptography.X509Certificates.CertificateRequest('CN=lab', $rsa,
-        [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
-    $pem = "-----BEGIN CERTIFICATE REQUEST-----`n" + [Convert]::ToBase64String($request.CreateSigningRequest(), 'InsertLineBreaks') + "`n-----END CERTIFICATE REQUEST-----`n"
-    Write-Utf8 "$lab\tls\signer.csr" $pem
 }
 
 function Issue-Signer {
     $state = Load-State
-    Compose cp "$lab\tls\signer.csr" engine:/tmp/signer.csr
-    Compose exec engine /venv/bin/python /src/tools/lab/lab_pki.py issue --state /signport/engine-state --csr /tmp/signer.csr --out /tmp/signer.cer
-    Compose cp engine:/tmp/signer.cer "$lab\tls\signer.cer"
-    $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("$lab\tls\signer.cer")
-    $rsa = New-Object System.Security.Cryptography.RSACng([System.Security.Cryptography.CngKey]::Open($state.keyName))
-    $withKey = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::CopyWithPrivateKey($cert, $rsa)
-    $store = Store 'My'; $store.Add($withKey); $store.Close()
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $state.signer = -join ($sha.ComputeHash($cert.RawData) | ForEach-Object { $_.ToString('x2') })
-    $state.signerThumbprint = $cert.Thumbprint
+    # The signer key is created here, not exportable, and never leaves this computer.
+    $state.keyName = "$LabKeyPrefix$([guid]::NewGuid().ToString('N'))"
     Save-State $state
+    Write-Utf8 "$lab\tls\signer.csr" (New-LabKeyRequest $state.keyName)
+    Compose cp "$lab\tls\signer.csr" engine:/tmp/signer.csr
+    Compose exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py issue --state /signport/engine-state --csr /tmp/signer.csr --out /tmp/signer.cer
+    Compose cp engine:/tmp/signer.cer "$lab\tls\signer.cer"
+    $signer = Install-LabSigner "$lab\tls\signer.cer" $state.keyName
+    $state.signer = $signer.sha256
+    $state.signerThumbprint = $signer.thumbprint
+    Save-State $state
+}
+
+# A failure half way leaves nothing trusted behind.
+function Set-Up-Desktop {
+    if ((Load-State).signer) { throw 'The desktop step already ran. Use "down" to start over.' }
+    try { Desktop-Host; Issue-Signer; Register-Host }
+    catch {
+        Write-Output "FAILED: $($_.Exception.Message)"
+        Write-Output 'Removing what this step added...'
+        Remove-Desktop
+        throw
+    }
 }
 
 function Register-Host {
@@ -195,8 +209,8 @@ function Health {
     Compose ps
     try { Compose exec -T hub php artisan signport:readiness } catch { $failed += 'hub readiness' }
     try { Compose exec -T hub curl -sf -o /dev/null http://127.0.0.1:8080/health/ready } catch { $failed += 'engine' }
-    try { $r = Invoke-WebRequest -UseBasicParsing https://localhost/entrar; Write-Output "https://localhost $($r.StatusCode)" }
-    catch { $failed += "https://localhost: $($_.Exception.Message)" }
+    try { Compose exec -T hub curl -sf -o /dev/null --cacert /signport/engine-state/tls/lab-tls-root.pem https://localhost/entrar; Write-Output 'https://localhost answers' }
+    catch { $failed += 'https://localhost' }
     if ($failed) { throw "Unhealthy: $($failed -join '; ')" }
     Write-Output 'All components answer.'
 }
@@ -226,46 +240,73 @@ function Collect {
     if (-not $valid) { throw 'The downloaded PDF did not validate.' }
 }
 
-# Every step runs even when an earlier one fails; what is left over is listed.
-function Down {
+# Unregisters the host and removes certificates, key and trust. Each step runs even when an earlier one fails.
+function Remove-Desktop {
     $state = Load-State
     $left = @()
-    if (Test-Path $register) { try { & $register -Unregister } catch { $left += "host registration: $($_.Exception.Message)" } }
-    if ($state.signerThumbprint) {
-        try {
-            $store = Store 'My'
-            $store.Certificates | Where-Object { $_.Thumbprint -eq $state.signerThumbprint } | ForEach-Object { $store.Remove($_) }
-            $store.Close()
-        } catch { $left += 'signer certificate' }
+    if ($onWindows) {
+        if (Test-Path $register) { try { $null = & $register -Unregister } catch { $left += "host registration: $($_.Exception.Message)" } }
+        if ($state.signerThumbprint) { try { Remove-LabCertificate "My/$($state.signerThumbprint)" } catch { $left += 'signer certificate' } }
+        if ($state.keyName) { try { Remove-LabKey $state.keyName } catch { $left += "signer key $($state.keyName)" } }
+        foreach ($entry in @($state.Keys | Where-Object { $_ -like 'trusted_*' })) {
+            try { Remove-LabCertificate $state[$entry]; $state.Remove($entry) } catch { $left += "certificate $($state[$entry])" }
+        }
     }
-    if ($state.keyName) {
-        try { if ([System.Security.Cryptography.CngKey]::Exists($state.keyName)) { [System.Security.Cryptography.CngKey]::Open($state.keyName).Delete() } }
-        catch { $left += "signer key $($state.keyName)" }
-    }
-    foreach ($entry in ($state.Keys | Where-Object { $_ -like 'trusted_*' })) {
-        $name, $thumbprint = $state[$entry] -split '/'
-        try {
-            $store = Store $name
-            $store.Certificates | Where-Object { $_.Thumbprint -eq $thumbprint } | ForEach-Object { $store.Remove($_) }
-            $store.Close()
-        } catch { $left += "certificate $thumbprint in CurrentUser\$name" }
-    }
+    foreach ($done in 'signer', 'signerThumbprint', 'keyName') { $state.Remove($done) }
+    if (Test-Path $stateFile) { Save-State $state }
+    $left | ForEach-Object { Write-Host "LEFT: $_" }
+    $script:leftover = $left
+}
+
+function Down {
+    Remove-Desktop
+    $left = @($script:leftover)
     try { Compose --profile build down -v --remove-orphans } catch { $left += 'containers and volumes' }
-    if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete; state.json is kept.' }
-    foreach ($item in 'state.json', 'hub.env', 'db.env', 'tls') {
+    if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete; state.json is kept. Try "lab.ps1 recover".' }
+    foreach ($item in 'state.json', 'hub.env', 'db.env', 'credenciais.txt', 'tls') {
         $path = Join-Path $lab $item
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse }
     }
     Write-Output "Laboratory removed. Documents and evidence stay in $lab. Remove the unpacked extension from the browser by hand."
 }
 
+# For a run cut off with its state lost: finds by the marker what a laboratory may have left, shows it and asks.
+function Recover {
+    if (-not $onWindows) { throw 'recover is for Windows.' }
+    $found = @(Find-LabLeftovers)
+    if (-not $found) { Write-Output 'No certificate with OU=SIGNPORT-SYNTHETIC in Root, CA or My.' }
+    else {
+        $found | ForEach-Object { Write-Output "$($_.Entry)  $($_.Subject)" }
+        Write-Output 'Other synthetic test certificates of yours carry the same marker: check the list.'
+        if ((Read-Host 'Type REMOVER to remove all of them') -cne 'REMOVER') { throw 'Nothing was removed.' }
+        foreach ($item in $found) {
+            Remove-LabCertificate $item.Entry
+            if ($item.KeyName) { Remove-LabKey $item.KeyName }
+        }
+    }
+    Down
+}
+
+# Nothing secret: states, ports and the last lines of each service without the Engine's.
+function Diagnose {
+    Compose ps --all
+    foreach ($port in 443, 8880, 8025) {
+        if ($onWindows) { $used = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue; Write-Output "port $port $(if ($used) { 'listening' } else { 'free' })" }
+    }
+    Compose logs --tail 30 --no-color hub worker proxy db
+    if ($onWindows) { @(Find-LabLeftovers) | ForEach-Object { Write-Output "laboratory certificate $($_.Entry)" } }
+    if (Test-Path (Join-Path $hostData 'host.log')) { Get-Content (Join-Path $hostData 'host.log') -Tail 30 }
+}
+
 switch ($Command) {
     'check' { Check }
     'up' { Up }
     'accounts' { Accounts }
-    'desktop' { Desktop-Host; Issue-Signer; Register-Host }
+    'desktop' { Set-Up-Desktop }
     'extension' { Extension-Server }
     'health' { Health }
     'collect' { Collect }
+    'diagnose' { Diagnose }
     'down' { Down }
+    'recover' { Recover }
 }

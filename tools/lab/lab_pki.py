@@ -65,7 +65,7 @@ def tls_material(directory: Path) -> None:
     now = dt.datetime.now(dt.UTC).replace(microsecond=0)
     until = now + dt.timedelta(days=7)
     ca_key, leaf_key = pki.new_key(3072), pki.new_key(2048)
-    ca_name = name("LAB TLS ROOT - NOT A REAL AUTHORITY")
+    ca_name = name(f"LAB TLS ROOT {secrets.token_hex(4)} - NOT A REAL AUTHORITY")  # one per laboratory
     ca = (
         x509.CertificateBuilder()
         .subject_name(ca_name)

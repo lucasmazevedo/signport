@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+#
+# D5-LAB (tools/lab) on disposable GitHub-hosted runners, synthetic data only. Linux: the services come up, answer
+# over HTTPS with the laboratory certificate, create the accounts and are removed. Windows: the scripts parse and the
+# certificate handling works and leaves nothing behind. Neither runs the browser journey, which needs a person.
+name: Laboratory verification
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/lab-verify.yml"
+      - "tools/lab/**"
+permissions:
+  contents: read
+concurrency:
+  group: lab-verify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  services:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compose configuration
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cfg" && touch "$RUNNER_TEMP/cfg/hub.env" "$RUNNER_TEMP/cfg/db.env"
+          LAB_DIR="$RUNNER_TEMP/cfg" docker compose -f tools/lab/compose.yaml --profile build config -q
+      - name: Up, health, accounts
+        shell: pwsh
+        run: |
+          ./tools/lab/lab.ps1 up
+          ./tools/lab/lab.ps1 health
+          ./tools/lab/lab.ps1 accounts | Out-Null
+      - name: Engine readiness and laboratory profile
+        shell: pwsh
+        run: |
+          $env:LAB_DIR = "$env:HOME/signport-lab"
+          docker compose -f tools/lab/compose.yaml exec -T hub curl -sf http://127.0.0.1:8080/health/ready
+          docker compose -f tools/lab/compose.yaml exec -T hub curl -sf -o /dev/null http://localhost:8880/lab-tls.crl
+      - name: Diagnosis on failure
+        if: failure()
+        shell: pwsh
+        run: ./tools/lab/lab.ps1 diagnose
+      - name: Down, and nothing left
+        if: always()
+        shell: pwsh
+        run: |
+          ./tools/lab/lab.ps1 down
+          if (docker ps -aq --filter label=com.docker.compose.project=signport-lab) { throw 'containers left' }
+          if (docker volume ls -q --filter label=com.docker.compose.project=signport-lab) { throw 'volumes left' }
+  windows:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The scripts parse under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($file in Get-ChildItem tools/lab/*.ps1) {
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Output "$($file.Name): $($e.Extent.StartLineNumber): $($e.Message)"; $bad++ }
+          }
+          if ($bad) { throw "$bad parse errors" }
+      - name: Certificate handling, and nothing left
+        shell: powershell
+        run: ./tools/lab/test-certs.ps1
