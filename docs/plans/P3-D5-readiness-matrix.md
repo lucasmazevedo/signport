@@ -16,7 +16,7 @@ This section supersedes the statuses below. Since `ac86b6b3`: the signing routes
 | Trust directory ACL, owner, reparse refusal | implemented (#125), CI on Windows | physical audit; decision on reparse ancestors |
 | Stop issuing; refuse consumption and receipts of outstanding and revoked or retired `kid` | implemented (#124, #130): key revocation withdraws selections, cancels attempts and blocks consumption | no per-instance revocation state (decision) |
 | Key rotation with a documented operator procedure | partial | procedure and end-to-end rehearsal |
-| Hub signing key in a KMS or HSM class control | not implemented | the prerequisites list it before D5 and row 7 below calls it production only: **needs a formal decision** |
+| Hub signing key in a KMS or HSM class control | not implemented | required for D5-OPERACIONAL and production; waived for the synthetic laboratory only ([ADR-0024](../architecture/ADR-0024-p3-d5-laboratory-and-operational-milestones.md)) |
 | Short lifetime, atomic online consumption, no offline mode | implemented | architecture guard against an offline mode |
 | Tamper-evident audit and alerts; redacted Desktop logs | partial | no hash chain or external sink, no alerts |
 | Native consent, no PIN storage, gates closed | implemented | physical evidence |
@@ -24,15 +24,15 @@ This section supersedes the statuses below. Since `ac86b6b3`: the signing routes
 
 Merging the relay is therefore a maintainer decision to proceed ahead of the partial controls. With the product host composing no signer, it releases no signature.
 
-### What each level of completion needs
+### What each milestone needs (ADR-0024)
 
-| Level | Requirements | Today |
+| Milestone | Requirements | Today |
 |---|---|---|
-| Laboratory (synthetic) | relay (#132); synthetic acceptance host; one recorded run Hub, page, extension, Desktop, Engine with the PDF validated; rotation rehearsal; offline-mode guard; Full Milestone CI | open |
-| Physical integration | Windows 11 window (focus, keyboard, screen reader) with a real browser; provider and token with a dedicated certificate; trust directory audit | blocked by environment and separate authorization |
-| Production | KMS or HSM; signed and installed binary (O-1); installer and update channel; H-1 validation; audit and alert operation; incident and operator documents | blocked by decision |
+| D5-LAB | relay (#132); synthetic acceptance host (#135); Windows laboratory setup; one recorded run Hub, page, extension, Desktop, Engine with the PDF validated and downloaded; rotation rehearsal; online-consumption guard; Full Milestone CI | open |
+| D5-OPERACIONAL | revocation per instance; Windows 11 window, provider and token with a real browser; trust directory audit; H-1 validation; tamper-evident audit with alerts; KMS or HSM; explicit authorization | blocked by decision and environment |
+| Production (beyond D5) | signed and installed binary (O-1), installer and update channel, incident and operator documents | blocked by decision |
 
-The prerequisites §3 require the physical evidence and the H-1 policy before D5. A laboratory result does not satisfy them: D5 is not concluded without that evidence or a formal decision that separates the laboratory milestone.
+A D5-LAB result does not conclude D5.
 
 ## D5 round update (2026-12-26, main ac86b6b3)
 

@@ -5,6 +5,8 @@ Status: **M4 (section 1) accepted by the maintainer on 20/12/2026 as the develop
 
 See the [D5 readiness matrix](P3-D5-readiness-matrix.md) for the status of each control.
 
+**Amendment 27/12/2026 ([ADR-0024](../architecture/ADR-0024-p3-d5-laboratory-and-operational-milestones.md)).** D5 is two milestones, D5-LAB (synthetic) and D5-OPERACIONAL. The controls and evidence below apply to D5-OPERACIONAL; the KMS or HSM class protection of the Hub signing key is waived for the isolated synthetic laboratory with test keys only.
+
 ## 1. Threat-model decision for M4 (accepted for development)
 
 **Decision.** For the initial development direction, the following remain **outside the G1 guarantee**, and the product must never claim resistance to them:
