@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+# D5-LAB (ADR-0024): one disposable laboratory, synthetic data only. Driven by lab.ps1, which sets LAB_DIR.
+# Every service shares the network of "db", so the Hub, the Engine and the database talk over 127.0.0.1 and only
+# the three ports below are published, on this computer only.
+name: signport-lab
+
+x-hub: &hub
+  image: signport-lab-hub
+  network_mode: "service:db"
+  env_file: ["${LAB_DIR}/hub.env"]
+  working_dir: /src/apps/hub
+  volumes:
+    - "../..:/src"
+    - "signport:/signport"
+    - "composer:/opt/composer"
+
+services:
+  db:
+    image: postgres@sha256:32f5fdbf4d27ebe0d4552313126a593400f40b21bff207e43617b2305838bce3
+    env_file: ["${LAB_DIR}/db.env"]
+    volumes: ["pgdata:/var/lib/postgresql"]
+    ports:
+      - "127.0.0.1:443:443"
+      - "127.0.0.1:8880:8880"
+      - "127.0.0.1:8025:8025"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "signport_hub", "-d", "signport_hub"]
+      interval: 2s
+      retries: 30
+
+  hub:
+    <<: *hub
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["sh", "-c", "cd public && exec php -S 127.0.0.1:8000 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php"]
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Outbox (e-mail), expiry and finalization of admitted results.
+  worker:
+    <<: *hub
+    command: ["php", "artisan", "signport:outbox:work"]
+    depends_on: [hub]
+
+  web:
+    image: node:22-trixie-slim
+    profiles: ["build"]
+    working_dir: /src/apps/hub
+    volumes: ["../..:/src"]
+    command: ["sh", "-c", "corepack enable && pnpm install --frozen-lockfile && pnpm run build"]
+
+  engine:
+    image: python:3.13.18-slim-trixie
+    network_mode: "service:db"
+    working_dir: /src/apps/engine
+    environment:
+      SIGNPORT_ENGINE_ROOT: /src/apps/engine
+      UV_PROJECT_ENVIRONMENT: /venv
+    volumes:
+      - "../..:/src"
+      - "signport:/signport"
+      - "venv:/venv"
+      - "${LAB_DIR}/documentos:/out"
+    # Its first line on standard output carries the service token: not kept.
+    command:
+      - sh
+      - -c
+      - >-
+        pip install -q --root-user-action=ignore uv==0.13.10 && uv sync --locked -q &&
+        exec /venv/bin/python /src/apps/hub/tests/Support/engine_server.py --state /signport/engine-state
+        --storage /signport/storage --port 8080 --lab-profile lab-synthetic --sample-pdf /out/documento-sintetico.pdf > /dev/null
+
+  proxy:
+    image: caddy:2.10
+    network_mode: "service:db"
+    volumes:
+      - "./Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "${LAB_DIR}/tls:/tls:ro"
+
+  mail:
+    image: axllent/mailpit:v1.27.0
+    network_mode: "service:db"
+
+volumes:
+  pgdata:
+  signport:
+  composer:
+  venv:
