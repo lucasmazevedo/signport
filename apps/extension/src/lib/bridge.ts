@@ -6,8 +6,10 @@
 
 import { validateBridgeRequest } from "../generated/validators.js";
 import { MAX_BRIDGE_REQUESTS, MAX_ORIGIN_REQUESTS, SELECT_COOLDOWN_MS } from "./config";
+import { failure } from "./errors";
 import type { Outcome, VersionResult } from "./protocol";
 import { tooLarge } from "./protocol";
+import type { SignInputs } from "./transport";
 
 const PAGE_MESSAGES = {
   HOST_MISSING: "O SignPort Desktop não está disponível neste computador.",
@@ -20,7 +22,7 @@ const PAGE_MESSAGES = {
   AUTHORIZATION_REVOKED: "A autorização foi revogada.",
   REPLAY: "A autorização já foi usada.",
   AUTHORIZATION_CONSUME_FAILED: "Não foi possível confirmar a autorização.",
-  CONSENT_DECLINED: "A seleção não foi aprovada.",
+  CONSENT_DECLINED: "A solicitação não foi aprovada.",
   CERT_NOT_FOUND: "Nenhum certificado disponível.",
   TOKEN_REMOVED: "O dispositivo do certificado foi removido.",
   PIN_CANCELLED: "A digitação do PIN foi cancelada.",
@@ -55,6 +57,7 @@ export interface BridgeDeps {
   /** The shared diagnostic of the host; null when too many callers already wait for it. */
   host(): Promise<Outcome<VersionResult>> | null;
   select(origin: string, authorization: string | undefined, signal: AbortSignal): Promise<Outcome<object>>;
+  sign(origin: string, inputs: SignInputs, signal: AbortSignal): Promise<Outcome<object>>;
   now(): number;
 }
 
@@ -117,13 +120,15 @@ function pageCode(code: string): BridgeCode {
 interface Running {
   origin: string;
   controller: AbortController;
+  /** A signature already asked of the host: the authorization may be spent, so only the site or the page ends it. */
+  signing?: boolean;
   ended?: "ORIGIN_DENIED" | "RATE_LIMITED";
 }
 
 export class Bridge {
   private readonly running = new Set<Running>();
-  /** One selection at a time per origin and tab. */
-  private readonly selecting = new Set<string>();
+  /** One native window, selection or signature, at a time per origin and tab. */
+  private readonly asking = new Set<string>();
   /** Per origin, over all tabs: when the next window may be asked for. */
   private readonly quietUntil = new Map<string, number>();
 
@@ -137,6 +142,7 @@ export class Bridge {
   private end(origin: string, reason: NonNullable<Running["ended"]>, except?: Running): void {
     for (const entry of this.running) {
       if (entry === except || entry.origin !== origin) continue;
+      if (reason === "RATE_LIMITED" && entry.signing) continue;
       entry.ended = reason;
       entry.controller.abort();
     }
@@ -167,9 +173,25 @@ export class Bridge {
       if (!(await this.deps.approved(page.origin))) return refusalFor(requestId, "ORIGIN_DENIED", named);
       if (entry.ended !== undefined) return refusalFor(requestId, entry.ended, named);
       if (named === "detect") return await this.detect(requestId);
-      if (named !== "selectCertificate") return refusalFor(requestId, "DRIVER_UNAVAILABLE", named);
+      if (named === "signHash") {
+        const { payload } = message as { payload: SignInputs };
+        const sign = async (signal: AbortSignal): Promise<Outcome<object>> => {
+          entry.signing = true;
+          const outcome = await this.deps.sign(page.origin, payload, signal);
+          if (!outcome.ok) return outcome;
+          // The host is trusted to answer what was asked; a result for anything else is not handed to the page.
+          const signed = outcome.value as Partial<SignInputs>;
+          return signed.attemptId === payload.attemptId &&
+            signed.certificateSha256 === payload.certificateSha256 &&
+            signed.signatureAlgorithm === payload.signatureAlgorithm
+            ? outcome
+            : failure("INVALID_MESSAGE");
+        };
+        return await this.ask(requestId, named, page, sign, gone, entry);
+      }
       const { payload } = message as { payload: { authorization?: string } };
-      return await this.select(requestId, page, payload.authorization, gone, entry);
+      const select = (signal: AbortSignal) => this.deps.select(page.origin, payload.authorization, signal);
+      return await this.ask(requestId, "selectCertificate", page, select, gone, entry);
     } catch {
       return refusalFor(requestId, "INTERNAL_ERROR", named);
     } finally {
@@ -192,28 +214,29 @@ export class Bridge {
     });
   }
 
-  private async select(
+  /** One operation in which a person answers a native window, with the same bounds for every such operation. */
+  private async ask(
     requestId: string,
+    operation: "selectCertificate" | "signHash",
     page: { origin: string; tab: number },
-    authorization: string | undefined,
+    work: (signal: AbortSignal) => Promise<Outcome<object>>,
     gone: AbortSignal,
     entry: Running,
   ): Promise<BridgeResponse | null> {
-    const operation = "selectCertificate";
     if (gone.aborted) return null;
     const key = `${page.tab} ${page.origin}`;
     // Checked and taken without an await in between, so two calls cannot both pass.
-    if (this.selecting.has(key) || this.deps.now() < (this.quietUntil.get(page.origin) ?? 0)) {
+    if (this.asking.has(key) || this.deps.now() < (this.quietUntil.get(page.origin) ?? 0)) {
       return refusalFor(requestId, "RATE_LIMITED", operation);
     }
-    this.selecting.add(key);
+    this.asking.add(key);
     const leave = (): void => entry.controller.abort();
     gone.addEventListener("abort", leave, { once: true });
     try {
-      const outcome = await this.deps.select(page.origin, authorization, entry.controller.signal);
+      const outcome = await work(entry.controller.signal);
       // Ended by the worker: whatever the host answered is not delivered, and it starts no cooldown of its own.
       if (entry.ended !== undefined) return gone.aborted ? null : refusalFor(requestId, entry.ended, operation);
-      const refused = !outcome.ok && (outcome.code === "CONSENT_DECLINED" || outcome.code === "TIMEOUT");
+      const refused = !outcome.ok && ["CONSENT_DECLINED", "PIN_CANCELLED", "TIMEOUT"].includes(outcome.code);
       if (gone.aborted || refused) this.quietUntil.set(page.origin, this.deps.now() + SELECT_COOLDOWN_MS);
       // A window queued behind the one just refused must not appear at once.
       if (refused) this.end(page.origin, "RATE_LIMITED", entry);
@@ -225,7 +248,7 @@ export class Bridge {
       return gone.aborted ? null : success(requestId, operation, outcome.value);
     } finally {
       gone.removeEventListener("abort", leave);
-      this.selecting.delete(key);
+      this.asking.delete(key);
     }
   }
 }

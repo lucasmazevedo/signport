@@ -15,6 +15,8 @@ export const TRUST_PROTOCOL_VERSIONS: readonly number[] = [1, 2];
 export const REMOVE_TRUST_TIMEOUT_MS = 150_000;
 /** Above the host's turn wait (5 s), enumeration, window (120 s) and gate lock (3 s), so the window is never cut short. */
 export const SELECT_TIMEOUT_MS = 150_000;
+/** Above the host's consent window (the authorization's life, 300 s and skew), consumption and signing start. */
+export const SIGN_TIMEOUT_MS = 360_000;
 /** After a cancel, a decline or a timeout, one origin waits this long before another window (ADR-0022, amendment). */
 export const SELECT_COOLDOWN_MS = 5_000;
 /** Page requests answered at once, over all tabs; more are refused, never queued. */

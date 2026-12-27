@@ -47,6 +47,50 @@ export const MUTANTS = [
     "process.env",
     ["tests/unit/acceptance-host.test.mjs"],
   ],
+  [
+    "sign: a refusal elsewhere cuts off a signature already asked",
+    "src/lib/bridge.ts",
+    'if (reason === "RATE_LIMITED" && entry.signing) continue;',
+    "",
+    [T("bridge")],
+  ],
+  [
+    "sign: the deadline is that of a diagnostic",
+    TRANSPORT,
+    "SIGN_TIMEOUT_MS, signal",
+    "10_000, signal",
+    [T("signing")],
+  ],
+  // signHash on the page bridge (P3-D5, ADR-0023)
+  [
+    "sign: an answer about another attempt is delivered",
+    "src/lib/bridge.ts",
+    "return signed.attemptId === payload.attemptId &&",
+    "return true ||",
+    [T("bridge")],
+  ],
+  [
+    "sign: the certificate of the answer is not compared",
+    "src/lib/bridge.ts",
+    "signed.certificateSha256 === payload.certificateSha256 &&",
+    "",
+    [T("bridge")],
+  ],
+  ["sign: a cancelled PIN starts no cooldown", "src/lib/bridge.ts", '"PIN_CANCELLED", ', "", [T("bridge")]],
+  [
+    "sign: the origin is not the browser's",
+    TRANSPORT,
+    '"signHash", { ...inputs, origin }',
+    '"signHash", { ...inputs, origin: "https://other.example" }',
+    [T("signing")],
+  ],
+  [
+    "sign: the result is read as a selection",
+    PROTOCOL,
+    "signHash: validateSignHashResult2,",
+    "signHash: validateSelectCertificateResult2,",
+    [T("signing")],
+  ],
   // Origin entry (EXT-06, P3-Q13)
   [
     "origin: the port is dropped from the pattern",
@@ -402,7 +446,7 @@ export const MUTANTS = [
     "",
     [T("bridge")],
   ],
-  ["bridge: two selections in one tab", "src/lib/bridge.ts", "this.selecting.has(key) || ", "", [T("bridge")]],
+  ["bridge: two selections in one tab", "src/lib/bridge.ts", "this.asking.has(key) || ", "", [T("bridge")]],
   [
     "bridge: no cooldown",
     "src/lib/bridge.ts",
@@ -410,8 +454,8 @@ export const MUTANTS = [
     "false",
     [T("bridge")],
   ],
-  ["bridge: no cooldown after a timeout", "src/lib/bridge.ts", ' || outcome.code === "TIMEOUT"', "", [T("bridge")]],
-  ["bridge: tab never freed", "src/lib/bridge.ts", "this.selecting.delete(key);", "", [T("bridge")]],
+  ["bridge: no cooldown after a timeout", "src/lib/bridge.ts", ', "TIMEOUT"', "", [T("bridge")]],
+  ["bridge: tab never freed", "src/lib/bridge.ts", "this.asking.delete(key);", "", [T("bridge")]],
   [
     "bridge: no bound of requests",
     "src/lib/bridge.ts",

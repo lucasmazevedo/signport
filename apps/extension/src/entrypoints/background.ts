@@ -16,6 +16,7 @@ import {
   readCapabilities,
   removeTrust,
   selectCertificate,
+  signHash,
 } from "../lib/transport";
 
 export default defineBackground(() => {
@@ -54,6 +55,7 @@ export default defineBackground(() => {
     approved: (origin) => manager.approved(origin),
     host: () => pageHost(),
     select: (origin, authorization, signal) => selectCertificate(transport, origin, authorization, signal),
+    sign: (origin, inputs, signal) => signHash(transport, origin, inputs, signal),
     // Monotonic: a change of the wall clock neither skips nor stretches a cooldown.
     now: () => performance.now(),
   });

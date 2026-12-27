@@ -30,6 +30,8 @@ export const PRODUCT = {
   validateBridgeRequest: `${BRIDGE}request.schema.json`,
   validateSelectCertificateResult2: `${NATIVE2}results.schema.json#/$defs/SelectCertificateResult`,
   validateSelectSigningCertificateResult2: `${NATIVE2}results.schema.json#/$defs/SelectSigningCertificateResult`,
+  // P3-D5: the signature a page asked for (ADR-0023).
+  validateSignHashResult2: `${NATIVE2}results.schema.json#/$defs/SignHashResult`,
 };
 /** Results of operations D1 does not send: generated for the fixture tests only, never bundled. */
 const TEST_ONLY = {
