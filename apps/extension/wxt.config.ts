@@ -5,8 +5,12 @@ import { ARTIFACTS, BUILD_TARGETS, outputDirectory } from "./scripts/artifacts.m
 
 // candidate (the default): the development host name. synthetic: the test-only one, never distributed.
 const artifact = process.env.SIGNPORT_ARTIFACT ?? "candidate";
-const host = ARTIFACTS[artifact];
-if (!host) throw new Error("SIGNPORT_ARTIFACT must be candidate or synthetic");
+const built = ARTIFACTS[artifact];
+if (!built) throw new Error("SIGNPORT_ARTIFACT must be candidate or synthetic");
+// ADR-0023: a development run of the tool may talk to the synthetic acceptance host instead, when asked to. No
+// built artifact can: the mode of a build is never "development", so the variable is not even read.
+const nativeHost = (mode: string): string =>
+  mode === "development" && process.env.SIGNPORT_ACCEPTANCE_HOST === "1" ? "org.signport.syntheticacceptance" : built;
 // P3-Q13: `localhost` is accepted only by a development run of the tool. No built artifact accepts it, the synthetic one
 // included: the synthetic artifact differs from the candidate in the host name only, so that what is tested is what is
 // distributed. No build accepts an IP address.
@@ -28,7 +32,10 @@ export default defineConfig({
     ...(mode === "development" ? { key: readFileSync("../desktop/dev/extension-key.pub.b64", "utf8").trim() } : {}),
   }),
   vite: (env) => ({
-    define: { __NATIVE_HOST__: JSON.stringify(host), __ALLOW_LOCALHOST__: JSON.stringify(allowLocalhost(env.mode)) },
+    define: {
+      __NATIVE_HOST__: JSON.stringify(nativeHost(env.mode)),
+      __ALLOW_LOCALHOST__: JSON.stringify(allowLocalhost(env.mode)),
+    },
     build: { target: BUILD_TARGETS, modulePreload: false, sourcemap: process.env.SIGNPORT_SOURCEMAP === "1" },
     plugins: [
       {

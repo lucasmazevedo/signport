@@ -14,5 +14,6 @@
     <Project Path="tests/SignPort.FocusSpike/SignPort.FocusSpike.csproj" />
     <Project Path="tests/SignPort.HardwareProbe/SignPort.HardwareProbe.csproj" />
     <Project Path="tests/SignPort.HardwareHost/SignPort.HardwareHost.csproj" />
+    <Project Path="tests/SignPort.AcceptanceHost/SignPort.AcceptanceHost.csproj" />
   </Folder>
 </Solution>
