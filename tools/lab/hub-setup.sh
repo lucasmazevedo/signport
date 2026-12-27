@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # D5-LAB: run once inside the hub container. Dependencies from the lockfile, then the installation.
 set -eu
-cd /src/apps/hub
+# The copy made by the "web" step, on a Linux volume (see compose.yaml).
+cd /app/apps/hub
 umask 027
 mkdir -p /signport/storage /signport/signed
 chmod 750 /signport/storage

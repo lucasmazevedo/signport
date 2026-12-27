@@ -29,6 +29,12 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/cfg" && touch "$RUNNER_TEMP/cfg/hub.env" "$RUNNER_TEMP/cfg/db.env"
           LAB_DIR="$RUNNER_TEMP/cfg" docker compose -f tools/lab/compose.yaml --profile build config -q
+      - name: File permissions as Docker Desktop shows a Windows clone
+        run: |
+          set -euo pipefail
+          git config core.filemode false
+          chmod -R a+rwX .
+          find . -path ./.git -prune -o -type f -print0 | xargs -0 chmod a+x
       - name: Up, health, accounts
         shell: pwsh
         run: |

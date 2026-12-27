@@ -9,9 +9,10 @@ x-hub: &hub
   image: signport-lab-hub
   network_mode: "service:db"
   env_file: ["${LAB_DIR}/hub.env"]
-  working_dir: /src/apps/hub
+  working_dir: /app/apps/hub
   volumes:
-    - "../..:/src"
+    - "../..:/src:ro"
+    - "hubapp:/app"
     - "signport:/signport"
     - "composer:/opt/composer"
 
@@ -47,9 +48,17 @@ services:
   web:
     image: node:22-trixie-slim
     profiles: ["build"]
-    working_dir: /src/apps/hub
-    volumes: ["../..:/src"]
-    command: ["sh", "-c", "corepack enable && pnpm install --frozen-lockfile && pnpm run build"]
+    volumes: ["../..:/src:ro", "hubapp:/app"]
+    # Docker Desktop shows every file shared from Windows as 0777, which the Hub's vendor check refuses and the
+    # package manager handles badly. The Hub is therefore copied to a Linux volume, built and run there.
+    command:
+      - sh
+      - -c
+      - >-
+        umask 027 && cd /src &&
+        tar --exclude=node_modules --exclude=apps/hub/vendor --exclude='.env*' -cf - apps/hub packages LICENSES |
+        tar -xf - -C /app --no-same-permissions --no-same-owner &&
+        cd /app/apps/hub && corepack enable && pnpm install --frozen-lockfile && pnpm run build
 
   engine:
     image: python:3.13.18-slim-trixie
@@ -87,4 +96,5 @@ volumes:
   pgdata:
   signport:
   composer:
+  hubapp:
   venv:

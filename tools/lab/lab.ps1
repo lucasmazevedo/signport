@@ -106,10 +106,11 @@ function Up {
 
     Native docker build -t signport-hub-base (Join-Path $root 'apps\hub\docker')
     Compose build hub
+    # The one-off Engine container shares the network of "db", so "db" has to exist first.
+    Compose up -d db
     # The laboratory's trust material, written by a one-off container; it also puts the Engine token in hub.env.
     Compose run --rm --no-deps -v "$($env:LAB_DIR):/lab" engine sh -c 'pip install -q --root-user-action=ignore uv==0.13.10 && uv sync --locked -q && /venv/bin/python /src/tools/lab/lab_pki.py init --state /signport/engine-state --hub-env /lab/hub.env && cp /signport/engine-state/tls/* /lab/tls/ && cp /signport/engine-state/root.cer /signport/engine-state/intermediate.cer /lab/tls/'
     Compose --profile build run --rm --no-deps web
-    Compose up -d db
     Compose run --rm hub sh /src/tools/lab/hub-setup.sh
     Compose up -d
     Write-Output 'Laboratory services are up. Next: lab.ps1 accounts, lab.ps1 desktop, lab.ps1 extension, lab.ps1 health.'
