@@ -28,7 +28,7 @@ final readonly class ConsentController
     public function show(Request $request, string $attempt): View
     {
         $actor = $this->actor($request, $attempt);
-        $data = ['attempt' => $attempt, 'token' => $request->session()->token()];
+        $data = ['attempt' => $attempt, 'request' => $this->signingRequest($request, $attempt), 'token' => $request->session()->token()];
         if ($this->consents->status($actor, $attempt) === 'awaiting_signature') {
             return view('consent-recorded', $data);
         }
@@ -56,7 +56,8 @@ final readonly class ConsentController
         }
         $this->consents->record($this->actor($request, $attempt), $attempt, $shown);
 
-        return view('consent-recorded', ['attempt' => $attempt, 'token' => $request->session()->token()]);
+        return view('consent-recorded', ['attempt' => $attempt, 'request' => $this->signingRequest($request, $attempt),
+            'token' => $request->session()->token()]);
     }
 
     public function withdraw(Request $request, string $attempt): View
@@ -64,6 +65,11 @@ final readonly class ConsentController
         $this->consents->withdraw($this->actor($request, $attempt), $attempt);
 
         return view('message', ['title' => 'Consentimento retirado', 'token' => $request->session()->token(), 'logout' => true]);
+    }
+
+    private function signingRequest(Request $request, string $attempt): string
+    {
+        return $this->signers->of(RequireSession::userId($request), $attempt)[2];
     }
 
     /** The tenant is the attempt's, found only for its bound signer. */

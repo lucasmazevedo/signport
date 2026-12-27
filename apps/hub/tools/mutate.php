@@ -866,6 +866,7 @@ $mutations = array_merge($mutations, [
     [$keyRevocation, '$this->attempts->cancelForRevokedKey(', '(static fn (...$unused) => null)(', $signingTests],
     [$consume, 'if (! $selectionKeyUsable) {', 'if (false) {', $signingTests],
     [$browserSigning, 'if (! $this->selection->accepted($userId, $requestId)) {', 'if (false) {', $signingTests],
+    [$browserSigning, '$this->dispatcher->create($tenantId, $attemptId, 1);', '', $signingTests],
     [$browserSigning, 'if (! hash_equals($bound, $certificateSha256)) {', 'if (false) {', $signingTests],
 ]);
 

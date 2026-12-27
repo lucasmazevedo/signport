@@ -15,6 +15,31 @@ export type SelectRequest = {
   payload: { authorization: string };
 };
 
+export type SignInputs = {
+  attemptId: string;
+  signedAttributesDigestB64: string;
+  digestAlgorithm: string;
+  signatureAlgorithm: string;
+  certificateSha256: string;
+  authorization: string;
+};
+
+export type SignRequest = {
+  channel: "signport";
+  version: 1;
+  direction: "request";
+  requestId: string;
+  operation: "signHash";
+  payload: SignInputs;
+};
+
+export type RawSignature = { certificateSha256: string; signatureAlgorithm: string; signatureB64: string };
+
+export type SignOutcome =
+  | { kind: "signed"; signature: RawSignature }
+  | { kind: "refused"; code: string }
+  | { kind: "invalid" };
+
 export type SelectionMaterial = { certificateDerB64: string; chainDerB64: string[] };
 
 export type SelectOutcome =
@@ -61,7 +86,7 @@ function answers(data: unknown, requestId: string): boolean {
 
 /** Posts one request and resolves with the unread reply to it. The listener lives only until then or the abort. */
 export function createWindowBridge(target: BridgeWindow) {
-  return (request: DetectRequest | SelectRequest, signal: AbortSignal): Promise<unknown> =>
+  return (request: DetectRequest | SelectRequest | SignRequest, signal: AbortSignal): Promise<unknown> =>
     new Promise((resolve, reject) => {
       if (signal.aborted) {
         reject(new Error("aborted"));
@@ -136,4 +161,32 @@ export function readSelectResponse(value: unknown, requestId: string): SelectOut
   const chain: unknown[] = [...chainDerB64];
   if (!chain.every(der)) return { kind: "invalid" };
   return { kind: "selected", material: { certificateDerB64, chainDerB64: chain } };
+}
+
+export function createSignRequest(payload: SignInputs): SignRequest {
+  return {
+    channel: "signport",
+    version: 1,
+    direction: "request",
+    requestId: crypto.randomUUID(),
+    operation: "signHash",
+    payload,
+  };
+}
+
+/** An RSA signature of 2048 to 4096 bits in canonical Base64. */
+const SIGNATURE = /^(?:[A-Za-z0-9+/]{4}){85,170}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/** Only the signature of the very attempt, certificate and algorithm that were asked. The bytes stay untrusted. */
+export function readSignResponse(value: unknown, requestId: string, asked: SignInputs): SignOutcome {
+  const reply = readBridgeReply(value, requestId, "signHash");
+  if (reply.kind !== "result") return reply;
+  const result = closed(reply.result, ["attemptId", "certificateSha256", "signatureAlgorithm", "signatureB64"]);
+  if (!result || result.attemptId !== asked.attemptId) return { kind: "invalid" };
+  const { certificateSha256, signatureAlgorithm, signatureB64 } = result;
+  if (certificateSha256 !== asked.certificateSha256 || signatureAlgorithm !== asked.signatureAlgorithm) {
+    return { kind: "invalid" };
+  }
+  if (typeof signatureB64 !== "string" || !SIGNATURE.test(signatureB64)) return { kind: "invalid" };
+  return { kind: "signed", signature: { certificateSha256, signatureAlgorithm, signatureB64 } };
 }

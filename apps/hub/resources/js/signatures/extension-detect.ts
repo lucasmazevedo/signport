@@ -128,7 +128,7 @@ function readResult(value: unknown): DetectOutcome {
 export function readBridgeReply(
   value: unknown,
   requestId: string,
-  operation: "detect" | "selectCertificate",
+  operation: "detect" | "selectCertificate" | "signHash",
 ): BridgeReply {
   const envelope = closed(
     value,

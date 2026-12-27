@@ -16,13 +16,15 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
     ...actual,
     usePage: () => ({ props: shared, url: "/assinaturas" }),
     Head: () => null,
-    router: { visit: () => {}, post: () => {}, get: () => {} },
+    router: { visit: () => {}, post: () => {}, get: () => {}, reload: () => {} },
   };
 });
 vi.mock("@/documents/pdf-viewer", () => ({ PdfViewer: () => <div /> }));
 
 const { default: Show } = await import("@/pages/app/signatures/show");
-const { LabSigningSelection, HUB_TIMEOUT_MS, SELECT_TIMEOUT_MS } = await import("@/signatures/selection-flow");
+const { LabSigningSelection, SignPanel, HUB_TIMEOUT_MS, SELECT_TIMEOUT_MS, SIGN_TIMEOUT_MS } = await import(
+  "@/signatures/selection-flow"
+);
 
 const ORIGIN = "https://a.test";
 const JWS = "c3ludGhldGlj.cGF5bG9hZA.c2lnbmF0dXJl";
@@ -459,5 +461,163 @@ describe("laboratory certificate selection", () => {
       eager: true,
     });
     expect(Object.values(sources).filter((code) => /<LabSigningSelection\b/.test(code))).toEqual([]);
+  });
+});
+
+describe("preparation after the selection", () => {
+  const withStart = (start: NonNullable<LabSelectionDependencies["start"]>) => {
+    const lab = laboratory();
+    const view = (
+      <LabSigningSelection.Provider value={{ window: lab.target, authorize: lab.authorize, start }}>
+        <Show request={row()} timeline={[]} />
+      </LabSigningSelection.Provider>
+    );
+    return { ...lab, view: () => view };
+  };
+
+  it("sends the accepted certificate once, only when asked", async () => {
+    const start = vi.fn<NonNullable<LabSelectionDependencies["start"]>>(async () => "started");
+    const lab = withStart(start);
+    render(lab.view());
+    await toSelecting(lab);
+    await answer(lab);
+    expect(start).not.toHaveBeenCalled();
+    fireEvent.click(button("Preparar assinatura"));
+    await flush();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0]?.slice(0, 2)).toStrictEqual([row().id, { certificateDerB64: DER, chainDerB64: [DER] }]);
+    expect(screen.getByTestId("start-result").textContent).toContain("Nada foi assinado");
+    expect(screen.queryByRole("button", { name: "Preparar assinatura" })).toBeNull();
+  });
+
+  it("lets the start be asked again only when the answer was lost", async () => {
+    const start = vi
+      .fn<NonNullable<LabSelectionDependencies["start"]>>()
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValueOnce("refused");
+    const lab = withStart(start);
+    render(lab.view());
+    await toSelecting(lab);
+    await answer(lab);
+    fireEvent.click(button("Preparar assinatura"));
+    await flush();
+    expect(screen.getByTestId("start-result").textContent).toContain("tentar de novo");
+    fireEvent.click(button("Preparar assinatura"));
+    await flush();
+    expect(screen.getByTestId("start-result").textContent).toContain("recusada");
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it("says it cannot prepare when the certificate was received in another visit", async () => {
+    const lab = laboratory({}, async () => "accepted");
+    render(
+      <LabSigningSelection.Provider
+        value={{ window: lab.target, authorize: lab.authorize, recover: async () => "accepted", start: vi.fn() }}
+      >
+        <Show request={row()} timeline={[]} />
+      </LabSigningSelection.Provider>,
+    );
+    await flush();
+    expect(screen.queryByRole("button", { name: "Preparar assinatura" })).toBeNull();
+    expect(screen.getByText(/não é guardado por esta página/)).toBeDefined();
+  });
+});
+
+describe("signature of an attempt with consent", () => {
+  const ATTEMPT = "0190a000-0000-7000-8000-0000000000bb";
+  const inputs = {
+    attemptId: ATTEMPT,
+    signedAttributesDigestB64: `${"A".repeat(43)}=`,
+    digestAlgorithm: "SHA-256",
+    signatureAlgorithm: "RSA_PKCS1_V1_5",
+    certificateSha256: "a".repeat(64),
+    authorization: JWS,
+  };
+  const signature = {
+    certificateSha256: inputs.certificateSha256,
+    signatureAlgorithm: inputs.signatureAlgorithm,
+    signatureB64: btoa("s".repeat(256)),
+  };
+  const result = { attemptId: ATTEMPT, ...signature };
+  const said = () => screen.getByTestId("sign-result").textContent;
+
+  function panel(over: Partial<NonNullable<LabSelectionDependencies["signing"]>> = {}) {
+    const page = fakeWindow();
+    const issue = vi.fn(async () => inputs);
+    const submit = vi.fn(async (): Promise<"received" | "refused"> => "received");
+    const onReceived = vi.fn();
+    const signing = { issue, submit, ...over };
+    render(<SignPanel window={page.target} signing={signing} attemptId={ATTEMPT} onReceived={onReceived} />);
+    const last = () => page.posted.at(-1)?.message ?? { requestId: "", operation: "", payload: null };
+    const answerWith = async (body: unknown) => {
+      await act(async () => page.emit(reply(last().requestId, "signHash", body)));
+      await flush();
+    };
+    return { ...page, signing, issue, submit, onReceived, last, answerWith };
+  }
+
+  it("asks one authorization, asks the application and hands the signature over once", async () => {
+    const log = vi.spyOn(console, "log");
+    const lab = panel();
+    expect(lab.posted).toHaveLength(0);
+    fireEvent.click(button("Assinar"));
+    await flush();
+    expect(lab.posted.map((p) => p.target)).toEqual([ORIGIN]);
+    expect(lab.last()).toMatchObject({ operation: "signHash", payload: inputs });
+    await lab.answerWith(result);
+    expect(lab.submit).toHaveBeenCalledWith(ATTEMPT, signature, expect.any(AbortSignal));
+    expect(said()).toContain("ainda não está assinado");
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(lab.onReceived).toHaveBeenCalledTimes(1);
+    expect(log).not.toHaveBeenCalled();
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+
+  it.each([
+    ["another attempt", { attemptId: "0190a000-0000-7000-8000-0000000000cc" }],
+    ["another certificate", { certificateSha256: "b".repeat(64) }],
+    ["bytes that are no signature", { signatureB64: "AAAA" }],
+    ["an extra member", { extra: true }],
+  ])("sends nothing for an answer about %s", async (_, change) => {
+    const lab = panel();
+    fireEvent.click(button("Assinar"));
+    await flush();
+    await lab.answerWith({ ...result, ...change });
+    expect(lab.submit).not.toHaveBeenCalled();
+    expect(said()).toContain("não é válida");
+  });
+
+  it("sends the signature in hand again, without a new one", async () => {
+    const submit = vi
+      .fn<NonNullable<LabSelectionDependencies["signing"]>["submit"]>()
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValueOnce("received");
+    const lab = panel({ submit });
+    fireEvent.click(button("Assinar"));
+    await flush();
+    await lab.answerWith(result);
+    fireEvent.click(button("Enviar novamente"));
+    await flush();
+    expect(lab.issue).toHaveBeenCalledTimes(1);
+    expect(lab.posted).toHaveLength(1);
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks nothing of the application without an authorization", async () => {
+    const lab = panel({ issue: vi.fn(async () => null) });
+    fireEvent.click(button("Assinar"));
+    await flush();
+    expect(lab.posted).toHaveLength(0);
+    expect(said()).toContain("recusou");
+  });
+
+  it("gives up on an application that never answers", async () => {
+    const lab = panel();
+    fireEvent.click(button("Assinar"));
+    await flush();
+    await wait(SIGN_TIMEOUT_MS);
+    expect(said()).toContain("Sem resposta");
+    expect(lab.submit).not.toHaveBeenCalled();
+    expect(lab.listeners.size).toBe(0);
   });
 });

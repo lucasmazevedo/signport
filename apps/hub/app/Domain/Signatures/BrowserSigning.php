@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace App\Domain\Signatures;
 
 use App\Domain\DomainRefused;
+use App\Domain\Engine\EngineDispatcher;
 use App\Domain\Engine\StartAttempt;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\LocalAuthorization\AttemptSigner;
@@ -16,6 +17,7 @@ use App\Infrastructure\Database\Row;
 use App\Infrastructure\Engine\CertificateRefused;
 use Illuminate\Database\Connection;
 use SensitiveParameter;
+use Throwable;
 
 /**
  * The two steps of a signature that the signer's page asks of the Hub besides consent and issuance (ADR-0023): start the
@@ -31,6 +33,7 @@ final readonly class BrowserSigning
         private InstallationIdentity $identity,
         private BrowserSelection $selection,
         private StartAttempt $attempts,
+        private EngineDispatcher $dispatcher,
         private AttemptSigner $signers,
         private ResultAdmission $results,
     ) {}
@@ -58,8 +61,18 @@ final readonly class BrowserSigning
             throw DomainRefused::conflict('the request has no accepted selection');
         }
 
-        return $this->attempts->start(new Actor(Row::of($found)->string('tenant_id'), $userId), $requestId, $certificateDerBase64,
+        $tenantId = Row::of($found)->string('tenant_id');
+        $attemptId = $this->attempts->start(new Actor($tenantId, $userId), $requestId, $certificateDerBase64,
             $chainDerBase64, $this->identity->current()->issuerOrigin);
+        // The attempt is committed. One send here, so the page need not wait for the next pass; anything unresolved,
+        // failures included, stays with its reservation for `signport:reconcile`.
+        try {
+            $this->dispatcher->create($tenantId, $attemptId, 1);
+        } catch (Throwable $failure) {
+            report($failure);
+        }
+
+        return $attemptId;
     }
 
     /**

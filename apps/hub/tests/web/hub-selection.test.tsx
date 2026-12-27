@@ -15,12 +15,13 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
     ...actual,
     usePage: () => ({ props: shared, url: "/assinaturas" }),
     Head: () => null,
-    router: { visit: () => {}, post: () => {}, get: () => {} },
+    router: { visit: () => {}, post: () => {}, get: () => {}, reload: () => {} },
   };
 });
 vi.mock("@/documents/pdf-viewer", () => ({ PdfViewer: () => <div /> }));
 
 const { default: Show } = await import("@/pages/app/signatures/show");
+const { hubSelection } = await import("@/signatures/hub-selection");
 
 const ORIGIN = "https://app.example.test";
 const ID = "0190a000-0000-7000-8000-0000000000aa";
@@ -205,5 +206,82 @@ describe("certificate selection against the Hub routes", () => {
     await choose();
     expect(host.operations).toEqual(["detect"]);
     expect(shown()).toContain("Nenhum certificado foi enviado");
+  });
+});
+
+describe("attempt, authorization and signature against the Hub routes", () => {
+  const ATTEMPT = "0190a000-0000-7000-8000-0000000000bb";
+  const signal = new AbortController().signal;
+  const material = { certificateDerB64: DER, chainDerB64: [DER] };
+  const signature = { certificateSha256: "a".repeat(64), signatureAlgorithm: "RSA_PKCS1_V1_5", signatureB64: "c2ln" };
+
+  function answer(status: number, body: unknown = {}) {
+    const calls: Call[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify(body), { status });
+    });
+    return calls;
+  }
+
+  const headers = (call: Call | undefined) => call?.init.headers as Record<string, string>;
+
+  it("starts with the certificate, on the API routes and with the signer's token", async () => {
+    const calls = answer(201, { attempt_id: ATTEMPT });
+    expect(await hubSelection(window, "/app").start?.(ID, material, signal)).toBe("started");
+    expect(calls[0]?.url).toBe(`/api/v1/local/signing-requests/${ID}/attempts`);
+    expect(JSON.parse(String(calls[0]?.init.body))).toStrictEqual({
+      certificate_der_b64: DER,
+      chain_der_b64: [DER],
+    });
+    expect(headers(calls[0])["X-XSRF-TOKEN"]).toBe("synthetic=token");
+    expect(calls[0]?.init).toMatchObject({ redirect: "manual", credentials: "same-origin", cache: "no-store" });
+  });
+
+  it("asks for the authorization with a key and reads every signing input", async () => {
+    const issued = {
+      jws: JWS,
+      signed_attributes_digest_b64: "ZGlnZXN0",
+      digest_algorithm: "SHA-256",
+      signature_algorithm: "RSA_PKCS1_V1_5",
+      certificate_sha256: "a".repeat(64),
+    };
+    const calls = answer(201, issued);
+    const signing = hubSelection(window, "").signing;
+    expect(await signing?.issue(ATTEMPT, "synthetic-key-0001", signal)).toStrictEqual({
+      attemptId: ATTEMPT,
+      signedAttributesDigestB64: "ZGlnZXN0",
+      digestAlgorithm: "SHA-256",
+      signatureAlgorithm: "RSA_PKCS1_V1_5",
+      certificateSha256: "a".repeat(64),
+      authorization: JWS,
+    });
+    expect(calls[0]?.url).toBe("/api/v1/local/authorizations");
+    expect(headers(calls[0])["Idempotency-Key"]).toBe("synthetic-key-0001");
+    answer(201, { ...issued, jws: undefined });
+    await expect(signing?.issue(ATTEMPT, "synthetic-key-0001", signal)).rejects.toThrow();
+  });
+
+  it("hands the signature over under the names of the contract", async () => {
+    const calls = answer(200, { attempt_id: ATTEMPT, repeated: false });
+    expect(await hubSelection(window, "").signing?.submit(ATTEMPT, signature, signal)).toBe("received");
+    expect(calls[0]?.url).toBe(`/api/v1/local/attempts/${ATTEMPT}/signature`);
+    expect(JSON.parse(String(calls[0]?.init.body))).toStrictEqual({
+      certificate_sha256: signature.certificateSha256,
+      signature_algorithm: signature.signatureAlgorithm,
+      signature_b64: signature.signatureB64,
+    });
+  });
+
+  it.each([409, 422])("takes %i as a definite refusal and anything else as unknown", async (status) => {
+    const routes = hubSelection(window, "");
+    answer(status);
+    expect(await routes.start?.(ID, material, signal)).toBe("refused");
+    expect(await routes.signing?.issue(ATTEMPT, "synthetic-key-0001", signal)).toBeNull();
+    expect(await routes.signing?.submit(ATTEMPT, signature, signal)).toBe("refused");
+    answer(503);
+    await expect(routes.start?.(ID, material, signal)).rejects.toThrow();
+    await expect(routes.signing?.issue(ATTEMPT, "synthetic-key-0001", signal)).rejects.toThrow();
+    await expect(routes.signing?.submit(ATTEMPT, signature, signal)).rejects.toThrow();
   });
 });

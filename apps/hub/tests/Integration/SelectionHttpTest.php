@@ -275,6 +275,9 @@ function selIssued(object $test): array
     Issuance::answer($attempt);
     $consents = app(Consents::class);
     $consents->record($actor, $attempt, $consents->preview($actor, $attempt)->sha256);
+    // The page of the recorded consent leads back to the request, where the signature is asked for.
+    $recorded = sel('GET', "/consent/{$attempt}", server: ['HTTP_ACCEPT' => 'text/html']);
+    expect($recorded->getStatusCode())->toBe(200)->and((string) $recorded->getContent())->toContain("href=\"/assinaturas/{$test->request}\"");
 
     $issued = sel('POST', '/api/v1/local/authorizations', (string) json_encode(['attempt_id' => $attempt]));
     expect($issued->getStatusCode())->toBe(201);
@@ -321,6 +324,19 @@ it('signing: goes from the selection to the receipt of the signature, once', fun
         ->and(sel('POST', $path, selSignature($claims, 't'))->getStatusCode())->toBe(409)
         ->and(DB::table('signing_results')->count())->toBe(1)
         ->and(json_encode(DB::table('audit_events')->get()))->not->toContain(base64_encode(str_repeat('s', 256)));
+});
+
+it('signing: sends the preparation once as the attempt starts, and keeps it when the Engine does not answer', function (): void {
+    selSelected($this);
+    selDescribes($this->engine);
+    $this->engine->script('POST', '/v1/pdf/preparations', [['status' => 503, 'body' => '{}']]);
+
+    $started = sel('POST', "/api/v1/local/signing-requests/{$this->request}/attempts", selAttemptBody());
+
+    expect($started->getStatusCode())->toBe(201)
+        ->and(array_count_values(array_column($this->engine->log(), 'path'))['/v1/pdf/preparations'] ?? 0)->toBe(1)
+        ->and(DB::table('engine_dispatches')->count())->toBe(1)
+        ->and(DB::table('signing_attempts')->value('status'))->toBe('preparing');
 });
 
 it('signing: starts no attempt without an accepted selection, for another certificate or for another person', function (): void {
