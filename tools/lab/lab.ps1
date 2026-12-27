@@ -41,6 +41,7 @@ function Load-State {
     if (Test-Path $stateFile) { (Get-Content $stateFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $s[$_.Name] = $_.Value } }
     $s
 }
+# Paths given to .NET use "/": it does not translate "\" outside Windows.
 function Save-State { param($s) Write-Utf8 $stateFile ($s | ConvertTo-Json) }
 function Check {
     $problems = @()
@@ -49,7 +50,8 @@ function Check {
         if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { $problems += "missing: $tool" }
     }
     if (Get-Command docker -ErrorAction SilentlyContinue) {
-        & docker info *> $null
+        # Windows PowerShell turns redirected native warnings into errors under 'Stop'.
+        & { $ErrorActionPreference = 'Continue'; & docker info *> $null }
         if ($LASTEXITCODE) { $problems += 'Docker Desktop is not running (Linux containers).' }
     }
     if (Get-Command git -ErrorAction SilentlyContinue) {
@@ -81,11 +83,11 @@ function Check {
 function Up {
     Check
     if (Test-Path $stateFile) { throw 'A laboratory already exists. Run "lab.ps1 down" first.' }
-    New-Item -ItemType Directory -Force -Path $lab, "$lab\tls", "$lab\documentos", "$lab\evidencias" | Out-Null
+    New-Item -ItemType Directory -Force -Path $lab, "$lab/tls", "$lab/documentos", "$lab/evidencias" | Out-Null
     $db = Secret
     $appKey = New-Object byte[] 32
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($appKey)
-    Write-Utf8 "$lab\db.env" "POSTGRES_USER=signport_hub`nPOSTGRES_DB=signport_hub`nPOSTGRES_PASSWORD=$db`n"
+    Write-Utf8 "$lab/db.env" "POSTGRES_USER=signport_hub`nPOSTGRES_DB=signport_hub`nPOSTGRES_PASSWORD=$db`n"
     $hub = @(
         'APP_ENV=local', 'APP_DEBUG=false', "APP_KEY=base64:$([Convert]::ToBase64String($appKey))",
         'SIGNPORT_OPERATING_MODE=development', 'SIGNPORT_DEPLOYMENT=self_hosted', 'SIGNPORT_BROWSER_SELECTION=true',
@@ -99,7 +101,7 @@ function Up {
         'ENGINE_BASE_URL=http://127.0.0.1:8080', 'SIGNPORT_REGISTRATION=closed', 'SIGNPORT_DEVELOPMENT_NOTICE=true',
         'MAIL_MAILER=smtp', 'MAIL_HOST=127.0.0.1', 'MAIL_PORT=1025', 'MAIL_FROM_ADDRESS=no-reply@signport.test', 'PHP_CLI_SERVER_WORKERS=4'
     )
-    Write-Utf8 "$lab\hub.env" (($hub -join "`n") + "`n")
+    Write-Utf8 "$lab/hub.env" (($hub -join "`n") + "`n")
     Save-State @{ started = (Get-Date).ToUniversalTime().ToString('o'); sha = (& git -C $root rev-parse HEAD) }
 
     Native docker build -t signport-hub-base (Join-Path $root 'apps\hub\docker')
@@ -123,7 +125,7 @@ function Accounts {
         if ($LASTEXITCODE) { throw "Could not create $($account[0])" }
         $lines += "$($account[0])  $password"
     }
-    Write-Utf8 "$lab\credenciais.txt" (($lines -join "`n") + "`n")
+    Write-Utf8 "$lab/credenciais.txt" (($lines -join "`n") + "`n")
     Write-Output "Synthetic accounts (also in $lab\credenciais.txt):"
     $lines
 }
@@ -136,7 +138,7 @@ function Desktop-Host {
     Write-Output 'Its private key was never stored: it can validate only the laboratory certificate for localhost.'
     if ((Read-Host 'Type CONFIAR to continue') -cne 'CONFIAR') { throw 'Not confirmed; nothing was changed.' }
     foreach ($item in @(@('Root', 'lab-tls-root.cer'), @('CA', 'root.cer'), @('CA', 'intermediate.cer'))) {
-        $file = "$lab\tls\$($item[1])"
+        $file = "$lab/tls/$($item[1])"
         $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($file)
         # Written down before it is installed, so that an interrupted run can still remove it.
         $state["trusted_$($item[1] -replace '\W', '_')"] = "$($item[0])/$($cert.Thumbprint)"
@@ -150,11 +152,11 @@ function Issue-Signer {
     # The signer key is created here, not exportable, and never leaves this computer.
     $state.keyName = "$LabKeyPrefix$([guid]::NewGuid().ToString('N'))"
     Save-State $state
-    Write-Utf8 "$lab\tls\signer.csr" (New-LabKeyRequest $state.keyName)
-    Compose cp "$lab\tls\signer.csr" engine:/tmp/signer.csr
+    Write-Utf8 "$lab/tls/signer.csr" (New-LabKeyRequest $state.keyName)
+    Compose cp "$lab/tls/signer.csr" engine:/tmp/signer.csr
     Compose exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py issue --state /signport/engine-state --csr /tmp/signer.csr --out /tmp/signer.cer
-    Compose cp engine:/tmp/signer.cer "$lab\tls\signer.cer"
-    $signer = Install-LabSigner "$lab\tls\signer.cer" $state.keyName
+    Compose cp engine:/tmp/signer.cer "$lab/tls/signer.cer"
+    $signer = Install-LabSigner "$lab/tls/signer.cer" $state.keyName
     $state.signer = $signer.sha256
     $state.signerThumbprint = $signer.thumbprint
     Save-State $state
@@ -208,8 +210,8 @@ function Health {
     $failed = @()
     Compose ps
     try { Compose exec -T hub php artisan signport:readiness } catch { $failed += 'hub readiness' }
-    try { Compose exec -T hub curl -sf -o /dev/null http://127.0.0.1:8080/health/ready } catch { $failed += 'engine' }
-    try { Compose exec -T hub curl -sf -o /dev/null --cacert /signport/engine-state/tls/lab-tls-root.pem https://localhost/entrar; Write-Output 'https://localhost answers' }
+    try { Compose exec -T hub curl -sf -o /dev/null --retry 60 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/health/ready } catch { $failed += 'engine' }
+    try { Compose exec -T hub curl -sf -o /dev/null --retry 15 --retry-delay 2 --retry-all-errors --cacert /signport/engine-state/tls/lab-tls-root.pem https://localhost/entrar; Write-Output 'https://localhost answers' }
     catch { $failed += 'https://localhost' }
     if ($failed) { throw "Unhealthy: $($failed -join '; ')" }
     Write-Output 'All components answer.'
@@ -218,7 +220,7 @@ function Health {
 function Collect {
     if (-not $Pdf -or -not (Test-Path -LiteralPath $Pdf)) { throw 'Give the downloaded file: lab.ps1 collect -Pdf <file>' }
     $state = Load-State
-    $out = Join-Path "$lab\evidencias" (Get-Date -Format 'yyyyMMdd-HHmmss')
+    $out = Join-Path "$lab/evidencias" (Get-Date -Format 'yyyyMMdd-HHmmss')
     New-Item -ItemType Directory -Path $out | Out-Null
 
     Compose cp (Resolve-Path -LiteralPath $Pdf).Path engine:/tmp/baixado.pdf
@@ -261,6 +263,9 @@ function Remove-Desktop {
 function Down {
     Remove-Desktop
     $left = @($script:leftover)
+    # Compose reads both files even to remove: a run cut off before they were written must still be removable.
+    New-Item -ItemType Directory -Force -Path $lab | Out-Null
+    foreach ($file in 'hub.env', 'db.env') { if (-not (Test-Path -LiteralPath "$lab/$file")) { Write-Utf8 "$lab/$file" '' } }
     try { Compose --profile build down -v --remove-orphans } catch { $left += 'containers and volumes' }
     if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete; state.json is kept. Try "lab.ps1 recover".' }
     foreach ($item in 'state.json', 'hub.env', 'db.env', 'credenciais.txt', 'tls') {
