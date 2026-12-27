@@ -43,6 +43,19 @@ function Load-State {
 }
 # Paths given to .NET use "/": it does not translate "\" outside Windows.
 function Save-State { param($s) Write-Utf8 $stateFile ($s | ConvertTo-Json) }
+# A clone made before .gitattributes keeps CRLF in files Git has not rewritten since, and a Linux shell cannot run
+# them. Only called on a clean clone, so checking a file out again loses nothing.
+function Repair-ShellScripts {
+    foreach ($name in & git -C $root ls-files '*.sh') {
+        $path = Join-Path $root $name
+        if ([System.IO.File]::ReadAllText($path).Contains("`r")) {
+            [System.IO.File]::Delete($path)
+            Native git -C $root checkout -q -- $name
+            Write-Output "line endings restored: $name"
+        }
+    }
+}
+
 function Check {
     $problems = @()
     $tools = if ($onWindows) { 'git', 'docker', 'node', 'pnpm' } else { 'git', 'docker' }
@@ -58,6 +71,7 @@ function Check {
         $sha = & git -C $root rev-parse HEAD
         Write-Output "SHA $sha"
         if (& git -C $root status --porcelain) { $problems += 'The clone has changes: use a clean one.' }
+        else { Repair-ShellScripts }
     }
     if ($onWindows) {
         if (-not (Test-Path (Join-Path $desktop '.dotnet\dotnet.exe'))) {
@@ -91,7 +105,7 @@ function Up {
     $hub = @(
         'APP_ENV=local', 'APP_DEBUG=false', "APP_KEY=base64:$([Convert]::ToBase64String($appKey))",
         'SIGNPORT_OPERATING_MODE=development', 'SIGNPORT_DEPLOYMENT=self_hosted', 'SIGNPORT_BROWSER_SELECTION=true',
-        'SIGNPORT_LAB_FINALIZATION=true', 'SIGNPORT_ISSUER_ORIGIN=https://localhost', 'SIGNPORT_DISPLAY_NAME=SignPort D5-LAB',
+        'SIGNPORT_LAB_FINALIZATION=true', 'SIGNPORT_ISSUER_ORIGIN=https://localhost', 'SIGNPORT_CONSOLE_ORIGIN=https://console.localhost', 'SIGNPORT_DISPLAY_NAME=SignPort D5-LAB',
         'SIGNPORT_SOURCE_CODE_URL=https://github.com/lucasmazevedo/signport', 'SIGNPORT_TRUSTED_PROXIES=127.0.0.1',
         'DB_HOST=127.0.0.1', 'DB_PORT=5432', 'DB_DATABASE=signport_hub', 'DB_USERNAME=signport_hub', "DB_PASSWORD=$db", 'DB_SSLMODE=disable',
         'SIGNPORT_AUTHZ_KEYRING_DIR=/signport/keyring', 'SIGNPORT_AUTHZ_KEYRING_PASSPHRASE_FILE=/signport/passphrase',
@@ -215,6 +229,53 @@ function Extension-Server {
     finally { $env:SIGNPORT_ACCEPTANCE_HOST = $null; Pop-Location }
 }
 
+# An answer is not a usable page: a script or style from another origin is blocked by the page's own security policy.
+function Test-LoginAssets {
+    $ca = '/signport/engine-state/tls/lab-tls-root.pem'
+    $html = (Compose exec -T hub curl -sf --cacert $ca https://localhost/entrar) -join "`n"
+    $urls = @([regex]::Matches($html, '<(?:script|link)\b[^>]*?\s(?:src|href)="([^"]+)"') |
+        ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notlike 'data:*' })
+    if (-not $urls.Count) { throw '/entrar names no script or style' }
+    foreach ($url in $urls) {
+        if ($url -cnotmatch '^(https://localhost/|/(?!/))') { throw "/entrar loads $url, which its security policy blocks" }
+        if ($url.StartsWith('/')) { $url = "https://localhost$url" }
+        Compose exec -T hub curl -sf -o /dev/null --cacert $ca $url
+    }
+    Write-Output "/entrar loads $($urls.Count) files from https://localhost"
+}
+
+function Find-Browser {
+    $found = if ($onWindows) {
+        foreach ($base in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) {
+            if ($base) { "$base\Google\Chrome\Application\chrome.exe"; "$base\Microsoft\Edge\Application\msedge.exe" }
+        }
+    }
+    else { (Get-Command google-chrome, chromium -ErrorAction SilentlyContinue).Source }
+    @($found | Where-Object { $_ -and (Test-Path -LiteralPath $_) })[0]
+}
+
+# Runs the page in a headless browser with a throwaway profile and looks for the password field, which only the script
+# draws. Certificate errors are ignored here because trust is what curl checks above and what "desktop" installs.
+function Test-LoginRender {
+    $browser = Find-Browser
+    if (-not $browser) { Write-Output 'SKIPPED render check (no Chrome or Edge found): open https://localhost/entrar and see the form'; return }
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) "signport-lab-render-$PID"
+    New-Item -ItemType Directory -Force -Path $work | Out-Null
+    try {
+        $arguments = '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+            '--ignore-certificate-errors', "--user-data-dir=`"$work/profile`"", '--virtual-time-budget=15000',
+            '--dump-dom', 'https://localhost/entrar'
+        $run = Start-Process -FilePath $browser -ArgumentList $arguments -PassThru `
+            -RedirectStandardOutput "$work/dom.html" -RedirectStandardError "$work/browser.log"
+        if (-not $run.WaitForExit(60000)) { $run.Kill(); throw 'the browser did not finish within 60 s' }
+        if ([string](Get-Content -LiteralPath "$work/dom.html" -Raw) -notmatch 'type="password"') {
+            throw 'the browser drew no sign-in form at https://localhost/entrar (blank page)'
+        }
+        Write-Output "the sign-in form is drawn by $(Split-Path -Leaf $browser)"
+    }
+    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 function Health {
     $failed = @()
     Compose ps
@@ -222,6 +283,8 @@ function Health {
     try { Compose exec -T hub curl -sf -o /dev/null --retry 60 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/health/ready } catch { $failed += 'engine' }
     try { Compose exec -T hub curl -sf -o /dev/null --retry 15 --retry-delay 2 --retry-all-errors --cacert /signport/engine-state/tls/lab-tls-root.pem https://localhost/entrar; Write-Output 'https://localhost answers' }
     catch { $failed += 'https://localhost' }
+    try { Test-LoginAssets } catch { $failed += "sign-in page: $_" }
+    try { Test-LoginRender } catch { $failed += "sign-in page: $_" }
     if ($failed) { throw "Unhealthy: $($failed -join '; ')" }
     Write-Output 'All components answer.'
 }
@@ -237,7 +300,7 @@ function Collect {
     $valid = $LASTEXITCODE -eq 0
     Write-Utf8 "$out\revalidacao.json" (($report -join "`n") + "`n")
 
-    $sql = "SELECT 'attempt', status, count(*) FROM signing_attempts GROUP BY 2 UNION ALL SELECT 'selection', status, count(*) FROM selection_receipts GROUP BY 2 UNION ALL SELECT 'validation', coalesce(decision, execution_status), count(*) FROM validation_reports GROUP BY 2"
+    $sql = "SELECT 'attempt', status, count(*) FROM signing_attempts GROUP BY 2 UNION ALL SELECT 'selection', a.status, count(*) FROM selection_receipts r JOIN selection_authorizations a ON a.jti = r.jti GROUP BY 2 UNION ALL SELECT 'validation', coalesce(decision, execution_status), count(*) FROM validation_reports GROUP BY 2"
     Compose exec -T db psql -U signport_hub -d signport_hub -At -F ' ' -c $sql | Set-Content -Encoding utf8 "$out\estados.txt"
     if (Test-Path (Join-Path $hostData 'host.log')) { Copy-Item (Join-Path $hostData 'host.log') "$out\host.log" }
     @(

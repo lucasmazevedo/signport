@@ -5,15 +5,35 @@ Status: survey only. D5 (`signHash` wiring and operational signing) is **not** i
 
 Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks production. "Synthetic" = can be built and tested now with synthetic data only. "External" = needs hardware, a legal or normative decision, or a person outside the code.
 
-## D5-LAB integration (2026-12-27)
+## D5-LAB physical run and corrections (2026-12-27)
 
-This section supersedes the statuses below. Integrated: the `signHash` relay (#132), selection withdrawal (#133), the decision record and matrix (#134), the synthetic acceptance host (#135), the rotation rehearsal and online-consumption guard (#136), a test fix (#137), the laboratory finalization with the real Engine (#138), the Windows laboratory (#139) and two regression tests (#140). `OperationalSigning` stays false and the PKCS#11 allow-list empty.
+This section supersedes the statuses below. Integrated in main: the `signHash` relay (#132), selection withdrawal (#133), the decision record and matrix (#134), the synthetic acceptance host (#135), the rotation rehearsal and online-consumption guard (#136), a test fix (#137), the laboratory finalization with the real Engine (#138), the Windows laboratory (#139) and two regression tests (#140). `OperationalSigning` stays false and the PKCS#11 allow-list empty.
+
+### Physical run, as reported by the maintainer
+
+One assisted journey on Windows 11 with Chrome, synthetic data only, on `a92202a2` **with local adjustments to the laboratory**. Extension and Desktop connected, the synthetic certificate selected, web and native consent given, signature completed, PDF published and downloaded, and the download revalidated by the Engine: `status completed`, `decision valid`, `trust_bundle_version lab-2026.12`. SHA-256 of the signed PDF: `b0bc8ba6a9f9ab78fee2224d88e29abd1970d966d0818c90993f834e080fee2e`. The evidence was collected with a temporary correction of the `collect` query. The database reports: attempts signed 1; selections revoked 1 and accepted 1; validation reports valid 1. The operator withdrew the certificate and selected it again during the run, which explains the two receipts.
+
+This is a successful synthetic journey with local adjustments. It does **not** show that `a92202a2` works as published: it did not. Still pending: a reproduction from a clean clone on the SHA that carries the corrections, without local changes, and confirmation that the browser profile was a new one.
+
+| Found on Windows | Cause | Correction and regression check |
+|---|---|---|
+| Shell scripts with CRLF | clones made before `.gitattributes` keep the old endings | `lab.ps1 check` restores them in a clean clone; CI converts two before `up` |
+| Blank page | behind Caddy the Hub built `http` URLs, refused by the page's own policy | `IssuerScheme`: HTTPS from the configured issuer origin, never from a forwarding header; `IssuerSchemeTest`; `lab.ps1 health` checks the page |
+| Sign-in blocked | same cause, in redirects | same |
+| No certificate selection | no `SIGNPORT_CONSOLE_ORIGIN` | the laboratory sets a Console host name of its own; `LabScriptTest` |
+| `collect` failed | it read `selection_receipts.status`, which does not exist | status comes from the authorization; `LabScriptTest` and CI run the query |
+
+Two selection receipts with one signed attempt are expected here: since migration `000047` a request keeps the receipt of a withdrawn selection, and at most one selection of a request is pending or accepted.
+
+### Mutation campaign
+
+No complete Hub campaign had passed since `aec2a742` (20/12): later runs were not made, and on `a92202a2` it stopped at a stale anchor left by #133. Run in full locally, it also had fourteen survivors: mutants of functions that migrations `000031`, `000040` and `000041` redefine, which changed nothing. They now target the definition in force and are killed. The campaign is split into four CI jobs: the last passing `hub` job took 111 of its 120 minutes.
 
 | Milestone | State | Evidence and what is missing |
 |---|---|---|
-| D5-LAB implementation | integrated in main | development and testing only; none formally accepted |
-| D5-LAB automated validation | partial | targeted CI on main; CI runs the laboratory services on Linux and the certificate handling on Windows. Full Milestone CI (`signing-path`) runs on the SHA that carries this record and its result is not stated here. No automated run covers Docker Desktop, the `Root` store prompts, the native windows, or a signature through a real browser |
-| D5-LAB physical demonstration | not started | one assisted run on Windows 11 following `tools/lab/README.md`, with the evidence of `lab.ps1 collect` |
+| D5-LAB implementation | integrated; corrections pending integration | development and testing only; none formally accepted |
+| D5-LAB automated validation | partial | Full Milestone CI failed on `a92202a2` in the `hub` job (mutation campaign); no automated run covers Docker Desktop, the `Root` store prompts or the native windows |
+| D5-LAB physical demonstration | succeeded once (27/12) with local adjustments | pending: clean clone on the corrected SHA, unchanged, in a confirmed new browser profile |
 | D5-OPERACIONAL | blocked | revocation per instance (decided, not implemented); Windows 11 window, provider and token with a real browser; trust directory audit; H-1 legal validation and enforcement; tamper-evident audit with alerts; KMS or HSM; signed installed binary; explicit authorization |
 
 A D5-LAB result does not conclude D5 and enables nothing.

@@ -72,6 +72,7 @@ não devem ter segredos, mas confira antes de compartilhar.
 |---|---|
 | `port 443 is in use` | feche o programa que usa a porta (IIS, outro servidor) |
 | Docker não responde | abra o Docker Desktop e espere; confirme contêineres Linux |
+| Tela branca em `https://localhost` | rode `health`: ele confere os arquivos da página e desenha a tela num navegador sem janela |
 | `up` para no download | repita `.\lab.ps1 down` e `.\lab.ps1 up` |
 | Navegador avisa certificado inválido | o `desktop` não terminou; feche o navegador e rode `health` |
 | "Selecionar certificado" não aparece | a origem `https://localhost` não foi adicionada na extensão |

@@ -35,12 +35,21 @@ jobs:
           git config core.filemode false
           chmod -R a+rwX .
           find . -path ./.git -prune -o -type f -print0 | xargs -0 chmod a+x
+      - name: A script left with CRLF by an older clone
+        run: sed -i 's/$/\r/' tools/ci/verify-composer.sh apps/hub/tools/install-dependencies.sh
       - name: Up, health, accounts
         shell: pwsh
         run: |
           ./tools/lab/lab.ps1 up
           ./tools/lab/lab.ps1 health
           ./tools/lab/lab.ps1 accounts | Out-Null
+      - name: Evidence queries run against the migrated schema
+        shell: pwsh
+        run: |
+          $env:LAB_DIR = "$env:HOME/signport-lab"
+          $sql = (Select-String -Path tools/lab/lab.ps1 -Pattern '^\s*\$sql = "(.+)"$').Matches[0].Groups[1].Value
+          docker compose -f tools/lab/compose.yaml exec -T db psql -v ON_ERROR_STOP=1 -U signport_hub -d signport_hub -At -c $sql
+          if ($LASTEXITCODE) { throw 'the evidence query fails' }
       - name: Engine readiness and laboratory profile
         shell: pwsh
         run: |
