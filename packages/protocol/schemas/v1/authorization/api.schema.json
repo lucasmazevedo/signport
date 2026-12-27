@@ -26,7 +26,56 @@
         "jws": { "$ref": "../common.schema.json#/$defs/CompactJws" },
         "kid": { "$ref": "jwks.schema.json#/$defs/KeyId" },
         "expires_at": { "$ref": "../common.schema.json#/$defs/Timestamp" },
-        "consent": { "$ref": "consent-manifest.schema.json" }
+        "consent": { "$ref": "consent-manifest.schema.json" },
+        "signed_attributes_digest_b64": { "$ref": "../common.schema.json#/$defs/Sha256Base64" },
+        "digest_algorithm": { "$ref": "../common.schema.json#/$defs/DigestAlgorithm" },
+        "signature_algorithm": { "$ref": "../common.schema.json#/$defs/SignatureAlgorithm" },
+        "certificate_sha256": { "$ref": "../common.schema.json#/$defs/Sha256Hex" }
+      },
+      "dependentRequired": {
+        "signed_attributes_digest_b64": ["digest_algorithm", "signature_algorithm", "certificate_sha256"],
+        "digest_algorithm": ["signed_attributes_digest_b64"],
+        "signature_algorithm": ["signed_attributes_digest_b64"],
+        "certificate_sha256": ["signed_attributes_digest_b64"]
+      }
+    },
+    "StartAttemptRequest": {
+      "description": "The certificate of the accepted signing selection, sent again by the page (ADR-0023). Untrusted input: the Hub describes it through the Engine and refuses any other leaf than the selected one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["certificate_der_b64", "chain_der_b64"],
+      "properties": {
+        "certificate_der_b64": { "$ref": "../common.schema.json#/$defs/DerBase64" },
+        "chain_der_b64": { "$ref": "../common.schema.json#/$defs/CertificateChain" }
+      }
+    },
+    "StartAttemptResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt_id"],
+      "properties": {
+        "attempt_id": { "$ref": "../common.schema.json#/$defs/Uuid" }
+      }
+    },
+    "SubmitSignatureRequest": {
+      "description": "The raw signature the native host returned to the page (ADR-0023). Untrusted input until the Engine verifies it against the certificate bound to the attempt.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["certificate_sha256", "signature_algorithm", "signature_b64"],
+      "properties": {
+        "certificate_sha256": { "$ref": "../common.schema.json#/$defs/Sha256Hex" },
+        "signature_algorithm": { "$ref": "../common.schema.json#/$defs/SignatureAlgorithm" },
+        "signature_b64": { "$ref": "../common.schema.json#/$defs/RsaSignatureBase64" }
+      }
+    },
+    "SubmitSignatureResponse": {
+      "description": "A receipt of the bytes, not a statement that the signature is valid. repeated is true when the same bytes had already been received.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt_id", "repeated"],
+      "properties": {
+        "attempt_id": { "$ref": "../common.schema.json#/$defs/Uuid" },
+        "repeated": { "type": "boolean" }
       }
     },
     "ConsumeAuthorizationRequest": {

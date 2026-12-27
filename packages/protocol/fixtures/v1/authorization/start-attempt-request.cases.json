@@ -1,0 +1,74 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/authorization/api.schema.json#/$defs/StartAttemptRequest",
+  "description": "POST /api/v1/local/signing-requests/{signing_request_id}/attempts request.",
+  "valid": [
+    {
+      "name": "leaf without intermediates",
+      "data": {
+        "certificate_der_b64": "MIIBszCCARw=",
+        "chain_der_b64": []
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "missing chain",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/chain_der_b64"
+        }
+      ],
+      "reason": "the chain is explicit, empty when there is none"
+    },
+    {
+      "name": "not a DER sequence",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/certificate_der_b64",
+          "value": "AAAAAAAAAAA="
+        }
+      ],
+      "reason": "DER starts with a SEQUENCE"
+    },
+    {
+      "name": "too many intermediates",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/chain_der_b64",
+          "value": [
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw=",
+            "MIIBszCCARw="
+          ]
+        }
+      ],
+      "reason": "at most 10"
+    },
+    {
+      "name": "signer named by the client",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/signer_id",
+          "value": "01936f3c-0000-7000-8000-000000000004"
+        }
+      ],
+      "reason": "the signer comes from the session"
+    }
+  ]
+}

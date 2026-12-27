@@ -1,0 +1,75 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/authorization/api.schema.json#/$defs/SubmitSignatureRequest",
+  "description": "POST /api/v1/local/attempts/{attempt_id}/signature request.",
+  "valid": [
+    {
+      "name": "2048-bit signature",
+      "data": {
+        "certificate_sha256": "0d3c61a18544a97916ff01682072bba0f6ca447cd04e4b64c67075795529a35c",
+        "signature_algorithm": "RSA_PKCS1_V1_5",
+        "signature_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "missing certificate",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/certificate_sha256"
+        }
+      ],
+      "reason": "bound to one certificate"
+    },
+    {
+      "name": "another algorithm",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/signature_algorithm",
+          "value": "RSA_PSS"
+        }
+      ],
+      "reason": "one algorithm"
+    },
+    {
+      "name": "too short",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/signature_b64",
+          "value": "AAAA"
+        }
+      ],
+      "reason": "below 2048 bits"
+    },
+    {
+      "name": "too long",
+      "base": 0,
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/signature_b64",
+          "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ],
+      "reason": "above 4096 bits"
+    },
+    {
+      "name": "attempt in the body",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attempt_id",
+          "value": "01936f3c-0000-7000-8000-000000000004"
+        }
+      ],
+      "reason": "the path names the attempt"
+    }
+  ]
+}
