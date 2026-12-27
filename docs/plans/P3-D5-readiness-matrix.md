@@ -5,20 +5,20 @@ Status: survey only. D5 (`signHash` wiring and operational signing) is **not** i
 
 Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks production. "Synthetic" = can be built and tested now with synthetic data only. "External" = needs hardware, a legal or normative decision, or a person outside the code.
 
-## D5 round update (2026-12-26, main d5818fd plus the two D5 branches)
+## D5 round update (2026-12-26, main ac86b6b3)
 
-This table supersedes the statuses below. "Branch" means the change is not on main and has not run in CI yet. Nothing here was run on hardware, and `OperationalSigning` stays false.
+This table supersedes the statuses below. The Hub changes (#124) and the Desktop changes (#125) are on main. Targeted CI passed on main: desktop (Windows and Linux) on 1709a49; Hub and integration on ac86b6b3, after the dependency update of #127. Full Milestone CI has not run. Nothing here was run on hardware, and `OperationalSigning` stays false. The decisions for a synthetic end-to-end signature were accepted as design direction, with nothing implemented yet, in [ADR-0023](../architecture/ADR-0023-p3-d5-synthetic-signing-and-page-contracts.md).
 
 | id | Requirement | Status | Note |
 |---|---|---|---|
-| 1 | Trust directory ACL and owner | implemented, validation pending | Desktop branch; Windows tests only compiled; physical audit in [the procedure](P3-D5-trust-directory-audit.md). Refusing every reparse ancestor awaits a maintainer decision |
-| 2 | Temporaries and reparse points | implemented, validation pending | Desktop branch, as above |
-| 3 | Revocation of an instance | partial | Hub branch: receipts and start refuse revoked keys. No per-instance revocation state exists (decision) |
-| 4 | Outstanding authorizations refused | implemented, validation pending | Hub branch: selection receipts and start refuse revoked and retired keys. Key revocation does not yet withdraw accepted selections or block consumption for attempts already started (decision) |
+| 1 | Trust directory ACL and owner | implemented, validation pending | #125; Windows tests ran in CI; physical audit in [the procedure](P3-D5-trust-directory-audit.md). Refusing every reparse ancestor awaits a maintainer decision |
+| 2 | Temporaries and reparse points | implemented, validation pending | #125, as above |
+| 3 | Revocation of an instance | partial | #124: receipts and start refuse revoked keys. No per-instance revocation state exists (decision) |
+| 4 | Outstanding authorizations refused | implemented, validation pending | #124: selection receipts and start refuse revoked and retired keys. Key revocation does not yet withdraw accepted selections or block consumption for attempts already started (decision) |
 | 5 | Rotation and retirement of kid | partial | No end-to-end re-enrollment rehearsal, no operator procedure |
 | 6 | Online single consumption, short lifetime, no offline mode | partial | No architecture guard against an offline mode |
 | 7 | Hub key in KMS or HSM (production) | blocked by decision | |
-| 8 | Tamper-evident audit, alerts, redacted logs | partial | Hub branch adds selection events; no hash chain, no alerts |
+| 8 | Tamper-evident audit, alerts, redacted logs | partial | #124 adds selection events; no hash chain, no alerts |
 | 9 | Native consent, no PIN storage | implemented, validation pending | Physical evidence missing |
 | 10a | H-1 holder enforcement | pending | |
 | 10b | H-1 legal and normative validation | blocked by decision | |
