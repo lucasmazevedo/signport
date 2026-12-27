@@ -463,6 +463,30 @@ it('invalidates once when two operators and a receipt compete', function (): voi
         ->and(DB::table('selection_receipts')->count())->toBe($answers[2] === 'ok accepted' ? 1 : 0);
 });
 
+// The rehearsal of docs/operations/authorization-key-rotation.md, with the operator's own commands.
+it('rehearses a rotation: old trust lasts its window, a revocation ends it, the new key carries on', function (): void {
+    $old = $this->kid;
+    [$accepted, $pending, $later] = [$this->request, $this->a->request(), $this->a->request()];
+    srvAccept($this->a, $accepted, srvIssue($this->a, $accepted));
+    $underOld = srvIssue($this->a, $pending);
+
+    $new = srvRotate();
+    expect($this->hub->status($old))->toBe('verify_only')->and($this->hub->status($new))->toBe('active');
+    // What was issued under the old key is still honoured inside its window; new issuance uses the new key.
+    srvAccept($this->a, $pending, $underOld);
+    $fresh = srvIssue($this->a, $later);
+    expect(DB::table('selection_authorizations')->where('jti', $fresh)->value('kid'))->toBe($new);
+
+    srvRevokeKey($old);
+    expect(srvStatus($underOld))->toBe('revoked')
+        ->and(srvStarts($this->a, $accepted))->toBe(Refusal::Conflict);
+    // The signer selects again, under the new key, and goes on.
+    srvAccept($this->a, $accepted, srvIssue($this->a, $accepted));
+    srvAccept($this->a, $later, $fresh);
+    expect(srvStarts($this->a, $accepted))->toBeNull()
+        ->and(srvStarts($this->a, $later))->toBeNull();
+});
+
 it('finds the request only for its bound signer in an active membership', function (): void {
     $jti = srvIssue($this->a, $this->request);
     srvAccept($this->a, $this->request, $jti);

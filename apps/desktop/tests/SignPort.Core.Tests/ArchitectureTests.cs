@@ -123,6 +123,43 @@ public sealed class ArchitectureTests
         }
     }
 
+    /// <summary>
+    /// P3-D5 prerequisites §1(d): there is no offline or deferred consumption. One type speaks to the Hub, the product
+    /// composes only that one, it keeps nothing on disk, and no other place can produce a confirmed consumption.
+    /// </summary>
+    [Fact]
+    public void Consumption_is_online_only()
+    {
+        foreach (string file in Sources())
+        {
+            string name = Path.GetFileName(file);
+            string text = File.ReadAllText(file);
+            if (name is not "HttpConsumeClient.cs")
+            {
+                Assert.DoesNotMatch(@":\s*(\w+,\s*)*IAuthorizationConsumer\b[^?]", text);
+            }
+
+            if (name is not ("HttpConsumeClient.cs" or "SigningPipeline.cs"))
+            {
+                Assert.DoesNotContain("ConsumeOutcome.Consumed", text, StringComparison.Ordinal);
+            }
+
+            if (name is not "Signing.cs")
+            {
+                Assert.DoesNotContain("new SigningPipeline", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("new HttpConsumeClient", text, StringComparison.Ordinal);
+            }
+        }
+
+        string client = File.ReadAllText(Path.Combine(Desktop, "src", "SignPort.Security", "HttpConsumeClient.cs"));
+        foreach (string kept in (string[])["File.", "Directory.", "FileStream", "Registry"])
+        {
+            Assert.DoesNotContain(kept, client, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("new HttpConsumeClient(transport)", File.ReadAllText(Path.Combine(Desktop, "src", "SignPort.Core", "Signing.cs")), StringComparison.Ordinal);
+    }
+
     /// <summary>Plan P2 §6.6: one type opens private keys; nothing exports them, handles a PIN or hashes again.</summary>
     [Fact]
     public void Private_keys_are_reached_in_one_place_and_never_exported()
