@@ -40,7 +40,13 @@ export const MUTANTS = [
     "",
     [T("bridge")],
   ],
-  ["sign: the deadline is that of a diagnostic", TRANSPORT, "SIGN_TIMEOUT_MS, signal", "10_000, signal", [T("signing")]],
+  [
+    "sign: the deadline is that of a diagnostic",
+    TRANSPORT,
+    "SIGN_TIMEOUT_MS, signal",
+    "10_000, signal",
+    [T("signing")],
+  ],
   // signHash on the page bridge (P3-D5, ADR-0023)
   [
     "sign: an answer about another attempt is delivered",
