@@ -1,0 +1,25 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/authorization/api.schema.json#/$defs/StartAttemptResponse",
+  "description": "201 of the attempt start.",
+  "valid": [
+    {
+      "name": "created",
+      "data": {
+        "attempt_id": "01936f3c-0000-7000-8000-000000000004"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "missing id",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/attempt_id"
+        }
+      ],
+      "reason": "the page needs the attempt"
+    }
+  ]
+}

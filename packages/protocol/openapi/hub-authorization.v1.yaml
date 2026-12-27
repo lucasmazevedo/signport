@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: SignPort Hub — Authorization Foundation API (P1.5)
-  version: 1.0.0-draft.2
+  version: 1.0.0-draft.3
   summary: Installation identity, JWKS and single-use local signing authorizations (ADR-0013).
   description: |
     Contract for phase P1.5, implemented inside `apps/hub` (no separate service). P5 extends the Hub API
@@ -310,6 +310,101 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/local/signing-requests/{signing_request_id}/attempts:
+    parameters:
+      - name: signing_request_id
+        in: path
+        required: true
+        schema:
+          $ref: '../schemas/v1/common.schema.json#/$defs/Uuid'
+    post:
+      tags: [local-authorizations]
+      operationId: startSigningAttempt
+      summary: Start the signing attempt of a request with its selected certificate
+      description: |
+        Not implemented yet (ADR-0023). Development and testing only, like the signing selection (ADR-0022).
+
+        Requires an authenticated web session (with CSRF protection) of the signer bound to the request. The
+        body carries the certificate of the accepted selection and its intermediates. A leaf other than the
+        selected one, or a selection that is not usable, is refused. There is no Idempotency-Key: a request
+        has at most one active attempt, and a second call is 409 `CONFLICT`.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/v1/authorization/api.schema.json#/$defs/StartAttemptRequest'
+      responses:
+        '201':
+          description: Attempt created. The signer then consents to the exact document before any authorization is issued.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/v1/authorization/api.schema.json#/$defs/StartAttemptResponse'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StartConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/StartUnprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/local/attempts/{attempt_id}/signature:
+    parameters:
+      - name: attempt_id
+        in: path
+        required: true
+        schema:
+          $ref: '../schemas/v1/common.schema.json#/$defs/Uuid'
+    post:
+      tags: [local-authorizations]
+      operationId: submitSignature
+      summary: Hand the raw signature of an attempt to the Hub
+      description: |
+        Not implemented yet (ADR-0023). Development and testing only, like the signing selection (ADR-0022).
+
+        Requires an authenticated web session (with CSRF protection) of the signer bound to the attempt, after
+        the authorization of the attempt was consumed. The bytes are untrusted and are never logged. Sending
+        the same bytes again answers 200 with `repeated: true` while the attempt stays eligible; other bytes
+        never replace them. `certificate_sha256` and `signature_algorithm` must equal those of the attempt.
+        A 200 is a receipt: verification, completion and publication happen later.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../schemas/v1/authorization/api.schema.json#/$defs/SubmitSignatureRequest'
+      responses:
+        '200':
+          description: Received, now or earlier.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '../schemas/v1/authorization/api.schema.json#/$defs/SubmitSignatureResponse'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/SubmitConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   securitySchemes:
     sessionCookie:
@@ -388,6 +483,21 @@ components:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
     RevokeConflict:
       description: CONFLICT (authorization consumed) or IDEMPOTENCY_CONFLICT.
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    StartConflict:
+      description: CONFLICT (request not open, attempt already active, or the selection does not authorize this certificate).
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    SubmitConflict:
+      description: CONFLICT (the attempt cannot admit a result, other bytes were already received, or the certificate or algorithm differ).
+      content:
+        application/json:
+          schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }
+    StartUnprocessable:
+      description: VALIDATION_FAILED (request body or parameters) or CERTIFICATE_INVALID (the certificate could not be described).
       content:
         application/json:
           schema: { $ref: '../schemas/v1/errors.schema.json#/$defs/HttpError' }

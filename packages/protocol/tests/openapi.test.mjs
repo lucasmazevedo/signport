@@ -125,7 +125,7 @@ describe('Engine OpenAPI (ADR-0014)', () => {
 });
 
 describe('Hub Authorization Foundation OpenAPI (ADR-0013)', () => {
-  it('exposes exactly the P1.5 endpoints', () => {
+  it('exposes exactly the P1.5 endpoints and the two of ADR-0023', () => {
     expect(operations(hub).map((o) => o.key).sort()).toEqual(
       [
         'GET /.well-known/jwks.json',
@@ -133,12 +133,19 @@ describe('Hub Authorization Foundation OpenAPI (ADR-0013)', () => {
         'POST /api/v1/local/authorizations',
         'POST /api/v1/local/authorizations/consume',
         'POST /api/v1/local/authorizations/{authorization_id}/revoke',
+        'POST /api/v1/local/attempts/{attempt_id}/signature',
+        'POST /api/v1/local/signing-requests/{signing_request_id}/attempts',
       ].sort(),
     );
   });
 
-  it('requires an authenticated session with CSRF to issue or revoke', () => {
-    for (const key of ['POST /api/v1/local/authorizations', 'POST /api/v1/local/authorizations/{authorization_id}/revoke']) {
+  it('requires an authenticated session with CSRF on every page operation', () => {
+    for (const key of [
+      'POST /api/v1/local/authorizations',
+      'POST /api/v1/local/authorizations/{authorization_id}/revoke',
+      'POST /api/v1/local/signing-requests/{signing_request_id}/attempts',
+      'POST /api/v1/local/attempts/{attempt_id}/signature',
+    ]) {
       const o = operations(hub).find((x) => x.key === key);
       expect(o.op.security, key).toEqual([{ sessionCookie: [], csrfHeader: [] }]);
     }
@@ -173,6 +180,8 @@ describe('Hub contract harmonization (C-01..C-09)', () => {
       'POST /api/v1/local/authorizations': ['201', '401', '403', '404', '409', '410', '413', '422', '429', '500', '503'],
       'POST /api/v1/local/authorizations/consume': ['200', '401', '409', '410', '413', '422', '429', '500', '503'],
       'POST /api/v1/local/authorizations/{authorization_id}/revoke': ['200', '401', '403', '404', '409', '413', '422', '429', '500', '503'],
+      'POST /api/v1/local/signing-requests/{signing_request_id}/attempts': ['201', '401', '403', '404', '409', '413', '422', '429', '500', '503'],
+      'POST /api/v1/local/attempts/{attempt_id}/signature': ['200', '401', '403', '404', '409', '413', '422', '429', '500', '503'],
     };
     for (const o of operations(hub)) expect(Object.keys(o.op.responses).sort(), o.key).toEqual([...expected[o.key]].sort());
   });
@@ -265,7 +274,7 @@ describe('contract versions', () => {
   it('uses the harmonized draft versions and keeps the API namespaces', () => {
     expect(readJson(join(ROOT, 'package.json')).version).toBe('0.1.0-draft.3');
     expect(engine.info.version).toBe('1.0.0-draft.2');
-    expect(hub.info.version).toBe('1.0.0-draft.2');
+    expect(hub.info.version).toBe('1.0.0-draft.3');
     for (const o of operations(engine)) if (!o.path.startsWith('/health/')) expect(o.path, o.key).toMatch(/^\/v1\//);
     for (const o of operations(hub)) if (o.path.startsWith('/api/')) expect(o.path, o.key).toMatch(/^\/api\/v1\//);
   });

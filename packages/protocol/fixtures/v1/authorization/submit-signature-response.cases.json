@@ -1,0 +1,38 @@
+{
+  "schema": "https://signport.invalid/schemas/v1/authorization/api.schema.json#/$defs/SubmitSignatureResponse",
+  "description": "200 of the signature receipt.",
+  "valid": [
+    {
+      "name": "first receipt",
+      "data": {
+        "attempt_id": "01936f3c-0000-7000-8000-000000000004",
+        "repeated": false
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "missing repeated",
+      "base": 0,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/repeated"
+        }
+      ],
+      "reason": "the receipt says whether it repeats"
+    },
+    {
+      "name": "claims validity",
+      "base": 0,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/valid",
+          "value": true
+        }
+      ],
+      "reason": "a receipt is not a validation"
+    }
+  ]
+}
