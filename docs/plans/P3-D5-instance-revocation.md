@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
-# P3-D5: revocation per instance (plan, not authorized)
+# P3-D5: revocation per instance (decided, not implemented)
 
 ## What the requirement says and what exists
 
@@ -7,15 +7,26 @@ The prerequisites ask that the Hub can stop issuing for an instance **and** refu
 
 Today: key revocation (#124, #130) refuses everything issued under a `kid` and withdraws selections; `installation.service_state` is `serving` or `recovering`; suspension acts on users, tenants and memberships.
 
-## Decision needed first
+## Decision (maintainer, 27/12/2026)
 
-- **A (recommended): revoke the Hub installation.** A durable state checked where `serving` already is (issuance of selections and authorizations, receipt, consumption, attempt start), set by one operator command, one-way except through restore recovery, audited. No contract change.
-- **B: revoke one Desktop installation.** Needs a device identity, enrollment and a change of the native and authorization contracts. It is a new design with its own ADR, and privacy implications.
+For the current scope an **instance is a Hub installation** (`instance_id`). Revoking it is a durable Hub state, set by one operator command and audited.
 
-## Stages for A
+The guarantees the implementation must give:
 
-1. ADR: states, who may set it, what it does to outstanding tokens and to attempts already consumed (not undone).
+- **Lifecycle.** One way; only the restore-recovery procedure may bring an installation back, with new keys.
+- **Related authorizations.** From the commit on, no selection or authorization is issued, no receipt or consumption is accepted and no attempt starts, including for tokens already issued.
+- **Operations in flight.** Decided in the same transaction and lock order as issuance and consumption, so none slips between check and effect. An accepted selection is withdrawn and an attempt not yet consumed is cancelled, as key revocation does. An authorization already consumed is not undone: its result is held for reconciliation, never published silently.
+
+**Limits.** It stops the whole installation, not one computer or one user. A signature already produced stays cryptographically valid. It does nothing at a Desktop: removing the pinned trust there is a separate action. It does not reach an installation the operator no longer controls.
+
+**Future requirement.** Revoking one Desktop computer needs a device identity, enrollment and changes to the native and authorization contracts: a new ADR, not part of this scope.
+
+It belongs to D5-OPERACIONAL; D5-LAB does not depend on it.
+
+## Stages
+
+1. ADR: states, who may set it, what it does to outstanding tokens and to attempts already consumed.
 2. Migration: the new value in the `service_state` constraint and in the triggers that test `serving`.
-3. Command, checks at the five decision points, audit event.
+3. Command, checks at the decision points (selection, authorization, receipt, consumption, attempt start), audit event.
 4. Tests: each point refuses; concurrency with issuance and consumption; other states unaffected. Mutants.
 5. Operator procedure.

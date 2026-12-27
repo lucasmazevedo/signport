@@ -14,7 +14,7 @@ This section supersedes the statuses below. Since `ac86b6b3`: the signing routes
 | Control (§1) | State | What is missing |
 |---|---|---|
 | Trust directory ACL, owner, reparse refusal | implemented (#125), CI on Windows | physical audit; decision on reparse ancestors |
-| Stop issuing; refuse consumption and receipts of outstanding and revoked or retired `kid` | implemented (#124, #130): key revocation withdraws selections, cancels attempts and blocks consumption | no per-instance revocation state (decision) |
+| Stop issuing; refuse consumption and receipts of outstanding and revoked or retired `kid` | implemented (#124, #130): key revocation withdraws selections, cancels attempts and blocks consumption | instance = Hub installation (decided, not implemented: [plan](P3-D5-instance-revocation.md)) |
 | Key rotation with a documented operator procedure | partial | procedure and end-to-end rehearsal |
 | Hub signing key in a KMS or HSM class control | not implemented | required for D5-OPERACIONAL and production; waived for the synthetic laboratory only ([ADR-0024](../architecture/ADR-0024-p3-d5-laboratory-and-operational-milestones.md)) |
 | Short lifetime, atomic online consumption, no offline mode | implemented | architecture guard against an offline mode |

@@ -19,10 +19,14 @@ Concluding D5-LAB does not conclude D5, enables nothing and is not an operationa
 
 **Key custody.** KMS or HSM is waived **only** for the isolated synthetic laboratory with test keys: a Hub in development or testing mode, reached as `https://localhost`, whose keys are generated for the campaign and trusted by no other installation. The requirement is unchanged for operational environments and production.
 
+**Laboratory trust.** The laboratory has its own signing PKI, trusted only by its own Engine. Its TLS authority signs one certificate for `localhost` and its key is never stored; it is trusted for the current Windows user during a campaign, with the person's confirmation, and removed afterwards. The product's TLS and certificate policies are not changed.
+
+**Finalization.** The Hub binds the real Engine finalization only with `SIGNPORT_LAB_FINALIZATION=true` in a development or testing installation; otherwise the port stays inert.
+
 ## Consequences
 
 The other controls of the prerequisites apply to D5-OPERACIONAL; D5-LAB requires those the readiness matrix lists for it. `StageGates.OperationalSigning` stays false, the PKCS#11 allow-list empty, and production forbidden.
 
 ## Security and licensing impact
 
-A laboratory key on disk can be copied by anyone who can read the Hub's files. It signs authorizations only for test installations; a Desktop that pins it must remove the pin after the campaign. No new dependency.
+The `OU=SIGNPORT-SYNTHETIC` marker prevents a mistake and is not a control, since anyone who issues certificates can write it; isolation comes from the dedicated PKI, the pinned certificate and the localhost issuer. A laboratory key on disk can be copied by anyone who can read the Hub's files. It signs authorizations only for test installations; a Desktop that pins it must remove the pin after the campaign. No new dependency.
