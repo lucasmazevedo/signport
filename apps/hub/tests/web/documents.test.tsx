@@ -345,7 +345,7 @@ describe("document detail page", () => {
       "href",
       "/assinaturas/r1/resultado",
     );
-    expect(screen.queryByRole("link", { name: "Baixar documento assinado" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Baixar PDF assinado" })).toBeNull();
   });
 
   it("offers the signed copy only for a published result, apart from the original", () => {
@@ -353,7 +353,7 @@ describe("document detail page", () => {
       <Show {...props} document={detail({ requests: [{ id: "r2", version: 1, status: "closed", signed: true }] })} />,
     );
     expect(screen.getByText("Versão 1 · Assinado e validado")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Baixar documento assinado" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Baixar PDF assinado" })).toHaveAttribute(
       "href",
       "/assinaturas/r2/assinado",
     );

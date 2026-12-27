@@ -116,7 +116,7 @@ export const t = {
     actions: "Documentos",
     viewOriginal: "Ver documento original",
     viewSigned: "Visualizar documento assinado",
-    downloadSigned: "Baixar documento assinado",
+    downloadSigned: "Baixar PDF assinado",
     signedSize: (size: string) => `Documento assinado · ${size}`,
     signedUnavailable: "Documento assinado indisponível",
     signedTemporarilyUnavailable: "Documento assinado indisponível no momento",
@@ -289,6 +289,7 @@ export const t = {
       info: "Sobre este pedido",
       nextTitle: "Próximo passo",
       nextOpen: "Escolha como assinar. Os métodos abaixo ainda não estão disponíveis nesta versão; nada foi assinado.",
+      nextSelect: "Confira o documento e selecione o seu certificado. Nada é assinado sem o seu consentimento.",
       nextCancelled: "Este pedido foi cancelado. Nenhuma assinatura foi feita.",
       nextClosed: "Este pedido foi encerrado.",
       methods: "Como assinar",
@@ -329,7 +330,7 @@ export const t = {
         retry: "Consultar novamente",
         uncertain:
           "Não sabemos se o certificado foi recebido. Ele não será enviado de novo; recarregue a página para consultar a solicitação.",
-        prepare: "Preparar assinatura",
+        prepare: "Revisar e assinar",
         start: {
           starting: "Preparando o documento. Aguarde.",
           started: "Preparação iniciada. Nada foi assinado.",
@@ -337,8 +338,8 @@ export const t = {
           failed: "Não sabemos se a preparação começou. Você pode tentar de novo.",
         },
         notHeld:
-          "O certificado foi recebido em outra visita e não é guardado por esta página. Para preparar a assinatura, retire a seleção e selecione de novo.",
-        withdraw: "Retirar a seleção",
+          "O certificado foi recebido em outra visita e não é guardado por esta página. Para preparar a assinatura, use “Trocar certificado” e selecione de novo.",
+        withdraw: "Trocar certificado",
         withdrawal: {
           withdrawing: "Retirando a seleção…",
           refused:
@@ -373,7 +374,8 @@ export const t = {
         cancel: "Cancelar verificação",
         checking: "Verificando a conexão…",
         cancelled: "Verificação cancelada.",
-        timeout: "Sem resposta no tempo esperado. Você pode tentar de novo.",
+        timeout:
+          "Sem resposta no tempo esperado. Confira se a extensão do SignPort está instalada e autorizada neste site e tente de novo.",
         failed: "Não foi possível verificar a conexão. Você pode tentar de novo.",
         invalid: "A resposta recebida não é válida e foi ignorada.",
         refused: "A extensão recusou a verificação.",
@@ -462,13 +464,13 @@ export const t = {
       } as Record<string, string>,
       viewResult: "Consultar validação",
       viewSigned: "Visualizar documento assinado",
-      downloadSigned: "Baixar documento assinado",
+      downloadSigned: "Baixar PDF assinado",
       signedNote: "O documento assinado é uma cópia. O original, acima, não muda.",
       sign: "Assinar este documento",
       signing: "Preparando…",
       requestSign: "Solicitar assinatura",
       signNote:
-        "Assinar abre a versão que você está vendo, sem alterá-la. A assinatura com certificado digital exige o aplicativo SignPort e a extensão do navegador, que ainda não estão disponíveis nesta versão.",
+        "Assinar abre a versão que você está vendo, sem alterá-la. A assinatura com certificado digital exige o aplicativo SignPort e a extensão do navegador neste computador.",
       archivedNotice: "Este documento está arquivado e não aceita novas versões.",
       actions: "Ações",
     },

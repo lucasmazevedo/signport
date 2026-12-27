@@ -7,6 +7,7 @@ import { PdfViewer } from "@/documents/pdf-viewer";
 import type { SignatureRow } from "@/documents/types";
 import { t } from "@/i18n/pt-BR";
 import { AppLayout } from "@/layouts/app-layout";
+import { openPage } from "@/lib/navigate";
 import { useBase } from "@/lib/paths";
 import type { SharedProps } from "@/lib/types";
 import { ExtensionCheck, LabDetectTransport } from "@/signatures/extension-check";
@@ -43,7 +44,16 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
   const hub = useMemo(() => (selectionOpen === true ? hubSelection(window, base) : null), [selectionOpen, base]);
   const candidate = lab ?? hub;
   const selection = candidate && mayUseBridge(candidate.window, urls) ? candidate : null;
-  const reload = () => router.reload();
+  // Follows the click that prepared: the consent is where the signer goes next. A visit alone never moves them.
+  const review = () =>
+    router.reload({
+      onSuccess: (page) => {
+        // A session that ended meanwhile answers with the sign-in page, which has no request.
+        const fresh = (page.props as unknown as Partial<Props>).request;
+        if (fresh?.attempt === "awaiting_consent" && fresh.attemptId) openPage(`/consent/${fresh.attemptId}`);
+      },
+    });
+  const showResult = () => router.visit(`${path}/resultado`);
   const attempt =
     request.attempt === "signing" && request.resultState === "reconciliation"
       ? "reconciliation_required"
@@ -52,6 +62,8 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
         : request.attempt === "failed" && request.resultState === "not_confirmed"
           ? "not_confirmed"
           : request.attempt;
+  // What can be done now: the methods are announced as unavailable only where there is no way to select.
+  const unstarted = selection ? d.nextSelect : d.nextOpen;
   const next = !open
     ? request.status === "cancelled"
       ? d.nextCancelled
@@ -59,8 +71,8 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
         ? d.nextExpired
         : d.nextClosed
     : attempt
-      ? (d.attempt[attempt] ?? d.nextOpen)
-      : d.nextOpen;
+      ? (d.attempt[attempt] ?? unstarted)
+      : unstarted;
 
   return (
     <AppLayout title={request.name}>
@@ -80,12 +92,6 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
           </p>
         </div>
       </header>
-
-      <ConfirmCancel
-        action={`${path}/cancelar`}
-        body={d.cancelBody}
-        open={open && request.attempt !== "signing" && request.attempt !== "reconciliation_required"}
-      />
 
       {flash.status ? (
         <Alert tone="notice" className="mb-6">
@@ -121,12 +127,9 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-w-0 space-y-6">
-          {open ? (
-            <PdfViewer previewHref={`${path}/documento`} downloadHref={`${path}/arquivo`} name={request.name} />
-          ) : null}
           {prepare && selection ? (
             // Another request is another run.
-            <LabSelectionPanel key={request.id} lab={selection} requestId={request.id} onStarted={reload} />
+            <LabSelectionPanel key={request.id} lab={selection} requestId={request.id} onStarted={review} />
           ) : prepare && detect ? (
             <ExtensionCheck key={request.id} transport={detect} />
           ) : null}
@@ -136,10 +139,14 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
               window={selection.window}
               signing={selection.signing}
               attemptId={request.attemptId}
-              onReceived={reload}
+              onReceived={showResult}
             />
           ) : null}
           {open ? (
+            <PdfViewer previewHref={`${path}/documento`} downloadHref={`${path}/arquivo`} name={request.name} />
+          ) : null}
+          {open && selection ? <p className="text-xs text-ink-muted">{d.privacy}</p> : null}
+          {open && !selection ? (
             <section aria-labelledby="metodos">
               <h2 id="metodos" className="mb-2 text-base font-semibold">
                 {d.methods}
@@ -206,6 +213,14 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
             </a>
           ) : null}
         </aside>
+      </div>
+
+      <div className="mt-8">
+        <ConfirmCancel
+          action={`${path}/cancelar`}
+          body={d.cancelBody}
+          open={open && request.attempt !== "signing" && request.attempt !== "reconciliation_required"}
+        />
       </div>
     </AppLayout>
   );

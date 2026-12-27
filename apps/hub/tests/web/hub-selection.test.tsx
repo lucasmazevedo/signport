@@ -99,6 +99,7 @@ beforeEach(() => {
   vi.spyOn(window, "postMessage").mockImplementation((message: unknown) => {
     host.listener({ data: message } as MessageEvent);
   });
+  // biome-ignore lint/suspicious/noDocumentCookie: the code under test reads document.cookie, and jsdom has no Cookie Store
   document.cookie = "XSRF-TOKEN=synthetic%3Dtoken";
   shared = {
     surface: "app",
@@ -122,8 +123,6 @@ const shown = () => screen.getByTestId("selection-result").textContent;
 const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 20))));
 
 async function choose() {
-  await settle();
-  fireEvent.click(button("Verificar conexão"));
   await settle();
   fireEvent.click(button("Selecionar certificado"));
   await settle();
@@ -182,7 +181,8 @@ describe("certificate selection against the Hub routes", () => {
   it("shows an earlier acceptance and asks for nothing new", async () => {
     const calls = hub({ state: "accepted" });
     page(true);
-    await choose();
+    await settle();
+    expect(screen.queryByRole("button", { name: "Selecionar certificado" })).toBeNull();
     expect(shown()).toContain("Nada foi assinado");
     expect(calls).toHaveLength(1);
     expect(host.operations).toEqual(["detect"]);

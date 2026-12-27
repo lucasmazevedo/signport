@@ -169,7 +169,7 @@ export function CredentialsPanel({
                           </p>
                           <p className="text-xs text-ink-muted">{t.console.creds.revokeBody}</p>
                           <div className="flex gap-2">
-                            {/* biome-ignore lint/a11y/noAutofocus: the confirmation opens on the safe choice */}
+                            {/* The confirmation opens on the safe choice. */}
                             <Button autoFocus variant="secondary" onClick={() => setConfirming(null)}>
                               {t.console.creds.keep}
                             </Button>

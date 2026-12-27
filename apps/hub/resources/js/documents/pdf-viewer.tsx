@@ -18,10 +18,13 @@ export function PdfViewer({
   previewHref,
   downloadHref,
   name,
+  toolbarDownload = true,
 }: {
   previewHref: string;
   downloadHref: string;
   name: string;
+  /** False where the page offers the same file as its main action. */
+  toolbarDownload?: boolean;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -238,13 +241,15 @@ export function PdfViewer({
           <span className="hidden sm:inline">{t.documents.viewer.fitWidth}</span>
           <span className="sr-only sm:hidden">{t.documents.viewer.fitWidth}</span>
         </Button>
-        <Button asChild variant="ghost" className="ml-auto h-9 px-2.5">
-          <a href={downloadHref}>
-            <Download aria-hidden className="size-4" />
-            <span className="hidden sm:inline">{t.documents.viewer.download}</span>
-            <span className="sr-only sm:hidden">{t.documents.viewer.download}</span>
-          </a>
-        </Button>
+        {toolbarDownload ? (
+          <Button asChild variant="ghost" className="ml-auto h-9 px-2.5">
+            <a href={downloadHref}>
+              <Download aria-hidden className="size-4" />
+              <span className="hidden sm:inline">{t.documents.viewer.download}</span>
+              <span className="sr-only sm:hidden">{t.documents.viewer.download}</span>
+            </a>
+          </Button>
+        ) : null}
       </div>
       <div ref={frame} className="relative max-h-[75vh] min-h-72 overflow-auto bg-ink/5 p-3 sm:p-4">
         {state.status === "loading" ? (

@@ -13,6 +13,7 @@ use App\Domain\LocalAuthorization\AttemptSigner;
 use App\Domain\Tenancy\Actor;
 use App\Http\Middleware\RequireSession;
 use Illuminate\Contracts\View\View;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
@@ -25,12 +26,17 @@ final readonly class ConsentController
 {
     public function __construct(private Consents $consents, private Documents $documents, private AttemptSigner $signers) {}
 
-    public function show(Request $request, string $attempt): View
+    public function show(Request $request, string $attempt): View|RedirectResponse
     {
         $actor = $this->actor($request, $attempt);
         $data = ['attempt' => $attempt, 'request' => $this->signingRequest($request, $attempt), 'token' => $request->session()->token()];
-        if ($this->consents->status($actor, $attempt) === 'awaiting_signature') {
+        $status = $this->consents->status($actor, $attempt);
+        if ($status === 'awaiting_signature') {
             return view('consent-recorded', $data);
+        }
+        // Signed, cancelled or ended since this page was opened: there is nothing left to consent to here.
+        if ($status !== 'awaiting_consent') {
+            return redirect("/attempts/$attempt", 303);
         }
         $manifest = $this->consents->preview($actor, $attempt);
 
@@ -48,7 +54,8 @@ final readonly class ConsentController
         ]);
     }
 
-    public function store(Request $request, string $attempt): View
+    /** Post, redirect, get: reloading the page that follows never posts the consent a second time. */
+    public function store(Request $request, string $attempt): RedirectResponse
     {
         $shown = $request->request->all()['manifest_sha256'] ?? null;
         if (! is_string($shown) || preg_match('/\A[0-9a-f]{64}\z/', $shown) !== 1) {
@@ -56,8 +63,7 @@ final readonly class ConsentController
         }
         $this->consents->record($this->actor($request, $attempt), $attempt, $shown);
 
-        return view('consent-recorded', ['attempt' => $attempt, 'request' => $this->signingRequest($request, $attempt),
-            'token' => $request->session()->token()]);
+        return redirect("/consent/$attempt", 303);
     }
 
     public function withdraw(Request $request, string $attempt): View
