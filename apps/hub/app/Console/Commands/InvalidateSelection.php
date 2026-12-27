@@ -22,7 +22,7 @@ final class InvalidateSelection extends OperatorCommand
         $request = (string) $this->argument('request');
         $name = $this->option('reason');
         $reason = is_string($name) ? SelectionInvalidationReason::tryFrom($name) : null;
-        if ($reason === null) {
+        if ($reason === null || $reason->isSystem()) {
             $this->error('unknown reason');
 
             return self::FAILURE;

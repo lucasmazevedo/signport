@@ -147,5 +147,14 @@ Decision of the maintainer for the stage 4 plan: the worker cannot authenticate 
 
 Nothing else in this ADR changes. Details and the negative tests are in `docs/plans/P3-D4-extension-integration-handoff.md` §3.
 
+## Amendment 27/12/2026: the signer withdraws their own selection (maintainer decision)
+
+Until now only an operator withdrew a selection, so a signer whose page had lost the certificate, after a reload or after an attempt ended, could not go on. The bound signer may now withdraw the accepted selection of their own open request from the signer page (`POST /assinaturas/{signing}/selecao/retirada`, session and CSRF, development and testing like the other selection routes), naming its `jti`.
+
+- Only the bound signer with an active membership; for anyone else, another tenant included, the request does not exist.
+- One transaction under the request lock that issuance, acceptance and attempt start use. With an attempt not yet ended it is refused and the selection stays.
+- The record is marked `revoked` with `signer_withdrawn`; it and its receipt are kept, and one `selection.invalidated` event names the person. An operator cannot claim that reason.
+- Repeating it changes and records nothing, and a late repetition never withdraws a newer selection. The signer then selects again under a new authorization.
+
 ## Validation evidence
 None yet. Design review only; no test, run or physical evidence is claimed.

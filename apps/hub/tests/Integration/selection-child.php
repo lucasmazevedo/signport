@@ -20,7 +20,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\DB;
 
 // One ledger action in its own process and database session, so that two of them really compete.
-// usage: selection-child.php <issue|accept|accept-keyed|invalidate> <user> <request> [jti]
+// usage: selection-child.php <issue|accept|accept-keyed|invalidate|withdraw> <user> <request> [jti]
 require dirname(__DIR__, 2).'/vendor/autoload.php';
 
 /** @var Application $app */
@@ -36,6 +36,8 @@ try {
         $answer = $ledger->issue($user, $request, static fn (SelectionBinding $binding): string => $binding->jti);
     } elseif ($action === 'invalidate') {
         $answer = $app->make(SelectionInvalidation::class)->invalidate($request, SelectionInvalidationReason::Security);
+    } elseif ($action === 'withdraw') {
+        $answer = $app->make(SelectionInvalidation::class)->withdraw($user, $request, $argv[4]);
     } else {
         $ledger->accept($user, $request, $argv[4], static fn (SelectionBinding $binding): bool => DB::table('selection_receipts')->insert([
             'jti' => $binding->jti, 'tenant_id' => $binding->tenantId, 'signing_request_id' => $binding->requestId,

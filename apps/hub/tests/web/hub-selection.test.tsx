@@ -285,3 +285,45 @@ describe("attempt, authorization and signature against the Hub routes", () => {
     await expect(routes.signing?.submit(ATTEMPT, signature, signal)).rejects.toThrow();
   });
 });
+
+describe("withdrawal against the Hub routes", () => {
+  const JTI = "0190a000-0000-7000-8000-0000000000cc";
+  const signal = () => new AbortController().signal;
+  const serve = (replies: [number, unknown][]) => {
+    const calls: [string, string, unknown][] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push([init.method ?? "GET", url, init.body]);
+      const [status, body] = replies.shift() ?? [500, {}];
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    });
+    return calls;
+  };
+  const accepted: [number, unknown] = [200, { state: "accepted", jti: JTI }];
+  const outcome = (routes: ReturnType<typeof hubSelection>) => routes.withdraw?.(ID, signal()).catch(() => "unknown");
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names the selection the page was shown, not whatever is current at the click", async () => {
+    const calls = serve([accepted, [200, { state: "clear" }]]);
+    const routes = hubSelection(window, "/shown");
+    expect(await routes.recover?.(ID, signal())).toBe("accepted");
+    expect(await outcome(routes)).toBe("clear");
+    expect(calls[1]).toStrictEqual(["POST", `/shown${PATH}/retirada`, JSON.stringify({ jti: JTI })]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("sends nothing when the page was shown no accepted selection", async () => {
+    const calls = serve([]);
+    expect(await outcome(hubSelection(window, "/none"))).toBe("refused");
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each<[number, string]>([
+    [409, "refused"],
+    [500, "unknown"],
+  ])("reads status %i of the withdrawal as %s", async (status, expected) => {
+    serve([accepted, [status, {}]]);
+    const routes = hubSelection(window, `/s${status}`);
+    await routes.recover?.(ID, signal());
+    expect(await outcome(routes)).toBe(expected);
+  });
+});

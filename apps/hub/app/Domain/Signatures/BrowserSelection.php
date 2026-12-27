@@ -16,6 +16,7 @@ use App\Domain\Installation\OperatingMode;
 use App\Domain\Tenancy\TenantContext;
 use App\Infrastructure\Cryptography\Jws\Es256PrivateKey;
 use App\Infrastructure\Cryptography\Jws\SelectionJwsSigner;
+use App\Infrastructure\Database\Row;
 use App\Infrastructure\Engine\CertificateInspector;
 use App\Infrastructure\Engine\CertificateRefused;
 use Illuminate\Contracts\Config\Repository;
@@ -38,6 +39,7 @@ final readonly class BrowserSelection
         private SelectionJwsSigner $signer,
         private CertificateInspector $inspector,
         private AuditRecorder $audit,
+        private SelectionInvalidation $invalidation,
     ) {}
 
     /**
@@ -74,6 +76,28 @@ final readonly class BrowserSelection
     public function accepted(string $userId, string $requestId): bool
     {
         return $this->ledger()->accepted($userId, $requestId);
+    }
+
+    /**
+     * The jti of the accepted selection, for its own signer: what a withdrawal names.
+     *
+     * @throws DomainRefused
+     */
+    public function acceptedJti(string $userId, string $requestId): ?string
+    {
+        if (! $this->ledger()->accepted($userId, $requestId)) {
+            return null;
+        }
+        $found = $this->database->selectOne("SELECT jti FROM selection_authorizations WHERE signing_request_id = ? AND status = 'accepted'", [$requestId]);
+
+        return $found === null ? null : Row::of($found)->string('jti');
+    }
+
+    /** @throws DomainRefused */
+    public function withdraw(string $userId, string $requestId, string $jti): void
+    {
+        self::requireOpen($this->configuration, $this->operatingMode);
+        $this->invalidation->withdraw($userId, $requestId, $jti);
     }
 
     /**
