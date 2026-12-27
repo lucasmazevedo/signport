@@ -3,6 +3,10 @@
 const mode = process.argv[2];
 const beat = (snapshot) => process.send({ type: "heartbeat", snapshot });
 const base = { browser: "chrome", scenario: "s", operation: null, elapsedMs: 0, limitMs: null, remainingMs: null };
+// Nothing here outlives its parent. A run killed from outside (a mutant past its time) used to leave the spinning
+// stand-in consuming a processor for days: a blocked loop hears nothing, so its spin has an end of its own.
+const spinLimitMs = Number(process.argv[3] ?? 60_000);
+process.on("disconnect", () => process.exit(1));
 if (mode === "finish") {
   beat(base);
   process.send({ type: "progress", line: "[Chrome] hello" });
@@ -11,7 +15,9 @@ if (mode === "finish") {
   beat(base);
   // A synchronous spin: no timer, no message, nothing an in-process timeout could interrupt.
   setTimeout(() => {
-    for (;;);
+    const end = Date.now() + spinLimitMs;
+    while (Date.now() < end);
+    process.exit(1);
   }, 50);
 } else if (mode === "overrun") {
   // The beats go on, the same operation is reported far past its own bound: the bound did not act.
