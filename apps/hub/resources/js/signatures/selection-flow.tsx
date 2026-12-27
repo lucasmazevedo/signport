@@ -40,6 +40,8 @@ export type LabSelectionDependencies = {
   /** Starts the attempt with the certificate just accepted (ADR-0023). */
   start?: (requestId: string, material: SelectionMaterial, signal: AbortSignal) => Promise<"started" | "refused">;
   signing?: SigningDependencies;
+  /** The signer withdraws the accepted selection, to select again. "refused": an attempt is under way. */
+  withdraw?: (requestId: string, signal: AbortSignal) => Promise<"clear" | "refused">;
 };
 
 export type SigningDependencies = {
@@ -121,6 +123,8 @@ export function LabSelectionPanel({
   const [material, setMaterial] = useState<SelectionMaterial | null>(null);
   const [start, setStart] = useState<Start>("ready");
   const starting = useRef<AbortController | null>(null);
+  const [withdrawal, setWithdrawal] = useState<"ready" | "withdrawing" | "refused" | "failed">("ready");
+  const withdrawing = useRef<AbortController | null>(null);
   // Set while the service may hold a selection: only its definite refusal or "clear" releases it. Nothing is sent again.
   const handed = useRef(lab.recover !== undefined);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -131,6 +135,7 @@ export function LabSelectionPanel({
       active.current = null;
       run?.abort();
       starting.current?.abort();
+      withdrawing.current?.abort();
     },
     [],
   );
@@ -191,7 +196,7 @@ export function LabSelectionPanel({
   };
 
   const prepare = async () => {
-    if (!lab.start || !material || starting.current) return;
+    if (!lab.start || !material || starting.current || withdrawing.current) return;
     const run = new AbortController();
     starting.current = run;
     setStart("starting");
@@ -208,6 +213,30 @@ export function LabSelectionPanel({
     setStart(next);
     // A lost answer may hide an attempt that exists: the page asks again for what the service has.
     if (next !== "refused") onStarted?.();
+  };
+
+  const withdraw = async () => {
+    if (!lab.withdraw || withdrawing.current || starting.current) return;
+    const run = new AbortController();
+    withdrawing.current = run;
+    setWithdrawal("withdrawing");
+    let next: "clear" | "refused" | "failed";
+    try {
+      next = await bounded(run.signal, HUB_TIMEOUT_MS, async (signal) =>
+        lab.withdraw ? lab.withdraw(requestId, signal) : "refused",
+      );
+    } catch {
+      next = "failed";
+    }
+    if (run.signal.aborted) return;
+    withdrawing.current = null;
+    if (next !== "clear") return setWithdrawal(next);
+    // As a first visit: nothing held, nothing handed over.
+    handed.current = false;
+    setMaterial(null);
+    setStart("ready");
+    setWithdrawal("ready");
+    setPhase("idle");
   };
 
   const cancel = () => {
@@ -274,6 +303,21 @@ export function LabSelectionPanel({
             ) : (
               <p className="mt-2 text-ink-muted">{d.notHeld}</p>
             )
+          ) : null}
+          {lab.withdraw && phase === "accepted" && start !== "starting" && start !== "started" ? (
+            <div className="mt-3">
+              <Button
+                variant="ghost"
+                className="aria-disabled:opacity-60"
+                aria-disabled={withdrawal === "withdrawing"}
+                onClick={withdraw}
+              >
+                {d.withdraw}
+              </Button>
+              <p aria-live="polite" data-testid="withdrawal-result" className="mt-2">
+                {withdrawal === "ready" ? "" : d.withdrawal[withdrawal]}
+              </p>
+            </div>
           ) : null}
         </section>
       ) : null}

@@ -337,7 +337,13 @@ export const t = {
           failed: "Não sabemos se a preparação começou. Você pode tentar de novo.",
         },
         notHeld:
-          "O certificado foi recebido em outra visita e não é guardado por esta página. Não é possível preparar a assinatura daqui.",
+          "O certificado foi recebido em outra visita e não é guardado por esta página. Para preparar a assinatura, retire a seleção e selecione de novo.",
+        withdraw: "Retirar a seleção",
+        withdrawal: {
+          withdrawing: "Retirando a seleção…",
+          refused: "Há uma tentativa em andamento. A seleção não pode ser retirada agora.",
+          failed: "Não sabemos se a seleção foi retirada. Você pode tentar de novo.",
+        },
       },
       signing: {
         title: "Assinar no seu computador",

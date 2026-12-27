@@ -25,6 +25,8 @@ Route::middleware(['signport.surface:app', 'signport.session', 'signport.web', '
         // The signing selection (ADR-0022): development and testing, and only when switched on.
         Route::get('/assinaturas/{signing}/selecao', [SelectionController::class, 'state'])->middleware('signport.browser-selection');
         Route::post('/assinaturas/{signing}/selecao', [SelectionController::class, 'authorize'])->middleware(['signport.browser-selection', 'signport.gate:issue']);
+        // Only reduces trust, so no operating gate.
+        Route::post('/assinaturas/{signing}/selecao/retirada', [SelectionController::class, 'withdraw'])->middleware('signport.browser-selection');
         Route::post('/assinaturas/{signing}/selecao/certificado', [SelectionController::class, 'receive'])->middleware(['signport.browser-selection', 'signport.gate:issue']);
         Route::post('/documentos/{document}/versoes/{number}/assinatura', [SignaturesController::class, 'store'])->whereNumber('number');
         Route::get('/documentos/{document}/versoes/{number}/convite', [SentRequestsController::class, 'create'])->whereNumber('number');

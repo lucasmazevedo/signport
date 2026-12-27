@@ -463,6 +463,54 @@ it('invalidates once when two operators and a receipt compete', function (): voi
         ->and(DB::table('selection_receipts')->count())->toBe($answers[2] === 'ok accepted' ? 1 : 0);
 });
 
+it('finds the request only for its bound signer in an active membership', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    $withdraw = fn (string $user, string $request) => srvRefusal(fn () => app(SelectionInvalidation::class)->withdraw($user, $request, $jti));
+
+    // Another active member of the same workspace is not the signer either.
+    $colleague = Domain::user('colleague@example.test');
+    Domain::member($this->a->tenant, $colleague);
+
+    expect($withdraw($colleague, $this->request))->toBe(Refusal::NotFound)
+        ->and($withdraw($this->b->user, $this->request))->not->toBeNull()
+        ->and($withdraw($this->a->user, $this->b->request()))->toBe(Refusal::NotFound)
+        ->and(srvStatus($jti))->toBe('accepted')
+        ->and($withdraw($this->a->user, $this->request))->toBeNull()
+        ->and(srvStatus($jti))->toBe('revoked');
+});
+
+it('keeps the selection of a request with an attempt under way', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    expect(srvStarts($this->a, $this->request))->toBeNull()
+        ->and(srvRefusal(fn () => app(SelectionInvalidation::class)->withdraw($this->a->user, $this->request, $jti)))->toBe(Refusal::Conflict)
+        ->and(srvStatus($jti))->toBe('accepted');
+});
+
+it('withdraws once when the signer asks twice at once', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    $this->other = Postgres::connect();
+    $this->other->exec("BEGIN; SELECT 1 FROM signing_requests WHERE id = '{$this->request}' FOR UPDATE");
+    $child = fn (): Child => $this->hub->child([], base_path('tests/Integration/selection-child.php'), 'withdraw', $this->a->user, $this->request, $jti);
+    $processes = [$child(), $child()];
+    srvWaiting(2);
+    $this->other->exec('COMMIT');
+    $answers = array_map(static fn (Child $process): string => $process->line(), $processes);
+    sort($answers);
+
+    expect($answers)->toBe(['ok 0', 'ok 1'])
+        ->and(DB::table('audit_events')->where('event_type', 'selection.invalidated')->count())->toBe(1);
+});
+
+it('does not let an operator claim a reason the Hub records by itself', function (string $reason): void {
+    $jti = srvIssue($this->a, $this->request);
+
+    $this->artisan('signport:selection:invalidate', ['request' => $this->request, '--reason' => $reason, '--force' => true])->assertFailed();
+    expect(srvStatus($jti))->toBe('pending');
+})->with(['key_revoked', 'signer_withdrawn']);
+
 it('orders a key revocation after a receipt already being decided, and before the next one', function (): void {
     $jti = srvIssue($this->a, $this->request);
     $second = $this->a->request();

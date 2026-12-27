@@ -285,3 +285,40 @@ describe("attempt, authorization and signature against the Hub routes", () => {
     await expect(routes.signing?.submit(ATTEMPT, signature, signal)).rejects.toThrow();
   });
 });
+
+describe("withdrawal against the Hub routes", () => {
+  const JTI = "0190a000-0000-7000-8000-0000000000cc";
+  const run = async (replies: [number, unknown][]) => {
+    const calls: [string, string, unknown][] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push([init.method ?? "GET", url, init.body]);
+      const [status, body] = replies.shift() ?? [500, {}];
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    });
+    const outcome = await hubSelection(window, "")
+      .withdraw?.(ID, new AbortController().signal)
+      .catch(() => "unknown");
+    vi.unstubAllGlobals();
+    return { outcome, calls };
+  };
+  const accepted: [number, unknown] = [200, { state: "accepted", jti: JTI }];
+
+  it("names the accepted selection it withdraws", async () => {
+    const { outcome, calls } = await run([accepted, [200, { state: "clear" }]]);
+    expect(outcome).toBe("clear");
+    expect(calls[1]).toStrictEqual(["POST", `${PATH}/retirada`, JSON.stringify({ jti: JTI })]);
+  });
+
+  it("sends nothing when there is nothing to withdraw", async () => {
+    const { outcome, calls } = await run([[200, { state: "clear" }]]);
+    expect(outcome).toBe("clear");
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each<[number, string]>([
+    [409, "refused"],
+    [500, "unknown"],
+  ])("reads status %i of the withdrawal as %s", async (status, expected) => {
+    expect((await run([accepted, [status, {}]])).outcome).toBe(expected);
+  });
+});

@@ -464,6 +464,64 @@ describe("laboratory certificate selection", () => {
   });
 });
 
+describe("withdrawal by the signer", () => {
+  type Withdraw = NonNullable<LabSelectionDependencies["withdraw"]>;
+  const open = async (withdraw: Withdraw, request = row()) => {
+    const lab = laboratory({}, async () => "accepted");
+    render(
+      <LabSigningSelection.Provider
+        value={{ window: lab.target, authorize: lab.authorize, recover: async () => "accepted", withdraw }}
+      >
+        <Show request={request} timeline={[]} />
+      </LabSigningSelection.Provider>,
+    );
+    await flush();
+    return lab;
+  };
+
+  it("lets a reloaded page withdraw the selection and select again", async () => {
+    const withdraw = vi.fn<Withdraw>(async () => "clear");
+    const lab = await open(withdraw);
+    expect(withdraw).not.toHaveBeenCalled();
+    fireEvent.click(button("Retirar a seleção"));
+    await flush();
+    expect(withdraw).toHaveBeenCalledWith(row().id, expect.any(AbortSignal));
+    expect(screen.queryByRole("button", { name: "Retirar a seleção" })).toBeNull();
+    await toSelecting(lab);
+    expect(lab.authorize).toHaveBeenCalledTimes(1);
+    await answer(lab);
+    expect(lab.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["an attempt is under way", async () => "refused" as const, "Há uma tentativa em andamento"],
+    ["the answer is lost", async () => Promise.reject(new Error("lost")), "Não sabemos se a seleção foi retirada"],
+  ])("keeps the selection closed when %s", async (_, outcome, message) => {
+    await open(outcome);
+    fireEvent.click(button("Retirar a seleção"));
+    await flush();
+    expect(screen.getByTestId("withdrawal-result").textContent).toContain(message);
+    expect(button("Retirar a seleção")).toBeTruthy();
+  });
+
+  it("asks once while the answer is pending", async () => {
+    const withdraw = vi.fn<Withdraw>(() => new Promise(() => {}));
+    await open(withdraw);
+    fireEvent.click(button("Retirar a seleção"));
+    fireEvent.click(button("Retirar a seleção"));
+    await flush();
+    expect(withdraw).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["failed", "cancelled", "expired"])("offers the selection again after a %s attempt", async (attempt) => {
+    await open(
+      vi.fn<Withdraw>(async () => "clear"),
+      row({ attempt, attemptId: "0190a000-0000-7000-8000-0000000000ab" }),
+    );
+    expect(button("Retirar a seleção")).toBeTruthy();
+  });
+});
+
 describe("preparation after the selection", () => {
   const withStart = (start: NonNullable<LabSelectionDependencies["start"]>) => {
     const lab = laboratory();

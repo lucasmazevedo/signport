@@ -106,6 +106,17 @@ export function hubSelection(window: BridgeWindow, base: string): LabSelectionDe
       const state = await field(await call("GET", path(requestId), signal), "state");
       return state === "accepted" || state === "clear" ? state : "uncertain";
     },
+    async withdraw(requestId, signal) {
+      const current = await call("GET", path(requestId), signal);
+      const payload = current.status === 200 ? ((await current.json()) as Record<string, unknown> | null) : null;
+      if (payload?.state === "clear") return "clear";
+      const jti = payload?.jti;
+      if (typeof jti !== "string") throw new Error("unknown");
+      const reply = await call("POST", `${path(requestId)}/retirada`, signal, JSON.stringify({ jti }));
+      if (reply.status === 409) return "refused";
+      if ((await field(reply, "state")) === "clear") return "clear";
+      throw new Error("unknown");
+    },
     async authorize(requestId, signal): Promise<SelectionGrant> {
       const response = await call("POST", path(requestId), signal);
       if (response.status !== 200) throw new Error("no authorization");

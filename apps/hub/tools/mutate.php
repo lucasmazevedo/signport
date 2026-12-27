@@ -857,6 +857,10 @@ $mutations = array_merge($mutations, [
     [$selectionKeys, 'AND NEW.revocation_reason IS NOT NULL AND NEW.settled_at', 'AND NEW.settled_at', $revocationTests],
     [$selectionKeys, ' AND NEW.settled_at IS NOT DISTINCT FROM OLD.settled_at THEN', ' THEN', $revocationTests],
     [$selectionKeys, 'IF EXISTS (SELECT 1 FROM public.signing_attempts', 'IF false AND EXISTS (SELECT 1 FROM public.signing_attempts', $revocationTests],
+    // The signer's own withdrawal.
+    [$invalidation, 'AND signer_membership_id = ? FOR NO KEY UPDATE', 'AND (signer_membership_id = ? OR true) FOR NO KEY UPDATE', $revocationTests],
+    [$invalidation, '$userId === null ? ActorType::Operator : ActorType::User', 'ActorType::Operator', ['tests/Integration/SelectionHttpTest.php']],
+    ['app/Console/Commands/InvalidateSelection.php', ' || $reason->isSystem()', '', $revocationTests],
     // The signer's page: attempt start, signature receipt and what a key revocation takes with it (ADR-0023).
     [$administration, "            \$this->selections->ofKey(\$kid);\n", '', $signingTests],
     [$administration, "            \$this->keyring->removePrivateKey(\$kid);\n            // After the private key: withdrawing waits on row locks, and its failure must not leave the file behind.\n            \$this->selections->ofKey(\$kid);", "            \$this->selections->ofKey(\$kid);\n            \$this->keyring->removePrivateKey(\$kid);", $signingTests],
