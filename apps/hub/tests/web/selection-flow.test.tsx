@@ -494,7 +494,7 @@ describe("withdrawal by the signer", () => {
   });
 
   it.each([
-    ["an attempt is under way", async () => "refused" as const, "Há uma tentativa em andamento"],
+    ["an attempt is under way", async () => "refused" as const, "tentativa ainda não encerrada"],
     ["the answer is lost", async () => Promise.reject(new Error("lost")), "Não sabemos se a seleção foi retirada"],
   ])("keeps the selection closed when %s", async (_, outcome, message) => {
     await open(outcome);

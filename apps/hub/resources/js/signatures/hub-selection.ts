@@ -43,6 +43,10 @@ async function field(response: Response, name: string): Promise<unknown> {
   return typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)[name] : undefined;
 }
 
+// The accepted selection each request was last shown with: what a withdrawal names, so that a click on an old page
+// never withdraws a selection made since. It holds an identifier only and is gone with the page.
+const shownSelections = new Map<string, string>();
+
 export function hubSelection(window: BridgeWindow, base: string): LabSelectionDependencies {
   const path = (requestId: string) => `${base}/assinaturas/${encodeURIComponent(requestId)}/selecao`;
   // The routes of ADR-0023 are the API's, on the same origin and session, outside the App's base path.
@@ -103,15 +107,16 @@ export function hubSelection(window: BridgeWindow, base: string): LabSelectionDe
       },
     },
     async recover(requestId, signal) {
-      const state = await field(await call("GET", path(requestId), signal), "state");
+      const current = await call("GET", path(requestId), signal);
+      const payload = current.status === 200 ? ((await current.json()) as Record<string, unknown> | null) : null;
+      const state = payload?.state;
+      if (state === "accepted" && typeof payload?.jti === "string") shownSelections.set(path(requestId), payload.jti);
       return state === "accepted" || state === "clear" ? state : "uncertain";
     },
     async withdraw(requestId, signal) {
-      const current = await call("GET", path(requestId), signal);
-      const payload = current.status === 200 ? ((await current.json()) as Record<string, unknown> | null) : null;
-      if (payload?.state === "clear") return "clear";
-      const jti = payload?.jti;
-      if (typeof jti !== "string") throw new Error("unknown");
+      const jti = shownSelections.get(path(requestId));
+      // Nothing was shown as accepted here: there is nothing this page may name.
+      if (jti === undefined) return "refused";
       const reply = await call("POST", `${path(requestId)}/retirada`, signal, JSON.stringify({ jti }));
       if (reply.status === 409) return "refused";
       if ((await field(reply, "state")) === "clear") return "clear";
@@ -133,6 +138,7 @@ export function hubSelection(window: BridgeWindow, base: string): LabSelectionDe
             submission,
             JSON.stringify({ jti, ...material }),
           );
+          if (reply.status === 200) shownSelections.set(path(requestId), jti);
           // Only these two are definite. Anything else may or may not have been recorded.
           if (reply.status === 422) return "refused";
           if ((await field(reply, "state")) === "accepted") return "accepted";

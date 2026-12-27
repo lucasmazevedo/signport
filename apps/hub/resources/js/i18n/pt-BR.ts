@@ -341,7 +341,8 @@ export const t = {
         withdraw: "Retirar a seleção",
         withdrawal: {
           withdrawing: "Retirando a seleção…",
-          refused: "Há uma tentativa em andamento. A seleção não pode ser retirada agora.",
+          refused:
+            "A seleção não pode ser retirada agora: ela mudou ou há uma tentativa ainda não encerrada. Recarregue a página e tente de novo em alguns minutos.",
           failed: "Não sabemos se a seleção foi retirada. Você pode tentar de novo.",
         },
       },

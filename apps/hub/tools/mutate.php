@@ -858,6 +858,7 @@ $mutations = array_merge($mutations, [
     [$selectionKeys, ' AND NEW.settled_at IS NOT DISTINCT FROM OLD.settled_at THEN', ' THEN', $revocationTests],
     [$selectionKeys, 'IF EXISTS (SELECT 1 FROM public.signing_attempts', 'IF false AND EXISTS (SELECT 1 FROM public.signing_attempts', $revocationTests],
     // The signer's own withdrawal.
+    [$invalidation, "if (\$status !== 'open') {", 'if (false) {', $revocationTests],
     [$invalidation, 'AND signer_membership_id = ? FOR NO KEY UPDATE', 'AND (signer_membership_id = ? OR true) FOR NO KEY UPDATE', $revocationTests],
     [$invalidation, '$userId === null ? ActorType::Operator : ActorType::User', 'ActorType::Operator', ['tests/Integration/SelectionHttpTest.php']],
     ['app/Console/Commands/InvalidateSelection.php', ' || $reason->isSystem()', '', $revocationTests],

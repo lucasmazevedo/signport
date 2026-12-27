@@ -473,7 +473,7 @@ it('finds the request only for its bound signer in an active membership', functi
     Domain::member($this->a->tenant, $colleague);
 
     expect($withdraw($colleague, $this->request))->toBe(Refusal::NotFound)
-        ->and($withdraw($this->b->user, $this->request))->not->toBeNull()
+        ->and($withdraw($this->b->user, $this->request))->toBe(Refusal::NotFound)
         ->and($withdraw($this->a->user, $this->b->request()))->toBe(Refusal::NotFound)
         ->and(srvStatus($jti))->toBe('accepted')
         ->and($withdraw($this->a->user, $this->request))->toBeNull()
@@ -502,6 +502,29 @@ it('withdraws once when the signer asks twice at once', function (): void {
 
     expect($answers)->toBe(['ok 0', 'ok 1'])
         ->and(DB::table('audit_events')->where('event_type', 'selection.invalidated')->count())->toBe(1);
+});
+
+it('leaves the selection of a request that ended as it was', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    DB::update("UPDATE signing_requests SET status = 'cancelled' WHERE id = ?", [$this->request]);
+
+    expect(srvRefusal(fn () => app(SelectionInvalidation::class)->withdraw($this->a->user, $this->request, $jti)))->toBe(Refusal::Conflict)
+        ->and(srvStatus($jti))->toBe('accepted');
+});
+
+it('decides a withdrawal and a receipt of the same selection one after the other', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    $this->other = Postgres::connect();
+    $this->other->exec("BEGIN; SELECT 1 FROM signing_requests WHERE id = '{$this->request}' FOR UPDATE");
+    $child = fn (string $action): Child => $this->hub->child([], base_path('tests/Integration/selection-child.php'), $action, $this->a->user, $this->request, $jti);
+    $processes = [$child('withdraw'), $child('accept-keyed')];
+    srvWaiting(2);
+    $this->other->exec('COMMIT');
+    [$withdrawn, $received] = array_map(static fn (Child $process): string => $process->line(), $processes);
+
+    // Whatever the order, nothing stays accepted behind a withdrawal that was reported.
+    expect($withdrawn)->toBe('ok 1')->and($received)->toBeIn(['ok accepted', 'refused conflict'])->and(srvStatus($jti))->toBe('revoked');
 });
 
 it('does not let an operator claim a reason the Hub records by itself', function (string $reason): void {

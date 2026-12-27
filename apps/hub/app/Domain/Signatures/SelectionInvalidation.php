@@ -78,10 +78,14 @@ final readonly class SelectionInvalidation
                 $tenantId = Row::of($this->database->selectOne('SELECT tenant_id FROM signing_requests WHERE id = ?', [$requestId])
                     ?? throw DomainRefused::notFound())->string('tenant_id');
                 $membership = $this->tenancy->requireActiveMembership(new Actor($tenantId, $userId));
-                $this->database->selectOne(
-                    'SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? AND signer_membership_id = ? FOR NO KEY UPDATE',
+                $status = Row::of($this->database->selectOne(
+                    'SELECT status FROM signing_requests WHERE tenant_id = ? AND id = ? AND signer_membership_id = ? FOR NO KEY UPDATE',
                     [$tenantId, $requestId, $membership->id],
-                ) ?? throw DomainRefused::notFound();
+                ) ?? throw DomainRefused::notFound())->string('status');
+                // The record of an ended request stays as it ended; an operator may still withdraw it.
+                if ($status !== 'open') {
+                    throw DomainRefused::conflict('the signing request is not open');
+                }
             }
             $running = $this->database->selectOne(
                 "SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND signing_request_id = ? AND status NOT IN ('failed', 'cancelled', 'expired')",
