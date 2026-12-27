@@ -44,11 +44,13 @@ function Load-State {
 # Paths given to .NET use "/": it does not translate "\" outside Windows.
 function Save-State { param($s) Write-Utf8 $stateFile ($s | ConvertTo-Json) }
 # A clone made before .gitattributes keeps CRLF in files Git has not rewritten since, and a Linux shell cannot run
-# them. Only called on a clean clone, so checking a file out again loses nothing.
+# them. Only a file whose sole difference is the line ending is checked out again, so no change is lost.
 function Repair-ShellScripts {
     foreach ($name in & git -C $root ls-files '*.sh') {
         $path = Join-Path $root $name
         if ([System.IO.File]::ReadAllText($path).Contains("`r")) {
+            & git -c core.safecrlf=false -C $root diff --quiet --ignore-cr-at-eol -- $name
+            if ($LASTEXITCODE) { continue }   # a real change stays, and the clean-clone check reports it
             [System.IO.File]::Delete($path)
             Native git -C $root checkout -q -- $name
             Write-Output "line endings restored: $name"
@@ -70,8 +72,8 @@ function Check {
     if (Get-Command git -ErrorAction SilentlyContinue) {
         $sha = & git -C $root rev-parse HEAD
         Write-Output "SHA $sha"
+        Repair-ShellScripts
         if (& git -C $root status --porcelain) { $problems += 'The clone has changes: use a clean one.' }
-        else { Repair-ShellScripts }
     }
     if ($onWindows) {
         if (-not (Test-Path (Join-Path $desktop '.dotnet\dotnet.exe'))) {
