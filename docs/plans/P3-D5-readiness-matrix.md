@@ -5,9 +5,22 @@ Status: survey only. D5 (`signHash` wiring and operational signing) is **not** i
 
 Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks production. "Synthetic" = can be built and tested now with synthetic data only. "External" = needs hardware, a legal or normative decision, or a person outside the code.
 
+## D5-LAB integration (2026-12-27)
+
+This section supersedes the statuses below. Integrated: the `signHash` relay (#132), selection withdrawal (#133), the decision record and matrix (#134), the synthetic acceptance host (#135), the rotation rehearsal and online-consumption guard (#136), a test fix (#137), the laboratory finalization with the real Engine (#138), the Windows laboratory (#139) and two regression tests (#140). `OperationalSigning` stays false and the PKCS#11 allow-list empty.
+
+| Milestone | State | Evidence and what is missing |
+|---|---|---|
+| D5-LAB implementation | integrated in main | development and testing only; none formally accepted |
+| D5-LAB automated validation | partial | targeted CI on main; CI runs the laboratory services on Linux and the certificate handling on Windows. Full Milestone CI (`signing-path`) runs on the SHA that carries this record and its result is not stated here. No automated run covers Docker Desktop, the `Root` store prompts, the native windows, or a signature through a real browser |
+| D5-LAB physical demonstration | not started | one assisted run on Windows 11 following `tools/lab/README.md`, with the evidence of `lab.ps1 collect` |
+| D5-OPERACIONAL | blocked | revocation per instance (decided, not implemented); Windows 11 window, provider and token with a real browser; trust directory audit; H-1 legal validation and enforcement; tamper-evident audit with alerts; KMS or HSM; signed installed binary; explicit authorization |
+
+A D5-LAB result does not conclude D5 and enables nothing.
+
 ## Reconciliation (2026-12-27, main 92292e7c)
 
-This section supersedes the statuses below. Since `ac86b6b3`: the signing routes and their contract (#129, #130), the dispatch on attempt start and the signer pages (#131). Targeted CI `hub` and `integration` passed on main at `92292e7c`. The relay of `signHash` in the extension is in pull request #132, not on main. The synthetic acceptance host does not exist. No signature has crossed browser, Desktop and Engine. Full Milestone CI has not run, nothing ran on hardware, and `OperationalSigning` stays false.
+Superseded by the section above. Since `ac86b6b3`: the signing routes and their contract (#129, #130), the dispatch on attempt start and the signer pages (#131). Targeted CI `hub` and `integration` passed on main at `92292e7c`. The relay of `signHash` in the extension is in pull request #132, not on main. The synthetic acceptance host does not exist. No signature has crossed browser, Desktop and Engine. Full Milestone CI has not run, nothing ran on hardware, and `OperationalSigning` stays false.
 
 ### Controls named by the prerequisites as a gate on the signing relay
 
