@@ -1,6 +1,6 @@
 # P2 D7 — Republication of the ICP-Brasil LPA (17/12/2026), finding F-11
 
-Plan: [`P2-D7-hardware-acceptance.md`](P2-D7-hardware-acceptance.md) §3.6 and §6. Baseline `f2b88d9`. **Decision pending: nothing in this note changes a pin, the Engine, a trust anchor or a gate.** The pinned LPA identity of `docs/references/icp-brasil/sources.json` stays as it was.
+Plan: [`P2-D7-hardware-acceptance.md`](P2-D7-hardware-acceptance.md) §3.6 and §6. Baseline `f2b88d9`. **Nothing in this note changes the Engine, a trust anchor or a gate.** The pins of the republished pair are prepared as §10 records and take effect only when its conditions are met.
 
 ## 1. Result in one paragraph
 
@@ -88,3 +88,9 @@ Candidates, as publicly observed on 17/12/2026 and reported by the maintainer; *
 **Limits that remain:** the temporal interpretation of §4.3 is unresolved (the cycle comes from an unsigned HTML page), the previous bytes are no longer served, and the plain-HTTP transport proves nothing by itself.
 
 **Before any activation, repeat from scratch** on the day: artifact identity (published hashes, fresh download, pinned roots over HTTPS), the Engine's own verdict (signature, signer identity and role, pinned path, revocation from fresh CRLs, `nextUpdate` and the freshness horizon) without any change to the clock or the dates, the applicable policy entry (AD-RB 1.3 file digest and period), and a maintainer review of that evidence. Only then may pins, §3.6 and the Windows prompt be updated, in a separate PR.
+
+## 10. Pins prepared (27/12/2026; not activated)
+
+The pins of `docs/references/icp-brasil/sources.json` and of the hardware note §3.6 are prepared in a draft pull request, ahead of the order of §9, by maintainer decision. Observed on 27/12/2026: both hashes equal the ITI's published ones; the attached content equals the `.der`; the signature verifies to the pinned root with revocation checked; `provision` at the real time refuses the pair with `LPA_DATES_INCOHERENT` only as its reported failure.
+
+It is merged only from 2027-01-01T00:00:00Z, after a fresh download still matches, `provision` with fresh CRLs and no clock change reports `lpa_accepted` true and `lpa_next_update` 2027-04-01T00:00:00+00:00, the maintainer reviews that evidence and it is recorded here.

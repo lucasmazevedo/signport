@@ -213,7 +213,7 @@ Reuses plan [P1-E8](../../plans/P1-E8-real-certificate-interoperability.md) and 
 - Linux (WSL2) at the commit under test, with `curl`, `openssl`, `uv` 0.13.10, Docker Engine, and outbound access to `politicas.icpbrasil.gov.br`, `acraiz.icpbrasil.gov.br`, `repositorio.serpro.gov.br` and the CRL or OCSP points of the holder's chain (the Engine fetches the latter itself).
 - `certificate.json` with a **non-empty** `chainDerB64`: the Engine never fetches issuers (§3.5).
 - **Trust anchors:** AC Raiz v5 and v12 only, pinned by hash in the build. Never add them, or anything else official, to a Windows trust store.
-- **LPA:** `nextUpdate` 01/01/2027. After it, the recorded hashes no longer match the published files and a new cycle has to be reviewed first.
+- **LPA:** `nextUpdate` 01/04/2027; the Engine's freshness horizon admits it from 2027-01-01T00:00:00Z. If the ITI republishes, step 1 fails and the new pair has to be reviewed first.
 - **CRL freshness:** the CRL of the LPA signer's authority lasts about 6 h. Download, provision and sign inside that window; a new attempt needs a new download and a new directory.
 - **Stop on any failure** of a download, a hash, `provision` or `--diagnose`: it is a blocker to report, never a reason to skip a check.
 
