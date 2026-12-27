@@ -12,6 +12,7 @@
 <main>
 <p><a href="/assinaturas">← Minhas assinaturas</a></p>
 <h1>Consentimento registrado</h1>
+<p><a href="/assinaturas/{{ $request }}">Voltar à solicitação para assinar</a></p>
 <p><a href="/consent/{{ $attempt }}/document" target="_blank" rel="noopener">Abrir o PDF consentido</a></p>
 <form method="post" action="/consent/{{ $attempt }}/withdraw">
 <input type="hidden" name="_token" value="{{ $token }}">

@@ -272,7 +272,7 @@ export const t = {
       attempt: {
         preparing: "A assinatura está sendo preparada. Aguarde.",
         awaiting_consent: "Revise o documento e confirme o seu consentimento.",
-        awaiting_signature: "Consentimento registrado. Aguardando o aplicativo SignPort assinar no seu computador.",
+        awaiting_signature: "Consentimento registrado. Falta assinar no seu computador.",
         signing: "A assinatura está em processamento. Não repita a operação.",
         received:
           "O resultado da assinatura foi recebido e aguarda conclusão e validação. O documento ainda não está assinado.",
@@ -329,6 +329,33 @@ export const t = {
         retry: "Consultar novamente",
         uncertain:
           "Não sabemos se o certificado foi recebido. Ele não será enviado de novo; recarregue a página para consultar a solicitação.",
+        prepare: "Preparar assinatura",
+        start: {
+          starting: "Preparando o documento. Aguarde.",
+          started: "Preparação iniciada. Nada foi assinado.",
+          refused: "A preparação foi recusada para esta solicitação.",
+          failed: "Não sabemos se a preparação começou. Você pode tentar de novo.",
+        },
+        notHeld:
+          "O certificado foi recebido em outra visita e não é guardado por esta página. Não é possível preparar a assinatura daqui.",
+      },
+      signing: {
+        title: "Assinar no seu computador",
+        intro:
+          "Ambiente de desenvolvimento: use somente certificado de teste. A confirmação final e o PIN acontecem fora do navegador.",
+        button: "Assinar",
+        resendButton: "Enviar novamente",
+        issuing: "Pedindo a autorização…",
+        signing: "Aguardando a confirmação no aplicativo SignPort.",
+        sending: "Enviando a assinatura. Aguarde.",
+        received: "A assinatura foi recebida e ainda será validada. O documento ainda não está assinado.",
+        resend: "Não sabemos se a assinatura foi recebida. Envie novamente sem recarregar a página.",
+        refused: "O serviço recusou o pedido para esta tentativa.",
+        declined: "A assinatura foi recusada ou fechada no computador.",
+        unavailable: "O aplicativo ou a extensão deste computador ainda não assina neste ambiente.",
+        invalid: "A resposta recebida não é válida e nada foi enviado.",
+        timeout: "Sem resposta no tempo esperado. Nada foi enviado.",
+        failed: "Não foi possível concluir. Nada foi enviado.",
       },
       extension: {
         title: "Conexão com a extensão e o aplicativo",

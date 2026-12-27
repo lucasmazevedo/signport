@@ -5,7 +5,7 @@
 // stay out of Inertia's page props, which the browser keeps in its history, so these calls do not go through the router.
 // Nothing here is logged or stored.
 
-import type { BridgeWindow, SelectionMaterial } from "@/signatures/selection-bridge";
+import type { BridgeWindow, SelectionMaterial, SignInputs } from "@/signatures/selection-bridge";
 import type { LabSelectionDependencies, SelectionGrant } from "@/signatures/selection-flow";
 
 function csrfToken(): string {
@@ -16,8 +16,14 @@ function csrfToken(): string {
 }
 
 /** A redirect (a signed-out session) is never followed: it is no answer. */
-function call(method: "GET" | "POST", url: string, signal: AbortSignal, body?: string): Promise<Response> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+function call(
+  method: "GET" | "POST",
+  url: string,
+  signal: AbortSignal,
+  body?: string,
+  extra: Record<string, string> = {},
+): Promise<Response> {
+  const headers: Record<string, string> = { Accept: "application/json", ...extra };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method === "POST") headers["X-XSRF-TOKEN"] = csrfToken();
   return fetch(url, {
@@ -39,8 +45,63 @@ async function field(response: Response, name: string): Promise<unknown> {
 
 export function hubSelection(window: BridgeWindow, base: string): LabSelectionDependencies {
   const path = (requestId: string) => `${base}/assinaturas/${encodeURIComponent(requestId)}/selecao`;
+  // The routes of ADR-0023 are the API's, on the same origin and session, outside the App's base path.
+  const attemptPath = (attemptId: string) => `/api/v1/local/attempts/${encodeURIComponent(attemptId)}/signature`;
   return {
     window,
+    async start(requestId, material, signal) {
+      const reply = await call(
+        "POST",
+        `/api/v1/local/signing-requests/${encodeURIComponent(requestId)}/attempts`,
+        signal,
+        JSON.stringify({ certificate_der_b64: material.certificateDerB64, chain_der_b64: material.chainDerB64 }),
+      );
+      if (reply.status === 201) return "started";
+      if (reply.status === 409 || reply.status === 422) return "refused";
+      throw new Error("unknown");
+    },
+    signing: {
+      async issue(attemptId, idempotencyKey, signal): Promise<SignInputs | null> {
+        const reply = await call(
+          "POST",
+          "/api/v1/local/authorizations",
+          signal,
+          JSON.stringify({ attempt_id: attemptId }),
+          { "Idempotency-Key": idempotencyKey },
+        );
+        if (reply.status === 409 || reply.status === 422) return null;
+        if (reply.status !== 201) throw new Error("no authorization");
+        const issued = (await reply.json()) as Record<string, unknown> | null;
+        const text = (name: string) => {
+          const value = issued?.[name];
+          if (typeof value !== "string") throw new Error("no authorization");
+          return value;
+        };
+        return {
+          attemptId,
+          signedAttributesDigestB64: text("signed_attributes_digest_b64"),
+          digestAlgorithm: text("digest_algorithm"),
+          signatureAlgorithm: text("signature_algorithm"),
+          certificateSha256: text("certificate_sha256"),
+          authorization: text("jws"),
+        };
+      },
+      async submit(attemptId, signature, signal) {
+        const reply = await call(
+          "POST",
+          attemptPath(attemptId),
+          signal,
+          JSON.stringify({
+            certificate_sha256: signature.certificateSha256,
+            signature_algorithm: signature.signatureAlgorithm,
+            signature_b64: signature.signatureB64,
+          }),
+        );
+        if (reply.status === 200) return "received";
+        if (reply.status === 409 || reply.status === 422) return "refused";
+        throw new Error("unknown");
+      },
+    },
     async recover(requestId, signal) {
       const state = await field(await call("GET", path(requestId), signal), "state");
       return state === "accepted" || state === "clear" ? state : "uncertain";

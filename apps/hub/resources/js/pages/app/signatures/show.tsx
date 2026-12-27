@@ -1,4 +1,4 @@
-import { Link, usePage } from "@inertiajs/react";
+import { Link, router, usePage } from "@inertiajs/react";
 import { ArrowLeft, Cloud, HardDrive, KeyRound } from "lucide-react";
 import { useContext, useMemo } from "react";
 import { ConfirmCancel } from "@/documents/confirm-cancel";
@@ -12,7 +12,7 @@ import type { SharedProps } from "@/lib/types";
 import { ExtensionCheck, LabDetectTransport } from "@/signatures/extension-check";
 import { hubSelection } from "@/signatures/hub-selection";
 import { mayUseBridge } from "@/signatures/selection-bridge";
-import { LabSelectionPanel, LabSigningSelection } from "@/signatures/selection-flow";
+import { LabSelectionPanel, LabSigningSelection, SignPanel } from "@/signatures/selection-flow";
 import { Alert } from "@/ui/alert";
 import { StatusPill } from "./index";
 
@@ -41,6 +41,7 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
   const hub = useMemo(() => (selectionOpen === true ? hubSelection(window, base) : null), [selectionOpen, base]);
   const candidate = lab ?? hub;
   const selection = candidate && mayUseBridge(candidate.window, urls) ? candidate : null;
+  const reload = () => router.reload();
   const attempt =
     request.attempt === "signing" && request.resultState === "reconciliation"
       ? "reconciliation_required"
@@ -123,9 +124,18 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
           ) : null}
           {prepare && selection ? (
             // Another request is another run.
-            <LabSelectionPanel key={request.id} lab={selection} requestId={request.id} />
+            <LabSelectionPanel key={request.id} lab={selection} requestId={request.id} onStarted={reload} />
           ) : prepare && detect ? (
             <ExtensionCheck key={request.id} transport={detect} />
+          ) : null}
+          {open && request.attempt === "awaiting_signature" && request.attemptId && selection?.signing ? (
+            <SignPanel
+              key={request.attemptId}
+              window={selection.window}
+              signing={selection.signing}
+              attemptId={request.attemptId}
+              onReceived={reload}
+            />
           ) : null}
           {open ? (
             <section aria-labelledby="metodos">

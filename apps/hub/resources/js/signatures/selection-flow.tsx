@@ -7,9 +7,13 @@ import { ExtensionCheck } from "@/signatures/extension-check";
 import {
   type BridgeWindow,
   createSelectRequest,
+  createSignRequest,
   createWindowBridge,
+  type RawSignature,
   readSelectResponse,
+  readSignResponse,
   type SelectionMaterial,
+  type SignInputs,
 } from "@/signatures/selection-bridge";
 import { Button } from "@/ui/button";
 
@@ -17,6 +21,10 @@ import { Button } from "@/ui/button";
 export const HUB_TIMEOUT_MS = 10_000;
 /** The native window lasts at most 120 seconds. */
 export const SELECT_TIMEOUT_MS = 130_000;
+/** No longer than an authorization lives. */
+export const SIGN_TIMEOUT_MS = 300_000;
+/** Starting also describes the certificate and sends the document to the Engine. */
+export const START_TIMEOUT_MS = 60_000;
 
 /** One issuance and the only way to hand back what was selected for it. */
 export type SelectionGrant = {
@@ -29,6 +37,15 @@ export type LabSelectionDependencies = {
   authorize: (requestId: string, signal: AbortSignal) => Promise<SelectionGrant>;
   /** What the service confirms about an earlier selection of the request. Only "clear" allows a new issuance. */
   recover?: (requestId: string, signal: AbortSignal) => Promise<"accepted" | "clear" | "uncertain">;
+  /** Starts the attempt with the certificate just accepted (ADR-0023). */
+  start?: (requestId: string, material: SelectionMaterial, signal: AbortSignal) => Promise<"started" | "refused">;
+  signing?: SigningDependencies;
+};
+
+export type SigningDependencies = {
+  /** Null when the service definitely gives no authorization for the attempt. */
+  issue: (attemptId: string, idempotencyKey: string, signal: AbortSignal) => Promise<SignInputs | null>;
+  submit: (attemptId: string, signature: RawSignature, signal: AbortSignal) => Promise<"received" | "refused">;
 };
 
 /** The laboratory integration. No production code provides it: only trusted test code may. */
@@ -84,12 +101,26 @@ function bounded<T>(run: AbortSignal, ms: number, work: (signal: AbortSignal) =>
   });
 }
 
-export function LabSelectionPanel({ lab, requestId }: { lab: LabSelectionDependencies; requestId: string }) {
+type Start = "ready" | "starting" | "started" | "refused" | "failed";
+
+export function LabSelectionPanel({
+  lab,
+  requestId,
+  onStarted,
+}: {
+  lab: LabSelectionDependencies;
+  requestId: string;
+  onStarted?: () => void;
+}) {
   const d = t.signatures.detail.selection;
   const bridge = useMemo(() => createWindowBridge(lab.window), [lab.window]);
   const [ready, setReady] = useState(false);
   const [phase, setPhase] = useState<Phase>(lab.recover ? "recovering" : "idle");
   const active = useRef<AbortController | null>(null);
+  // Held only here, for the attempt start: never stored, so another visit no longer has it.
+  const [material, setMaterial] = useState<SelectionMaterial | null>(null);
+  const [start, setStart] = useState<Start>("ready");
+  const starting = useRef<AbortController | null>(null);
   // Set while the service may hold a selection: only its definite refusal or "clear" releases it. Nothing is sent again.
   const handed = useRef(lab.recover !== undefined);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -99,6 +130,7 @@ export function LabSelectionPanel({ lab, requestId }: { lab: LabSelectionDepende
       const run = active.current;
       active.current = null;
       run?.abort();
+      starting.current?.abort();
     },
     [],
   );
@@ -151,10 +183,31 @@ export function LabSelectionPanel({ lab, requestId }: { lab: LabSelectionDepende
       setPhase("submitting");
       const verdict = await bounded(run.signal, HUB_TIMEOUT_MS, (signal) => grant.submit(outcome.material, signal));
       if (verdict === "refused") handed.current = false;
+      if (verdict === "accepted" && active.current === run) setMaterial(outcome.material);
       end(verdict === "accepted" || verdict === "refused" ? verdict : "uncertain");
     } catch (failure) {
       end(handed.current ? "uncertain" : failure instanceof TimedOut ? "timeout" : "failed");
     }
+  };
+
+  const prepare = async () => {
+    if (!lab.start || !material || starting.current) return;
+    const run = new AbortController();
+    starting.current = run;
+    setStart("starting");
+    let next: Start;
+    try {
+      next = await bounded(run.signal, START_TIMEOUT_MS, async (signal) =>
+        lab.start ? lab.start(requestId, material, signal) : "refused",
+      );
+    } catch {
+      next = "failed";
+    }
+    if (run.signal.aborted) return;
+    starting.current = null;
+    setStart(next);
+    // A lost answer may hide an attempt that exists: the page asks again for what the service has.
+    if (next !== "refused") onStarted?.();
   };
 
   const cancel = () => {
@@ -206,8 +259,114 @@ export function LabSelectionPanel({ lab, requestId }: { lab: LabSelectionDepende
           <p aria-live="polite" data-testid="selection-result" className="mt-3 font-medium">
             {phase === "idle" ? "" : d[phase]}
           </p>
+          {lab.start && phase === "accepted" ? (
+            material ? (
+              <div className="mt-3">
+                {start === "started" ? null : (
+                  <Button className="aria-disabled:opacity-60" aria-disabled={start === "starting"} onClick={prepare}>
+                    {d.prepare}
+                  </Button>
+                )}
+                <p aria-live="polite" data-testid="start-result" className="mt-2">
+                  {start === "ready" ? "" : d.start[start]}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-2 text-ink-muted">{d.notHeld}</p>
+            )
+          ) : null}
         </section>
       ) : null}
     </div>
+  );
+}
+
+type Signing = "idle" | "issuing" | "signing" | "sending" | "received" | "resend" | SignFailure;
+type SignFailure = "refused" | "declined" | "unavailable" | "invalid" | "timeout" | "failed";
+
+const DECLINED = new Set(["CONSENT_DECLINED", "PIN_CANCELLED"]);
+const UNAVAILABLE = new Set(["DRIVER_UNAVAILABLE", "UNSUPPORTED_ALGORITHM", "HOST_MISSING", "VERSION_UNSUPPORTED"]);
+
+/**
+ * The signature of an attempt that already has the consent: one authorization, one request to the application, and the
+ * result handed to the service. A signature in hand is only sent again, never asked again.
+ */
+export function SignPanel({
+  window: target,
+  signing,
+  attemptId,
+  onReceived,
+}: {
+  window: BridgeWindow;
+  signing: SigningDependencies;
+  attemptId: string;
+  onReceived?: () => void;
+}) {
+  const d = t.signatures.detail.signing;
+  const bridge = useMemo(() => createWindowBridge(target), [target]);
+  const [phase, setPhase] = useState<Signing>("idle");
+  const active = useRef<AbortController | null>(null);
+  const held = useRef<RawSignature | null>(null);
+
+  useEffect(() => () => active.current?.abort(), []);
+
+  const sign = async () => {
+    if (active.current || phase === "received") return;
+    const run = new AbortController();
+    active.current = run;
+    const end = (next: Signing) => {
+      if (run.signal.aborted) return;
+      active.current = null;
+      setPhase(next);
+    };
+    try {
+      if (!held.current) {
+        setPhase("issuing");
+        const inputs = await bounded(run.signal, HUB_TIMEOUT_MS, (signal) =>
+          signing.issue(attemptId, crypto.randomUUID(), signal),
+        );
+        if (!inputs) return end("refused");
+        setPhase("signing");
+        const message = createSignRequest(inputs);
+        const reply = await bounded(run.signal, SIGN_TIMEOUT_MS, (signal) => bridge(message, signal));
+        const outcome = readSignResponse(reply, message.requestId, inputs);
+        if (outcome.kind === "invalid") return end("invalid");
+        if (outcome.kind === "refused") {
+          return end(
+            DECLINED.has(outcome.code) ? "declined" : UNAVAILABLE.has(outcome.code) ? "unavailable" : "failed",
+          );
+        }
+        held.current = outcome.signature;
+      }
+      const signature = held.current;
+      setPhase("sending");
+      const verdict = await bounded(run.signal, HUB_TIMEOUT_MS, (signal) =>
+        signing.submit(attemptId, signature, signal),
+      );
+      held.current = null;
+      end(verdict);
+      if (verdict === "received") onReceived?.();
+    } catch (failure) {
+      end(held.current ? "resend" : failure instanceof TimedOut ? "timeout" : "failed");
+    }
+  };
+
+  const busy = phase === "issuing" || phase === "signing" || phase === "sending";
+
+  return (
+    <section aria-labelledby="assinar" className="rounded-panel border border-line bg-surface p-4 text-sm">
+      <h2 id="assinar" className="text-base font-semibold">
+        {d.title}
+      </h2>
+      <p className="mt-2 text-ink-muted">{d.intro}</p>
+      {phase === "received" || phase === "refused" ? null : (
+        <Button className="mt-3 aria-disabled:opacity-60" aria-disabled={busy} onClick={sign}>
+          {phase === "resend" ? d.resendButton : d.button}
+        </Button>
+      )}
+      <p aria-live="polite" data-testid="sign-result" className="mt-3 font-medium">
+        {phase === "idle" ? "" : d[phase]}
+      </p>
+    </section>
   );
 }

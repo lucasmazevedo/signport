@@ -348,7 +348,7 @@ Limites conhecidos, a resolver antes de sair de desenvolvimento:
 
 - Não existe estado de "instância revogada" no Hub: retirar a confiança nos tokens já emitidos é revogar as chaves
   (`signport:keys:revoke`).
-- Uma tentativa iniciada pela rota fica em `preparing` até o despacho ao Engine, que hoje só o `signport:reconcile` faz.
+- Uma preparação sem resposta do Engine deixa a tentativa em `preparing` até o `signport:reconcile`.
 - Depois de restauração ou troca de origem, a seleção aceita não vale e precisa ser invalidada.
 - Expiração de uma seleção pendente não vira evento: a emissão seguinte a substitui.
 
@@ -361,6 +361,10 @@ CSRF do signatário. Nada aqui assina: a assinatura vem do host nativo, fechado 
 |---|---|
 | `POST /api/v1/local/signing-requests/{id}/attempts` | exige seleção aceita; corpo `{"certificate_der_b64","chain_der_b64"}`; 201 `{"attempt_id"}` |
 | `POST /api/v1/local/attempts/{id}/signature` | depois do consumo; corpo `{"certificate_sha256","signature_algorithm","signature_b64"}`; 200 `{"attempt_id","repeated"}` |
+
+Ao iniciar a tentativa o Hub faz um envio da preparação ao Engine; o que ficar sem resposta segue com o `signport:reconcile`.
+Na tela da solicitação, "Preparar assinatura" usa o certificado recebido naquela visita (a página não o guarda: depois de
+recarregar não há como preparar), e "Assinar" aparece depois do consentimento. A extensão ainda não repassa `signHash`.
 
 O 200 da assinatura é um recibo, não uma validação. A emissão (`POST /api/v1/local/authorizations`) passa a devolver também
 o digest, os algoritmos e a impressão do certificado, iguais às claims do JWS. Limite de 10 por minuto por pessoa em cada rota.
