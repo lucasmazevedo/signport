@@ -22,7 +22,7 @@ foreach ($key in $keys) {
 
 if ($Unregister) {
     foreach ($key in $keys) { if (Test-Path -Path $key) { Remove-Item -Path $key } }
-    foreach ($file in 'host.json', 'session.json', 'trust.json', "$name.json") {
+    foreach ($file in 'host.json', 'session.json', 'trust.json', 'trust.anchor', "$name.json") {
         $path = Join-Path $directory $file
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
@@ -30,6 +30,8 @@ if ($Unregister) {
     return
 }
 
+# The host compares with lowercase digits; -match and -eq here would accept either.
+$Certificate = "$Certificate".ToLowerInvariant()
 if ($Certificate -notmatch '^[0-9a-f]{64}$') { throw '-Certificate takes the 64 hex digits (SHA-256) of the synthetic certificate.' }
 # The host refuses it again at every use; checked here so that a wrong choice fails at once.
 $pinned = Get-ChildItem -Path Cert:\CurrentUser\My | Where-Object {
@@ -37,7 +39,9 @@ $pinned = Get-ChildItem -Path Cert:\CurrentUser\My | Where-Object {
     try { -join ($hash.ComputeHash($_.RawData) | ForEach-Object { $_.ToString('x2') }) -eq $Certificate } finally { $hash.Dispose() }
 }
 if (-not $pinned) { throw 'That certificate is not in the current user store.' }
-if ($pinned.Subject -notmatch '(^|, )OU=SIGNPORT-SYNTHETIC(,|$)') { throw 'Only a certificate with OU=SIGNPORT-SYNTHETIC is accepted.' }
+foreach ($named in $pinned.Subject, $pinned.Issuer) {
+    if ($named -notmatch '(^|, )OU=SIGNPORT-SYNTHETIC(,|$)') { throw 'Only a certificate with OU=SIGNPORT-SYNTHETIC in subject and issuer is accepted.' }
+}
 # The published executable: only that one looks for the runtime in the project and nowhere else.
 $exe = Join-Path $PSScriptRoot 'bin\Release\campaign\SignPort.AcceptanceHost.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Publish the host first: dotnet publish tests/SignPort.AcceptanceHost -c Release --no-restore' }

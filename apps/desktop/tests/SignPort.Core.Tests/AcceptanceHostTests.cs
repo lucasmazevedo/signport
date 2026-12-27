@@ -26,6 +26,24 @@ public sealed class AcceptanceHostTests
         return certificate.RawData;
     }
 
+    /// <summary>A leaf of the given subject, issued by an authority of the given name.</summary>
+    private static byte[] IssuedBy(string issuer, string subject)
+    {
+        using var authority = RSA.Create(2048);
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest(subject, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var generator = X509SignatureGenerator.CreateForRSA(authority, RSASignaturePadding.Pkcs1);
+        using X509Certificate2 certificate = request.Create(
+            new X500DistinguishedName(issuer), generator, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), [1]);
+        return certificate.RawData;
+    }
+
+    [Theory]
+    [InlineData("CN=Raiz, OU=SIGNPORT-SYNTHETIC", true)]
+    [InlineData("CN=AC Publica", false)]
+    public void The_issuer_carries_the_marker_too(string issuer, bool marked) =>
+        Assert.Equal(marked, SyntheticMarker.IsOn(IssuedBy(issuer, "CN=Teste, OU=SIGNPORT-SYNTHETIC")));
+
     private static string Sha(byte[] der) => Convert.ToHexStringLower(SHA256.HashData(der));
 
     private static Bounds Pinned(byte[] der, bool loopback = true, int minutes = 60) =>

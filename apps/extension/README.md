@@ -56,7 +56,7 @@ Os validadores são gerados dos schemas de `packages/protocol` em `src/generated
 
 ### Host sintético de aceitação (ADR-0023)
 
-Numa execução de desenvolvimento (`wxt`, nunca num artefato construído), `SIGNPORT_ACCEPTANCE_HOST=1` faz a extensão falar com `org.signport.syntheticacceptance`, o executável de teste de `apps/desktop/tests/SignPort.AcceptanceHost`.
+Só no servidor de desenvolvimento (`wxt`; `wxt build` e `wxt zip`, em qualquer modo, ignoram a variável), `SIGNPORT_ACCEPTANCE_HOST=1` faz a extensão falar com `org.signport.syntheticacceptance`, o executável de teste de `apps/desktop/tests/SignPort.AcceptanceHost`.
 
 ## Teste em navegador (campanha sintética, só em CI)
 

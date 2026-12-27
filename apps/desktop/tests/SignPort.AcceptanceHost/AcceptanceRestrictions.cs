@@ -41,8 +41,9 @@ internal sealed record Campaign(string CertificateSha256, DateTimeOffset Expires
 }
 
 /// <summary>
-/// The marker a test certificate carries in its subject: one organizational unit, exactly. It protects against an
-/// operator's mistake and is not a security control, since anyone can write it.
+/// The marker a test certificate carries in its subject and in its issuer: one organizational unit, exactly. A
+/// certificate of a public authority names that authority as issuer and so never qualifies. It protects against an
+/// operator's mistake and is not a security control, since anyone can issue such a certificate.
 /// </summary>
 internal static class SyntheticMarker
 {
@@ -55,16 +56,19 @@ internal static class SyntheticMarker
         try
         {
             using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
-            return certificate.SubjectName.EnumerateRelativeDistinguishedNames().Any(name =>
-                !name.HasMultipleElements
-                && name.GetSingleElementType().Value == OrganizationalUnitOid
-                && name.GetSingleElementValue() == OrganizationalUnit);
+            return Marks(certificate.SubjectName) && Marks(certificate.IssuerName);
         }
         catch (CryptographicException)
         {
             return false;
         }
     }
+
+    private static bool Marks(X500DistinguishedName name) =>
+        name.EnumerateRelativeDistinguishedNames().Any(part =>
+            !part.HasMultipleElements
+            && part.GetSingleElementType().Value == OrganizationalUnitOid
+            && part.GetSingleElementValue() == OrganizationalUnit);
 }
 
 /// <summary>The bounds of a campaign, asked again at every use.</summary>

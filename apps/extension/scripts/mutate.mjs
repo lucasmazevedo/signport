@@ -33,6 +33,13 @@ const GR = "tests/browser/windows/groups.mjs";
 
 /** [name, file, original (exactly once), mutant, test files]. */
 export const MUTANTS = [
+  [
+    "build: the acceptance host switch follows the mode, which a build can have",
+    "wxt.config.ts",
+    'command === "serve" &&',
+    "true &&",
+    ["tests/unit/acceptance-host.test.mjs"],
+  ],
   // Origin entry (EXT-06, P3-Q13)
   [
     "origin: the port is dropped from the pattern",
