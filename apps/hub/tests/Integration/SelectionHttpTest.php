@@ -6,17 +6,29 @@
 declare(strict_types=1);
 
 use App\Domain\Accounts\AccountService;
+use App\Domain\Consent\Consents;
 use App\Domain\Documents\DocumentIntake;
+use App\Domain\Installation\Keys\KeyAdministration;
+use App\Domain\Installation\Keys\RevocationReason;
 use App\Domain\Installation\Keys\SigningKeyring;
+use App\Domain\LocalAuthorization\ConsumeAuthorization;
+use App\Domain\LocalAuthorization\ConsumeRefused;
+use App\Domain\LocalAuthorization\ConsumeRequest;
+use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
+use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\Tenancy\Actor;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Jws\Es256PublicKey;
 use App\Infrastructure\Cryptography\Jws\SelectionJwsVerifier;
+use App\Infrastructure\Engine\MonotonicDeadline;
+use App\Infrastructure\Files\Checkpoints;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\Dispatch;
 use Tests\Support\Hub;
+use Tests\Support\Issuance;
 use Tests\Support\Streams;
 use Tests\Support\TransportFixture;
 
@@ -225,4 +237,162 @@ it('bounds the issuances of one person', function (): void {
     }
 
     expect($statuses)->toBe([...array_fill(0, 10, 200), 429]);
+});
+
+// The rest of a signature from the signer's page (ADR-0023): the attempt start and the raw signature. The "signature"
+// is repeated bytes: nothing here signs or validates anything.
+
+function selAttemptBody(): string
+{
+    return (string) json_encode(['certificate_der_b64' => base64_encode(SEL_DER), 'chain_der_b64' => [base64_encode(SEL_DER)]]);
+}
+
+function selSelected(object $test): void
+{
+    app(SecretAdministration::class)->rotate(SecretKind::Sealing);
+    app(SecretAdministration::class)->rotate(SecretKind::Hmac);
+    $jti = sel('POST', "/assinaturas/{$test->request}/selecao")->json('jti');
+    selDescribes($test->engine);
+    expect(sel('POST', "/assinaturas/{$test->request}/selecao/certificado", selReceipt($jti))->getStatusCode())->toBe(200);
+}
+
+/** Attempt started by the route, preparation, consent and issuance. @return array{string, string, array<string, mixed>} */
+function selIssued(object $test): array
+{
+    selDescribes($test->engine);
+    $started = sel('POST', "/api/v1/local/signing-requests/{$test->request}/attempts", selAttemptBody());
+    expect($started->getStatusCode())->toBe(201)->and(array_keys($started->json()))->toBe(['attempt_id'])
+        ->and($started->headers->get('Cache-Control'))->toContain('no-store');
+    $attempt = $started->json('attempt_id');
+    $actor = new Actor((string) DB::table('tenants')->where('owner_user_id', $test->ana)->value('id'), $test->ana);
+    $test->engine->script('POST', '/v1/pdf/preparations', [['status' => 201, 'body' => Dispatch::created($attempt, (string) Str::uuid7())]]);
+    Dispatch::dispatcher()->create($actor->tenantId, $attempt);
+    Issuance::answer($attempt);
+    $consents = app(Consents::class);
+    $consents->record($actor, $attempt, $consents->preview($actor, $attempt)->sha256);
+
+    $issued = sel('POST', '/api/v1/local/authorizations', (string) json_encode(['attempt_id' => $attempt]));
+    expect($issued->getStatusCode())->toBe(201);
+    $claims = json_decode((string) base64_decode(strtr(explode('.', $issued->json('jws'))[1], '-_', '+/'), true), true, 512, JSON_THROW_ON_ERROR);
+    foreach (['signed_attributes_digest_b64', 'digest_algorithm', 'signature_algorithm', 'certificate_sha256'] as $field) {
+        expect($issued->json($field))->toBe($claims[$field]);
+    }
+
+    return [$attempt, $issued->json('jws'), $claims];
+}
+
+function selConsume(string $attempt, string $token, array $claims): void
+{
+    app(ConsumeAuthorization::class)->consume(new ConsumeRequest($token, $attempt, $claims['certificate_sha256'],
+        $claims['signed_attributes_digest_b64'], '192.0.2.0/24'), new MonotonicDeadline(8));
+}
+
+function selSignature(array $claims, string $byte = 's', ?string $certificate = null): string
+{
+    return (string) json_encode(['certificate_sha256' => $certificate ?? $claims['certificate_sha256'],
+        'signature_algorithm' => 'RSA_PKCS1_V1_5', 'signature_b64' => base64_encode(str_repeat($byte, 256))]);
+}
+
+it('signing: goes from the selection to the receipt of the signature, once', function (): void {
+    selSelected($this);
+    [$attempt, $token, $claims] = selIssued($this);
+    $path = "/api/v1/local/attempts/{$attempt}/signature";
+    // Not before the authorization is consumed.
+    expect(sel('POST', $path, selSignature($claims))->getStatusCode())->toBe(409)
+        ->and(DB::table('signing_results')->count())->toBe(0);
+    selConsume($attempt, $token, $claims);
+
+    expect(sel('POST', $path, selSignature($claims, certificate: str_repeat('0', 64)))->getStatusCode())->toBe(409)
+        ->and(DB::table('signing_results')->count())->toBe(0);
+    $first = sel('POST', $path, selSignature($claims));
+    expect($first->getStatusCode())->toBe(200)->and($first->json())->toBe(['attempt_id' => $attempt, 'repeated' => false])
+        ->and($first->headers->get('Cache-Control'))->toContain('no-store')
+        ->and(sel('POST', $path, selSignature($claims))->json('repeated'))->toBeTrue()
+        ->and(sel('POST', $path, selSignature($claims, 't'))->getStatusCode())->toBe(409)
+        ->and(DB::table('signing_results')->count())->toBe(1)
+        ->and(json_encode(DB::table('audit_events')->get()))->not->toContain(base64_encode(str_repeat('s', 256)));
+});
+
+it('signing: starts no attempt without an accepted selection, for another certificate or for another person', function (): void {
+    $path = "/api/v1/local/signing-requests/{$this->request}/attempts";
+    selDescribes($this->engine);
+    expect(sel('POST', $path, selAttemptBody())->getStatusCode())->toBe(409)->and($this->engine->log())->toBe([]);
+    selSelected($this);
+    $this->engine->script('POST', '/v1/certificates/inspect', [['status' => 200, 'body' => Dispatch::inspectAnswer(str_repeat('0', 64))]]);
+    expect(sel('POST', $path, selAttemptBody())->getStatusCode())->toBeIn([409, 422]);
+    selSignIn('bia@example.test');
+    expect(sel('POST', $path, selAttemptBody())->getStatusCode())->toBe(404)
+        ->and(DB::table('signing_attempts')->count())->toBe(0);
+});
+
+it('signing: refuses both routes without a session, without the token, switched off or with another body', function (): void {
+    $start = "/api/v1/local/signing-requests/{$this->request}/attempts";
+    $submit = "/api/v1/local/attempts/{$this->request}/signature";
+    foreach (['[]', '{"certificate_der_b64":"MAMCAQE="}', '{"certificate_der_b64":"MAMCAQE=","chain_der_b64":[],"tenant_id":"x"}'] as $body) {
+        expect(sel('POST', $start, $body)->getStatusCode())->toBe(422);
+    }
+    expect(sel('POST', $submit, '{"certificate_sha256":"x"}')->getStatusCode())->toBe(422);
+    SelectionBrowser::$csrf = null;
+    expect(sel('POST', $start, selAttemptBody())->getStatusCode())->toBe(403);
+    SelectionBrowser::$cookies = [];
+    expect(sel('POST', $start, selAttemptBody())->getStatusCode())->toBeIn([401, 403]);
+    config()->set('signport.browser_selection', false);
+    expect(sel('POST', $start, selAttemptBody())->getStatusCode())->toBe(404)
+        ->and(sel('POST', $submit, '{}')->getStatusCode())->toBe(404)
+        ->and($this->engine->log())->toBe([]);
+});
+
+it('signing: a key revocation ends the unconsumed attempt and withdraws the selection', function (): void {
+    selSelected($this);
+    [$attempt, $token, $claims] = selIssued($this);
+
+    Hub::must('signport:keys:revoke', ['kid' => $this->kid, '--reason' => 'compromise', '--force' => true]);
+
+    $ended = DB::table('signing_attempts')->where('id', $attempt)->first();
+    expect([$ended->status, $ended->failure_code])->toBe(['cancelled', 'selection_key_revoked'])
+        ->and(DB::table('selection_authorizations')->value('revocation_reason'))->toBe('key_revoked')
+        ->and(DB::table('local_authorizations')->value('status'))->toBe('revoked')
+        ->and(DB::table('signing_requests')->where('id', $this->request)->value('status'))->toBe('open')
+        ->and(fn () => selConsume($attempt, $token, $claims))->toThrow(ConsumeRefused::class);
+});
+
+it('signing: a key revocation leaves a consumed attempt and its selection', function (): void {
+    selSelected($this);
+    [$attempt, $token, $claims] = selIssued($this);
+    selConsume($attempt, $token, $claims);
+
+    Hub::must('signport:keys:revoke', ['kid' => $this->kid, '--reason' => 'compromise', '--force' => true]);
+
+    expect(DB::table('signing_attempts')->where('id', $attempt)->value('status'))->toBe('signing')
+        ->and(DB::table('selection_authorizations')->value('status'))->toBe('accepted');
+});
+
+it('signing: nothing is consumed under a selection whose key is revoked, even with a token of a newer key', function (): void {
+    selSelected($this);
+    $new = app(KeyAdministration::class)->generate();
+    app(KeyAdministration::class)->rotate($new);
+    $issued = selIssued($this);
+    // An interruption after the revocation committed and before its effects: the consumption still refuses.
+    app()->instance(Checkpoints::class, new class implements Checkpoints
+    {
+        public function reached(string $point): void
+        {
+            if ($point === 'revoke:committed') {
+                throw new RuntimeException('interrupted');
+            }
+        }
+    });
+    app()->forgetInstance(KeyAdministration::class);
+
+    expect(fn () => app(KeyAdministration::class)->revoke($this->kid, RevocationReason::Compromise))->toThrow(RuntimeException::class)
+        ->and(DB::table('selection_authorizations')->value('status'))->toBe('accepted')
+        ->and(fn () => selConsume(...$issued))->toThrow(ConsumeRefused::class)
+        ->and(DB::table('local_authorizations')->value('status'))->toBe('issued');
+
+    // The repair finishes it.
+    app()->forgetInstance(Checkpoints::class);
+    app()->forgetInstance(KeyAdministration::class);
+    Hub::must('signport:keys:reconcile');
+    expect(DB::table('selection_authorizations')->value('revocation_reason'))->toBe('key_revoked')
+        ->and(DB::table('signing_attempts')->value('status'))->toBe('cancelled');
 });

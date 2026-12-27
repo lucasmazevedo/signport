@@ -14,4 +14,5 @@ enum SelectionInvalidationReason: string
     case Security = 'security';
     case Restore = 'restore';
     case Operator = 'operator';
+    case KeyRevoked = 'key_revoked';
 }

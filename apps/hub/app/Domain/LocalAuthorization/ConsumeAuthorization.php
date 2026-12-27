@@ -228,6 +228,14 @@ final readonly class ConsumeAuthorization
         $tenant = $found->string('tenant_id');
         $attempt = $found->string('attempt_id');
 
+        // L3 again: the key of the accepted selection of the request, if it was issued under one. Judged at 2g.
+        $selection = $this->database->selectOne(
+            "SELECT signing_key_id FROM selection_authorizations WHERE tenant_id = ? AND signing_request_id = ? AND status = 'accepted'",
+            [$tenant, $found->string('signing_request_id')],
+        );
+        $selectionKeyId = $selection === null ? null : Row::of($selection)->nullableString('signing_key_id');
+        $selectionKeyUsable = $selectionKeyId === null || $this->keys->lockUsableKey($selectionKeyId);
+
         // L4 … L6: locked here, judged in its place (2e).
         try {
             $membershipId = $this->tenancy->requireActiveMembership(new Actor($tenant, $claims->userId))->id;
@@ -298,6 +306,9 @@ final readonly class ConsumeAuthorization
             || $row->int('integrity_generation') !== $installation->integrityGeneration
             || $this->attempts->hasUnclearedIncident($tenant, $attempt)) {
             throw $refuse(ConsumeRefusal::AttemptNotActive, '2g', 'attempt_not_eligible');
+        }
+        if (! $selectionKeyUsable) {
+            throw $refuse(ConsumeRefusal::AttemptNotActive, '2g', 'selection_key_not_usable');
         }
         if ($row->nullableString('request_status') !== 'open' || $row->nullableString('signer_membership_id') !== $membershipId) {
             throw $refuse(ConsumeRefusal::AttemptNotActive, '2h', 'request_not_eligible');

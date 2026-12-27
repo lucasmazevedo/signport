@@ -384,7 +384,7 @@ $mutations = [
     [$recorder, '! in_array($name, self::DETAILS, true) || ', '', $actions],
     [$retention, 'if ($days < self::MINIMUM_DAYS) {', 'if (false) {', ['tests/Integration/DomainActionsTest.php']],
     [$revocation, "revocation_reason = ?, \"\n                .'sealed_response = NULL, sealed_response_key_id = NULL WHERE id = ?", "revocation_reason = ?, \"\n                .'id = id WHERE id = ?", $actions],
-    [$administration, "            \$this->revokeAuthorizations(\$kid);\n            \$this->keyring->removePrivateKey(\$kid);", '            $this->keyring->removePrivateKey($kid);', $lifecycle],
+    [$administration, "            \$this->revokeAuthorizations(\$kid);\n            \$this->selections->ofKey(\$kid);\n            \$this->keyring->removePrivateKey(\$kid);", "            \$this->selections->ofKey(\$kid);\n            \$this->keyring->removePrivateKey(\$kid);", $lifecycle],
     [$administration, 'while ($this->authorizations->keyHasIssued($kid)) {', 'if ($this->authorizations->keyHasIssued($kid)) {', $lifecycle],
     [$administration, "                    \$this->revokeAuthorizations(\$key->kid);\n", '', $lifecycle],
     [$administration, ' && ! $this->authorizations->keyHasIssued($key->kid);', ';', $lifecycle],
@@ -819,6 +819,9 @@ $mutations = array_merge($mutations, [
 
 // P3-D5: revocation, audit and invalidation of the selection.
 $revocationTests = ['tests/Integration/SelectionRevocationTest.php'];
+$signingTests = ['tests/Integration/SelectionHttpTest.php'];
+$keyRevocation = 'app/Domain/Signatures/SelectionKeyRevocation.php';
+$browserSigning = 'app/Domain/Signatures/BrowserSigning.php';
 $ledger = 'app/Domain/Signatures/SelectionLedger.php';
 $invalidation = 'app/Domain/Signatures/SelectionInvalidation.php';
 $selectionKeys = 'database/migrations/2026_12_26_000047_bind_selections_to_their_key_and_allow_invalidation.php';
@@ -854,6 +857,13 @@ $mutations = array_merge($mutations, [
     [$selectionKeys, 'AND NEW.revocation_reason IS NOT NULL AND NEW.settled_at', 'AND NEW.settled_at', $revocationTests],
     [$selectionKeys, ' AND NEW.settled_at IS NOT DISTINCT FROM OLD.settled_at THEN', ' THEN', $revocationTests],
     [$selectionKeys, 'IF EXISTS (SELECT 1 FROM public.signing_attempts', 'IF false AND EXISTS (SELECT 1 FROM public.signing_attempts', $revocationTests],
+    // The signer's page: attempt start, signature receipt and what a key revocation takes with it (ADR-0023).
+    [$administration, "            \$this->selections->ofKey(\$kid);\n            \$this->keyring->removePrivateKey(\$kid);", '            $this->keyring->removePrivateKey($kid);', $signingTests],
+    [$administration, "                    \$this->selections->ofKey(\$key->kid);\n", '', $signingTests],
+    [$keyRevocation, '$this->attempts->cancelForRevokedKey(', '(static fn (...$unused) => null)(', $signingTests],
+    [$consume, 'if (! $selectionKeyUsable) {', 'if (false) {', $signingTests],
+    [$browserSigning, 'if (! $this->selection->accepted($userId, $requestId)) {', 'if (false) {', $signingTests],
+    [$browserSigning, 'if (! hash_equals($bound, $certificateSha256)) {', 'if (false) {', $signingTests],
 ]);
 
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */

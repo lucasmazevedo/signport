@@ -274,7 +274,8 @@ it('records why a selection did not let an attempt start', function (Closure $ar
     'a revoked key' => [function ($test, string $jti): void {
         srvAccept($test->a, $test->request, $jti);
         srvRevokeKey($test->kid);
-    }, 'key_untrusted'],
+        // The revocation withdraws the selection, so the record says that and no longer only that the key failed.
+    }, 'invalidated'],
 ]);
 
 it('starts nothing once the key of the accepted selection is revoked or tombstoned', function (bool $command): void {
