@@ -364,3 +364,6 @@ CSRF do signatário. Nada aqui assina: a assinatura vem do host nativo, fechado 
 
 O 200 da assinatura é um recibo, não uma validação. A emissão (`POST /api/v1/local/authorizations`) passa a devolver também
 o digest, os algoritmos e a impressão do certificado, iguais às claims do JWS. Limite de 10 por minuto por pessoa em cada rota.
+
+Pedido de uma aplicação desativada não inicia tentativa (404, antes do Engine receber o documento) nem tem autorização
+consumida. Na revogação de chave o arquivo privado é apagado antes de retirar as seleções.

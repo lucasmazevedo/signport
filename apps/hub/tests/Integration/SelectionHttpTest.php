@@ -6,6 +6,8 @@
 declare(strict_types=1);
 
 use App\Domain\Accounts\AccountService;
+use App\Domain\Applications\Applications;
+use App\Domain\Applications\Scope;
 use App\Domain\Consent\Consents;
 use App\Domain\Documents\DocumentIntake;
 use App\Domain\Installation\Keys\KeyAdministration;
@@ -17,15 +19,18 @@ use App\Domain\LocalAuthorization\ConsumeRequest;
 use App\Domain\LocalAuthorization\Secrets\SecretAdministration;
 use App\Domain\LocalAuthorization\Secrets\SecretKind;
 use App\Domain\Tenancy\Actor;
+use App\Domain\Tenancy\DeveloperContext;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Infrastructure\Contracts\SchemaValidator;
 use App\Infrastructure\Cryptography\Jws\Es256PublicKey;
 use App\Infrastructure\Cryptography\Jws\SelectionJwsVerifier;
 use App\Infrastructure\Engine\MonotonicDeadline;
 use App\Infrastructure\Files\Checkpoints;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\Developers;
 use Tests\Support\Dispatch;
 use Tests\Support\Hub;
 use Tests\Support\Issuance;
@@ -264,7 +269,7 @@ function selIssued(object $test): array
     expect($started->getStatusCode())->toBe(201)->and(array_keys($started->json()))->toBe(['attempt_id'])
         ->and($started->headers->get('Cache-Control'))->toContain('no-store');
     $attempt = $started->json('attempt_id');
-    $actor = new Actor((string) DB::table('tenants')->where('owner_user_id', $test->ana)->value('id'), $test->ana);
+    $actor = new Actor((string) DB::table('signing_requests')->where('id', $test->request)->value('tenant_id'), $test->ana);
     $test->engine->script('POST', '/v1/pdf/preparations', [['status' => 201, 'body' => Dispatch::created($attempt, (string) Str::uuid7())]]);
     Dispatch::dispatcher()->create($actor->tenantId, $attempt);
     Issuance::answer($attempt);
@@ -302,6 +307,11 @@ it('signing: goes from the selection to the receipt of the signature, once', fun
         ->and(DB::table('signing_results')->count())->toBe(0);
     selConsume($attempt, $token, $claims);
 
+    // A person of another workspace finds nothing, with the right body.
+    selSignIn('bia@example.test');
+    expect(sel('POST', $path, selSignature($claims))->getStatusCode())->toBe(404)
+        ->and(DB::table('signing_results')->count())->toBe(0);
+    selSignIn('ana@example.test');
     expect(sel('POST', $path, selSignature($claims, certificate: str_repeat('0', 64)))->getStatusCode())->toBe(409)
         ->and(DB::table('signing_results')->count())->toBe(0);
     $first = sel('POST', $path, selSignature($claims));
@@ -318,8 +328,12 @@ it('signing: starts no attempt without an accepted selection, for another certif
     selDescribes($this->engine);
     expect(sel('POST', $path, selAttemptBody())->getStatusCode())->toBe(409)->and($this->engine->log())->toBe([]);
     selSelected($this);
-    $this->engine->script('POST', '/v1/certificates/inspect', [['status' => 200, 'body' => Dispatch::inspectAnswer(str_repeat('0', 64))]]);
-    expect(sel('POST', $path, selAttemptBody())->getStatusCode())->toBeIn([409, 422]);
+    // Another certificate, well formed and described as itself: only the selection refuses it.
+    $other = "\x30\x03\x02\x01\x02";
+    $this->engine->script('POST', '/v1/certificates/inspect', [['status' => 200, 'body' => Dispatch::inspectAnswer(der: $other)]]);
+    $body = (string) json_encode(['certificate_der_b64' => base64_encode($other), 'chain_der_b64' => [base64_encode($other)]]);
+    expect(sel('POST', $path, $body)->getStatusCode())->toBe(409)
+        ->and(DB::table('audit_events')->where('event_type', 'selection.use_refused')->value('details'))->toContain('selection_mismatch');
     selSignIn('bia@example.test');
     expect(sel('POST', $path, selAttemptBody())->getStatusCode())->toBe(404)
         ->and(DB::table('signing_attempts')->count())->toBe(0);
@@ -396,3 +410,94 @@ it('signing: nothing is consumed under a selection whose key is revoked, even wi
     expect(DB::table('selection_authorizations')->value('revocation_reason'))->toBe('key_revoked')
         ->and(DB::table('signing_attempts')->value('status'))->toBe('cancelled');
 });
+
+/** A revocation killed after it committed and before any effect, then the process repaired. */
+function selRevokeInterrupted(string $kid): void
+{
+    app()->instance(Checkpoints::class, new class implements Checkpoints
+    {
+        public function reached(string $point): void
+        {
+            if ($point === 'revoke:committed') {
+                throw new RuntimeException('interrupted');
+            }
+        }
+    });
+    app()->forgetInstance(KeyAdministration::class);
+    try {
+        app(KeyAdministration::class)->revoke($kid, RevocationReason::Compromise);
+    } finally {
+        app()->forgetInstance(Checkpoints::class);
+        app()->forgetInstance(KeyAdministration::class);
+    }
+}
+
+/** A request made by an integration application, which Ana accepts. @return array{DeveloperContext, string} developer, application */
+function selFromApplication(object $test): array
+{
+    app(SecretAdministration::class)->rotate(SecretKind::Sealing);
+    app(SecretAdministration::class)->rotate(SecretKind::Hmac);
+    config()->set('signport.development_notice', true);
+    config()->set('signport.deployment', 'self_hosted');
+    $context = Developers::context();
+    $application = Developers::application($context, 'Sistema A', 'https://erp.example.test/retorno');
+    $token = Developers::credential($context, $application, Scope::cases())->reveal();
+    app(RateLimiter::class)->clear('');
+    $version = Developers::call('POST', '/api/v1/documents', $token, ['Idempotency-Key' => str_pad('chave-doc-', 24, '0')],
+        body: "%PDF-1.7\n% synthetic\n%%EOF\n", contentType: 'application/pdf')->json('latest_version.id');
+    $test->request = Developers::call('POST', '/api/v1/signing-requests', $token, ['Idempotency-Key' => str_pad('chave-req-', 24, '0')],
+        body: (string) json_encode(['document_version_id' => $version, 'signer_email' => 'ana@example.test', 'purpose_code' => 'document_signature', 'policy' => 'icpbr-pades-rb']),
+        contentType: 'application/json')->json('id');
+    // What accepting the link writes; the link itself is covered by the invitation tests.
+    DB::transaction(function () use ($test, $context): void {
+        $member = (string) Str::uuid7();
+        DB::insert("INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES (?, ?, ?, 'signer', 'active')", [$member, $context->tenantId, $test->ana]);
+        DB::select('SELECT 1 FROM signing_requests WHERE id = ? FOR NO KEY UPDATE', [$test->request]);
+        DB::update('UPDATE signing_invitations SET claimed_at = clock_timestamp() WHERE request_id = ? AND revoked_at IS NULL', [$test->request]);
+        DB::update("UPDATE signing_requests SET status = 'open', signer_membership_id = ? WHERE id = ?", [$member, $test->request]);
+    });
+    selSignIn('ana@example.test');
+
+    return [$context, $application];
+}
+
+it('signing: a disabled application starts no attempt, and no Engine sees the certificate', function (): void {
+    [$context, $application] = selFromApplication($this);
+    selSelected($this);
+    app(Applications::class)->disable($context, $application);
+    selDescribes($this->engine);
+
+    expect(sel('POST', "/api/v1/local/signing-requests/{$this->request}/attempts", selAttemptBody())->getStatusCode())->toBe(404)
+        ->and(DB::table('signing_attempts')->count())->toBe(0);
+});
+
+it('signing: an application disabled after the issuance stops the consumption', function (): void {
+    [$context, $application] = selFromApplication($this);
+    selSelected($this);
+    [$attempt, $token, $claims] = selIssued($this);
+    app(Applications::class)->disable($context, $application);
+
+    expect(fn () => selConsume($attempt, $token, $claims))->toThrow(ConsumeRefused::class)
+        ->and(DB::table('local_authorizations')->value('status'))->toBe('issued')
+        ->and(DB::table('signing_attempts')->value('status'))->toBe('awaiting_signature');
+});
+
+it('signing: the private key is gone even when withdrawing the selections fails', function (bool $interrupted): void {
+    selSelected($this);
+    selIssued($this);
+    DB::unprepared("CREATE FUNCTION sel_block() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE EXCEPTION 'synthetic'; END \$\$;
+        CREATE TRIGGER sel_block BEFORE UPDATE ON selection_authorizations FOR EACH ROW EXECUTE FUNCTION sel_block()");
+    try {
+        if ($interrupted) {
+            expect(fn () => selRevokeInterrupted($this->kid))->toThrow(RuntimeException::class);
+            expect(Hub::files()->privateKeys())->toContain($this->kid);
+        }
+        expect(fn () => $interrupted ? Hub::must('signport:keys:reconcile') : app(KeyAdministration::class)->revoke($this->kid, RevocationReason::Compromise))->toThrow(Throwable::class);
+        expect(Hub::files()->privateKeys())->not->toContain($this->kid)
+            ->and(DB::table('selection_authorizations')->value('status'))->toBe('accepted');
+    } finally {
+        DB::unprepared('DROP TRIGGER sel_block ON selection_authorizations; DROP FUNCTION sel_block()');
+    }
+    Hub::must('signport:keys:reconcile');
+    expect(DB::table('selection_authorizations')->value('revocation_reason'))->toBe('key_revoked');
+})->with([false, true]);

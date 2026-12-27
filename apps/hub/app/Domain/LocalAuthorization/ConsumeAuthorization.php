@@ -242,6 +242,12 @@ final readonly class ConsumeAuthorization
         } catch (DomainRefused) {
             $membershipId = null;
         }
+        $application = $this->database->selectOne(
+            'SELECT p.status FROM application_signing_requests a JOIN applications p ON p.tenant_id = a.tenant_id AND p.id = a.application_id '
+            .'WHERE a.tenant_id = ? AND a.request_id = ? FOR SHARE OF p',
+            [$tenant, $found->string('signing_request_id')],
+        );
+        $applicationActive = $application === null || Row::of($application)->string('status') === 'active';
         $this->database->select('SELECT 1 FROM signing_requests WHERE tenant_id = ? AND id = ? FOR SHARE', [$tenant, $found->string('signing_request_id')]);
         $this->database->select('SELECT 1 FROM signing_attempts WHERE tenant_id = ? AND id = ? FOR NO KEY UPDATE', [$tenant, $attempt]);
         $this->database->select('SELECT 1 FROM consents WHERE tenant_id = ? AND attempt_id = ? FOR SHARE', [$tenant, $attempt]);
@@ -309,6 +315,9 @@ final readonly class ConsumeAuthorization
         }
         if (! $selectionKeyUsable) {
             throw $refuse(ConsumeRefusal::AttemptNotActive, '2g', 'selection_key_not_usable');
+        }
+        if (! $applicationActive) {
+            throw $refuse(ConsumeRefusal::AttemptNotActive, '2h', 'application_not_active');
         }
         if ($row->nullableString('request_status') !== 'open' || $row->nullableString('signer_membership_id') !== $membershipId) {
             throw $refuse(ConsumeRefusal::AttemptNotActive, '2h', 'request_not_eligible');

@@ -119,8 +119,9 @@ final readonly class KeyAdministration
             });
             $this->checkpoints->reached('revoke:committed');
             $this->revokeAuthorizations($kid);
-            $this->selections->ofKey($kid);
             $this->keyring->removePrivateKey($kid);
+            // After the private key: withdrawing waits on row locks, and its failure must not leave the file behind.
+            $this->selections->ofKey($kid);
         });
     }
 
@@ -233,10 +234,15 @@ final readonly class KeyAdministration
             foreach ($this->keys->all() as $key) {
                 if ($key->status === KeyStatus::Revoked) {
                     $this->revokeAuthorizations($key->kid);
-                    $this->selections->ofKey($key->kid);
                 }
             }
             $this->removeLeftovers();
+            // Last, for the same reason: every private key of a revoked key is already gone.
+            foreach ($this->keys->all() as $key) {
+                if ($key->status === KeyStatus::Revoked) {
+                    $this->selections->ofKey($key->kid);
+                }
+            }
 
             return $this->unregistered();
         });

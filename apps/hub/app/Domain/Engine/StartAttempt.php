@@ -105,6 +105,15 @@ final readonly class StartAttempt
         $keyId = $accepted === null ? null : Row::of($accepted)->nullableString('signing_key_id');
         $usable = $keyId !== null && $fenced && $this->keys->lockUsableKey($keyId);
         $membership = $this->tenancy->requireActiveMembership($actor);
+        // Before the request, the order of the selection: a disabled application starts nothing, and no Engine sees the document.
+        $application = $this->database->selectOne(
+            'SELECT p.status FROM application_signing_requests a JOIN applications p ON p.tenant_id = a.tenant_id AND p.id = a.application_id '
+            .'WHERE a.tenant_id = ? AND a.request_id = ? FOR SHARE OF p',
+            [$actor->tenantId, $requestId],
+        );
+        if ($application !== null && Row::of($application)->string('status') !== 'active') {
+            throw DomainRefused::notFound();
+        }
         $request = Row::of($this->database->selectOne(
             'SELECT status, document_version_id, policy FROM signing_requests WHERE tenant_id = ? AND id = ? AND signer_membership_id = ? FOR SHARE',
             [$actor->tenantId, $requestId, $membership->id],
