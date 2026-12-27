@@ -127,7 +127,10 @@ const shown = () => screen.getByTestId("selection-result").textContent;
 type Lab = ReturnType<typeof laboratory>;
 
 async function detect(lab: Lab, protocolVersion = 2) {
-  fireEvent.click(button("Verificar conexão"));
+  // The panel asks by itself when shown; a later check is the button.
+  if (button("Verificar conexão").getAttribute("aria-disabled") !== "true") {
+    fireEvent.click(button("Verificar conexão"));
+  }
   await act(async () => lab.emit(reply(lab.last().message.requestId, "detect", detected(protocolVersion))));
 }
 
@@ -164,8 +167,8 @@ describe("laboratory certificate selection", () => {
     const log = vi.spyOn(console, "log");
     const lab = laboratory();
     const rendered = render(lab.view());
-    expect(lab.posted).toHaveLength(0);
-    expect(lab.listeners.size).toBe(0);
+    // Shown, it asks for the connection once and for nothing else.
+    expect(lab.posted.map((p) => p.message.operation)).toEqual(["detect"]);
     await toSelecting(lab);
     expect(lab.authorize).toHaveBeenCalledWith(row().id, expect.any(AbortSignal));
     expect(lab.last().target).toBe(ORIGIN);
@@ -307,7 +310,8 @@ describe("laboratory certificate selection", () => {
     const rendered = render(lab.view());
     await toSelecting(lab);
     rendered.rerender(lab.view(row({ id: "0190a000-0000-7000-8000-0000000000dd" })));
-    expect(lab.listeners.size).toBe(0);
+    // Only the connection check of the new request is listening.
+    expect(lab.listeners.size).toBe(1);
     await toSelecting(lab);
     rendered.unmount();
     expect(lab.listeners.size).toBe(0);
@@ -377,6 +381,26 @@ describe("laboratory certificate selection", () => {
     const check = button("Verificar conexão");
     const cancelling = button("Cancelar este pedido");
     expect(check.compareDocumentPosition(cancelling) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the keyboard on the next control when the pressed one goes away", async () => {
+    const lab = laboratory({ submit: async () => "accepted" });
+    const start = vi.fn<NonNullable<LabSelectionDependencies["start"]>>(async () => "started");
+    const withdraw = vi.fn(async () => "clear" as const);
+    render(
+      <LabSigningSelection.Provider value={{ window: lab.target, authorize: lab.authorize, start, withdraw }}>
+        <Show request={row()} timeline={[]} />
+      </LabSigningSelection.Provider>,
+    );
+    await toSelecting(lab);
+    await answer(lab);
+    expect(document.activeElement).toBe(button("Revisar e assinar"));
+    // A key still held from the previous step presses nothing on the control that received the focus.
+    expect(fireEvent.keyDown(button("Revisar e assinar"), { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(button("Revisar e assinar"), { key: "Enter" })).toBe(true);
+    fireEvent.click(button("Trocar certificado"));
+    await flush();
+    expect(document.activeElement).toBe(button("Selecionar certificado"));
   });
 
   it("keeps an accepted selection closed", async () => {
@@ -552,12 +576,12 @@ describe("preparation after the selection", () => {
     await toSelecting(lab);
     await answer(lab);
     expect(start).not.toHaveBeenCalled();
-    fireEvent.click(button("Preparar assinatura"));
+    fireEvent.click(button("Revisar e assinar"));
     await flush();
     expect(start).toHaveBeenCalledTimes(1);
     expect(start.mock.calls[0]?.slice(0, 2)).toStrictEqual([row().id, { certificateDerB64: DER, chainDerB64: [DER] }]);
     expect(screen.getByTestId("start-result").textContent).toContain("Nada foi assinado");
-    expect(screen.queryByRole("button", { name: "Preparar assinatura" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revisar e assinar" })).toBeNull();
   });
 
   it("lets the start be asked again only when the answer was lost", async () => {
@@ -569,10 +593,10 @@ describe("preparation after the selection", () => {
     render(lab.view());
     await toSelecting(lab);
     await answer(lab);
-    fireEvent.click(button("Preparar assinatura"));
+    fireEvent.click(button("Revisar e assinar"));
     await flush();
     expect(screen.getByTestId("start-result").textContent).toContain("tentar de novo");
-    fireEvent.click(button("Preparar assinatura"));
+    fireEvent.click(button("Revisar e assinar"));
     await flush();
     expect(screen.getByTestId("start-result").textContent).toContain("recusada");
     expect(start).toHaveBeenCalledTimes(2);
@@ -588,7 +612,7 @@ describe("preparation after the selection", () => {
       </LabSigningSelection.Provider>,
     );
     await flush();
-    expect(screen.queryByRole("button", { name: "Preparar assinatura" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revisar e assinar" })).toBeNull();
     expect(screen.getByText(/não é guardado por esta página/)).toBeDefined();
   });
 });

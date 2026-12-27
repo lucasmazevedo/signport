@@ -4,6 +4,7 @@ import {
   CircleAlert,
   CircleCheck,
   Clock,
+  Download,
   FlaskConical,
   Loader2,
   ShieldQuestion,
@@ -18,6 +19,7 @@ import { cn } from "@/lib/cn";
 import { useBase } from "@/lib/paths";
 import { useResultPoll } from "@/lib/use-result-poll";
 import { Alert } from "@/ui/alert";
+import { Button } from "@/ui/button";
 
 type Props = { result: ResultView };
 
@@ -83,6 +85,15 @@ export default function SignatureResult({ result }: Props) {
         {status === "waiting" ? <p className="mt-1 text-xs text-ink-muted">{d.waiting}</p> : null}
         {status === "offline" ? <p className="mt-1 text-xs text-ink-muted">{d.offline}</p> : null}
       </div>
+      {result.signedAvailable ? (
+        <Button asChild className="mb-6">
+          <a href={`${path}/assinado`} download>
+            <Download aria-hidden className="size-4" />
+            {d.downloadSigned}
+            {result.signedSize ? ` (${formatBytes(result.signedSize)})` : ""}
+          </a>
+        </Button>
+      ) : null}
       {status === "ended" ? (
         <Alert tone="notice" className="mb-6">
           {d.sessionEnded}{" "}
@@ -120,6 +131,7 @@ export default function SignatureResult({ result }: Props) {
                 previewHref={`${path}/assinado?preview=1`}
                 downloadHref={`${path}/assinado`}
                 name={result.name}
+                toolbarDownload={false}
               />
               <p className="mt-2 text-xs text-ink-muted">{d.signedNote}</p>
             </section>
@@ -179,12 +191,7 @@ export default function SignatureResult({ result }: Props) {
               >
                 {d.viewOriginal}
               </Link>
-              {result.signedAvailable ? (
-                <a className="font-medium text-brand underline underline-offset-2" href={`${path}/assinado`} download>
-                  {d.downloadSigned}
-                  {result.signedSize ? ` (${formatBytes(result.signedSize)})` : ""}
-                </a>
-              ) : (
+              {result.signedAvailable ? null : (
                 <span className="text-ink-muted">
                   {result.state === "signed" ? d.signedTemporarilyUnavailable : d.signedUnavailable}
                 </span>

@@ -113,7 +113,12 @@ it('takes a signer from login over the exact document to an authorization', func
         ->and($document->headers->get('Cache-Control'))->toContain('no-store');
 
     preg_match('/name="manifest_sha256" value="([0-9a-f]{64})"/', $html, $manifest);
-    browse('POST', "/consent/$attempt", ['_token' => $token, 'manifest_sha256' => $manifest[1]])->assertOk();
+    // Post, redirect, get: reloading what follows the consent asks for a page and never posts the consent again.
+    $recorded = browse('POST', "/consent/$attempt", ['_token' => $token, 'manifest_sha256' => $manifest[1]])->assertStatus(303);
+    expect(parse_url((string) $recorded->headers->get('Location'), PHP_URL_PATH))->toBe("/consent/$attempt");
+    foreach (['followed', 'reloaded'] as $visit) {
+        browse('GET', "/consent/$attempt")->assertOk()->assertSee('Consentimento registrado');
+    }
     Issuance::answer($attempt);
 
     $issued = postIssue($token, bodyFor($attempt), ['Idempotency-Key' => 'synthetic-http-key-000001'])->assertStatus(201);
@@ -124,6 +129,17 @@ it('takes a signer from login over the exact document to an authorization', func
         ->and($issued->headers->get('Cache-Control'))->toContain('no-store')
         ->and($issued->json('consent'))->toBeArray()
         ->and($issued->json('attempt_id'))->toBe($attempt);
+});
+
+it('sends a consent page whose attempt has moved on to the state of the attempt', function (): void {
+    $attempt = Issuance::prepared($this->domain);
+    $token = signIn();
+    preg_match('/name="manifest_sha256" value="([0-9a-f]{64})"/', (string) browse('GET', "/consent/$attempt")->getContent(), $manifest);
+    browse('POST', "/consent/$attempt", ['_token' => $token, 'manifest_sha256' => $manifest[1]])->assertStatus(303);
+    browse('POST', "/consent/$attempt/withdraw", ['_token' => $token])->assertOk();
+
+    $away = browse('GET', "/consent/$attempt")->assertStatus(303);
+    expect(parse_url((string) $away->headers->get('Location'), PHP_URL_PATH))->toBe("/attempts/$attempt");
 });
 
 it('keeps only the session id, the user and the CSRF token on the server', function (): void {
@@ -366,7 +382,7 @@ it('shows an attempt and its authorization only to the signer, without writing o
     browse('GET', "/attempts/$attempt")->assertOk()->assertSee('awaiting_consent')->assertSee('nenhuma');
 
     preg_match('/name="manifest_sha256" value="([0-9a-f]{64})"/', (string) browse('GET', "/consent/$attempt")->getContent(), $manifest);
-    browse('POST', "/consent/$attempt", ['_token' => $token, 'manifest_sha256' => $manifest[1]])->assertOk();
+    browse('POST', "/consent/$attempt", ['_token' => $token, 'manifest_sha256' => $manifest[1]])->assertStatus(303);
     Issuance::answer($attempt);
     $jws = postIssue($token, bodyFor($attempt), ['Idempotency-Key' => 'synthetic-status-key-000001'])->assertStatus(201)->json('jws');
 

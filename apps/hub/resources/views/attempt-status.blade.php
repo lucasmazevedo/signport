@@ -19,7 +19,7 @@
     'signing' => 'A assinatura está em processamento. Não repita a operação.',
     'signed' => 'O documento foi assinado.',
     'reconciliation_required' => 'O resultado da última operação está em verificação.',
-    'failed' => 'A tentativa falhou. Nenhum documento foi assinado.',
+    'failed' => 'A tentativa falhou. Nenhum documento assinado foi publicado.',
     'cancelled' => 'A tentativa foi cancelada.',
     'expired' => 'A tentativa expirou antes de terminar.',
 ][$status] ?? 'Situação não reconhecida.' }}</strong></p>

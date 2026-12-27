@@ -95,6 +95,7 @@ beforeEach(() => {
   posted.length = 0;
   reloaded.length = 0;
   shared = base();
+  // biome-ignore lint/suspicious/noDocumentCookie: the code under test reads document.cookie, and jsdom has no Cookie Store
   document.cookie = "XSRF-TOKEN=csrf-synthetic; path=/";
   vi.unstubAllGlobals();
   Object.defineProperty(navigator, "clipboard", {

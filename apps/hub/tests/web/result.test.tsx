@@ -100,12 +100,12 @@ describe("signature result", () => {
   it("offers the signed file only when it is published, and keeps the original apart", () => {
     const { unmount } = render(<Result result={result({ state: "invalid" })} />);
     expect(screen.queryByTestId("viewer")).toBeNull();
-    expect(screen.queryByRole("link", { name: /baixar documento assinado/i })).toBeNull();
+    expect(screen.queryByRole("link", { name: /baixar pdf assinado/i })).toBeNull();
     expect(screen.getByText("Documento assinado indisponível")).toBeInTheDocument();
     unmount();
     render(<Result result={result({ state: "signed", signedAvailable: true, signedSize: 4096 })} />);
     expect(screen.getByTestId("viewer")).toHaveAttribute("data-preview", `/assinaturas/${ID}/assinado?preview=1`);
-    expect(screen.getByRole("link", { name: /baixar documento assinado/i })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /baixar pdf assinado/i })).toHaveAttribute(
       "href",
       `/assinaturas/${ID}/assinado`,
     );

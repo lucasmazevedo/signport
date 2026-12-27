@@ -44,7 +44,7 @@ export default function Suspended({ credentials }: Props) {
               {confirming === credential.id ? (
                 <span role="alertdialog" aria-label={c.revokeTitle} className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium">{c.revokeTitle}</span>
-                  {/* biome-ignore lint/a11y/noAutofocus: the confirmation opens on the safe choice */}
+                  {/* The confirmation opens on the safe choice. */}
                   <Button autoFocus variant="secondary" onClick={() => setConfirming(null)}>
                     {c.keep}
                   </Button>

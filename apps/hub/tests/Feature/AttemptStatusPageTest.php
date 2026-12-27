@@ -15,5 +15,5 @@ it('says the state of an attempt in Portuguese and keeps the codes in the detail
 })->with([
     ['preparing', 'está sendo preparada'], ['awaiting_consent', 'Aguardando o seu consentimento'],
     ['awaiting_signature', 'Falta assinar'], ['signing', 'em processamento'], ['signed', 'foi assinado'],
-    ['reconciliation_required', 'em verificação'], ['failed', 'falhou'], ['cancelled', 'foi cancelada'], ['expired', 'expirou'],
+    ['reconciliation_required', 'em verificação'], ['failed', 'Nenhum documento assinado foi publicado'], ['cancelled', 'foi cancelada'], ['expired', 'expirou'],
 ]);

@@ -128,7 +128,7 @@ export default function ShowRequest({ request, result }: Props) {
               </p>
               <p className="text-sm text-ink-muted">{r.cancelBody}</p>
               <div className="flex flex-wrap gap-2">
-                {/* biome-ignore lint/a11y/noAutofocus: the confirmation opens on the safe choice */}
+                {/* The confirmation opens on the safe choice. */}
                 <Button autoFocus variant="secondary" onClick={() => setConfirming(false)}>
                   {r.keep}
                 </Button>

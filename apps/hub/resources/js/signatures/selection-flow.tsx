@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Lucas Azevedo
 
-import { createContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "@/i18n/pt-BR";
 import { ExtensionCheck } from "@/signatures/extension-check";
 import {
@@ -103,6 +103,11 @@ function bounded<T>(run: AbortSignal, ms: number, work: (signal: AbortSignal) =>
   });
 }
 
+/** A key still held from the step before must not press the control that has just received the focus. */
+const ignoreHeldKey = (event: KeyboardEvent) => {
+  if (event.repeat) event.preventDefault();
+};
+
 type Start = "ready" | "starting" | "started" | "refused" | "failed";
 
 export function LabSelectionPanel({
@@ -128,6 +133,15 @@ export function LabSelectionPanel({
   // Set while the service may hold a selection: only its definite refusal or "clear" releases it. Nothing is sent again.
   const handed = useRef(lab.recover !== undefined);
   const trigger = useRef<HTMLButtonElement>(null);
+  const next = useRef<HTMLButtonElement>(null);
+  // The pressed button leaves the page with its step: the keyboard goes on from the control that replaced it.
+  const focusNext = useRef<"prepare" | "select" | null>(null);
+  useEffect(() => {
+    const wanted = focusNext.current === "prepare" ? next : focusNext.current === "select" ? trigger : null;
+    if (!wanted?.current) return;
+    focusNext.current = null;
+    wanted.current.focus();
+  });
 
   useEffect(
     () => () => {
@@ -188,7 +202,10 @@ export function LabSelectionPanel({
       setPhase("submitting");
       const verdict = await bounded(run.signal, HUB_TIMEOUT_MS, (signal) => grant.submit(outcome.material, signal));
       if (verdict === "refused") handed.current = false;
-      if (verdict === "accepted" && active.current === run) setMaterial(outcome.material);
+      if (verdict === "accepted" && active.current === run) {
+        setMaterial(outcome.material);
+        focusNext.current = "prepare";
+      }
       end(verdict === "accepted" || verdict === "refused" ? verdict : "uncertain");
     } catch (failure) {
       end(handed.current ? "uncertain" : failure instanceof TimedOut ? "timeout" : "failed");
@@ -236,6 +253,7 @@ export function LabSelectionPanel({
     setMaterial(null);
     setStart("ready");
     setWithdrawal("ready");
+    focusNext.current = "select";
     setPhase("idle");
   };
 
@@ -253,7 +271,7 @@ export function LabSelectionPanel({
 
   return (
     <div className="space-y-3">
-      <ExtensionCheck transport={bridge} onReady={setReady} />
+      <ExtensionCheck auto transport={bridge} onReady={setReady} />
       {ready || phase !== "idle" ? (
         <section aria-labelledby="selecao" className="rounded-panel border border-line bg-surface p-4 text-sm">
           <h2 id="selecao" className="text-base font-semibold">
@@ -268,6 +286,7 @@ export function LabSelectionPanel({
                 className="aria-disabled:opacity-60"
                 aria-disabled={!ready || busy || locked}
                 onClick={select}
+                onKeyDown={ignoreHeldKey}
               >
                 {d.select}
               </Button>
@@ -295,7 +314,13 @@ export function LabSelectionPanel({
             material ? (
               <div className="mt-3">
                 {start === "started" ? null : (
-                  <Button className="aria-disabled:opacity-60" aria-disabled={start === "starting"} onClick={prepare}>
+                  <Button
+                    ref={next}
+                    className="aria-disabled:opacity-60"
+                    aria-disabled={start === "starting"}
+                    onClick={prepare}
+                    onKeyDown={ignoreHeldKey}
+                  >
                     {d.prepare}
                   </Button>
                 )}

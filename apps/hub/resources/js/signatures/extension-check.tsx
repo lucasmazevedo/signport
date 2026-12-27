@@ -26,9 +26,11 @@ type Props = {
   transport: DetectTransport;
   /** Told whether the current answer is an application speaking protocol 2. */
   onReady?: (ready: boolean) => void;
+  /** Asks once when shown. A detection opens no window and discloses no certificate. */
+  auto?: boolean;
 };
 
-export function ExtensionCheck({ transport, onReady }: Props) {
+export function ExtensionCheck({ transport, onReady, auto }: Props) {
   const d = t.signatures.detail.extension;
   const [state, setState] = useState<State>({ kind: "idle" });
   const active = useRef<Run | null>(null);
@@ -82,6 +84,9 @@ export function ExtensionCheck({ transport, onReady }: Props) {
       () => finish(controller, { kind: "failed" }),
     );
   };
+
+  const initialCheck = useRef(auto ? check : undefined);
+  useEffect(() => initialCheck.current?.(), []);
 
   const cancel = () => {
     const run = active.current;

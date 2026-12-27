@@ -116,7 +116,7 @@ export const t = {
     actions: "Documentos",
     viewOriginal: "Ver documento original",
     viewSigned: "Visualizar documento assinado",
-    downloadSigned: "Baixar documento assinado",
+    downloadSigned: "Baixar PDF assinado",
     signedSize: (size: string) => `Documento assinado · ${size}`,
     signedUnavailable: "Documento assinado indisponível",
     signedTemporarilyUnavailable: "Documento assinado indisponível no momento",
@@ -330,7 +330,7 @@ export const t = {
         retry: "Consultar novamente",
         uncertain:
           "Não sabemos se o certificado foi recebido. Ele não será enviado de novo; recarregue a página para consultar a solicitação.",
-        prepare: "Preparar assinatura",
+        prepare: "Revisar e assinar",
         start: {
           starting: "Preparando o documento. Aguarde.",
           started: "Preparação iniciada. Nada foi assinado.",
@@ -374,7 +374,8 @@ export const t = {
         cancel: "Cancelar verificação",
         checking: "Verificando a conexão…",
         cancelled: "Verificação cancelada.",
-        timeout: "Sem resposta no tempo esperado. Você pode tentar de novo.",
+        timeout:
+          "Sem resposta no tempo esperado. Confira se a extensão do SignPort está instalada e autorizada neste site e tente de novo.",
         failed: "Não foi possível verificar a conexão. Você pode tentar de novo.",
         invalid: "A resposta recebida não é válida e foi ignorada.",
         refused: "A extensão recusou a verificação.",
@@ -463,7 +464,7 @@ export const t = {
       } as Record<string, string>,
       viewResult: "Consultar validação",
       viewSigned: "Visualizar documento assinado",
-      downloadSigned: "Baixar documento assinado",
+      downloadSigned: "Baixar PDF assinado",
       signedNote: "O documento assinado é uma cópia. O original, acima, não muda.",
       sign: "Assinar este documento",
       signing: "Preparando…",

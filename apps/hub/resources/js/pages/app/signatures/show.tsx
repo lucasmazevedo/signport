@@ -7,6 +7,7 @@ import { PdfViewer } from "@/documents/pdf-viewer";
 import type { SignatureRow } from "@/documents/types";
 import { t } from "@/i18n/pt-BR";
 import { AppLayout } from "@/layouts/app-layout";
+import { openPage } from "@/lib/navigate";
 import { useBase } from "@/lib/paths";
 import type { SharedProps } from "@/lib/types";
 import { ExtensionCheck, LabDetectTransport } from "@/signatures/extension-check";
@@ -43,7 +44,16 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
   const hub = useMemo(() => (selectionOpen === true ? hubSelection(window, base) : null), [selectionOpen, base]);
   const candidate = lab ?? hub;
   const selection = candidate && mayUseBridge(candidate.window, urls) ? candidate : null;
-  const reload = () => router.reload();
+  // Follows the click that prepared: the consent is where the signer goes next. A visit alone never moves them.
+  const review = () =>
+    router.reload({
+      onSuccess: (page) => {
+        // A session that ended meanwhile answers with the sign-in page, which has no request.
+        const fresh = (page.props as unknown as Partial<Props>).request;
+        if (fresh?.attempt === "awaiting_consent" && fresh.attemptId) openPage(`/consent/${fresh.attemptId}`);
+      },
+    });
+  const showResult = () => router.visit(`${path}/resultado`);
   const attempt =
     request.attempt === "signing" && request.resultState === "reconciliation"
       ? "reconciliation_required"
@@ -119,7 +129,7 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
         <div className="min-w-0 space-y-6">
           {prepare && selection ? (
             // Another request is another run.
-            <LabSelectionPanel key={request.id} lab={selection} requestId={request.id} onStarted={reload} />
+            <LabSelectionPanel key={request.id} lab={selection} requestId={request.id} onStarted={review} />
           ) : prepare && detect ? (
             <ExtensionCheck key={request.id} transport={detect} />
           ) : null}
@@ -129,7 +139,7 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
               window={selection.window}
               signing={selection.signing}
               attemptId={request.attemptId}
-              onReceived={reload}
+              onReceived={showResult}
             />
           ) : null}
           {open ? (
