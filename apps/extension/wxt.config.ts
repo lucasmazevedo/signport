@@ -8,10 +8,12 @@ const artifact = process.env.SIGNPORT_ARTIFACT ?? "candidate";
 const built = ARTIFACTS[artifact];
 if (!built) throw new Error("SIGNPORT_ARTIFACT must be candidate or synthetic");
 // ADR-0023: a development server of the tool (`wxt`) may talk to the synthetic acceptance host instead, when asked to.
-// It is keyed on the command, not on the mode: `wxt build --mode development` and `wxt zip` produce artifacts, and a
-// forgotten .env file must not turn one of them.
-const nativeHost = (command: string): string =>
-  command === "serve" && process.env.SIGNPORT_ACCEPTANCE_HOST === "1" ? "org.signport.syntheticacceptance" : built;
+// It needs the command and the mode: `wxt build --mode development` and `wxt zip` produce artifacts, and
+// `wxt --mode production` writes to the product output directory. A forgotten .env file must not turn any of them.
+const nativeHost = (command: string, mode: string): string =>
+  command === "serve" && mode === "development" && process.env.SIGNPORT_ACCEPTANCE_HOST === "1"
+    ? "org.signport.syntheticacceptance"
+    : built;
 // P3-Q13: `localhost` is accepted only by a development run of the tool. No built artifact accepts it, the synthetic one
 // included: the synthetic artifact differs from the candidate in the host name only, so that what is tested is what is
 // distributed. No build accepts an IP address.
@@ -34,7 +36,7 @@ export default defineConfig({
   }),
   vite: (env) => ({
     define: {
-      __NATIVE_HOST__: JSON.stringify(nativeHost(env.command)),
+      __NATIVE_HOST__: JSON.stringify(nativeHost(env.command, env.mode)),
       __ALLOW_LOCALHOST__: JSON.stringify(allowLocalhost(env.mode)),
     },
     build: { target: BUILD_TARGETS, modulePreload: false, sourcemap: process.env.SIGNPORT_SOURCEMAP === "1" },

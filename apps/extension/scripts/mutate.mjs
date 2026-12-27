@@ -40,6 +40,13 @@ export const MUTANTS = [
     "true &&",
     ["tests/unit/acceptance-host.test.mjs"],
   ],
+  [
+    "build: a production-mode development server may name the acceptance host",
+    "wxt.config.ts",
+    'mode === "development" && process.env',
+    "process.env",
+    ["tests/unit/acceptance-host.test.mjs"],
+  ],
   // Origin entry (EXT-06, P3-Q13)
   [
     "origin: the port is dropped from the pattern",

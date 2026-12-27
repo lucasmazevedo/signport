@@ -18,5 +18,6 @@ describe("the synthetic acceptance host switch", () => {
     expect(host("serve", "development")).toBe("org.signport.nativehost");
     vi.stubEnv("SIGNPORT_ACCEPTANCE_HOST", "1");
     expect(host("serve", "development")).toBe("org.signport.syntheticacceptance");
+    expect(host("serve", "production")).toBe("org.signport.nativehost");
   });
 });
