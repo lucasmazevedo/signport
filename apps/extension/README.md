@@ -58,6 +58,10 @@ Quando dependências mudarem, `node scripts/dependencies.mjs write` (usa rede) r
 
 Os validadores são gerados dos schemas de `packages/protocol` em `src/generated/` (não versionado). O protocolo não é alterado aqui.
 
+### Host sintético de aceitação (ADR-0023)
+
+Só no servidor de desenvolvimento (`wxt`; `wxt build` e `wxt zip`, em qualquer modo, ignoram a variável), `SIGNPORT_ACCEPTANCE_HOST=1` faz a extensão falar com `org.signport.syntheticacceptance`, o executável de teste de `apps/desktop/tests/SignPort.AcceptanceHost`.
+
 ## Teste em navegador (campanha sintética, só em CI)
 
 `pnpm run test:browser` não executa nada sem uma identidade de navegador aprovada e sem o ambiente isolado da campanha. `tests/browser/approved-browser.json` contém exatamente uma entrada: Chrome for Testing 156.0.8078.4 linux64, revisão 1248, SHA-256 do arquivo `43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79`, 200345244 bytes, digest da árvore `802495a348194f4f20253153737c702171749ebbd94f01b1b5e7f858fc44bafb` (301 arquivos). Localmente (macOS, sem navegador) o runner termina com 2 (não executado) ou 3 (bloqueado) e nunca inicia um navegador. A execução real acontece só no workflow `Browser campaign`, em runner efêmera, sob supervisor root; o trabalho de execução fica atrás do ambiente protegido `browser-runtime` (revisor obrigatório: o mantenedor).

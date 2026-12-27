@@ -12,6 +12,10 @@
     <ProjectReference Include="../SignPort.TestHost/SignPort.TestHost.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The restrictions of the synthetic acceptance host (ADR-0023): portable code of a Windows-only executable. -->
+    <Compile Include="../SignPort.AcceptanceHost/AcceptanceRestrictions.cs" Link="AcceptanceRestrictions.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

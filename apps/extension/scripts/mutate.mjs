@@ -34,6 +34,20 @@ const GR = "tests/browser/windows/groups.mjs";
 /** [name, file, original (exactly once), mutant, test files]. */
 export const MUTANTS = [
   [
+    "build: the acceptance host switch follows the mode, which a build can have",
+    "wxt.config.ts",
+    'command === "serve" &&',
+    "true &&",
+    ["tests/unit/acceptance-host.test.mjs"],
+  ],
+  [
+    "build: a production-mode development server may name the acceptance host",
+    "wxt.config.ts",
+    'mode === "development" && process.env',
+    "process.env",
+    ["tests/unit/acceptance-host.test.mjs"],
+  ],
+  [
     "sign: a refusal elsewhere cuts off a signature already asked",
     "src/lib/bridge.ts",
     'if (reason === "RATE_LIMITED" && entry.signing) continue;',

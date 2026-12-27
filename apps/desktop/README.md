@@ -154,6 +154,8 @@ Record for each certificate: whether `signature` verifies (O-2 for legacy CSPs),
 
 Preparation, commands, experiments and the evidence record are in [`docs/architecture/notes/P2-D7-hardware-acceptance.md`](../../docs/architecture/notes/P2-D7-hardware-acceptance.md). `tests/SignPort.HardwareHost` (run from `dotnet publish`, so that it finds the project runtime by itself) is a test-only host that signs with a real key while the product gate stays closed: its own host name and data directory, one pinned certificate for at most 24 h, `https://localhost` issuers only. It is never registered by the product scripts, referenced by `src/` or distributed.
 
+`tests/SignPort.AcceptanceHost` is the synthetic acceptance host of [ADR-0023](../../docs/architecture/ADR-0023-p3-d5-synthetic-signing-and-page-contracts.md), for the first signature through the browser with synthetic data: protocol 2 with the trust actions, the certificate selection and the real signing pipeline, under `org.signport.syntheticacceptance` and `%LOCALAPPDATA%\SignPort-SyntheticAcceptance`. It offers and signs with one certificate, pinned for at most 24 h, whose subject and issuer carry `OU=SIGNPORT-SYNTHETIC` (against a mistake, not a security control), trusts `https://localhost` issuers only and never enumerates certificates for a browser. Publish with `dotnet publish tests/SignPort.AcceptanceHost -c Release --no-restore`, register with `register-acceptance-host.ps1 -Certificate <sha256>` and remove with `-Unregister`. It has not run on Windows.
+
 ## Not established
 
 - Windows 11 x64 behaviour: hosted CI is Windows Server.

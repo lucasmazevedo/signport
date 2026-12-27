@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Test only (ADR-0023). Never referenced by src/, never distributed. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <StartupHookSupport>false</StartupHookSupport>
+    <UseWPF>true</UseWPF>
+    <!--
+      A browser starts it without DOTNET_ROOT. The SDK writes this search rule into the executable on publish
+      only, so the campaign runs the published one: it uses the pinned project runtime and nothing else.
+    -->
+    <PublishDir>bin/$(Configuration)/campaign/</PublishDir>
+    <AppHostDotNetSearch>AppRelative</AppHostDotNetSearch>
+    <AppHostRelativeDotNet>../../../../../.dotnet</AppHostRelativeDotNet>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/SignPort.Consent/SignPort.Consent.csproj" />
+    <ProjectReference Include="../../src/SignPort.Core/SignPort.Core.csproj" />
+  </ItemGroup>
+</Project>
