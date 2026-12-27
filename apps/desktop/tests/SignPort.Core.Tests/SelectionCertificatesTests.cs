@@ -233,8 +233,17 @@ public sealed class SelectionCertificatesTests
             request.CertificateExtensions.Add(new X509Extension(new Oid("1.2.3.4.5"), new byte[padding], false));
         }
 
-        using X509Certificate2 issued = request.Create(root, Now.AddDays(-1), Now.AddDays(30), RandomNumberGenerator.GetBytes(8));
+        using X509Certificate2 issued = request.Create(root, Now.AddDays(-1), Now.AddDays(30), Serial());
         return issued.RawData;
+    }
+
+    // Random, and always eight bytes in DER: a leading zero or a set high bit would change the length of the
+    // certificate from one issuance to the next, and IssuedByOfSize needs the length to depend on the padding alone.
+    private static byte[] Serial()
+    {
+        byte[] serial = RandomNumberGenerator.GetBytes(8);
+        serial[0] = (byte)((serial[0] & 0x3F) | 0x40);
+        return serial;
     }
 
     private static readonly byte[] NotACertificate = [0x30, 0x03, 0x02, 0x01, 0x05];
