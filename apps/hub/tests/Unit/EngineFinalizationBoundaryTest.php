@@ -6,10 +6,10 @@
 declare(strict_types=1);
 
 /**
- * MVP-5: completion and validation are called only by the finalization adapter, and nothing in the application uses the
- * adapter yet. The increment that persists the expectations and binds it changes these lists.
+ * MVP-5: completion and validation are called only by the finalization adapter, and only the provider names it: its one
+ * binding is behind the laboratory switch (ADR-0024, tests/Integration/FinalizationBindingTest.php).
  */
-it('calls completion and validation only from the adapter, which nothing uses yet', function (): void {
+it('calls completion and validation only from the adapter, which only the provider binds', function (): void {
     $app = dirname(__DIR__, 2).'/app';
     $adapter = 'Infrastructure/Engine/EngineFinalizationAdapter.php';
     $callers = [];
@@ -25,5 +25,5 @@ it('calls completion and validation only from the adapter, which nothing uses ye
         }
     }
 
-    expect($callers)->toBe([$adapter])->and($users)->toBe([]);
+    expect($callers)->toBe([$adapter])->and($users)->toBe(['Providers/SignPortServiceProvider.php']);
 });

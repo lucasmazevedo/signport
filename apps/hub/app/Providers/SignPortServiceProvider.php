@@ -38,6 +38,7 @@ use App\Infrastructure\Cryptography\Keyring\Keyring;
 use App\Infrastructure\Cryptography\Keyring\KeyringUnavailable;
 use App\Infrastructure\Database\DatabaseTransport;
 use App\Infrastructure\Engine\EngineClient;
+use App\Infrastructure\Engine\EngineFinalizationAdapter;
 use App\Infrastructure\Engine\EngineSettings;
 use App\Infrastructure\Engine\EngineTransport;
 use App\Infrastructure\Files\Checkpoints;
@@ -100,7 +101,14 @@ final class SignPortServiceProvider extends ServiceProvider
             config()->integer('signport.max_document_bytes'),
         ));
 
-        $this->app->bind(FinalizationEngine::class, UnconfiguredFinalizationEngine::class);
+        // Inert unless the laboratory switch is on in a development or testing installation (ADR-0024).
+        $this->app->bind(FinalizationEngine::class, function (): FinalizationEngine {
+            // A mode without a refusal is development or testing (OperatingMode).
+            $laboratory = config('signport.lab_finalization') === true
+                && $this->app->make(OperatingMode::class)->modeRefusalReason() === null;
+
+            return $this->app->make($laboratory ? EngineFinalizationAdapter::class : UnconfiguredFinalizationEngine::class);
+        });
         $this->app->bind(HolderPolicy::class, UnimplementedHolderPolicy::class);
 
         // MVP-5: the Hub's private copy of signed artifacts. The Engine reads and writes only the shared directory; this

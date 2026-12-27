@@ -12,6 +12,9 @@ return [
     // The signing selection from the signer's page (ADR-0022): off unless set to the literal true, and even then only in
     // development and testing. No holder policy (H-1) is applied: synthetic material only.
     'browser_selection' => env('SIGNPORT_BROWSER_SELECTION') === true,
+    // The real Engine finalization under the synthetic laboratory profile (D5-LAB, ADR-0024): off unless set to the
+    // literal true, and even then only in development and testing. Otherwise the Engine port stays inert.
+    'lab_finalization' => env('SIGNPORT_LAB_FINALIZATION') === true,
 
     // Installation identity. Authoritative: it must match what signport:installation:init recorded.
     'issuer_origin' => env('SIGNPORT_ISSUER_ORIGIN'),
