@@ -385,6 +385,37 @@ describe("ending what is served", () => {
 });
 
 describe("signHash on the page bridge", () => {
+  it("is not cut off by a refusal in another tab: the authorization may already be spent", async () => {
+    const world = new World();
+    const waiting: ((outcome: Outcome<object>) => void)[] = [];
+    world.answer = () => new Promise((resolve) => waiting.push(resolve));
+    const payload = {
+      attemptId: "01936f3c-0000-7000-8000-0000000000dd",
+      signedAttributesDigestB64: `${"A".repeat(43)}=`,
+      digestAlgorithm: "SHA-256",
+      signatureAlgorithm: "RSA_PKCS1_V1_5",
+      certificateSha256: "a".repeat(64),
+      authorization: JWS,
+    };
+    const signing = world.run(request("signHash", payload));
+    await settled();
+    const other = world.run(select(), sender({ tab: { id: 8 } }));
+    await settled();
+    waiting[1]?.(failure("CONSENT_DECLINED"));
+    expect(code(await other)).toBe("CONSENT_DECLINED");
+    expect(world.signs[0]?.signal.aborted).toBe(false);
+    waiting[0]?.({
+      ok: true,
+      value: {
+        attemptId: payload.attemptId,
+        certificateSha256: payload.certificateSha256,
+        signatureAlgorithm: payload.signatureAlgorithm,
+        signatureB64: btoa("s".repeat(256)),
+      },
+    });
+    expect((await signing)?.success).toBe(true);
+  });
+
   const PAYLOAD = {
     attemptId: "01936f3c-0000-7000-8000-0000000000dd",
     signedAttributesDigestB64: `${"A".repeat(43)}=`,

@@ -120,6 +120,8 @@ function pageCode(code: string): BridgeCode {
 interface Running {
   origin: string;
   controller: AbortController;
+  /** A signature already asked of the host: the authorization may be spent, so only the site or the page ends it. */
+  signing?: boolean;
   ended?: "ORIGIN_DENIED" | "RATE_LIMITED";
 }
 
@@ -140,6 +142,7 @@ export class Bridge {
   private end(origin: string, reason: NonNullable<Running["ended"]>, except?: Running): void {
     for (const entry of this.running) {
       if (entry === except || entry.origin !== origin) continue;
+      if (reason === "RATE_LIMITED" && entry.signing) continue;
       entry.ended = reason;
       entry.controller.abort();
     }
@@ -173,6 +176,7 @@ export class Bridge {
       if (named === "signHash") {
         const { payload } = message as { payload: SignInputs };
         const sign = async (signal: AbortSignal): Promise<Outcome<object>> => {
+          entry.signing = true;
           const outcome = await this.deps.sign(page.origin, payload, signal);
           if (!outcome.ok) return outcome;
           // The host is trusted to answer what was asked; a result for anything else is not handed to the page.

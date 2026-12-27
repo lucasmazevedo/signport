@@ -33,6 +33,14 @@ const GR = "tests/browser/windows/groups.mjs";
 
 /** [name, file, original (exactly once), mutant, test files]. */
 export const MUTANTS = [
+  [
+    "sign: a refusal elsewhere cuts off a signature already asked",
+    "src/lib/bridge.ts",
+    'if (reason === "RATE_LIMITED" && entry.signing) continue;',
+    "",
+    [T("bridge")],
+  ],
+  ["sign: the deadline is that of a diagnostic", TRANSPORT, "SIGN_TIMEOUT_MS, signal", "10_000, signal", [T("signing")]],
   // signHash on the page bridge (P3-D5, ADR-0023)
   [
     "sign: an answer about another attempt is delivered",
@@ -52,8 +60,8 @@ export const MUTANTS = [
   [
     "sign: the origin is not the browser's",
     TRANSPORT,
-    '"signHash", { origin, ...inputs }',
-    '"signHash", { origin: "https://other.example", ...inputs }',
+    '"signHash", { ...inputs, origin }',
+    '"signHash", { ...inputs, origin: "https://other.example" }',
     [T("signing")],
   ],
   [

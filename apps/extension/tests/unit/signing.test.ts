@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The native side of signHash over a port driven by hand. Nothing here is a certificate or a signature.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { signHash } from "../../src/lib/transport";
 import { FakeApi, type Request } from "./fake";
 
@@ -54,6 +54,23 @@ const run = (api: FakeApi, inputs: typeof INPUTS = INPUTS, signal = new AbortCon
 const actions = (api: FakeApi) => api.port.sent.map((request) => (request as Request).action);
 
 describe("signHash on the native port", () => {
+  it("waits as long as an authorization lives and the person takes", async () => {
+    vi.useFakeTimers();
+    try {
+      const api = host(SIGNED);
+      const answer = api.port.answer;
+      api.port.answer = (request: Request, port) => {
+        if (request.action === "signHash") setTimeout(() => answer?.(request, port), 330_000);
+        else answer?.(request, port);
+      };
+      const outcome = run(api);
+      await vi.advanceTimersByTimeAsync(330_000);
+      await expect(outcome).resolves.toMatchObject({ ok: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends the origin and the inputs once, on protocol 2, and closes the port", async () => {
     const api = host(SIGNED);
     expect(await run(api)).toEqual({ ok: true, value: SIGNED });

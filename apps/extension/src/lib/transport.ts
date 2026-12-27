@@ -335,5 +335,5 @@ export function signHash(
   inputs: SignInputs,
   signal: AbortSignal,
 ): Promise<Outcome<object>> {
-  return negotiatedExchange<object>(given, "signHash", { origin, ...inputs }, SIGN_TIMEOUT_MS, signal);
+  return negotiatedExchange<object>(given, "signHash", { ...inputs, origin }, SIGN_TIMEOUT_MS, signal);
 }
