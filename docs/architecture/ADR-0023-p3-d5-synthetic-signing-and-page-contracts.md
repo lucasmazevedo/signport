@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0023 — P3-D5: synthetic end-to-end signing and the Hub–page contracts
 
-Status: Proposed (26/12/2026). Nothing here is approved, implemented or authorized. `StageGates.OperationalSigning` stays false and the PKCS#11 allow-list empty.
+Status: Accepted (27/12/2026, maintainer decision) as the design direction for development: **option 1B** and the **three additions** of decision 2, with the routes described in the OpenAPI contract. Proposed on 26/12/2026. Nothing here is implemented, and each stage under "Consequences" needs its own authorization. `StageGates.OperationalSigning` stays false and the PKCS#11 allow-list empty. The revocation question named under "Security and licensing impact" stays open.
 
 ## Context
 
@@ -23,7 +23,7 @@ A test-only executable that signs while the product gate is closed already exist
 
 ## Decision 1: how to sign with synthetic data
 
-Proposed: **option 1B**.
+Decided: **option 1B**.
 
 A second test-only executable, the synthetic acceptance host, with its own project, host name, data directory and registration script. It composes what `HardwareHost` composes plus the trust actions and the selection service of protocol 2. It keeps every restriction of `HardwareHost` (one pinned certificate, at most 24 hours, localhost issuers only, never referenced by `src/`, never distributed) and additionally refuses a certificate whose subject does not carry a fixed synthetic marker. The marker protects against a mistake by the operator. It is **not** a security control: anyone can write that subject.
 
@@ -33,13 +33,13 @@ The extension must be a development run of the tool: no built artifact accepts t
 
 ## Decision 2: what the Hub and the page exchange
 
-Proposed: **three additions on the App origin**, session and CSRF, gated as development and testing like the selection routes, plus the forwarding of `signHash` in the extension.
+Decided: **three additions on the App origin**, session and CSRF, gated as development and testing like the selection routes, plus the forwarding of `signHash` in the extension.
 
 1. **Start the attempt.** The page sends the selected certificate and its intermediates again. The Hub describes them through the Engine and `StartAttempt` refuses any leaf other than the one of the accepted selection. The Hub keeps storing only the leaf SHA-256 of the selection.
 2. **Signing inputs.** The response of the issuance gains `signedAttributesDigestB64`, `digestAlgorithm`, `signatureAlgorithm` and `certificateSha256`, equal to the claims of the JWS it returns. The Desktop still checks every field against the signed claims, so the fields carry no authority.
 3. **Result submission.** A route that calls `ResultAdmission`, with the fields of `SignHashResult`. The bytes stay untrusted until the Engine verifies them against the bound certificate. The route accepts only the bound signer, is bounded in size and rate, and never logs the signature.
 
-The native and bridge schemas do not change. The changes to the REST contract go first to `packages/protocol` (ADR-0007, ADR-0014). Whether the routes of items 1 and 3 belong in `hub-authorization.v1.yaml` or stay App-only routes like the selection ones is part of this decision; proposed: in the OpenAPI document, because the signature is a trust boundary.
+The native and bridge schemas do not change. The changes to the REST contract go first to `packages/protocol` (ADR-0007, ADR-0014). Whether the routes of items 1 and 3 belong in `hub-authorization.v1.yaml` or stay App-only routes like the selection ones was part of this decision; decided: in the OpenAPI document, because the signature is a trust boundary.
 
 ## Alternatives
 

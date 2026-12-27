@@ -7,7 +7,7 @@ Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks productio
 
 ## D5 round update (2026-12-26, main ac86b6b3)
 
-This table supersedes the statuses below. The Hub changes (#124) and the Desktop changes (#125) are on main. Targeted CI passed on main: desktop (Windows and Linux) on 1709a49; Hub and integration on ac86b6b3, after the dependency update of #127. Full Milestone CI has not run. Nothing here was run on hardware, and `OperationalSigning` stays false. The decisions for a synthetic end-to-end signature are proposed, not approved, in [ADR-0023](../architecture/ADR-0023-p3-d5-synthetic-signing-and-page-contracts.md).
+This table supersedes the statuses below. The Hub changes (#124) and the Desktop changes (#125) are on main. Targeted CI passed on main: desktop (Windows and Linux) on 1709a49; Hub and integration on ac86b6b3, after the dependency update of #127. Full Milestone CI has not run. Nothing here was run on hardware, and `OperationalSigning` stays false. The decisions for a synthetic end-to-end signature were accepted as design direction, with nothing implemented yet, in [ADR-0023](../architecture/ADR-0023-p3-d5-synthetic-signing-and-page-contracts.md).
 
 | id | Requirement | Status | Note |
 |---|---|---|---|
