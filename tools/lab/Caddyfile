@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# D5-LAB: TLS for https://localhost with the laboratory certificate, and the CRL Windows asks for.
+{
+	admin off
+	auto_https off
+}
+
+https://localhost:443 {
+	tls /tls/localhost.pem /tls/localhost.key
+	reverse_proxy 127.0.0.1:8000 {
+		header_up X-Forwarded-Proto https
+	}
+}
+
+http://localhost:8880 {
+	root * /tls
+	@crl path /lab-tls.crl
+	handle @crl {
+		file_server
+	}
+	respond 404
+}
