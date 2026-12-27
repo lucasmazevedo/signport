@@ -14,6 +14,7 @@ use App\Domain\Installation\Installation;
 use App\Domain\Installation\InstallationStore;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\LocalAuthorization\AuthorizationRevocation;
+use App\Domain\Signatures\SelectionKeyRevocation;
 use App\Infrastructure\Cryptography\Jws\Es256PrivateKey;
 use App\Infrastructure\Cryptography\Keyring\KeyEntry;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
@@ -42,6 +43,7 @@ final readonly class KeyAdministration
         private Checkpoints $checkpoints,
         private AuditRecorder $audit,
         private AuthorizationRevocation $authorizations,
+        private SelectionKeyRevocation $selections,
     ) {}
 
     /** @return string the new kid */
@@ -118,6 +120,8 @@ final readonly class KeyAdministration
             $this->checkpoints->reached('revoke:committed');
             $this->revokeAuthorizations($kid);
             $this->keyring->removePrivateKey($kid);
+            // After the private key: withdrawing waits on row locks, and its failure must not leave the file behind.
+            $this->selections->ofKey($kid);
         });
     }
 
@@ -233,6 +237,12 @@ final readonly class KeyAdministration
                 }
             }
             $this->removeLeftovers();
+            // Last, for the same reason: every private key of a revoked key is already gone.
+            foreach ($this->keys->all() as $key) {
+                if ($key->status === KeyStatus::Revoked) {
+                    $this->selections->ofKey($key->kid);
+                }
+            }
 
             return $this->unregistered();
         });

@@ -39,13 +39,15 @@ arch('cryptographic code uses only the strict decoders')
     ->expect(['json_decode', 'openssl_sign', 'openssl_verify'])
     ->not->toBeUsedIn(['App\Infrastructure', 'App\Domain']);
 
-it('exposes the identity routes, the three authorization routes and the signer pages, and nothing else', function (): void {
+it('exposes the identity routes, the authorization and signing routes and the signer pages, and nothing else', function (): void {
     $source = (string) file_get_contents(dirname(__DIR__, 2).'/routes/api.php');
     preg_match_all("/Route::(get|post|put|patch|delete|options|any|match)\('([^']+)'/", $source, $routes);
     expect(array_map(null, $routes[1], $routes[2]))->toBe([
         ['post', '/api/v1/local/authorizations'],
         ['post', '/api/v1/local/authorizations/consume'],
         ['post', '/api/v1/local/authorizations/{authorization}/revoke'],
+        ['post', '/api/v1/local/signing-requests/{signingRequest}/attempts'],
+        ['post', '/api/v1/local/attempts/{attempt}/signature'],
         ['get', '/login'], ['post', '/login'], ['post', '/logout'],
         ['get', '/consent/{attempt}'], ['get', '/consent/{attempt}/document'], ['post', '/consent/{attempt}'],
         ['post', '/consent/{attempt}/withdraw'], ['get', '/attempts/{attempt}'],
@@ -94,6 +96,8 @@ const HTTP_SIGNATURE_ENTRY_POINTS = [
     // authorization under locks; accepting binds one membership to one request and starts nothing.
     'App\Domain\Signatures\HostedInvitation', 'App\Domain\Signatures\SentRequests', 'App\Domain\Signatures\OutgoingRequest',
     'App\Domain\Signatures\Purpose',
+    // ADR-0023: the attempt start and the signature receipt of the signer's page, only where the selection is switched on.
+    'App\Domain\Signatures\BrowserSigning',
     // ADR-0022: the signer's own certificate selection. It records and accepts a selection and starts nothing.
     'App\Domain\Signatures\BrowserSelection',
 ];

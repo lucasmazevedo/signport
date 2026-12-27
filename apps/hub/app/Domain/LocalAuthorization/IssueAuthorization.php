@@ -228,6 +228,10 @@ final readonly class IssueAuthorization
         $body = JsonObject::fromMap([
             'authorization_id' => $authorizationId, 'attempt_id' => $request->attemptId, 'jws' => $jws, 'kid' => $key->kid,
             'expires_at' => gmdate('Y-m-d\TH:i:s\Z', $expiresAt), 'consent' => $consent,
+            // What the page hands to the extension (ADR-0023), equal to the claims of the JWS. The host trusts the claims.
+            'signed_attributes_digest_b64' => $row->string('signed_attributes_digest_b64'),
+            'digest_algorithm' => $row->string('digest_algorithm'), 'signature_algorithm' => $row->string('signature_algorithm'),
+            'certificate_sha256' => $row->string('certificate_sha256'),
         ]);
         if (! $this->schemas->accepts(self::RESPONSE_SCHEMA, $body)) {
             throw new IssuanceIntegrityFailure('response_contract');

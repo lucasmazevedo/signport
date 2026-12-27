@@ -322,7 +322,7 @@ paths:
       operationId: startSigningAttempt
       summary: Start the signing attempt of a request with its selected certificate
       description: |
-        Not implemented yet (ADR-0023). Development and testing only, like the signing selection (ADR-0022).
+        ADR-0023. Development and testing only, like the signing selection (ADR-0022): otherwise 404.
 
         Requires an authenticated web session (with CSRF protection) of the signer bound to the request. The
         body carries the certificate of the accepted selection and its intermediates. A leaf other than the
@@ -369,7 +369,7 @@ paths:
       operationId: submitSignature
       summary: Hand the raw signature of an attempt to the Hub
       description: |
-        Not implemented yet (ADR-0023). Development and testing only, like the signing selection (ADR-0022).
+        ADR-0023. Development and testing only, like the signing selection (ADR-0022): otherwise 404.
 
         Requires an authenticated web session (with CSRF protection) of the signer bound to the attempt, after
         the authorization of the attempt was consumed. The bytes are untrusted and are never logged. Sending

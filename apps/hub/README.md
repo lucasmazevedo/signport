@@ -324,6 +324,12 @@ aposentada ou com tombstone: uma chave aposentada já não pode ser revogada. A 
 desfaz o que já foi aceito; depois de `signport:keys:retire`, invalide a seleção e peça outra. Seleções anteriores a estas migrations
 não têm `kid`: não são aceitas pela tela e, fora do modo `testing` (laboratório), não iniciam tentativa.
 
+**Revogação de chave.** `signport:keys:revoke` (e o `keys:reconcile`, que termina uma revogação interrompida) também
+retira as seleções aceitas sob a chave (motivo `key_revoked`). Uma tentativa do pedido que ainda não consumiu autorização
+é cancelada antes, com `selection_key_revoked`, e a autorização emitida é revogada. Tentativa já consumida fica como está,
+com a seleção: a operação de chave pode ter ocorrido e o banco não retira seleção sob tentativa. O consumo confere também a
+chave da seleção aceita, e recusa a revogada ou aposentada mesmo que a revogação tenha sido interrompida.
+
 **Invalidação.** `php artisan signport:selection:invalidate <pedido> --reason=wrong_certificate|security|restore|operator`
 (`--force` sem confirmação) retira a seleção pendente ou aceita do pedido, e o signatário pode selecionar de novo. Nada é
 apagado: o registro passa a `revoked` com instante e motivo, e o recibo permanece. Repetir não muda nem registra nada.
@@ -342,7 +348,22 @@ Limites conhecidos, a resolver antes de sair de desenvolvimento:
 
 - Não existe estado de "instância revogada" no Hub: retirar a confiança nos tokens já emitidos é revogar as chaves
   (`signport:keys:revoke`).
-- Revogar uma chave não retira as seleções aceitas sob ela (só impede iniciar tentativa); use a invalidação. Uma
-  tentativa já iniciada segue as regras da autorização de assinatura, com a chave que a emitir.
+- Uma tentativa iniciada pela rota fica em `preparing` até o despacho ao Engine, que hoje só o `signport:reconcile` faz.
 - Depois de restauração ou troca de origem, a seleção aceita não vale e precisa ser invalidada.
 - Expiração de uma seleção pendente não vira evento: a emissão seguinte a substitui.
+
+## Tentativa e assinatura pela página (ADR-0023)
+
+Mesma chave da seleção: fora de `development`/`testing` ou desligada, as duas rotas respondem como inexistentes. Sessão e
+CSRF do signatário. Nada aqui assina: a assinatura vem do host nativo, fechado pelo gate operacional.
+
+| Rota | Efeito |
+|---|---|
+| `POST /api/v1/local/signing-requests/{id}/attempts` | exige seleção aceita; corpo `{"certificate_der_b64","chain_der_b64"}`; 201 `{"attempt_id"}` |
+| `POST /api/v1/local/attempts/{id}/signature` | depois do consumo; corpo `{"certificate_sha256","signature_algorithm","signature_b64"}`; 200 `{"attempt_id","repeated"}` |
+
+O 200 da assinatura é um recibo, não uma validação. A emissão (`POST /api/v1/local/authorizations`) passa a devolver também
+o digest, os algoritmos e a impressão do certificado, iguais às claims do JWS. Limite de 10 por minuto por pessoa em cada rota.
+
+Pedido de uma aplicação desativada não inicia tentativa (404, antes do Engine receber o documento) nem tem autorização
+consumida. Na revogação de chave o arquivo privado é apagado antes de retirar as seleções.

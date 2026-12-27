@@ -142,6 +142,34 @@ final readonly class AttemptOutcomes
         return true;
     }
 
+    /**
+     * Cancels an attempt that has not consumed an authorization because the key its selection was issued under is
+     * revoked. An authorization still issued ends with it. The caller holds the request and the attempt (L8).
+     */
+    public function cancelForRevokedKey(string $tenantId, string $attemptId): void
+    {
+        if ($this->database->transactionLevel() === 0) {
+            throw new LogicException('an attempt changes inside a transaction');
+        }
+        $scope = [$tenantId, $attemptId];
+        $this->database->select('SELECT 1 FROM engine_preparations WHERE tenant_id = ? AND attempt_id = ? FOR NO KEY UPDATE', $scope);
+        $this->revocation->ofAttempt($tenantId, $attemptId, AuthorizationRevocationReason::KeyRevoked, ActorType::Operator, null);
+        $changed = $this->database->update(
+            "UPDATE signing_attempts SET status = 'cancelled', cancelled_at = clock_timestamp(), failure_code = 'selection_key_revoked', "
+            .'state_version = state_version + 1 WHERE tenant_id = ? AND id = ? '
+            ."AND status IN ('preparing', 'awaiting_consent', 'awaiting_signature')",
+            $scope,
+        );
+        if ($changed === 1) {
+            $this->database->update(
+                'UPDATE engine_preparations SET cancel_requested_at = clock_timestamp() '
+                .'WHERE tenant_id = ? AND attempt_id = ? AND cancel_requested_at IS NULL',
+                $scope,
+            );
+            $this->audit->record(AuditEvent::AttemptCancelled, ActorType::Operator, $attemptId, ['reason' => 'selection_key_revoked'], null, $tenantId);
+        }
+    }
+
     /** An attempt-scope incident, once per kind while uncleared (L12 under L8). Returns whether it was newly opened. */
     public function openIncident(string $tenantId, string $attemptId, string $kind): bool
     {

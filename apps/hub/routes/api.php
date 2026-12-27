@@ -9,6 +9,8 @@ use App\Http\Controllers\Api\V1\ConsumeAuthorizationController;
 use App\Http\Controllers\Api\V1\InstanceController;
 use App\Http\Controllers\Api\V1\IssueAuthorizationController;
 use App\Http\Controllers\Api\V1\RevokeAuthorizationController;
+use App\Http\Controllers\Api\V1\StartAttemptController;
+use App\Http\Controllers\Api\V1\SubmitSignatureController;
 use App\Http\Controllers\Web\AttemptStatusController;
 use App\Http\Controllers\Web\ConsentController;
 use App\Http\Controllers\Web\SessionController;
@@ -27,6 +29,14 @@ Route::middleware(['signport.host', 'signport.gate:consume'])->group(function ()
 });
 Route::middleware(['signport.host', 'signport.gate:revoke', 'signport.session', 'signport.user', 'signport.csrf'])->group(function (): void {
     Route::post('/api/v1/local/authorizations/{authorization}/revoke', RevokeAuthorizationController::class)->where('authorization', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}');
+});
+
+// The start of an attempt and the raw signature, from the signer's page (ADR-0023). Where the signing selection is
+// switched off, both are "not found".
+Route::middleware(['signport.host', 'signport.browser-selection', 'signport.session', 'signport.user', 'signport.csrf'])->group(function (): void {
+    Route::post('/api/v1/local/signing-requests/{signingRequest}/attempts', StartAttemptController::class)->whereUuid('signingRequest')
+        ->middleware('signport.gate:start_attempt');
+    Route::post('/api/v1/local/attempts/{attempt}/signature', SubmitSignatureController::class)->whereUuid('attempt');
 });
 
 // The signer's pages: login, the consent view over the exact document (plan §18.1, AC-39) and the attempt status (§15.4).

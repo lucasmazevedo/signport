@@ -24,17 +24,17 @@ final class JsonRequest
     private const int MAX_BODY = 16384;
 
     /** A strict JSON body that the canonical schema accepts. */
-    public static function body(Request $request, SchemaValidator $schemas, string $definition): JsonObject
+    public static function body(Request $request, SchemaValidator $schemas, string $definition, int $maxBytes = self::MAX_BODY): JsonObject
     {
         $content = (string) $request->getContent();
-        if (strlen($content) > self::MAX_BODY) {
+        if (strlen($content) > $maxBytes) {
             throw new HttpException(413);
         }
         if (preg_match('#\Aapplication/json\s*(;|\z)#i', (string) $request->headers->get('Content-Type')) !== 1) {
             throw new UnprocessableEntityHttpException('not JSON');
         }
         try {
-            $body = StrictJson::decode($content, JsonProfile::generic(self::MAX_BODY));
+            $body = StrictJson::decode($content, JsonProfile::generic($maxBytes, 4));
         } catch (StrictJsonException) {
             throw new UnprocessableEntityHttpException('malformed body');
         }

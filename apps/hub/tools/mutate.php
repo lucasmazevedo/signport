@@ -819,6 +819,9 @@ $mutations = array_merge($mutations, [
 
 // P3-D5: revocation, audit and invalidation of the selection.
 $revocationTests = ['tests/Integration/SelectionRevocationTest.php'];
+$signingTests = ['tests/Integration/SelectionHttpTest.php'];
+$keyRevocation = 'app/Domain/Signatures/SelectionKeyRevocation.php';
+$browserSigning = 'app/Domain/Signatures/BrowserSigning.php';
 $ledger = 'app/Domain/Signatures/SelectionLedger.php';
 $invalidation = 'app/Domain/Signatures/SelectionInvalidation.php';
 $selectionKeys = 'database/migrations/2026_12_26_000047_bind_selections_to_their_key_and_allow_invalidation.php';
@@ -854,6 +857,16 @@ $mutations = array_merge($mutations, [
     [$selectionKeys, 'AND NEW.revocation_reason IS NOT NULL AND NEW.settled_at', 'AND NEW.settled_at', $revocationTests],
     [$selectionKeys, ' AND NEW.settled_at IS NOT DISTINCT FROM OLD.settled_at THEN', ' THEN', $revocationTests],
     [$selectionKeys, 'IF EXISTS (SELECT 1 FROM public.signing_attempts', 'IF false AND EXISTS (SELECT 1 FROM public.signing_attempts', $revocationTests],
+    // The signer's page: attempt start, signature receipt and what a key revocation takes with it (ADR-0023).
+    [$administration, "            \$this->selections->ofKey(\$kid);\n", '', $signingTests],
+    [$administration, "            \$this->keyring->removePrivateKey(\$kid);\n            // After the private key: withdrawing waits on row locks, and its failure must not leave the file behind.\n            \$this->selections->ofKey(\$kid);", "            \$this->selections->ofKey(\$kid);\n            \$this->keyring->removePrivateKey(\$kid);", $signingTests],
+    [$startAttempt, "if (\$application !== null && Row::of(\$application)->string('status') !== 'active') {", 'if (false) {', $signingTests],
+    [$consume, 'if (! $applicationActive) {', 'if (false) {', $signingTests],
+    [$administration, "                    \$this->selections->ofKey(\$key->kid);\n", '', $signingTests],
+    [$keyRevocation, '$this->attempts->cancelForRevokedKey(', '(static fn (...$unused) => null)(', $signingTests],
+    [$consume, 'if (! $selectionKeyUsable) {', 'if (false) {', $signingTests],
+    [$browserSigning, 'if (! $this->selection->accepted($userId, $requestId)) {', 'if (false) {', $signingTests],
+    [$browserSigning, 'if (! hash_equals($bound, $certificateSha256)) {', 'if (false) {', $signingTests],
 ]);
 
 /** @var list<array{0: string, 1: string, 2: string, 3?: list<string>}> $mutations */

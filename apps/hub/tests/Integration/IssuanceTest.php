@@ -103,7 +103,8 @@ it('signs claims derived from persisted rows and returns the consent of the atte
         .'p.preparation_id, p.signed_attributes_digest_b64, c.manifest_sha256 FROM signing_attempts a '
         .'JOIN document_versions v ON v.id = a.document_version_id JOIN engine_preparations p ON p.attempt_id = a.id '
         .'JOIN consents c ON c.attempt_id = a.id WHERE a.id = ?', [$attempt]);
-    expect(array_keys($response))->toEqualCanonicalizing(['authorization_id', 'attempt_id', 'jws', 'kid', 'expires_at', 'consent'])
+    expect(array_keys($response))->toEqualCanonicalizing(['authorization_id', 'attempt_id', 'jws', 'kid', 'expires_at', 'consent',
+        'signed_attributes_digest_b64', 'digest_algorithm', 'signature_algorithm', 'certificate_sha256'])
         ->and($response['kid'])->toBe($this->kid)
         ->and($response['authorization_id'])->toBe($row->id)
         ->and($claims)->toMatchArray([
