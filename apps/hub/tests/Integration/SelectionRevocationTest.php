@@ -463,6 +463,134 @@ it('invalidates once when two operators and a receipt compete', function (): voi
         ->and(DB::table('selection_receipts')->count())->toBe($answers[2] === 'ok accepted' ? 1 : 0);
 });
 
+it('finds the request only for its bound signer in an active membership', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    $withdraw = fn (string $user, string $request) => srvRefusal(fn () => app(SelectionInvalidation::class)->withdraw($user, $request, $jti));
+
+    // Another active member of the same workspace is not the signer either.
+    $colleague = Domain::user('colleague@example.test');
+    Domain::member($this->a->tenant, $colleague);
+
+    expect($withdraw($colleague, $this->request))->toBe(Refusal::NotFound)
+        ->and($withdraw($this->b->user, $this->request))->toBe(Refusal::NotFound)
+        ->and($withdraw($this->a->user, $this->b->request()))->toBe(Refusal::NotFound)
+        ->and(srvStatus($jti))->toBe('accepted')
+        ->and($withdraw($this->a->user, $this->request))->toBeNull()
+        ->and(srvStatus($jti))->toBe('revoked');
+});
+
+it('keeps the selection of a request with an attempt under way', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    expect(srvStarts($this->a, $this->request))->toBeNull()
+        ->and(srvRefusal(fn () => app(SelectionInvalidation::class)->withdraw($this->a->user, $this->request, $jti)))->toBe(Refusal::Conflict)
+        ->and(srvStatus($jti))->toBe('accepted');
+});
+
+it('withdraws once when the signer asks twice at once', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    $this->other = Postgres::connect();
+    $this->other->exec("BEGIN; SELECT 1 FROM signing_requests WHERE id = '{$this->request}' FOR UPDATE");
+    $child = fn (): Child => $this->hub->child([], base_path('tests/Integration/selection-child.php'), 'withdraw', $this->a->user, $this->request, $jti);
+    $processes = [$child(), $child()];
+    srvWaiting(2);
+    $this->other->exec('COMMIT');
+    $answers = array_map(static fn (Child $process): string => $process->line(), $processes);
+    sort($answers);
+
+    expect($answers)->toBe(['ok 0', 'ok 1'])
+        ->and(DB::table('audit_events')->where('event_type', 'selection.invalidated')->count())->toBe(1);
+});
+
+it('leaves the selection of a request that ended as it was', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    DB::update("UPDATE signing_requests SET status = 'cancelled' WHERE id = ?", [$this->request]);
+
+    expect(srvRefusal(fn () => app(SelectionInvalidation::class)->withdraw($this->a->user, $this->request, $jti)))->toBe(Refusal::Conflict)
+        ->and(srvStatus($jti))->toBe('accepted');
+});
+
+it('decides a withdrawal and a receipt of the same selection one after the other', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    $this->other = Postgres::connect();
+    $this->other->exec("BEGIN; SELECT 1 FROM signing_requests WHERE id = '{$this->request}' FOR UPDATE");
+    $child = fn (string $action): Child => $this->hub->child([], base_path('tests/Integration/selection-child.php'), $action, $this->a->user, $this->request, $jti);
+    $processes = [$child('withdraw'), $child('accept-keyed')];
+    srvWaiting(2);
+    $this->other->exec('COMMIT');
+    [$withdrawn, $received] = array_map(static fn (Child $process): string => $process->line(), $processes);
+
+    // Whatever the order, nothing stays accepted behind a withdrawal that was reported.
+    expect($withdrawn)->toBe('ok 1')->and($received)->toBeIn(['ok accepted', 'refused conflict'])->and(srvStatus($jti))->toBe('revoked');
+});
+
+it('lets a withdrawal or the start of an attempt win, never both', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    $engine = TransportFixture::fresh();
+    $engine->script('POST', '/v1/certificates/inspect', [['status' => 200, 'body' => Dispatch::inspectAnswer()]]);
+    $this->other = Postgres::connect();
+    $this->other->exec("BEGIN; SELECT 1 FROM signing_requests WHERE id = '{$this->request}' FOR UPDATE");
+    $withdrawing = $this->hub->child([], base_path('tests/Integration/selection-child.php'), 'withdraw', $this->a->user, $this->request, $jti);
+    $starting = $this->hub->child([
+        'ENGINE_BASE_URL' => $engine->url(), 'ENGINE_SERVICE_TOKEN' => Dispatch::TOKEN, 'CHILD_USER' => $this->a->user,
+        'CHILD_CERT' => Dispatch::certificate(), 'CHILD_CHAIN' => (string) json_encode([Dispatch::certificate()]), 'CHILD_ORIGIN' => Hub::ORIGIN,
+    ], base_path('tests/Support/engine-child.php'), 'start', $this->a->tenant, $this->request);
+    srvWaiting(2);
+    $this->other->exec('COMMIT');
+    $withdrawn = $withdrawing->line();
+    $started = str_starts_with($starting->line(), 'started ');
+
+    $attempts = DB::table('signing_attempts')->where('signing_request_id', $this->request)->count();
+    expect([$withdrawn, $started, $attempts, srvStatus($jti)])->toBeIn([
+        ['ok 1', false, 0, 'revoked'],
+        ['refused conflict', true, 1, 'accepted'],
+    ]);
+});
+
+it('never leaves a withdrawn selection live beside a new issuance', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    $this->other = Postgres::connect();
+    $this->other->exec("BEGIN; SELECT 1 FROM signing_requests WHERE id = '{$this->request}' FOR UPDATE");
+    $child = fn (string ...$arguments): Child => $this->hub->child([], base_path('tests/Integration/selection-child.php'), ...$arguments);
+    $processes = [$child('withdraw', $this->a->user, $this->request, $jti), $child('issue', $this->a->user, $this->request)];
+    srvWaiting(2);
+    $this->other->exec('COMMIT');
+    [$withdrawn, $issued] = array_map(static fn (Child $process): string => $process->line(), $processes);
+
+    // Withdrawal first: the old one is revoked. Issuance first: it is superseded and the late withdrawal is refused.
+    $next = substr($issued, 3);
+    expect($issued)->toStartWith('ok ')->and($next)->not->toBe($jti)
+        ->and([$withdrawn, srvStatus($jti)])->toBeIn([['ok 1', 'revoked'], ['refused conflict', 'superseded']])
+        ->and(srvStatus($next))->toBe('pending');
+});
+
+it('withdraws once when the key is revoked at the same time', function (): void {
+    $jti = srvIssue($this->a, $this->request);
+    srvAccept($this->a, $this->request, $jti);
+    $this->other = Postgres::connect();
+    $this->other->exec("BEGIN; SELECT 1 FROM signing_requests WHERE id = '{$this->request}' FOR UPDATE");
+    $withdrawing = $this->hub->child([], base_path('tests/Integration/selection-child.php'), 'withdraw', $this->a->user, $this->request, $jti);
+    srvWaiting(1);
+    $revoking = $this->hub->artisan('signport:keys:revoke', $this->kid, '--reason=compromise', '--force');
+    usleep(500_000);
+    $this->other->exec('COMMIT');
+
+    expect($withdrawing->line())->toBeIn(['ok 1', 'ok 0'])->and($revoking->wait())->toBe(0)
+        ->and(srvStatus($jti))->toBe('revoked')
+        ->and(srvRefusal(fn () => srvAccept($this->a, $this->request, $jti)))->toBe(Refusal::Conflict);
+});
+
+it('does not let an operator claim a reason the Hub records by itself', function (string $reason): void {
+    $jti = srvIssue($this->a, $this->request);
+
+    $this->artisan('signport:selection:invalidate', ['request' => $this->request, '--reason' => $reason, '--force' => true])->assertFailed();
+    expect(srvStatus($jti))->toBe('pending');
+})->with(['key_revoked', 'signer_withdrawn']);
+
 it('orders a key revocation after a receipt already being decided, and before the next one', function (): void {
     $jti = srvIssue($this->a, $this->request);
     $second = $this->a->request();

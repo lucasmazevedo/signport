@@ -37,7 +37,9 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
   const open = request.status === "open";
   const detect = useContext(LabDetectTransport);
   const lab = useContext(LabSigningSelection);
-  const prepare = open && request.attempt === null && request.attemptId === null;
+  // An attempt that ended leaves the request open: the signer selects and prepares again.
+  const ended = ["failed", "cancelled", "expired"].includes(request.attempt ?? "");
+  const prepare = open && (ended || (request.attempt === null && request.attemptId === null));
   const hub = useMemo(() => (selectionOpen === true ? hubSelection(window, base) : null), [selectionOpen, base]);
   const candidate = lab ?? hub;
   const selection = candidate && mayUseBridge(candidate.window, urls) ? candidate : null;

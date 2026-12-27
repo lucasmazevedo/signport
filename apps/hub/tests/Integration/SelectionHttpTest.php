@@ -149,7 +149,7 @@ it('accepts one receipt, keeps only the digest and repeats nothing of the certif
 
     expect($response->getStatusCode())->toBe(200)->and($response->json())->toBe(['state' => 'accepted'])
         ->and(DB::table('selection_receipts')->sole()->certificate_sha256)->toBe(hash('sha256', SEL_DER))
-        ->and(sel('GET', "/assinaturas/{$this->request}/selecao")->json())->toBe(['state' => 'accepted'])
+        ->and(sel('GET', "/assinaturas/{$this->request}/selecao")->json())->toBe(['state' => 'accepted', 'jti' => $jti])
         ->and(sel('POST', "/assinaturas/{$this->request}/selecao/certificado", selReceipt($jti))->getStatusCode())->toBe(409)
         ->and(sel('POST', "/assinaturas/{$this->request}/selecao")->getStatusCode())->toBe(409)
         ->and(DB::table('signing_attempts')->count())->toBe(0);
@@ -165,6 +165,54 @@ it('is not found for another person, whatever the route', function (): void {
         ->and($this->engine->log())->toBe([]);
     selNothingAccepted();
 });
+
+it('lets the signer withdraw their own selection and select again, keeping the history', function (): void {
+    $jti = sel('POST', "/assinaturas/{$this->request}/selecao")->json('jti');
+    selDescribes($this->engine);
+    sel('POST', "/assinaturas/{$this->request}/selecao/certificado", selReceipt($jti))->assertOk();
+    expect(sel('GET', "/assinaturas/{$this->request}/selecao")->json())->toBe(['state' => 'accepted', 'jti' => $jti]);
+
+    $withdraw = fn (string $named): TestResponse => sel('POST', "/assinaturas/{$this->request}/selecao/retirada", (string) json_encode(['jti' => $named]));
+    expect($withdraw($jti)->json())->toBe(['state' => 'clear'])
+        ->and($withdraw($jti)->json())->toBe(['state' => 'clear']);
+
+    $record = DB::table('selection_authorizations')->where('jti', $jti)->first();
+    expect($record?->status)->toBe('revoked')
+        ->and($record?->revocation_reason)->toBe('signer_withdrawn')
+        ->and(DB::table('selection_receipts')->count())->toBe(1);
+    $events = DB::table('audit_events')->where('event_type', 'selection.invalidated')->get();
+    expect($events)->toHaveCount(1)
+        ->and($events[0]->actor_type)->toBe('user')
+        ->and($events[0]->actor_id)->toBe($this->ana);
+    // The old authorization is gone for good; a new one can be issued and accepted.
+    expect(sel('POST', "/assinaturas/{$this->request}/selecao/certificado", selReceipt($jti))->getStatusCode())->toBe(409);
+    $second = sel('POST', "/assinaturas/{$this->request}/selecao")->json('jti');
+    selDescribes($this->engine);
+    sel('POST', "/assinaturas/{$this->request}/selecao/certificado", selReceipt($second))->assertOk();
+    // A late repetition of the first withdrawal does not touch the new selection.
+    expect($withdraw($jti)->getStatusCode())->toBe(409)
+        ->and(sel('GET', "/assinaturas/{$this->request}/selecao")->json('jti'))->toBe($second);
+});
+
+it('lets nobody else withdraw it', function (): void {
+    $jti = sel('POST', "/assinaturas/{$this->request}/selecao")->json('jti');
+    $path = "/assinaturas/{$this->request}/selecao/retirada";
+    $body = (string) json_encode(['jti' => $jti]);
+    selSignIn('bia@example.test');
+    expect(sel('POST', $path, $body)->getStatusCode())->toBe(404);
+    selSignIn('ana@example.test');
+    SelectionBrowser::$csrf = null;
+    expect(sel('POST', $path, $body)->getStatusCode())->toBe(403)
+        ->and(DB::table('selection_authorizations')->where('status', 'revoked')->count())->toBe(0)
+        ->and(DB::table('audit_events')->where('event_type', 'selection.invalidated')->count())->toBe(0);
+});
+
+it('takes only the closed withdrawal body', function (string $body): void {
+    sel('POST', "/assinaturas/{$this->request}/selecao");
+
+    expect(sel('POST', "/assinaturas/{$this->request}/selecao/retirada", $body)->getStatusCode())->toBe(422)
+        ->and(DB::table('selection_authorizations')->where('status', 'revoked')->count())->toBe(0);
+})->with(['{}', '{"jti":1}', '{"jti":"x","reason":"security"}', 'x']);
 
 it('does not exist unless switched on', function (mixed $switch): void {
     config()->set('signport.browser_selection', $switch);

@@ -35,7 +35,21 @@ final readonly class SelectionController
 
     public function state(Request $request, string $signing): JsonResponse
     {
-        return self::answer(['state' => $this->selection->accepted(RequireWebUser::profile($request)['id'], $signing) ? 'accepted' : 'clear']);
+        $jti = $this->selection->acceptedJti(RequireWebUser::profile($request)['id'], $signing);
+
+        return self::answer($jti === null ? ['state' => 'clear'] : ['state' => 'accepted', 'jti' => $jti]);
+    }
+
+    /** The signer withdraws their own selection, to select again. Repeating it changes nothing. */
+    public function withdraw(Request $request, string $signing): JsonResponse
+    {
+        $user = RequireWebUser::profile($request)['id'];
+        $this->count('selection-withdraw|'.$user);
+        $body = self::members($request, ['jti']);
+        $jti = $body->get('jti');
+        $this->selection->withdraw($user, $signing, is_string($jti) ? $jti : throw new UnprocessableEntityHttpException('invalid body'));
+
+        return self::answer(['state' => 'clear']);
     }
 
     public function authorize(Request $request, string $signing): JsonResponse
@@ -73,6 +87,16 @@ final readonly class SelectionController
     /** @return array{string, string, array<mixed>} the closed body of a receipt */
     private static function material(Request $request): array
     {
+        $body = self::members($request, ['certificateDerB64', 'chainDerB64', 'jti']);
+        [$jti, $certificate, $chain] = [$body->get('jti'), $body->get('certificateDerB64'), $body->get('chainDerB64')];
+
+        return is_string($jti) && is_string($certificate) && is_array($chain)
+            ? [$jti, $certificate, $chain] : throw new UnprocessableEntityHttpException('invalid body');
+    }
+
+    /** @param  list<string>  $expected  the sorted names of a closed JSON object */
+    private static function members(Request $request, array $expected): JsonObject
+    {
         if (preg_match('#\Aapplication/json\s*(;|\z)#i', (string) $request->headers->get('Content-Type')) !== 1) {
             throw new UnprocessableEntityHttpException('not JSON');
         }
@@ -85,13 +109,8 @@ final readonly class SelectionController
         // members() is a list of [name, value] pairs; duplicated names were already refused by the parser.
         $members = $body instanceof JsonObject ? array_column($body->members(), 0) : [];
         sort($members);
-        if (! $body instanceof JsonObject || $members !== ['certificateDerB64', 'chainDerB64', 'jti']) {
-            throw new UnprocessableEntityHttpException('invalid body');
-        }
-        [$jti, $certificate, $chain] = [$body->get('jti'), $body->get('certificateDerB64'), $body->get('chainDerB64')];
 
-        return is_string($jti) && is_string($certificate) && is_array($chain)
-            ? [$jti, $certificate, $chain] : throw new UnprocessableEntityHttpException('invalid body');
+        return $body instanceof JsonObject && $members === $expected ? $body : throw new UnprocessableEntityHttpException('invalid body');
     }
 
     /** @param  array<string, string>  $body */
