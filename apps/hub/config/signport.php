@@ -5,6 +5,10 @@
 
 declare(strict_types=1);
 
+// The environment gives numbers as text, and config()->integer() refuses text. Anything that is not plain digits is
+// left as it is, so that the reader still refuses it.
+$seconds = static fn (mixed $value): mixed => is_string($value) && ctype_digit($value) ? (int) $value : $value;
+
 return [
     // production | development | testing | prealpha. No default: missing or unknown is closed.
     'operating_mode' => env('SIGNPORT_OPERATING_MODE'),
@@ -12,6 +16,9 @@ return [
     // The signing selection from the signer's page (ADR-0022): off unless set to the literal true, and even then only in
     // development and testing. No holder policy (H-1) is applied: synthetic material only.
     'browser_selection' => env('SIGNPORT_BROWSER_SELECTION') === true,
+    // The real Engine finalization under the synthetic laboratory profile (D5-LAB, ADR-0024): off unless set to the
+    // literal true, and even then only in development and testing. Otherwise the Engine port stays inert.
+    'lab_finalization' => env('SIGNPORT_LAB_FINALIZATION') === true,
 
     // Installation identity. Authoritative: it must match what signport:installation:init recorded.
     'issuer_origin' => env('SIGNPORT_ISSUER_ORIGIN'),
@@ -42,7 +49,7 @@ return [
     'entitlement_provider' => env('SIGNPORT_ENTITLEMENT_PROVIDER'),
     'development_entitlement_credits' => 100,
     // Audit rows older than this may be removed by signport:audit:prune; never below 90.
-    'audit_retention_days' => env('SIGNPORT_AUDIT_RETENTION_DAYS', 90),
+    'audit_retention_days' => $seconds(env('SIGNPORT_AUDIT_RETENTION_DAYS', 90)),
 
     // Private Hub-to-Engine channel (plan §16.3). The base URL and the bearer token have no default: missing is closed.
     // https is mandatory; http only in development and testing towards a loopback or private address (EXC-01).
@@ -54,18 +61,18 @@ return [
         'client_key' => env('ENGINE_CLIENT_KEY'),
         // Assumed Engine settings, validated at boot against the reservation timing rules (plan §15.3): they must
         // equal the Engine's ENGINE_OPERATION_DEADLINE_SECONDS and ENGINE_IDEMPOTENCY_RETENTION_SECONDS.
-        'operation_deadline_assumed_seconds' => env('ENGINE_OPERATION_DEADLINE_ASSUMED_SECONDS', 120),
-        'idempotency_retention_assumed_seconds' => env('ENGINE_IDEMPOTENCY_RETENTION_ASSUMED_SECONDS', 86400),
+        'operation_deadline_assumed_seconds' => $seconds(env('ENGINE_OPERATION_DEADLINE_ASSUMED_SECONDS', 120)),
+        'idempotency_retention_assumed_seconds' => $seconds(env('ENGINE_IDEMPOTENCY_RETENTION_ASSUMED_SECONDS', 86400)),
         // P: the lifetime requested for a preparation (and so for the attempt), at most 900 s.
-        'preparation_lifetime_seconds' => env('SIGNPORT_PREPARATION_LIFETIME_SECONDS', 600),
+        'preparation_lifetime_seconds' => $seconds(env('SIGNPORT_PREPARATION_LIFETIME_SECONDS', 600)),
     ],
 
     // MVP-5 (D1): how long an admitted result may keep being finalized after it was received. At most half of what the
     // Engine keeps of an idempotent operation (idempotency_retention_assumed_seconds), so that a repeat is still recognised.
-    'finalization_window_seconds' => env('SIGNPORT_FINALIZATION_WINDOW_SECONDS', 3600),
+    'finalization_window_seconds' => $seconds(env('SIGNPORT_FINALIZATION_WINDOW_SECONDS', 3600)),
 
     // Lifetime of a local authorization, 30 to 300 s; the preparation and the attempt can shorten it (plan §9.3).
-    'authorization_ttl_seconds' => env('SIGNPORT_AUTHORIZATION_TTL_SECONDS', 120),
+    'authorization_ttl_seconds' => $seconds(env('SIGNPORT_AUTHORIZATION_TTL_SECONDS', 120)),
     'issuances_per_minute_per_user' => 30,
     'issuances_per_minute_per_attempt' => 10,
     'login_attempts_per_minute' => 5,

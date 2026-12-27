@@ -806,6 +806,17 @@ $mutations = array_merge($mutations, [
     // Not mutated: the 409 on `statusOf(...) !== 'signed'` in ApiResults is covered by PublicApiResultsTest (a request that is not signed answers 409; an open incident of a signed one answers 503 from the download itself).
 ]);
 // ADR-0022: the browser routes of the signing selection.
+$bindingTests = ['tests/Integration/FinalizationBindingTest.php'];
+$mutations = array_merge($mutations, [
+    ['app/Providers/SignPortServiceProvider.php', "config('signport.lab_finalization') === true\n", "true\n", $bindingTests],
+    ['app/Providers/SignPortServiceProvider.php', "\n                && \$this->app->make(OperatingMode::class)->modeRefusalReason() === null;", ';', $bindingTests],
+]);
+$adapterTests = ['tests/Contract/EngineFinalizationAdapterTest.php'];
+$mutations = array_merge($mutations, [
+    ['app/Infrastructure/Engine/EngineFinalizationAdapter.php', 'return self::neverReached($failure) ? CompletionResult::later() : CompletionResult::unknown();', 'return CompletionResult::unknown();', $adapterTests],
+    ['app/Infrastructure/Engine/EngineFinalizationAdapter.php', '429, 503 => CompletionResult::later(),', '429, 503 => CompletionResult::unknown(),', $adapterTests],
+    ['config/signport.php', 'is_string($value) && ctype_digit($value) ? (int) $value : $value', '$value', $bindingTests],
+]);
 $selectionTests = ['tests/Integration/SelectionHttpTest.php', 'tests/Integration/SelectionLedgerTest.php'];
 $mutations = array_merge($mutations, [
     ['app/Domain/Signatures/BrowserSelection.php', '$configuration->get(\'signport.browser_selection\') !== true', 'false', $selectionTests],

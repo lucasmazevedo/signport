@@ -59,8 +59,9 @@ final readonly class EngineFinalizationAdapter implements ContextualFinalization
             $reply = $this->client->completePreparation($preparationId,
                 new CompletePreparationRequest($attemptId, base64_encode($signature), self::SIGNATURE_ALGORITHM, $certificateSha256),
                 $key, $this->deadline);
-        } catch (TransportFailure) {
-            return CompletionResult::unknown();
+        } catch (TransportFailure $failure) {
+            // An Engine that is down for a moment must not use up the bounded retries of an unknown outcome.
+            return self::neverReached($failure) ? CompletionResult::later() : CompletionResult::unknown();
         } catch (InvalidArgumentException) {
             // A value of the Hub itself breaks the contract: nothing was sent and repeating cannot help.
             return CompletionResult::contradiction('INVALID_REQUEST');
@@ -76,6 +77,7 @@ final readonly class EngineFinalizationAdapter implements ContextualFinalization
         return match ($reply->status) {
             401, 403 => CompletionResult::misconfigured(),
             410, 413, 422 => CompletionResult::refused($code),
+            429, 503 => CompletionResult::later(),
             404, 409 => CompletionResult::contradiction($code),
             default => CompletionResult::unknown(),
         };
