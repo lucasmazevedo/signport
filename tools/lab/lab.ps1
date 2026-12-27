@@ -137,6 +137,10 @@ function Desktop-Host {
 
     Write-Output 'Trusting the laboratory TLS authority for your Windows user until "lab.ps1 down".'
     Write-Output 'Its private key was never stored: it can validate only the laboratory certificate for localhost.'
+    Write-Output 'Windows will show one warning. Compare its name and thumbprint with these:'
+    $shown = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("$lab/tls/lab-tls-root.cer")
+    Write-Output "  $($shown.Subject)"
+    Write-Output "  thumbprint $($shown.Thumbprint)"
     if ((Read-Host 'Type CONFIAR to continue') -cne 'CONFIAR') { throw 'Not confirmed; nothing was changed.' }
     foreach ($item in @(@('Root', 'lab-tls-root.cer'), @('CA', 'root.cer'), @('CA', 'intermediate.cer'))) {
         $file = "$lab/tls/$($item[1])"
@@ -163,15 +167,19 @@ function Issue-Signer {
     Save-State $state
 }
 
-# A failure half way leaves nothing trusted behind.
+# A failure or Ctrl+C half way leaves nothing trusted behind.
 function Set-Up-Desktop {
-    if ((Load-State).signer) { throw 'The desktop step already ran. Use "down" to start over.' }
-    try { Desktop-Host; Issue-Signer; Register-Host }
-    catch {
-        Write-Output "FAILED: $($_.Exception.Message)"
-        Write-Output 'Removing what this step added...'
-        Remove-Desktop
-        throw
+    $before = Load-State
+    if ($before.signer -or $before.keyName -or @($before.Keys | Where-Object { $_ -like 'trusted_*' }).Count) {
+        throw 'The desktop step already ran, or did not finish. Run "lab.ps1 down" to start over.'
+    }
+    $done = $false
+    try { Desktop-Host; Issue-Signer; Register-Host; $done = $true }
+    finally {
+        if (-not $done) {
+            Write-Host 'The desktop step did not finish. Removing what it added...'
+            Remove-Desktop
+        }
     }
 }
 
@@ -249,13 +257,23 @@ function Remove-Desktop {
     $left = @()
     if ($onWindows) {
         if (Test-Path $register) { try { $null = & $register -Unregister } catch { $left += "host registration: $($_.Exception.Message)" } }
-        if ($state.signerThumbprint) { try { Remove-LabCertificate "My/$($state.signerThumbprint)" } catch { $left += 'signer certificate' } }
-        if ($state.keyName) { try { Remove-LabKey $state.keyName } catch { $left += "signer key $($state.keyName)" } }
+        # An entry is forgotten only after its removal worked, so that "down" can be repeated.
+        if ($state.signerThumbprint) {
+            try { Remove-LabCertificate "My/$($state.signerThumbprint)"; $state.Remove('signerThumbprint'); $state.Remove('signer') }
+            catch { $left += 'signer certificate' }
+        }
+        if ($state.keyName) {
+            try {
+                # A run cut off between installing the signer and writing it down leaves the certificate behind.
+                foreach ($cert in @(Find-LabLeftovers | Where-Object { $_.Entry -like 'My/*' -and $_.KeyName -eq $state.keyName })) { Remove-LabCertificate $cert.Entry }
+                Remove-LabKey $state.keyName; $state.Remove('keyName')
+            }
+            catch { $left += "signer key $($state.keyName)" }
+        }
         foreach ($entry in @($state.Keys | Where-Object { $_ -like 'trusted_*' })) {
             try { Remove-LabCertificate $state[$entry]; $state.Remove($entry) } catch { $left += "certificate $($state[$entry])" }
         }
     }
-    foreach ($done in 'signer', 'signerThumbprint', 'keyName') { $state.Remove($done) }
     if (Test-Path $stateFile) { Save-State $state }
     $left | ForEach-Object { Write-Host "LEFT: $_" }
     $script:leftover = $left
@@ -271,7 +289,10 @@ function Down {
     if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete; state.json is kept. Try "lab.ps1 recover".' }
     foreach ($item in 'state.json', 'hub.env', 'db.env', 'credenciais.txt', 'tls') {
         $path = Join-Path $lab $item
-        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse }
+        # A container writes the TLS files as root, so on Linux they look read-only here and Remove-Item refuses
+        # them. Deleting through .NET needs only the folder, which is ours.
+        if (Test-Path -LiteralPath $path -PathType Container) { [System.IO.Directory]::Delete($path, $true) }
+        elseif (Test-Path -LiteralPath $path) { [System.IO.File]::Delete($path) }
     }
     Write-Output "Laboratory removed. Documents and evidence stay in $lab. Remove the unpacked extension from the browser by hand."
 }
@@ -283,9 +304,9 @@ function Recover {
     if (-not $found) { Write-Output 'No certificate with OU=SIGNPORT-SYNTHETIC in Root, CA or My.' }
     else {
         $found | ForEach-Object { Write-Output "$($_.Entry)  $($_.Subject)" }
-        Write-Output 'Other synthetic test certificates of yours carry the same marker: check the list.'
-        if ((Read-Host 'Type REMOVER to remove all of them') -cne 'REMOVER') { throw 'Nothing was removed.' }
+        Write-Output 'Other synthetic test certificates of yours carry the same marker: each one is asked about.'
         foreach ($item in $found) {
+            if ((Read-Host "$($item.Entry)  $($item.Subject)  - type REMOVER to remove it, or Enter to keep it") -cne 'REMOVER') { continue }
             Remove-LabCertificate $item.Entry
             if ($item.KeyName) { Remove-LabKey $item.KeyName }
         }
@@ -295,13 +316,13 @@ function Recover {
 
 # Nothing secret: states, ports and the last lines of each service without the Engine's.
 function Diagnose {
-    Compose ps --all
     foreach ($port in 443, 8880, 8025) {
         if ($onWindows) { $used = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue; Write-Output "port $port $(if ($used) { 'listening' } else { 'free' })" }
     }
-    Compose logs --tail 30 --no-color hub worker proxy db
     if ($onWindows) { @(Find-LabLeftovers) | ForEach-Object { Write-Output "laboratory certificate $($_.Entry)" } }
     if (Test-Path (Join-Path $hostData 'host.log')) { Get-Content (Join-Path $hostData 'host.log') -Tail 30 }
+    # Last: these need the laboratory files, which may not exist after a cut-off start.
+    try { Compose ps --all; Compose logs --tail 30 --no-color hub worker proxy db } catch { Write-Output "Docker: $($_.Exception.Message)" }
 }
 
 switch ($Command) {

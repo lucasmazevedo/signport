@@ -66,6 +66,10 @@ function Find-LabLeftovers {
                     $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
                     if ($rsa -is [System.Security.Cryptography.RSACng]) { $keyName = $rsa.Key.KeyName }
                 }
+                # Other synthetic test hierarchies carry the marker too: in Root only a laboratory TLS authority,
+                # and in My only a certificate whose key the laboratory created.
+                if ($name -eq 'Root' -and $cert.Subject -notmatch 'LAB TLS ROOT ') { continue }
+                if ($name -eq 'My' -and $keyName -notlike "$LabKeyPrefix*") { continue }
                 New-Object PSObject -Property @{ Entry = "$name/$($cert.Thumbprint)"; Subject = $cert.Subject; KeyName = $keyName }
             }
         }

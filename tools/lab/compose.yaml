@@ -68,7 +68,7 @@ services:
       SIGNPORT_ENGINE_ROOT: /src/apps/engine
       UV_PROJECT_ENVIRONMENT: /venv
     volumes:
-      - "../..:/src"
+      - "../..:/src:ro"
       - "signport:/signport"
       - "venv:/venv"
       - "${LAB_DIR}/documentos:/out"

@@ -43,11 +43,18 @@ $signer = Install-LabSigner "$work\signer.cer" $keyName
 Assert ($signer.sha256 -match '^[0-9a-f]{64}$') 'the signer is installed'
 Assert ((Get-Item "Cert:\CurrentUser\My\$($signer.thumbprint)").HasPrivateKey) 'with its key'
 
+# Another synthetic certificate of the same person, without a laboratory key: recovery must not offer it.
+$foreign = New-Authority 'CN=Another synthetic signer, OU=SIGNPORT-SYNTHETIC'
+Save-Der $foreign "$work\foreign.cer"
+$foreignEntry = Add-LabCertificate 'My' "$work\foreign.cer"
+
 $found = @(Find-LabLeftovers)
+Assert (@($found | Where-Object { $_.Entry -eq $foreignEntry }).Count -eq 0) 'a certificate without a laboratory key is not offered'
 Assert (@($found | Where-Object { $_.Entry -eq $entry }).Count -eq 1) 'recovery finds the authority by the marker'
 $mine = $found | Where-Object { $_.Entry -eq "My/$($signer.thumbprint)" }
 Assert ($mine.KeyName -eq $keyName) 'recovery finds the key of the signer'
 foreach ($item in $found) { Remove-LabCertificate $item.Entry; if ($item.KeyName) { Remove-LabKey $item.KeyName } }
 Assert (@(Find-LabLeftovers).Count -eq 0) 'nothing is left'
 Assert (-not [System.Security.Cryptography.CngKey]::Exists($keyName)) 'the key is gone'
+Remove-LabCertificate $foreignEntry
 Remove-Item -Recurse -Path $work

@@ -15,8 +15,14 @@ em Windows.** Nunca use certificado, documento ou conta reais.
 | Chrome ou Edge | atual |
 | SDK .NET do projeto em `apps\desktop\.dotnet` | a de `apps\desktop\global.json` |
 
-SDK: baixe `dotnet-install.ps1` da Microsoft e rode, na raiz do clone,
-`.\dotnet-install.ps1 -Version 10.0.116 -InstallDir apps\desktop\.dotnet`. Portas 443, 8880 e 8025 livres. Sem administrador.
+Portas 443, 8880 e 8025 livres. Os passos abaixo não pedem administrador (a instalação do Docker Desktop pede).
+
+SDK, em um PowerShell **na raiz do clone** (o instalador fica fora do clone, que precisa continuar limpo):
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile "$env:TEMP\dotnet-install.ps1"
+& "$env:TEMP\dotnet-install.ps1" -Version 10.0.116 -InstallDir "$PWD\apps\desktop\.dotnet"
+```
 
 ## 2. Instalação e inicialização (PowerShell, em `tools\lab`)
 ```powershell
@@ -52,7 +58,8 @@ Senhas: geradas a cada laboratório, em `%USERPROFILE%\signport-lab\credenciais.
 5. "Selecionar certificado": na janela do SignPort, escolha **TITULAR SINTETICO DE TESTE**.
 6. Assine e aprove a janela de consentimento.
 7. Aguarde "assinado", visualize e baixe o PDF.
-8. Em outro PowerShell: `.\lab.ps1 collect -Pdf <caminho do PDF baixado>`.
+8. Em outro PowerShell, em `tools\lab`:
+   `Set-ExecutionPolicy -Scope Process Bypass; .\lab.ps1 collect -Pdf <caminho do PDF baixado>`.
 
 Anote cada etapa em `etapas.md` (cópia na pasta de evidências).
 
@@ -77,7 +84,9 @@ não devem ter segredos, mas confira antes de compartilhar.
 host, versões, SHAs e `etapas.md`.
 
 `.\lab.ps1 down` remove registro, certificados, chave, confiança e contêineres. Se a execução foi interrompida e o
-`down` não basta, `.\lab.ps1 recover` procura pelo marcador, lista e pede `REMOVER`.
+`down` não basta, `.\lab.ps1 recover` procura o que o laboratório pode ter deixado e pergunta item por item.
+O Windows também pede confirmação para remover a autoridade de `Root`; se você responder Não, o `down` avisa `LEFT`
+e pode ser repetido.
 
 ## O que muda no Windows, só para o seu usuário, até `down`
 - Uma autoridade TLS de laboratório em `CurrentUser\Root`, com nome único por laboratório. A chave dela nunca é gravada:
