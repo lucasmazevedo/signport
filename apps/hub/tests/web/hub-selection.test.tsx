@@ -182,7 +182,10 @@ describe("certificate selection against the Hub routes", () => {
   it("shows an earlier acceptance and asks for nothing new", async () => {
     const calls = hub({ state: "accepted" });
     page(true);
-    await choose();
+    await settle();
+    fireEvent.click(button("Verificar conexão"));
+    await settle();
+    expect(screen.queryByRole("button", { name: "Selecionar certificado" })).toBeNull();
     expect(shown()).toContain("Nada foi assinado");
     expect(calls).toHaveLength(1);
     expect(host.operations).toEqual(["detect"]);

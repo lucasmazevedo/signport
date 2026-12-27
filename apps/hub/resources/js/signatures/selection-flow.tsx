@@ -261,14 +261,17 @@ export function LabSelectionPanel({
           </h2>
           <p className="mt-2 text-ink-muted">{d.intro}</p>
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button
-              ref={trigger}
-              className="aria-disabled:opacity-60"
-              aria-disabled={!ready || busy || locked}
-              onClick={select}
-            >
-              {d.select}
-            </Button>
+            {/* One main action at a time: with a certificate accepted, the next step is offered instead. */}
+            {phase === "accepted" ? null : (
+              <Button
+                ref={trigger}
+                className="aria-disabled:opacity-60"
+                aria-disabled={!ready || busy || locked}
+                onClick={select}
+              >
+                {d.select}
+              </Button>
+            )}
             {phase === "authorizing" || phase === "selecting" ? (
               <Button variant="ghost" onClick={cancel}>
                 {d.cancel}

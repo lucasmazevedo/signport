@@ -187,7 +187,7 @@ describe("laboratory certificate selection", () => {
     expect(localStorage.length + sessionStorage.length).toBe(0);
     expect(lab.listeners.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
-    fireEvent.click(button("Selecionar certificado"));
+    expect(screen.queryByRole("button", { name: "Selecionar certificado" })).toBeNull();
     expect(lab.authorize).toHaveBeenCalledTimes(1);
   });
 
@@ -368,11 +368,23 @@ describe("laboratory certificate selection", () => {
     expect(lab.authorize).toHaveBeenCalledTimes(1);
   });
 
+  it("announces no method as unavailable where a certificate can be selected, and puts the action first", () => {
+    const lab = laboratory();
+    render(lab.view());
+    expect(screen.queryByText("Indisponível")).toBeNull();
+    expect(screen.queryByText(/ainda não estão disponíveis/)).toBeNull();
+    expect(screen.getByText(/selecione o seu certificado/)).toBeInTheDocument();
+    const check = button("Verificar conexão");
+    const cancelling = button("Cancelar este pedido");
+    expect(check.compareDocumentPosition(cancelling) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("keeps an accepted selection closed", async () => {
     const lab = laboratory({}, async () => "accepted");
     render(lab.view());
-    await toSelecting(lab);
+    await detect(lab);
     expect(shown()).toContain("Nada foi assinado");
+    expect(screen.queryByRole("button", { name: "Selecionar certificado" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Consultar novamente" })).toBeNull();
     expect(lab.authorize).not.toHaveBeenCalled();
   });
@@ -483,10 +495,10 @@ describe("withdrawal by the signer", () => {
     const withdraw = vi.fn<Withdraw>(async () => "clear");
     const lab = await open(withdraw);
     expect(withdraw).not.toHaveBeenCalled();
-    fireEvent.click(button("Retirar a seleção"));
+    fireEvent.click(button("Trocar certificado"));
     await flush();
     expect(withdraw).toHaveBeenCalledWith(row().id, expect.any(AbortSignal));
-    expect(screen.queryByRole("button", { name: "Retirar a seleção" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Trocar certificado" })).toBeNull();
     await toSelecting(lab);
     expect(lab.authorize).toHaveBeenCalledTimes(1);
     await answer(lab);
@@ -498,17 +510,17 @@ describe("withdrawal by the signer", () => {
     ["the answer is lost", async () => Promise.reject(new Error("lost")), "Não sabemos se a seleção foi retirada"],
   ])("keeps the selection closed when %s", async (_, outcome, message) => {
     await open(outcome);
-    fireEvent.click(button("Retirar a seleção"));
+    fireEvent.click(button("Trocar certificado"));
     await flush();
     expect(screen.getByTestId("withdrawal-result").textContent).toContain(message);
-    expect(button("Retirar a seleção")).toBeTruthy();
+    expect(button("Trocar certificado")).toBeTruthy();
   });
 
   it("asks once while the answer is pending", async () => {
     const withdraw = vi.fn<Withdraw>(() => new Promise(() => {}));
     await open(withdraw);
-    fireEvent.click(button("Retirar a seleção"));
-    fireEvent.click(button("Retirar a seleção"));
+    fireEvent.click(button("Trocar certificado"));
+    fireEvent.click(button("Trocar certificado"));
     await flush();
     expect(withdraw).toHaveBeenCalledTimes(1);
   });
@@ -518,7 +530,7 @@ describe("withdrawal by the signer", () => {
       vi.fn<Withdraw>(async () => "clear"),
       row({ attempt, attemptId: "0190a000-0000-7000-8000-0000000000ab" }),
     );
-    expect(button("Retirar a seleção")).toBeTruthy();
+    expect(button("Trocar certificado")).toBeTruthy();
   });
 });
 

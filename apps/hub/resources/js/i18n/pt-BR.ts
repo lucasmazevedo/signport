@@ -289,6 +289,7 @@ export const t = {
       info: "Sobre este pedido",
       nextTitle: "Próximo passo",
       nextOpen: "Escolha como assinar. Os métodos abaixo ainda não estão disponíveis nesta versão; nada foi assinado.",
+      nextSelect: "Confira o documento e selecione o seu certificado. Nada é assinado sem o seu consentimento.",
       nextCancelled: "Este pedido foi cancelado. Nenhuma assinatura foi feita.",
       nextClosed: "Este pedido foi encerrado.",
       methods: "Como assinar",
@@ -337,8 +338,8 @@ export const t = {
           failed: "Não sabemos se a preparação começou. Você pode tentar de novo.",
         },
         notHeld:
-          "O certificado foi recebido em outra visita e não é guardado por esta página. Para preparar a assinatura, retire a seleção e selecione de novo.",
-        withdraw: "Retirar a seleção",
+          "O certificado foi recebido em outra visita e não é guardado por esta página. Para preparar a assinatura, use “Trocar certificado” e selecione de novo.",
+        withdraw: "Trocar certificado",
         withdrawal: {
           withdrawing: "Retirando a seleção…",
           refused:
@@ -468,7 +469,7 @@ export const t = {
       signing: "Preparando…",
       requestSign: "Solicitar assinatura",
       signNote:
-        "Assinar abre a versão que você está vendo, sem alterá-la. A assinatura com certificado digital exige o aplicativo SignPort e a extensão do navegador, que ainda não estão disponíveis nesta versão.",
+        "Assinar abre a versão que você está vendo, sem alterá-la. A assinatura com certificado digital exige o aplicativo SignPort e a extensão do navegador neste computador.",
       archivedNotice: "Este documento está arquivado e não aceita novas versões.",
       actions: "Ações",
     },

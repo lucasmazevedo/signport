@@ -31,9 +31,9 @@ No complete Hub campaign had passed since `aec2a742` (20/12): later runs were no
 
 | Milestone | State | Evidence and what is missing |
 |---|---|---|
-| D5-LAB implementation | integrated; corrections pending integration | development and testing only; none formally accepted |
-| D5-LAB automated validation | partial | Full Milestone CI failed on `a92202a2` in the `hub` job (mutation campaign); no automated run covers Docker Desktop, the `Root` store prompts or the native windows |
-| D5-LAB physical demonstration | succeeded once (27/12) with local adjustments | pending: clean clone on the corrected SHA, unchanged, in a confirmed new browser profile |
+| D5-LAB implementation | integrated, with the corrections (#142, main `dedb243b`) | development and testing only; none formally accepted |
+| D5-LAB automated validation | passed on `dedb243b` (27/12) | Full Milestone CI `signing-path` (run 52165883951, `hub` in four jobs) and Targeted CI `extension` (run 52165887087); by design the full mode leaves out `extension` and `browser-acquisition`; no automated run covers Docker Desktop, the `Root` store prompts or the native windows |
+| D5-LAB physical demonstration | succeeded once (27/12) with local adjustments | pending: clean clone on `dedb243b` or later, unchanged, in a confirmed new browser profile |
 | D5-OPERACIONAL | blocked | revocation per instance (decided, not implemented); Windows 11 window, provider and token with a real browser; trust directory audit; H-1 legal validation and enforcement; tamper-evident audit with alerts; KMS or HSM; signed installed binary; explicit authorization |
 
 A D5-LAB result does not conclude D5 and enables nothing.

@@ -52,6 +52,8 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
         : request.attempt === "failed" && request.resultState === "not_confirmed"
           ? "not_confirmed"
           : request.attempt;
+  // What can be done now: the methods are announced as unavailable only where there is no way to select.
+  const unstarted = selection ? d.nextSelect : d.nextOpen;
   const next = !open
     ? request.status === "cancelled"
       ? d.nextCancelled
@@ -59,8 +61,8 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
         ? d.nextExpired
         : d.nextClosed
     : attempt
-      ? (d.attempt[attempt] ?? d.nextOpen)
-      : d.nextOpen;
+      ? (d.attempt[attempt] ?? unstarted)
+      : unstarted;
 
   return (
     <AppLayout title={request.name}>
@@ -80,12 +82,6 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
           </p>
         </div>
       </header>
-
-      <ConfirmCancel
-        action={`${path}/cancelar`}
-        body={d.cancelBody}
-        open={open && request.attempt !== "signing" && request.attempt !== "reconciliation_required"}
-      />
 
       {flash.status ? (
         <Alert tone="notice" className="mb-6">
@@ -121,9 +117,6 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-w-0 space-y-6">
-          {open ? (
-            <PdfViewer previewHref={`${path}/documento`} downloadHref={`${path}/arquivo`} name={request.name} />
-          ) : null}
           {prepare && selection ? (
             // Another request is another run.
             <LabSelectionPanel key={request.id} lab={selection} requestId={request.id} onStarted={reload} />
@@ -140,6 +133,10 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
             />
           ) : null}
           {open ? (
+            <PdfViewer previewHref={`${path}/documento`} downloadHref={`${path}/arquivo`} name={request.name} />
+          ) : null}
+          {open && selection ? <p className="text-xs text-ink-muted">{d.privacy}</p> : null}
+          {open && !selection ? (
             <section aria-labelledby="metodos">
               <h2 id="metodos" className="mb-2 text-base font-semibold">
                 {d.methods}
@@ -206,6 +203,14 @@ export default function SignatureShow({ request, timeline, selectionOpen }: Prop
             </a>
           ) : null}
         </aside>
+      </div>
+
+      <div className="mt-8">
+        <ConfirmCancel
+          action={`${path}/cancelar`}
+          body={d.cancelBody}
+          open={open && request.attempt !== "signing" && request.attempt !== "reconciliation_required"}
+        />
       </div>
     </AppLayout>
   );
