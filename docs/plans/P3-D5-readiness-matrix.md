@@ -5,6 +5,35 @@ Status: survey only. D5 (`signHash` wiring and operational signing) is **not** i
 
 Legend: **Dev** = blocks D5 development/integration; **Prod** = blocks production. "Synthetic" = can be built and tested now with synthetic data only. "External" = needs hardware, a legal or normative decision, or a person outside the code.
 
+## Reconciliation (2026-12-27, main 92292e7c)
+
+This section supersedes the statuses below. Since `ac86b6b3`: the signing routes and their contract (#129, #130), the dispatch on attempt start and the signer pages (#131). Targeted CI `hub` and `integration` passed on main at `92292e7c`. The relay of `signHash` in the extension is in pull request #132, not on main. The synthetic acceptance host does not exist. No signature has crossed browser, Desktop and Engine. Full Milestone CI has not run, nothing ran on hardware, and `OperationalSigning` stays false.
+
+### Controls named by the prerequisites as a gate on the signing relay
+
+| Control (§1) | State | What is missing |
+|---|---|---|
+| Trust directory ACL, owner, reparse refusal | implemented (#125), CI on Windows | physical audit; decision on reparse ancestors |
+| Stop issuing; refuse consumption and receipts of outstanding and revoked or retired `kid` | implemented (#124, #130): key revocation withdraws selections, cancels attempts and blocks consumption | no per-instance revocation state (decision) |
+| Key rotation with a documented operator procedure | partial | procedure and end-to-end rehearsal |
+| Hub signing key in a KMS or HSM class control | not implemented | the prerequisites list it before D5 and row 7 below calls it production only: **needs a formal decision** |
+| Short lifetime, atomic online consumption, no offline mode | implemented | architecture guard against an offline mode |
+| Tamper-evident audit and alerts; redacted Desktop logs | partial | no hash chain or external sink, no alerts |
+| Native consent, no PIN storage, gates closed | implemented | physical evidence |
+| Fail-closed store reported as inconsistency | implemented, validation pending | physical observation |
+
+Merging the relay is therefore a maintainer decision to proceed ahead of the partial controls. With the product host composing no signer, it releases no signature.
+
+### What each level of completion needs
+
+| Level | Requirements | Today |
+|---|---|---|
+| Laboratory (synthetic) | relay (#132); synthetic acceptance host; one recorded run Hub, page, extension, Desktop, Engine with the PDF validated; rotation rehearsal; offline-mode guard; Full Milestone CI | open |
+| Physical integration | Windows 11 window (focus, keyboard, screen reader) with a real browser; provider and token with a dedicated certificate; trust directory audit | blocked by environment and separate authorization |
+| Production | KMS or HSM; signed and installed binary (O-1); installer and update channel; H-1 validation; audit and alert operation; incident and operator documents | blocked by decision |
+
+The prerequisites §3 require the physical evidence and the H-1 policy before D5. A laboratory result does not satisfy them: D5 is not concluded without that evidence or a formal decision that separates the laboratory milestone.
+
 ## D5 round update (2026-12-26, main ac86b6b3)
 
 This table supersedes the statuses below. The Hub changes (#124) and the Desktop changes (#125) are on main. Targeted CI passed on main: desktop (Windows and Linux) on 1709a49; Hub and integration on ac86b6b3, after the dependency update of #127. Full Milestone CI has not run. Nothing here was run on hardware, and `OperationalSigning` stays false. The decisions for a synthetic end-to-end signature were accepted as design direction, with nothing implemented yet, in [ADR-0023](../architecture/ADR-0023-p3-d5-synthetic-signing-and-page-contracts.md).
