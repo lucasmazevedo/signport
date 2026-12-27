@@ -14,6 +14,7 @@ import {
   validateResponse2,
   validateSelectCertificateResult2,
   validateSelectSigningCertificateResult2,
+  validateSignHashResult2,
 } from "../generated/validators.js";
 import { CLIENT_PROTOCOL_VERSIONS, MAX_MESSAGE_BYTES } from "./config";
 import { type Failure, failure } from "./errors";
@@ -148,7 +149,7 @@ export type TrustAction = "getTrustStatus" | "removeTrust";
 export interface NativeRequest2 {
   protocol: 2;
   requestId: string;
-  action: "getCapabilities" | TrustAction | "selectCertificate";
+  action: "getCapabilities" | TrustAction | "selectCertificate" | "signHash";
   payload: Record<string, string>;
 }
 
@@ -169,6 +170,7 @@ const RESULT_VALIDATORS_2: Record<NativeRequest2["action"], (data: unknown) => b
   removeTrust: validateRemoveTrustResult2,
   // Two closed shapes with disjoint members: which one is read follows what was asked, never what was answered.
   selectCertificate: validateSelectCertificateResult2,
+  signHash: validateSignHashResult2,
 };
 
 /** What a selection is for. An authorization is present exactly in a signing selection (ADR-0022). */

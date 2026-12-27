@@ -2,9 +2,13 @@
 
 Extensão SignPort para Chrome e Edge (WXT, Manifest V3, TypeScript). Licença: `GPL-3.0-or-later`. Plano: [P3](../../docs/plans/P3-browser-extension.md). Consulte AGENTS.md e SPEC.md na raiz.
 
+## Estado (P3-D5, repasse de `signHash`)
+
+A ponte repassa `signHash` ao host (ADR-0023), no protocolo 2: a origem é a do navegador, os demais campos e a autorização seguem sem ser lidos ou guardados. Valem os mesmos limites da seleção (uma janela nativa por aba e origem, seleção ou assinatura; 5 s de espera também após PIN cancelado; revogar o site fecha a porta). O worker só entrega a assinatura da mesma tentativa, certificado e algoritmo pedidos, e nunca reenvia: `TIMEOUT` ou desconexão deixam o resultado desconhecido. A recusa em outra aba não interrompe uma assinatura já pedida ao host. Limite conhecido: a espera é de 360 s e a digitação do PIN não tem prazo; além disso a porta fecha com a autorização possivelmente já consumida e sem assinatura. Quem decide é o host. O produto continua com o gate de assinatura fechado e responde `DRIVER_UNAVAILABLE`; o host sintético de aceitação ainda não existe. Não exercitado com o Desktop real nem em navegador real.
+
 ## Estado (P3-D4, etapa 4)
 
-Ponte de página para origem aprovada: `detect` e `selectCertificate` (`src/lib/carrier.ts` na página, `src/lib/bridge.ts` no worker). O script registrado por origem passa a ser `bridge.js`; o que a seção P3-D3 diz sobre script inerte e ausência de ponte vale só até essa etapa. A origem vem do navegador; a autorização do Hub segue para o host sem ser lida. Uma seleção por aba e origem, 5 s de espera por origem após recusa ou timeout, no máximo 8 pedidos (4 por origem), sem fila nem repetição. Revogar o site fecha a porta e cancela a janela. `signHash` não é oferecido. O Desktop atende `selectCertificate` desde o #113 quando as ações de confiança existem; um host sem o serviço responde `DRIVER_UNAVAILABLE`. A comunicação com o Desktop real ainda não foi exercitada. Sem campanha em navegador real para esta etapa.
+Ponte de página para origem aprovada: `detect` e `selectCertificate` (`src/lib/carrier.ts` na página, `src/lib/bridge.ts` no worker). O script registrado por origem passa a ser `bridge.js`; o que a seção P3-D3 diz sobre script inerte e ausência de ponte vale só até essa etapa. A origem vem do navegador; a autorização do Hub segue para o host sem ser lida. Uma seleção por aba e origem, 5 s de espera por origem após recusa ou timeout, no máximo 8 pedidos (4 por origem), sem fila nem repetição. Revogar o site fecha a porta e cancela a janela. Nesta etapa `signHash` ainda não era oferecido. O Desktop atende `selectCertificate` desde o #113 quando as ações de confiança existem; um host sem o serviço responde `DRIVER_UNAVAILABLE`. A comunicação com o Desktop real ainda não foi exercitada. Sem campanha em navegador real para esta etapa.
 
 ## Estado (P3-D3)
 
