@@ -200,7 +200,7 @@ Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -eq 'CN=SignPort syn
 
 ### 3.6 Campaign on the official normative basis
 
-> **Blocked since 17/12/2026 (F-11).** The ITI republished the LPA pair after the hashes below were recorded. The Engine refuses the new pair (`LPA_SIGNATURE_MALFORMED`: the new `.p7s` is attached BER, the Engine requires detached DER) and the previous bytes are no longer served, so step 1 cannot pass. Do not edit the hashes or skip a check. Evidence and the maintainer decisions: [P2-D7-lpa-republication-2026-12-17.md](P2-D7-lpa-republication-2026-12-17.md).
+> **LPA of the 2027 first cycle (F-11).** The hashes of step 1 are the pair the ITI republished on 17/12/2026, attached BER, which the Engine reads since PR #83. It refuses them with `LPA_DATES_INCOHERENT` until 2027-01-01T00:00:00Z (31/12/2026 21:00 in Fortaleza): do not change the clock or skip a check. The rehearsal and the campaign recorded below used the previous pair. Evidence: [P2-D7-lpa-republication-2026-12-17.md](P2-D7-lpa-republication-2026-12-17.md).
 
 First executed on 14/12/2026 (§6). The maintainer ran these steps through a fail-closed wrapper script, delivered outside the repository (SHA-256 `9af975bd28d81725918834bca78aabe2fda63273a99e51341363ee0b96bed093`), which adds the baseline, freshness and result checks to the commands below.
 
@@ -235,8 +235,8 @@ for u in \
   https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv12.crt
 do curl -sS --fail --max-time 60 -o "$(basename "$u")" "$u" || echo "BLOCKED: $u"; done
 sha256sum -c - <<'EOF'
-ffb2404d4700cedd434ff663c8730c63ef0aa8c9bcea4a47fda50fbaa1583317  LPA_PAdES.der
-9c31f830b154fda25f336dcd52e7f1ce8bbb257d8c28f9e0ee69f3dac71d138b  LPA_PAdES.p7s
+ba303ed71765aca6da8742aa5e0c88fdf23d3a926faa3043f42b17647c0f0b16  LPA_PAdES.der
+f13e81694804a25853c1583a4c7c8289d66eec94d9b0b8065ea3e610a4a01891  LPA_PAdES.p7s
 23da544aef71f7a75dc85fa6e17a83875741e4baef41ec178258a5c86ace54dd  PA_PAdES_AD_RB_v1_3.der
 5bd85f219695dabe6cf3d4bd713d9bd8e41b2323194022acf1acd658daef148a  ICP-Brasilv5.crt
 ce6c66c73e41b12881ea8a9b8cb7efef9a482ea012c3cd3b843667e37a7a145c  ICP-Brasilv12.crt
@@ -263,7 +263,7 @@ run() { uv run --project apps/engine --locked python -I tools/engine-research/in
    --lpa-chain "$A/acprv5.der" --lpa-crl "$A/acprv5.crl" "$A/LCRacraizv5.crl")
 ```
 
-Expected: `"lpa_accepted": true`, `"lpa_next_update": "2027-01-01T00:00:00+00:00"`, `lpa_sha256` equal to the LPA hash above.
+Expected: `"lpa_accepted": true`, `"lpa_next_update": "2027-04-01T00:00:00+00:00"`, `lpa_sha256` equal to the LPA hash above.
 
 **3. Refusal check without Windows**, with the saved `certificate.json` (no key is used, nothing is signed):
 
