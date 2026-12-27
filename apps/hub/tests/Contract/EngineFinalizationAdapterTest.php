@@ -15,6 +15,7 @@ use App\Infrastructure\Engine\EngineClient;
 use App\Infrastructure\Engine\EngineFinalizationAdapter;
 use App\Infrastructure\Engine\EngineSettings;
 use App\Infrastructure\Engine\EngineTransport;
+use Tests\Support\PythonProcess;
 use Tests\Support\TransportFixture;
 
 /** The finalization adapter over the scripted fixture: every answer sorted by what the Hub may do next. */
@@ -141,13 +142,24 @@ it('sorts every completion answer and sends it exactly once', function (array $a
     'expired' => [faError(410, 'PREPARATION_EXPIRED'), CompletionKind::Refused],
     'too large' => [faError(413, 'PAYLOAD_TOO_LARGE'), CompletionKind::Refused],
     'bad signature' => [faError(422, 'SIGNATURE_INVALID'), CompletionKind::Refused],
-    'rate limited' => [faError(429, 'RATE_LIMITED'), CompletionKind::Unknown],
-    'busy' => [faError(503, 'SERVICE_UNAVAILABLE'), CompletionKind::Unknown],
+    'rate limited' => [faError(429, 'RATE_LIMITED'), CompletionKind::Later],
+    'busy' => [faError(503, 'SERVICE_UNAVAILABLE'), CompletionKind::Later],
     'fault' => [faError(500, 'INTERNAL_ERROR'), CompletionKind::Unknown],
     'undeclared' => [['status' => 202, 'body' => '{}'], CompletionKind::Unknown],
     'invalid' => [['status' => 200, 'body' => '{}'], CompletionKind::Unknown],
     'reset' => [['reset' => true], CompletionKind::Unknown],
 ]);
+
+it('waits without counting when the Engine is not there', function (): void {
+    config(['signport.operating_mode' => 'testing']);
+    // Nothing listens there: the request is never sent.
+    $port = PythonProcess::freePort();
+    $settings = new EngineSettings("http://127.0.0.1:$port", 'synthetic-token-0123456789abcdefghijklmnop', Mode::Testing);
+    $client = new EngineClient(new EngineTransport($settings), app(SchemaValidator::class), $settings, static fn (float $seconds) => null);
+    $adapter = (new EngineFinalizationAdapter($client, app(OperatingMode::class)))->within(new EngineCallContext(30.0, 120.0, FA_POLICY, faCert()));
+
+    expect(faComplete($adapter)->kind)->toBe(CompletionKind::Later);
+});
 
 it('asks a validation once with both expectations', function (array $answer, bool $accepted, bool $refused, bool $later): void {
     $fixture = faScript('POST', '/v1/pdf/validations', [$answer]);

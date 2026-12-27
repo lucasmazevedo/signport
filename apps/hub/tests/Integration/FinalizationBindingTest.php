@@ -32,3 +32,23 @@ it('keeps the Engine port inert unless the laboratory switch is on', function ()
 it('never binds the real Engine outside development and testing', function (string $mode): void {
     expect(boundEngine(true, $mode))->toBe(UnconfiguredFinalizationEngine::class);
 })->with(['production', 'prealpha', '', 'unknown']);
+
+it('reads the time settings the environment gives as text', function (): void {
+    $names = ['SIGNPORT_FINALIZATION_WINDOW_SECONDS' => 'finalization_window_seconds', 'SIGNPORT_PREPARATION_LIFETIME_SECONDS' => 'engine.preparation_lifetime_seconds',
+        'ENGINE_OPERATION_DEADLINE_ASSUMED_SECONDS' => 'engine.operation_deadline_assumed_seconds'];
+    foreach (array_keys($names) as $name) {
+        putenv("$name=700");
+        $_ENV[$name] = $_SERVER[$name] = '700';
+    }
+    try {
+        $configuration = require base_path('config/signport.php');
+        foreach ($names as $key) {
+            expect(data_get($configuration, $key))->toBe(700);
+        }
+    } finally {
+        foreach (array_keys($names) as $name) {
+            putenv($name);
+            unset($_ENV[$name], $_SERVER[$name]);
+        }
+    }
+});
