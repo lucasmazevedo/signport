@@ -42,6 +42,7 @@ class World {
   time = 1_000;
   calls: { origin: string; authorization: string | undefined; signal: AbortSignal }[] = [];
   asked = 0;
+  signs: { origin: string; inputs: object; signal: AbortSignal }[] = [];
   answer: () => Promise<Outcome<object>> = async () => ({ ok: true, value: RESULT });
   hostAnswer: () => Promise<Outcome<VersionResult>> | null = () =>
     Promise.resolve({
@@ -58,6 +59,10 @@ class World {
     host: () => this.hostAnswer(),
     select: (origin, authorization, signal) => {
       this.calls.push({ origin, authorization, signal });
+      return this.answer();
+    },
+    sign: (origin, inputs, signal) => {
+      this.signs.push({ origin, inputs, signal });
       return this.answer();
     },
     now: () => this.time,
@@ -157,16 +162,6 @@ describe("envelope", () => {
   it("measures the size before reading the version", async () => {
     const reply = await world.run({ ...select(), version: 2, junk: "a".repeat(300_000) });
     expect(code(reply)).toBe("INVALID_MESSAGE");
-  });
-  it("never offers signHash", async () => {
-    const message = request("signHash", {
-      authorization: JWS,
-      digestB64: "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWG3hSuFU=",
-      certificateSha256: "a".repeat(64),
-    });
-    const reply = await world.run(message);
-    expect(["DRIVER_UNAVAILABLE", "INVALID_MESSAGE"]).toContain(code(reply));
-    expect(world.calls).toEqual([]);
   });
   it("answers in the canonical response shape, success and refusal", async () => {
     const replies = [
@@ -386,5 +381,99 @@ describe("ending what is served", () => {
     expect(world.calls[1]?.signal.aborted).toBe(true);
     waiting[1]?.({ ok: true, value: RESULT });
     expect(code(await second)).toBe("RATE_LIMITED");
+  });
+});
+
+describe("signHash on the page bridge", () => {
+  const PAYLOAD = {
+    attemptId: "01936f3c-0000-7000-8000-0000000000dd",
+    signedAttributesDigestB64: `${"A".repeat(43)}=`,
+    digestAlgorithm: "SHA-256",
+    signatureAlgorithm: "RSA_PKCS1_V1_5",
+    certificateSha256: "a".repeat(64),
+    authorization: JWS,
+  };
+  const SIGNED = {
+    attemptId: PAYLOAD.attemptId,
+    certificateSha256: PAYLOAD.certificateSha256,
+    signatureAlgorithm: PAYLOAD.signatureAlgorithm,
+    signatureB64: btoa("s".repeat(256)),
+  };
+  const sign = (change: object = {}) => request("signHash", { ...PAYLOAD, ...change });
+  let world: World;
+  beforeEach(() => {
+    world = new World();
+    world.answer = async () => ({ ok: true, value: SIGNED });
+  });
+
+  it("forwards the closed payload with the browser's origin and delivers the signature", async () => {
+    const reply = await world.run(sign());
+    expect(reply?.success).toBe(true);
+    expect(reply?.operation).toBe("signHash");
+    expect(reply?.result).toEqual(SIGNED);
+    expect(world.signs).toHaveLength(1);
+    expect(world.signs[0]?.origin).toBe(ORIGIN);
+    expect(world.signs[0]?.inputs).toEqual(PAYLOAD);
+    expect(world.calls).toEqual([]);
+    expect(validators.validateBridgeResponse(reply)).toBe(true);
+  });
+
+  it.each([
+    ["an origin of its own", { origin: "https://b.example" }],
+    ["a purpose", { purpose: "identify" }],
+    ["no authorization", { authorization: undefined }],
+  ])("sends nothing to the host for a payload with %s", async (_name, change) => {
+    expect(code(await world.run(sign(change)))).toBe("INVALID_MESSAGE");
+    expect(world.signs).toEqual([]);
+  });
+
+  it.each([
+    ["another attempt", { attemptId: "01936f3c-0000-7000-8000-0000000000ee" }],
+    ["another certificate", { certificateSha256: "b".repeat(64) }],
+    ["another algorithm", { signatureAlgorithm: "RSA_PSS" }],
+  ])("delivers nothing when the host answers about %s", async (_name, change) => {
+    world.answer = async () => ({ ok: true, value: { ...SIGNED, ...change } });
+    const reply = await world.run(sign());
+    expect(reply?.success).toBe(false);
+    expect(reply).not.toHaveProperty("result");
+  });
+
+  it("keeps one native window per tab, over selection and signature", async () => {
+    const release = world.hold();
+    const first = world.run(sign());
+    await settled();
+    expect(code(await world.run(select()))).toBe("RATE_LIMITED");
+    expect(code(await world.run(sign()))).toBe("RATE_LIMITED");
+    release({ ok: true, value: SIGNED });
+    expect((await first)?.success).toBe(true);
+    expect(world.signs).toHaveLength(1);
+  });
+
+  it.each(["CONSENT_DECLINED", "PIN_CANCELLED", "TIMEOUT"])("waits after %s", async (name) => {
+    world.answer = async () => failure(name);
+    expect(code(await world.run(sign()))).toBe(name);
+    expect(code(await world.run(sign()))).toBe("RATE_LIMITED");
+    world.time += SELECT_COOLDOWN_MS;
+    expect(code(await world.run(sign()))).toBe(name);
+  });
+
+  it("delivers no signature to a site removed while it was signed", async () => {
+    const release = world.hold();
+    const pending = world.run(sign());
+    await settled();
+    world.approved.clear();
+    release({ ok: true, value: SIGNED });
+    expect(code(await pending)).toBe("ORIGIN_DENIED");
+  });
+
+  it("cancels the host when the page leaves and answers nothing", async () => {
+    const release = world.hold();
+    const gone = new AbortController();
+    const pending = world.run(sign(), sender(), gone.signal);
+    await settled();
+    gone.abort();
+    expect(world.signs[0]?.signal.aborted).toBe(true);
+    release({ ok: true, value: SIGNED });
+    expect(await pending).toBeNull();
   });
 });

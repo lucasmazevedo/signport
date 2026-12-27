@@ -2,7 +2,13 @@
 // Native transport (SPEC §8.3, plan P3 §4). Every request is settled exactly once: by its response, by a
 // disconnection or by its deadline. Nothing is retried and nothing outlives the worker.
 
-import { REMOVE_TRUST_TIMEOUT_MS, REQUEST_TIMEOUT_MS, SELECT_TIMEOUT_MS, TRUST_PROTOCOL_VERSIONS } from "./config";
+import {
+  REMOVE_TRUST_TIMEOUT_MS,
+  REQUEST_TIMEOUT_MS,
+  SELECT_TIMEOUT_MS,
+  SIGN_TIMEOUT_MS,
+  TRUST_PROTOCOL_VERSIONS,
+} from "./config";
 import { browserErrorCode, failure } from "./errors";
 import {
   buildRequest,
@@ -229,7 +235,7 @@ const PROBE_ID = "00000000-0000-4000-8000-000000000000";
  */
 async function negotiatedExchange<T>(
   given: TransportOptions,
-  action: TrustAction | "selectCertificate",
+  action: TrustAction | "selectCertificate" | "signHash",
   payload: Record<string, string>,
   actionTimeoutMs: number,
   signal?: AbortSignal,
@@ -306,4 +312,28 @@ export function selectCertificate(
   const payload: Record<string, string> =
     authorization === undefined ? { origin, purpose } : { origin, purpose, authorization };
   return negotiatedExchange<object>(given, "selectCertificate", payload, SELECT_TIMEOUT_MS, signal, purpose);
+}
+
+/** What a page presents for one signature: the Hub's authorization and the fields the host checks against it. */
+export interface SignInputs {
+  attemptId: string;
+  signedAttributesDigestB64: string;
+  digestAlgorithm: string;
+  signatureAlgorithm: string;
+  certificateSha256: string;
+  authorization: string;
+}
+
+/**
+ * Asks the host to sign one authorized digest (ADR-0023). The host verifies the authorization, shows the consent and
+ * consumes it; nothing here decides or reads it. `origin` is the browser's. Aborting closes the port, which cancels.
+ * A failure after the request was sent leaves the result unknown: nothing is sent again.
+ */
+export function signHash(
+  given: TransportOptions,
+  origin: string,
+  inputs: SignInputs,
+  signal: AbortSignal,
+): Promise<Outcome<object>> {
+  return negotiatedExchange<object>(given, "signHash", { origin, ...inputs }, SIGN_TIMEOUT_MS, signal);
 }
