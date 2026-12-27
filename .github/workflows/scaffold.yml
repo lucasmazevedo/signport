@@ -197,6 +197,11 @@ jobs:
     if: inputs.mode != 'targeted' || inputs.scope == 'hub' || inputs.scope == 'host-core'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # A full run splits the mutation campaign into four jobs; every other mode is a single job.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.mode == 'full' && '[1,2,3,4]' || '[1]') }}
     permissions:
       contents: read
     env:
@@ -308,6 +313,7 @@ jobs:
           SIGNPORT_HUB_TESTS: ${{ inputs.hub_tests }}
           SIGNPORT_MUTATE_MATCH: ${{ inputs.mutation_match }}
           SIGNPORT_DIFF_SCALE: ${{ inputs.corpus_scale }}
+          SIGNPORT_MUTATE_SHARD: ${{ inputs.mode == 'full' && format('{0}/4', matrix.shard) || '' }}
         run: >
           docker run --rm --network container:pg --cap-drop ALL --security-opt no-new-privileges
           --user "$(id -u):$(id -g)" -v "$PWD:/repo" -v "$RUNNER_TEMP/node-v22.19.0:/node:ro" -v "$UV_PYTHON_DIR:$UV_PYTHON_DIR:ro" -w /repo/apps/hub -e HOME=/tmp
@@ -315,7 +321,7 @@ jobs:
           -v "$RUNNER_TEMP/recovery-socket:/recovery-socket"
           -e SIGNPORT_RECOVERY_TEST_SOCKET=/recovery-socket -e SIGNPORT_RECOVERY_TEST_PASSWORD=ephemeral-recovery-ci-only
           -e SIGNPORT_TEST_PG_EPHEMERAL=1 -e DB_HOST=127.0.0.1 -e DB_USERNAME=signport_hub -e DB_DATABASE=signport_hub -e DB_PASSWORD=ephemeral-ci-only
-          -e SIGNPORT_CI_MODE -e SIGNPORT_CI_SCOPE -e SIGNPORT_HUB_TESTS -e SIGNPORT_MUTATE_MATCH -e SIGNPORT_DIFF_SCALE
+          -e SIGNPORT_CI_MODE -e SIGNPORT_CI_SCOPE -e SIGNPORT_HUB_TESTS -e SIGNPORT_MUTATE_MATCH -e SIGNPORT_DIFF_SCALE -e SIGNPORT_MUTATE_SHARD
           "$PHP_IMAGE" bash -ec '
           if [[ "$SIGNPORT_CI_SCOPE" == host-core ]]; then
           php artisan package:discover --ansi;
@@ -326,8 +332,7 @@ jobs:
           php artisan package:discover --ansi;
           vendor/bin/pint --test;
           vendor/bin/phpstan analyse --no-progress --memory-limit=1G;
-          vendor/bin/pest --colors=always;
-          php tools/smoke.php;
+          if [[ "${SIGNPORT_MUTATE_SHARD:-1/1}" == 1/* ]]; then vendor/bin/pest --colors=always; php tools/smoke.php; fi;
           php tools/mutate.php'
   # Desktop (P2, plan §9.1). Windows Server x64 is the only hosted x64 Windows: it is not Windows 11
   # acceptance and establishes nothing about browser focus or real tokens.

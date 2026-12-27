@@ -42,6 +42,7 @@ use App\Http\CanonicalErrorRenderer;
 use App\Http\Middleware\AuthenticateApplication;
 use App\Http\Middleware\CorrelationId;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\IssuerScheme;
 use App\Http\Middleware\LimitRequestBody;
 use App\Http\Middleware\PageSecurity;
 use App\Http\Middleware\RefuseMethodOverride;
@@ -133,6 +134,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
         // no CORS (no cross-origin consumer exists). Only the routes that need one start a session.
         $middleware->use([
             TrustedProxies::class,
+            IssuerScheme::class,
             CorrelationId::class,
             ValidatePostSizeExceptUploads::class,
             LimitRequestBody::class,

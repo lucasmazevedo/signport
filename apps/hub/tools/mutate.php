@@ -153,6 +153,9 @@ $idempotency = 'app/Domain/PublicApi/Idempotency.php';
 $entitlements = 'app/Domain/PublicApi/Entitlements.php';
 $signingRequests = 'app/Domain/PublicApi/SigningRequests.php';
 $signingMigration = 'database/migrations/2026_12_20_000021_create_signing_request_api.php';
+// Functions that a later migration redefines: a mutant of an earlier definition changes nothing and survives.
+$attemptsAndRequests = 'database/migrations/2026_12_21_000040_create_finalization.php';
+$terminalCleanup = 'database/migrations/2026_12_21_000041_signed_attempts_terminal_cleanup.php';
 
 $sanitized = 'app/Exceptions/SanitizedExceptionHandler.php';
 // File, text, replacement and, when the isolated suites are not the ones that must notice, the tests that must.
@@ -188,7 +191,7 @@ $mutations = [
     [$signingRequests, 'WHERE l.tenant_id = ? AND l.application_id = ? AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d\',', 'WHERE l.tenant_id = ? AND ? <> \\\'\\\' AND v.id = ? AND v.immutable_at IS NOT NULL FOR SHARE OF d\',', $signingApi],
     [$workflow, "a.status IN ('signing', 'reconciliation_required')", "a.status = 'reconciliation_required'", $journeyTests],
     [$entitlements, "if (\$this->usage(\$tenantId) >= config()->integer('signport.development_entitlement_credits')) {", 'if (false) {', $signingApi],
-    [$signingMigration, 'WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN', 'WHERE request_id = NEW.id) THEN', $signingApi],
+    [$attemptsAndRequests, 'WHERE request_id = NEW.id AND expires_at > clock_timestamp()) THEN', 'WHERE request_id = NEW.id) THEN', $signingApi],
     [$signingMigration, "FOR EACH ROW EXECUTE FUNCTION signport_set_once('signer_membership_id');", "FOR EACH ROW EXECUTE FUNCTION signport_set_once('policy');", $signingApi],
     [$signingRequests, 'WHERE r.tenant_id = ? AND r.id = ? AND d.archived_at IS NULL FOR SHARE OF d', 'WHERE r.tenant_id = ? AND r.id = ? FOR SHARE OF d', $signingApi],
     [$signingMigration, "AND NOT response ?| ARRAY['signing_url', 'signer_email', 'token', 'secret']),", "AND response::text !~ 'signer_email'),", $signingApi],
@@ -204,8 +207,8 @@ $mutations = [
     [$library, "r.status IN ('open', 'awaiting_signer') ", "r.status = 'open' ", $signingApi],
     [$library, 'WHERE a.request_id = r.id AND a.expires_at <= clock_timestamp() ', 'WHERE a.request_id = r.id AND false ', $signingApi],
     [$signingMigration, "WHERE v.tenant_id = NEW.tenant_id AND v.id = NEW.document_version_id AND d.archived_at IS NULL\n                    FOR SHARE OF d) THEN", 'WHERE v.tenant_id = NEW.tenant_id AND v.id = NEW.document_version_id AND d.archived_at IS NULL) THEN', $signingApi],
-    [$signingMigration, 'WHERE request_id = NEW.id AND claimed_at IS NOT NULL AND revoked_at IS NULL) THEN', 'WHERE request_id = NEW.id) THEN', $signingApi],
-    [$signingMigration, "p.status = 'active' AND t.status = 'active' AND d.archived_at IS NULL", 'true', $signingApi],
+    [$attemptsAndRequests, 'WHERE request_id = NEW.id AND claimed_at IS NOT NULL AND revoked_at IS NULL) THEN', 'WHERE request_id = NEW.id) THEN', $signingApi],
+    [$attemptsAndRequests, "t.status = 'active' AND d.archived_at IS NULL\n                            AND (a.application_id IS NULL OR EXISTS (SELECT 1 FROM public.applications p\n                                WHERE p.tenant_id = a.tenant_id AND p.id = a.application_id AND p.status = 'active'))", 'true', $signingApi],
     [$signingMigration, "WHERE request_id = NEW.id AND state = 'reserved';", 'WHERE false;', $signingApi],
     [$signingMigration, 'WHERE request_id = NEW.signing_request_id AND expires_at <= clock_timestamp()) THEN', 'WHERE false) THEN', $signingApi],
     [$signingMigration, 'CREATE TRIGGER deployment_record_keep_all BEFORE TRUNCATE ON deployment_record', 'CREATE TRIGGER deployment_record_keep_all BEFORE TRUNCATE ON signing_usage', $signingApi],
@@ -366,11 +369,11 @@ $mutations = [
     [$schema, 'FOREIGN KEY (tenant_id, signer_membership_id) REFERENCES tenant_memberships (tenant_id, id)', 'FOREIGN KEY (signer_membership_id) REFERENCES tenant_memberships (id)', $schemaTests],
     [$schema, "'id', 'tenant_id', 'user_id'", "'id'", $schemaTests],
     [$schema, 'IF OLD.immutable_at IS NOT NULL THEN', 'IF false THEN', $schemaTests],
-    [$schema, "IF OLD.status IN ('failed', 'cancelled', 'expired') THEN", 'IF false THEN', $schemaTests],
-    [$schema, 'IF OLD.integrity_hold AND NOT NEW.integrity_hold THEN', 'IF false THEN', $schemaTests],
-    [$schema, "('awaiting_consent', 'awaiting_signature'), ", "('awaiting_consent', 'awaiting_signature'), ('awaiting_consent', 'signing'), ", $schemaTests],
-    [$schema, "('reserved', 'bound'), ", "('reserved', 'bound'), ('historical', 'unresolved'), ", $schemaTests],
-    [$schema, "IS DISTINCT FROM 'awaiting_consent' THEN", 'IS NULL THEN', $schemaTests],
+    [$attemptsAndRequests, "IF OLD.status IN ('failed', 'cancelled', 'expired', 'signed') THEN", 'IF false THEN', $schemaTests],
+    [$attemptsAndRequests, 'IF OLD.integrity_hold AND NOT NEW.integrity_hold THEN', 'IF false THEN', $schemaTests],
+    [$attemptsAndRequests, "('awaiting_consent', 'awaiting_signature'), ", "('awaiting_consent', 'awaiting_signature'), ('awaiting_consent', 'signing'), ", $schemaTests],
+    [$terminalCleanup, "('reserved', 'bound'), ", "('reserved', 'bound'), ('historical', 'unresolved'), ", $schemaTests],
+    [$terminalCleanup, "IS DISTINCT FROM 'awaiting_consent' THEN", 'IS NULL THEN', $schemaTests],
     [$schema, "IF (SELECT status FROM public.authorization_signing_keys WHERE id = NEW.signing_key_id FOR SHARE)\n                        IS DISTINCT FROM 'active' THEN", 'IF false THEN', $schemaTests],
     [$schema, "IF OLD.status <> 'issued' THEN", 'IF false THEN', $schemaTests],
     [$schema, "CHECK (expires_at > issued_at AND expires_at - issued_at <= interval '300 seconds'),", 'CHECK (expires_at > issued_at),', $schemaTests],
@@ -407,13 +410,13 @@ $mutations = [
     [$locks, "\$database->select('SELECT pg_advisory_xact_lock_shared(?)', [self::L0]);", '', $concurrency],
     // Review findings: values read after the locks, copied bindings, the hold and the cleanup guards.
     [$consent, "Locks::decision(\$this->database, function () use (\$actor, \$attemptId, \$shownSha256): void {\n            \$installation = \$this->servingInstallation();", "\$installation = \$this->servingInstallation();\n        Locks::decision(\$this->database, function () use (\$actor, \$attemptId, \$shownSha256, \$installation): void {", $concurrency],
-    [$schema, 'WHERE attempt_id = NEW.id AND certificate_sha256 <> NEW.certificate_sha256) THEN', 'WHERE false) THEN', $schemaTests],
-    [$schema, 'IF NEW.integrity_hold AND NEW.status <> OLD.status', 'IF false AND NEW.status <> OLD.status', $schemaTests],
-    [$schema, 'WHERE id = NEW.attempt_id AND certificate_sha256 <> NEW.certificate_sha256) THEN', 'WHERE false) THEN', $schemaTests],
-    [$schema, "AND p.request_state = 'bound' AND p.certificate_sha256 = a.certificate_sha256) THEN", ') THEN', $schemaTests],
+    [$attemptsAndRequests, 'WHERE attempt_id = NEW.id AND certificate_sha256 <> NEW.certificate_sha256) THEN', 'WHERE false) THEN', $schemaTests],
+    [$attemptsAndRequests, 'IF NEW.integrity_hold AND NEW.status <> OLD.status', 'IF false AND NEW.status <> OLD.status', $schemaTests],
+    [$terminalCleanup, 'WHERE id = NEW.attempt_id AND certificate_sha256 <> NEW.certificate_sha256) THEN', 'WHERE false) THEN', $schemaTests],
+    [$terminalCleanup, "AND p.request_state = 'bound' AND p.certificate_sha256 = a.certificate_sha256) THEN", ') THEN', $schemaTests],
     [$schema, 'FOREIGN KEY (tenant_id, attempt_id, manifest_sha256) REFERENCES consents (tenant_id, attempt_id, manifest_sha256),', '', $schemaTests],
-    [$schema, "'manifest'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired')))", "'manifest')", $schemaTests],
-    [$schema, "'request_material'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired')))", "'request_material')", $schemaTests],
+    [$terminalCleanup, "'manifest'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired', 'signed')))", "'manifest')", $schemaTests],
+    [$terminalCleanup, "'request_material'\n                        AND EXISTS (SELECT 1 FROM public.signing_attempts WHERE id = OLD.attempt_id AND status IN ('failed', 'cancelled', 'expired', 'signed')))", "'request_material')", $schemaTests],
     // A4a/A4b: the bounded Engine channel. Not listed, because no test can reach them: the boot check `P + tau + 300 < R`
     // (its largest left side, 2110, is below the smallest R, 3600) and `|| $deadline->expired()` in the recheck, which the
     // client's own monotonic deadline repeats before any write.
@@ -824,7 +827,8 @@ $mutations = array_merge($mutations, [
     ['app/Domain/Signatures/SelectionLedger.php', "AND signing_request_id = ? AND status = 'accepted'\",\n                [\$tenantId, \$requestId],\n            ) !== null;", "AND signing_request_id = ?\",\n                [\$tenantId, \$requestId],\n            ) !== null;", $selectionTests],
     ['app/Http/Controllers/Web/Signatures/SelectionController.php', '$this->limiter->hit($key, 60) > self::PER_MINUTE', 'false', $selectionTests],
     ['app/Http/Middleware/RequireBrowserSelection.php', 'BrowserSelection::requireOpen($this->configuration, $this->operatingMode);', '', $selectionTests],
-    ['app/Http/Controllers/Web/Signatures/SelectionController.php', '$members !== [\'certificateDerB64\', \'chainDerB64\', \'jti\']', 'false', $selectionTests],
+    ['app/Http/Middleware/IssuerScheme.php', '$request->server->set(\'HTTPS\', \'on\');', '', ['tests/Integration/IssuerSchemeTest.php']],
+    ['app/Http/Controllers/Web/Signatures/SelectionController.php', '$body instanceof JsonObject && $members === $expected', '$body instanceof JsonObject', $selectionTests],
     ['app/Http/Controllers/Web/Signatures/SelectionController.php', 'new HttpException(503) : new UnprocessableEntityHttpException(\'certificate refused\')', 'new UnprocessableEntityHttpException(\'certificate refused\') : new UnprocessableEntityHttpException(\'certificate refused\')', $selectionTests],
 ]);
 
@@ -913,6 +917,21 @@ foreach ($mutations as [$file, $from]) {
     if (substr_count((string) file_get_contents("$root/$file"), $from) !== 1) {
         fwrite(STDERR, "mutation text not found exactly once in $file: $from\n");
         exit(1);
+    }
+}
+// SIGNPORT_MUTATE_SHARD=i/n runs every n-th mutation from the i-th, with the baselines they need, so CI can split the
+// campaign into jobs that together run each mutation once. The inventory above is validated whole in every job.
+$shard = (string) getenv('SIGNPORT_MUTATE_SHARD');
+if ($shard !== '') {
+    if (preg_match('#\A([1-9]\d?)/([1-9]\d?)\z#', $shard, $part) !== 1 || (int) $part[1] > (int) $part[2]) {
+        fwrite(STDERR, "SIGNPORT_MUTATE_SHARD must be i/n with 1 <= i <= n\n");
+        exit(1);
+    }
+    $mutations = array_values(array_filter($mutations, static fn (int $k): bool => $k % (int) $part[2] === (int) $part[1] - 1, ARRAY_FILTER_USE_KEY));
+    $baselineSuites = [];
+    foreach ($mutations as $mutation) {
+        $tests = $mutation[3] ?? $isolated;
+        $baselineSuites[implode(' ', $tests)] = $tests;
     }
 }
 if ($plan) {
