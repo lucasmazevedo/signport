@@ -177,18 +177,24 @@ function flabSnapshot(string $attempt, string $request): array
     ];
 }
 
-it('carries a synthetic document from invitation to a published artifact that the real laboratory Engine validated', function (): void {
+/**
+ * The journey up to an admitted signature, with the real adapter bound.
+ *
+ * @return array<string, mixed>
+ */
+function flabAdmitted(): array
+{
     // The application itself stays inert: only this test binds the adapter.
     expect(app(FinalizationEngine::class))->toBeInstanceOf(UnconfiguredFinalizationEngine::class);
     $calls = new ArrayObject;
     app()->instance(FinalizationEngine::class, flabRecording(new EngineFinalizationAdapter(app(EngineClient::class), app(OperatingMode::class)), $calls));
 
     $people = Invited::people();
-    $original = (string) file_get_contents($this->storage.'/sample.pdf');
+    $original = (string) file_get_contents(test()->storage.'/sample.pdf');
     $document = app(DocumentIntake::class)->createDocument($people->owner, Streams::of($original), 'Laboratorio.pdf');
     $ref = (string) DB::table('document_versions')->where('id', $document->version->id)->value('storage_ref');
-    mkdir(dirname($this->storage.'/'.$ref), 0700, true);
-    file_put_contents($this->storage.'/'.$ref, $original);
+    mkdir(dirname(test()->storage.'/'.$ref), 0700, true);
+    file_put_contents(test()->storage.'/'.$ref, $original);
 
     $request = app(SentRequests::class)->invite($people->owner, $document->documentId, 1, 'bia@example.test', Purpose::DocumentSignature, 1);
     app(HostedInvitation::class)->claim($people->bia, $request, hash('sha256', $people->link($request)));
@@ -202,18 +208,18 @@ it('carries a synthetic document from invitation to a published artifact that th
     expect($verified->claims->transactionId)->toBe($request)
         ->and($verified->claims->documentVersionId)->toBe($document->version->id)
         ->and($verified->activeAt(time()))->toBeTrue();
-    $leaf = $this->engine->signerDerBase64();
-    $chain = $this->engine->chainDerBase64();
+    $leaf = test()->engine->signerDerBase64();
+    $chain = test()->engine->chainDerBase64();
     $start = fn (string $der, string $origin = Hub::ORIGIN) => app(StartAttempt::class)->start($signer, $request, $der, $chain, $origin);
     expect(fn () => $start($leaf))->toThrow(DomainRefused::class, 'the selection does not authorize this certificate');
     $selection->receive($people->bia, $request, $verified->claims->jti, $leaf, $chain);
     $bound = DB::table('selection_receipts')->where('jti', $verified->claims->jti)->value('certificate_sha256');
     expect($bound)->toBe(hash('sha256', (string) base64_decode($leaf, true)))
-        ->and(fn () => $start($this->engine->otherSignerDerBase64()))->toThrow(DomainRefused::class, 'the selection does not authorize this certificate')
+        ->and(fn () => $start(test()->engine->otherSignerDerBase64()))->toThrow(DomainRefused::class, 'the selection does not authorize this certificate')
         ->and(fn () => $start($leaf, 'https://console.example.test'))->toThrow(DomainRefused::class, 'the selection does not authorize this certificate')
         ->and(DB::table('signing_attempts')->where('signing_request_id', $request)->count())->toBe(0);
 
-    $attempt = app(StartAttempt::class)->start($signer, $request, $this->engine->signerDerBase64(), $this->engine->chainDerBase64(), Hub::ORIGIN);
+    $attempt = app(StartAttempt::class)->start($signer, $request, test()->engine->signerDerBase64(), test()->engine->chainDerBase64(), Hub::ORIGIN);
     expect(Dispatch::dispatcher()->create($signer->tenantId, $attempt))->toBe(CreateEnd::Bound);
     $consents = app(Consents::class);
     $consents->record($signer, $attempt, $consents->preview($signer, $attempt)->sha256);
@@ -223,11 +229,17 @@ it('carries a synthetic document from invitation to a published artifact that th
         $claims['signed_attributes_digest_b64'], '192.0.2.0/24'), new MonotonicDeadline(8));
 
     $preparation = DB::table('engine_preparations')->where('attempt_id', $attempt)->first();
-    $key = json_decode((string) file_get_contents($this->engine->state.'/instance.json'), true, 512, JSON_THROW_ON_ERROR)['signer_key_pem'];
+    $key = json_decode((string) file_get_contents(test()->engine->state.'/instance.json'), true, 512, JSON_THROW_ON_ERROR)['signer_key_pem'];
     // RSASSA-PKCS1-v1_5 over the digest the Engine returned (DigestInfo of SHA-256), never a second hash of it.
     $digestInfo = hex2bin('3031300d060960864801650304020105000420').base64_decode($preparation->signed_attributes_digest_b64);
     expect(openssl_private_encrypt($digestInfo, $signature, $key, OPENSSL_PKCS1_PADDING))->toBeTrue()
         ->and(app(ResultAdmission::class)->admit($signer, $attempt, $signature))->toBeTrue();
+
+    return compact('attempt', 'bound', 'calls', 'document', 'original', 'people', 'preparation', 'request', 'signature', 'signer');
+}
+
+it('carries a synthetic document from invitation to a published artifact that the real laboratory Engine validated', function (): void {
+    ['attempt' => $attempt, 'bound' => $bound, 'calls' => $calls, 'document' => $document, 'original' => $original, 'people' => $people, 'preparation' => $preparation, 'request' => $request, 'signature' => $signature, 'signer' => $signer] = flabAdmitted();
 
     // Nothing moves a due time by hand: the worker waits as it would.
     $limit = time() + 180;
@@ -359,3 +371,41 @@ it('carries a synthetic document from invitation to a published artifact that th
     // Reading over HTTP asked the Engine nothing and changed nothing of the signature.
     expect($calls->getArrayCopy())->toBe($asked)->and(flabSnapshot($attempt, $request))->toBe($before);
 });
+
+it('publishes once when the Engine goes away and comes back during finalization', function (string $when): void {
+    ['attempt' => $attempt, 'request' => $request, 'calls' => $calls] = flabAdmitted();
+    // The clock is not waited for: each pass is made due, so that many passes fit in the outage.
+    $due = static fn () => DB::update('UPDATE signing_finalizations SET next_run_at = clock_timestamp(), lease_until = NULL WHERE attempt_id = ?', [$attempt]);
+    $row = static fn () => DB::table('signing_finalizations')->where('attempt_id', $attempt)->first();
+    $completed = static fn (): int => count(array_keys($calls->getArrayCopy(), 'complete:Completed', true));
+    if ($when === 'after the completion') {
+        app(Finalizer::class)->runOne($attempt);
+        expect($completed())->toBe(1);
+    }
+
+    $this->engine->kill();
+    // More passes than the bounded retries: none of them may count, or the signature would be held.
+    for ($pass = 0; $pass < 20; $pass++) {
+        $due();
+        app(Finalizer::class)->runOne($attempt);
+    }
+    expect($row()->state)->toBe($when === 'after the completion' ? 'validating' : 'admitted')
+        ->and($row()->attempts)->toBe(0)->and($row()->failure_code)->toBeNull();
+
+    $this->engine = $this->engine->restart(true);
+    $limit = time() + 120;
+    do {
+        $due();
+        app(Finalizer::class)->runOne($attempt);
+        if (in_array($row()->state, ['published', 'failed', 'held'], true)) {
+            break;
+        }
+        usleep(250_000);
+    } while (time() < $limit);
+
+    expect([$row()->state, $row()->failure_code])->toBe(['published', null])
+        ->and($completed())->toBe(1)
+        ->and(DB::table('signed_artifacts')->where('attempt_id', $attempt)->count())->toBe(1)
+        ->and(DB::table('signing_usage')->where('request_id', $request)->pluck('state')->all())->toBe(['captured'])
+        ->and(DB::table('outbox_events')->where('kind', 'signature.signed')->count())->toBe(1);
+})->with(['before the completion', 'after the completion']);
