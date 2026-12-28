@@ -1,6 +1,6 @@
 # P2 D7 — Republication of the ICP-Brasil LPA (17/12/2026), finding F-11
 
-Plan: [`P2-D7-hardware-acceptance.md`](P2-D7-hardware-acceptance.md) §3.6 and §6. Baseline `f2b88d9`. **Nothing in this note changes the Engine, a trust anchor or a gate.** The pins of the republished pair are prepared as §10 records and take effect only when its conditions are met.
+Plan: [`P2-D7-hardware-acceptance.md`](P2-D7-hardware-acceptance.md) §3.6 and §6. Baseline `f2b88d9`. **Nothing in this note changes a trust anchor or a gate.** The pins of the republished pair are prepared as §10 records and take effect only when its conditions are met.
 
 ## 1. Result in one paragraph
 
@@ -94,3 +94,9 @@ Candidates, as publicly observed on 17/12/2026 and reported by the maintainer; *
 The pins of `docs/references/icp-brasil/sources.json` and of the hardware note §3.6 are prepared in a draft pull request, ahead of the order of §9, by maintainer decision. Observed on 27/12/2026: both hashes equal the ITI's published ones; the attached content equals the `.der`; the signature verifies to the pinned root with revocation checked; `provision` at the real time refuses the pair with `LPA_DATES_INCOHERENT` only as its reported failure.
 
 It is merged only from 2027-01-01T00:00:00Z, after a fresh download still matches, `provision` with fresh CRLs and no clock change reports `lpa_accepted` true and `lpa_next_update` 2027-04-01T00:00:00+00:00, the maintainer reviews that evidence and it is recorded here.
+
+## 11. The signature file was republished again (28/12/2026)
+
+`LPA_PAdES.der` is unchanged (`ba303ed7…`, same `nextUpdate`). `LPA_PAdES.p7s` was replaced (`Last-Modified` 28/12/2026 17:12:57 GMT): SHA-256 `7214b4313fc65749c70fc06b5f66958cc00c6469b9a824d44f19c9074f1dd17f`, equal to the ITI's published hash, `signingTime` 2026-12-28T16:30:21Z, same signer certificate (`6f32f3be…`). It is **detached** again, with BER indefinite lengths on the wrappers and definite lengths on everything the signature covers. The pin of §10 (`f13e8169…`) no longer matches what the ITI serves, so the pins of this pull request now name the new file.
+
+Observed on 28/12/2026: OpenSSL verifies the signature over the `.der` and the chain to the pinned root with current CRLs; the Engine accepts the CMS, both before and after the ADR-0015 amendment of the same day, refuses it over an altered LPA (`LPA_CONTENT_MISMATCH`) and with a trailing byte (`LPA_SIGNATURE_MALFORMED`), and `provision` at the real time fails only with `LPA_DATES_INCOHERENT`. That is not an acceptance. The conditions of §10 stay as they are, and a further republication stops the merge again.

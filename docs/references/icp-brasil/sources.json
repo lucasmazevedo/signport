@@ -175,17 +175,17 @@
       "id": "LPA-PAdES",
       "title": "Lista de Políticas de Assinatura PAdES (LPA_PAdES)",
       "version": "LPA 2.0 format; nextUpdate 2027-04-01T00:00:00Z",
-      "published": "republished 2026-12-17; cycle 2027-01-01 to 2027-04-01 per the ITI listing page (docs/architecture/notes/P2-D7-lpa-republication-2026-12-17.md)",
+      "published": "republished 2026-12-17, signature file again on 2026-12-28; cycle 2027-01-01 to 2027-04-01 per the ITI listing page (docs/architecture/notes/P2-D7-lpa-republication-2026-12-17.md)",
       "url": "http://politicas.icpbrasil.gov.br/LPA_PAdES.der",
       "sha256": "ba303ed71765aca6da8742aa5e0c88fdf23d3a926faa3043f42b17647c0f0b16",
-      "retrieved_at": "2026-12-27",
+      "retrieved_at": "2026-12-28",
       "published_sha256_url": "http://politicas.icpbrasil.gov.br/LPA_PAdES_der-sha256.txt",
       "published_sha256_matches": true,
       "detached_signature": {
         "url": "http://politicas.icpbrasil.gov.br/LPA_PAdES.p7s",
-        "sha256": "f13e81694804a25853c1583a4c7c8289d66eec94d9b0b8065ea3e610a4a01891",
+        "sha256": "7214b4313fc65749c70fc06b5f66958cc00c6469b9a824d44f19c9074f1dd17f",
         "published_sha256_matches": true,
-        "observed": "CMS SignedData with the LPA attached (BER), sha256WithRSAEncryption, signingTime 2026-12-15T14:49:32Z, signer 'INSTITUTO NACIONAL DE TECNOLOGIA DA INFORMACAO' issued by 'Autoridade Certificadora da Presidencia da Republica v5'; attached content equals LPA_PAdES.der; verified on 2026-12-27 with OpenSSL to the pinned ICP-Brasil root with CRL checking. The Engine's freshness horizon admits the pair from 2027-01-01T00:00:00Z; no Engine acceptance has been observed yet."
+        "observed": "detached CMS SignedData with BER indefinite-length wrappers, sha256WithRSAEncryption, signingTime 2026-12-28T16:30:21Z, signer 'INSTITUTO NACIONAL DE TECNOLOGIA DA INFORMACAO' issued by 'Autoridade Certificadora da Presidencia da Republica v5'; the signature covers LPA_PAdES.der; verified on 2026-12-28 with OpenSSL to the pinned ICP-Brasil root with CRL checking. The Engine's freshness horizon admits the pair from 2027-01-01T00:00:00Z; no Engine acceptance has been observed yet."
       },
       "relevance": "Authoritative list of PAdES policy OIDs, signing periods, revocation dates, URIs and file hashes. The listed policyDigest is the SHA-256 of the policy FILE (LPA level), not the value placed in a signature.",
       "transport_note": "Served over plain HTTP; integrity comes from the published hash and the LPA's CMS signature, never from the transport."
