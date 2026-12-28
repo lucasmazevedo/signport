@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 #
-# Images of the remote homologation (ADR-0026, proposed): build, start once with generated secrets, scan. Nothing is
+# Images of the remote homologation (ADR-0026): build, start once with generated secrets, scan. Nothing is
 # published, no secret is used and nothing is deployed. Publishing is a separate change, to be authorized.
 name: Homologation images
 on:
@@ -53,12 +53,15 @@ jobs:
           sha=$(git rev-parse HEAD)
           mkdir -p "$RUNNER_TEMP/scan"
           for name in hub web engine; do docker save "signport-$name:$sha" -o "$RUNNER_TEMP/scan/$name.tar"; done
+          # The two that are used as published: the same ones the composition ran.
+          docker save "$POSTGRES_IMAGE" -o "$RUNNER_TEMP/scan/postgres.tar"
+          docker save "$MAIL_IMAGE" -o "$RUNNER_TEMP/scan/mailpit.tar"
           chmod -R a+rX "$RUNNER_TEMP/scan"
-          for name in hub web engine; do
+          for name in hub web engine postgres mailpit; do
             docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" "$GRYPE_IMAGE" "docker-archive:/scan/$name.tar" -o json -q > "$RUNNER_TEMP/$name.json"
             jq -e '.source.type == "image" and (.matches | type == "array")' "$RUNNER_TEMP/$name.json" > /dev/null
           done
           # Critical ones, with where each was found. Without a fix: shown, not blocking.
           critical='.matches[] | select(.vulnerability.severity == "Critical") | [.vulnerability.fix.state, .vulnerability.id, .artifact.name, .artifact.version, (.vulnerability.fix.versions | join(" ")), .artifact.locations[0].path] | @tsv'
-          for name in hub web engine; do echo "== $name"; jq -r "$critical" "$RUNNER_TEMP/$name.json" | sort -u; done | tee "$RUNNER_TEMP/critical.txt"
+          for name in hub web engine postgres mailpit; do echo "== $name"; jq -r "$critical" "$RUNNER_TEMP/$name.json" | sort -u; done | tee "$RUNNER_TEMP/critical.txt"
           if grep -q '^fixed' "$RUNNER_TEMP/critical.txt"; then echo 'critical vulnerabilities with a fix available'; exit 1; fi

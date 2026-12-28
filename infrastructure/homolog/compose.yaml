@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
-# Synthetic homologation on one 6 GB server (ADR-0026, proposed). Only "web" and "mail" publish a port, on 127.0.0.1.
+# Synthetic homologation on one 6 GB server (ADR-0026). Only "web" and "mail" publish a port, on 127.0.0.1.
 name: signport-homolog
 
 x-hub: &hub

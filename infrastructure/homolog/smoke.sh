@@ -57,10 +57,37 @@ reaches() { dc exec -T engine /venv/bin/python -c 'import socket, sys; s = socke
 code=$(reaches 1.1.1.1 443); [[ $code =~ ^[1-9][0-9]*$ ]] || { echo 'the Engine reaches the internet'; exit 1; }
 code=$(reaches hub 9000); [[ $code =~ ^[1-9][0-9]*$ ]] || { echo 'the Engine reaches PHP-FPM'; exit 1; }
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
+# Not killed under a small load (the peak below counts cache, so it may touch the limit): pages through PHP-FPM, and documents read by the Engine at the same time.
+seq 400 | xargs -P 12 -I{} curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: app.homolog.test' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/entrar | sort | uniq -c | tee "$page.load" &
+dc exec -T engine /venv/bin/python - <<'EOF'
+import concurrent.futures, hashlib, json, pathlib, sys, time, urllib.request, uuid
+sys.path[:0] = ["/src/apps/engine/src", "/src/apps/engine/tests"]
+from support.pdfs import synthetic_pdf
+token, pdf = json.loads(pathlib.Path("/signport/engine-state/instance.json").read_text())["token"], synthetic_pdf()
+def call(path, body=None):
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": uuid.uuid4().hex}
+    data = None if body is None else json.dumps(body).encode()
+    return json.load(urllib.request.urlopen(urllib.request.Request("http://172.30.40.10:8080" + path, data, headers), timeout=130))
+def one(_):
+    ref = f"originals/{uuid.uuid4()}/{uuid.uuid4()}.pdf"
+    path = pathlib.Path("/signport/storage", ref); path.parent.mkdir(parents=True); path.write_bytes(pdf)
+    started, found = time.time(), call("/v1/pdf/validations", {"artifact_ref": ref, "expected_sha256": hashlib.sha256(pdf).hexdigest()})
+    while (report := call("/v1/pdf/validations/" + found["validation_id"]))["status"] not in ("completed", "failed"): time.sleep(0.2)
+    return report["status"], time.time() - started
+with concurrent.futures.ThreadPoolExecutor(3) as pool: done = list(pool.map(one, range(24)))
+assert all(status == "completed" for status, _ in done), done
+print(f"Engine: 24 documents, 3 at a time, slowest {max(t for _, t in done):.1f} s")
+EOF
+wait $!
+[[ $(awk '{print $1, $2}' "$page.load") == '400 200' ]] || { echo 'pages failed under load'; exit 1; }
+for service in db hub worker web engine; do
+  [[ $(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' "signport-homolog-$service-1") == 'false 0' ]] || { echo "$service was killed or restarted"; exit 1; }
+  echo "peak $service $(( $(dc exec -T $service cat /sys/fs/cgroup/memory.peak) / 1048576 )) MiB of $(( $(docker inspect -f '{{.HostConfig.Memory}}' "signport-homolog-$service-1") / 1048576 ))"
+done
 # The whole way back: an encrypted backup, everything destroyed, and the same installation again.
 sql() { dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec psql -U signport_hub -d signport_hub -v ON_ERROR_STOP=1 -Atqc "$0"' "$1"; }
 sql "create table restore_probe as select 'kept' as value"
-dc exec -T hub sh -c 'echo kept > /signport/storage/restore-probe'
+dc exec -T hub sh -c 'echo kept > /signport/storage/restore-probe; head -c 300000 /dev/urandom > /signport/storage/restore-probe.bin'
 dc exec -T hub sh -c 'echo kept > /signport/signed/restore-probe'
 # The Engine starts healthy on an empty volume, with another PKI and token: its state is compared, not its health.
 engine_state() { dc exec -T engine sha256sum /signport/engine-state/instance.json; }
@@ -74,6 +101,18 @@ if tar -tf "$file" > /dev/null 2>&1; then echo 'the backup is not encrypted'; ex
 age -d -i "$safe/key" -o "$safe/backup.tar" "$file"
 refused=$("$here/restore.sh" "$safe/backup.tar" 2>&1) && { echo 'a restore overwrote existing data'; exit 1; }
 grep -q 'has data; nothing was changed' <<< "$refused" || { echo "refused for another reason: $refused"; exit 1; }
+# A new version that migrates the database and then has to go: an older one does not know the new schema, so the way
+# back is the backup taken before it.
+docker build -q -t signport-hub:next - > /dev/null <<EOF
+FROM signport-hub:$IMAGE_TAG
+USER root
+RUN printf '<?php return new class extends Illuminate\\\\Database\\\\Migrations\\\\Migration { public function up(): void { Illuminate\\\\Support\\\\Facades\\\\DB::statement("create table next_version (id int)"); } };' > database/migrations/2099_01_01_000000_next_version.php
+USER www-data
+EOF
+for name in web engine; do docker tag "signport-$name:$IMAGE_TAG" "signport-$name:next"; done
+(export IMAGE_TAG=next; dc run --rm hub sh /usr/local/bin/signport-init; dc up -d --wait --wait-timeout 180)
+sql 'drop table restore_probe'
+[[ $(sql "select to_regclass('next_version')") == next_version ]] || { echo 'the new version did not migrate'; exit 1; }
 dc down -v > /dev/null 2>&1
 for v in pgdata hubkeys artifacts signed enginestate; do docker volume rm "signport-homolog_$v" > /dev/null; docker volume create "signport-homolog_$v" > /dev/null; done
 rm "$SIGNPORT_ETC"/*.env
@@ -81,6 +120,7 @@ started=$SECONDS
 "$here/restore.sh" "$safe/backup.tar"
 [[ $(sql 'select value from restore_probe') == kept && $(dc exec -T hub cat /signport/storage/restore-probe /signport/signed/restore-probe) == $'kept\nkept' ]] || { echo 'data is missing after the restore'; exit 1; }
 [[ $(keys) == "$before" && $(dc exec -T hub php artisan signport:installation:show --no-ansi) == "$installation" ]] || { echo 'another installation came back'; exit 1; }
+[[ $(sql "select to_regclass('next_version') is null") == t && $(docker inspect -f '{{.Config.Image}}' signport-homolog-hub-1) == "signport-hub:$IMAGE_TAG" ]] || { echo 'the previous version did not come back'; exit 1; }
 [[ -n $engine_before && $(engine_state) == "$engine_before" ]] || { echo 'the Engine came back with another state'; exit 1; }
 expect 200 app.homolog.test /entrar
 docker images --format '{{.Repository}} {{.Size}}' | grep '^signport-'

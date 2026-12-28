@@ -22,8 +22,12 @@ RUN printf 'Types: deb\nURIs: https://snapshot.debian.org/archive/debian/%s\nSui
  && apt-get install -y --no-install-recommends libpq5 libicu76 libpq-dev libicu-dev \
  && docker-php-ext-install -j"$(nproc)" pdo_pgsql intl \
  && apt-mark manual libpq5 libicu76 \
- && apt-get purge -y --auto-remove libpq-dev libicu-dev \
- && rm -rf /var/lib/apt/lists/*
+ && apt-get purge -y --auto-remove libpq-dev libicu-dev curl libc6-dev $PHPIZE_DEPS \
+ && rm -rf /var/lib/apt/lists/* \
+ && ! command -v gcc && ! command -v make && ! command -v curl \
+ && test -z "$(dpkg-query -W -f='${Package}\n' | grep -e '-dev$')" \
+ && php -r 'foreach (["pdo_pgsql", "intl", "curl", "openssl", "mbstring"] as $name) { if (! extension_loaded($name)) { exit(1); } }' \
+ && php-fpm -t
 # The same settings as the reviewed Hub runtime.
 RUN printf 'serialize_precision=-1\nexpose_php=Off\npost_max_size=128K\nfile_uploads=Off\ndisplay_errors=Off\ndisplay_startup_errors=Off\nhtml_errors=Off\nlog_errors=On\n' > /usr/local/etc/php/conf.d/zz-signport.ini
 # FastCGI has no authentication: whoever reaches it runs PHP as the Hub. A Unix socket shared with "web" only, no port.
@@ -53,6 +57,8 @@ RUN chown -R www-data:www-data storage bootstrap/cache \
 USER www-data
 
 FROM ${NGINX_BASE} AS web
+# CVE-2026-4738: fixed by Alpine after this base image was built. Remove when a newer base has it.
+RUN apk add --no-cache zlib=1.4-r0
 COPY infrastructure/homolog/web.conf /etc/nginx/conf.d/default.conf
 COPY infrastructure/homolog/web-php.conf /etc/nginx/signport-php.conf
 COPY --from=front /app/apps/hub/public /app/apps/hub/public

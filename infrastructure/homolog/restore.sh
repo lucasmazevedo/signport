@@ -28,10 +28,19 @@ else
 fi
 set -a; . "$SIGNPORT_ETC/release.env"; set +a
 dc() { docker compose -f "$here/compose.yaml" "$@"; }
+fingerprint() { dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec psql -U signport_hub -d signport_hub -v ON_ERROR_STOP=1 -qAt' < "$here/fingerprint.sql"; }
 for volume in hubkeys artifacts signed enginestate; do
   docker run --rm --network none -i -v "signport-homolog_$volume:/v" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -xpf - < "$work/$volume.tar"
 done
 dc up -d --wait db
 dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec pg_restore -U signport_hub -d signport_hub --exit-on-error' < "$work/database.dump"
+# Before anything can write: every file and every row, against the backup.
+for volume in hubkeys artifacts signed enginestate; do
+  docker run --rm --network none -i -v "signport-homolog_$volume:/v:ro" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -df - < "$work/$volume.tar" ||
+    { echo "the volume $volume differs from the backup; the services were not started" >&2; exit 1; }
+done
+fingerprint > "$work/restored.txt"
+cmp "$work/database.txt" "$work/restored.txt" || { echo 'the database differs from the backup; the services were not started' >&2; exit 1; }
+echo "Verified: $(grep -vc '^sequence' "$work/restored.txt") tables, $(cat "$work"/{hubkeys,artifacts,signed,enginestate}.tar | tar -itf - | grep -vc '/$') files."
 dc up -d --wait --wait-timeout 180
 echo 'Restored.'
