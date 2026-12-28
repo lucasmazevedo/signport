@@ -28,6 +28,8 @@ $hostData = Join-Path $localData 'SignPort-SyntheticAcceptance'
 $env:LAB_DIR = $lab -replace '\\', '/'
 $composeFiles = @('-f', (Join-Path $PSScriptRoot 'compose.yaml'))
 $hostName = 'org.signport.syntheticacceptance'
+$script:labCommand = 'lab.ps1'
+$recoverHint = 'Try "lab.ps1 recover".'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Compose { & docker compose @composeFiles @args; if ($LASTEXITCODE) { throw "docker compose $($args -join ' ') failed ($LASTEXITCODE)" } }
@@ -101,7 +103,7 @@ function Check {
 
 function Up {
     Check
-    if (Test-Path $stateFile) { throw 'A laboratory already exists. Run "lab.ps1 down" first.' }
+    if (Test-Path $stateFile) { throw "An environment already exists, complete or not. Run `"$labCommand down`" first." }
     New-Item -ItemType Directory -Force -Path $lab, "$lab/tls", "$lab/documentos", "$lab/evidencias" | Out-Null
     $db = Secret
     $appKey = New-Object byte[] 32
@@ -152,9 +154,9 @@ function Accounts {
 
 function Desktop-Host {
     $state = Load-State
-    if (-not $state.started) { throw 'Run "lab.ps1 up" first.' }
+    if (-not $state.started) { throw "Run `"$labCommand up`" first." }
 
-    Write-Output 'Trusting the laboratory TLS authority for your Windows user until "lab.ps1 down".'
+    Write-Output "Trusting the laboratory TLS authority for your Windows user until `"$labCommand down`"."
     Write-Output 'Its private key was never stored: it can validate only the laboratory certificate for localhost.'
     Write-Output 'Windows will show one warning. Compare its name and thumbprint with these:'
     $shown = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("$lab/tls/lab-tls-root.cer")
@@ -190,7 +192,7 @@ function Issue-Signer {
 function Set-Up-Desktop {
     $before = Load-State
     if ($before.signer -or $before.keyName -or @($before.Keys | Where-Object { $_ -like 'trusted_*' }).Count) {
-        throw 'The desktop step already ran, or did not finish. Run "lab.ps1 down" to start over.'
+        throw "The desktop step already ran, or did not finish. Run `"$labCommand down`" to start over."
     }
     $done = $false
     try { Desktop-Host; Issue-Signer; Register-Host; $done = $true }
@@ -354,7 +356,7 @@ function Down {
     New-Item -ItemType Directory -Force -Path $lab | Out-Null
     foreach ($file in 'hub.env', 'db.env') { if (-not (Test-Path -LiteralPath "$lab/$file")) { Write-Utf8 "$lab/$file" '' } }
     try { Compose --profile build down -v --remove-orphans } catch { $left += 'containers and volumes' }
-    if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete; state.json is kept. Try "lab.ps1 recover".' }
+    if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw "Cleanup incomplete; state.json is kept. $recoverHint" }
     foreach ($item in 'state.json', 'hub.env', 'db.env', 'credenciais.txt', 'tls') {
         $path = Join-Path $lab $item
         # A container writes the TLS files as root, so on Linux they look read-only here and Remove-Item refuses

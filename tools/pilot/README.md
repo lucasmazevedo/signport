@@ -13,7 +13,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\pilot.ps1 eligibility                      # diagnóstico do seu A1, sem abrir a chave
 .\pilot.ps1 start                            # tudo até a extensão; deixe a janela aberta
 .\pilot.ps1 status                           # em outra janela: sessão, registro, serviços
-.\pilot.ps1 collect -File <PDF baixado>      # revalida, guarda evidências e a cópia protegida
+.\pilot.ps1 collect                          # revalida o PDF baixado, guarda evidências e a cópia protegida
 .\pilot.ps1 stop                             # remove tudo e confere item por item
 ```
 
@@ -42,7 +42,17 @@ assinatura de `signatario@signport.test`, entre como signatário pelo convite (h
 `%USERPROFILE%\signport-pilot\evidencias\` e `%LOCALAPPDATA%\SignPort-Pilot\host.log`. O PDF baixado pelo navegador
 é seu para apagar. A pasta da extensão em `apps\extension\.output` é artefato de desenvolvimento, sem segredos.
 
+## Base oficial ICP-Brasil (preparação)
+`.\pilot.ps1 basis` baixa os artefatos oficiais, confere os SHA-256 de `docs/references/icp-brasil/sources.json` e
+provisiona um Engine descartável. Não usa certificado. Com os pins novos, só pode dar certo a partir de
+31/12/2026 21:00 (America/Fortaleza), quando a LPA do ciclo seguinte passa a ser aceita. Nenhum comando mexe no relógio
+nem dispensa verificação. O piloto com a base oficial e certificado real **ainda não existe**.
+
+### Conferência do PDF no VALIDAR (para a assinatura real, depois de autorizada)
+Envie a cópia de `signport-pilot-preservado` em https://validar.iti.gov.br e anote situação da assinatura, política,
+cadeia e revogação. O envio entrega o documento e os dados do titular ao ITI: use só o PDF de teste.
+
 ## Limites
 A chave do Hub fica em um volume do Docker, acessível a quem controla o seu Docker, e some no `stop`. O resultado vale
 sob a PKI sintética: não é conformidade ICP-Brasil. Se o `stop` disser `LEFT`, feche o navegador do piloto e repita;
-`..\lab\lab.ps1 recover` procura sobras de certificados sintéticos.
+`..\lab\lab.ps1 recover` procura sobras de certificados sintéticos, mas **também remove o D5-LAB**.

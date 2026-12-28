@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 # The pilot of ADR-0025 on Windows 11, synthetic data only. See README.md. Nothing here uses a real certificate.
-#   .\pilot.ps1 eligibility | start [-Hours 1..4] | status | collect -File PDF | stop
+#   .\pilot.ps1 eligibility | start [-Hours 1..4] | status | collect [-File PDF] | stop
+#   .\pilot.ps1 basis        can the official ICP-Brasil basis be provisioned today? No certificate, nothing kept.
 #   "services" and "rehearse" are the parts that also run without Windows, for CI.
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('eligibility', 'start', 'status', 'collect', 'stop', 'services', 'rehearse')]
+    [ValidateSet('eligibility', 'start', 'status', 'collect', 'stop', 'basis', 'services', 'rehearse')]
     [string]$Action,
     [string]$File,
     [ValidateRange(1, 4)][int]$Hours = 2
@@ -21,6 +22,11 @@ $hostData = Join-Path $localData 'SignPort-Pilot'
 $binding = Join-Path $hostData 'binding'
 $env:PILOT_BINDING = $binding -replace '\\', '/'
 $hostName = 'org.signport.pilot'
+# What the laboratory's messages tell the person to run: "<this> down" is "stop" here.
+$labCommand = 'pilot.ps1'
+$recoverHint = 'Close the pilot browser, start Docker Desktop and run "pilot.ps1 stop" again.'
+# Written when the pilot creates its folder: only a folder that carries it is emptied by "stop".
+$marker = Join-Path $lab '.signport-pilot'
 $hostExe = Join-Path $desktop 'tests\SignPort.PilotHost\bin\Release\campaign\SignPort.PilotHost.exe'
 $register = Join-Path $desktop 'tests\SignPort.PilotHost\register-pilot-host.ps1'
 $composeFiles = @('-p', 'signport-pilot', '-f', (Join-Path $root 'tools\lab\compose.yaml'), '-f', (Join-Path $PSScriptRoot 'compose.yaml'))
@@ -69,11 +75,25 @@ public static string Describe(System.IntPtr context) {
         $expired = $cert.NotAfter -lt (Get-Date)
         # The holder's name, the fingerprint and the serial number are never written.
         Write-Output "certificate $number"
-        Write-Output "  issuer      $($cert.GetNameInfo('SimpleName', $true))"
+        # A self-signed certificate's issuer is its holder: that name is a person's or an address.
+        $selfSigned = $cert.Subject -eq $cert.Issuer
+        Write-Output "  issuer      $(if ($selfSigned) { 'self-signed (name withheld)' } else { $cert.GetNameInfo('SimpleName', $true) })"
         Write-Output "  valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))$(if ($expired) { '  EXPIRED' })"
-        Write-Output "  key         $key; $([SignPortPilot.KeyInfo]::Describe($cert.Handle))"
+        $provider = [SignPortPilot.KeyInfo]::Describe($cert.Handle)
+        Write-Output "  key         $key; $provider"
         Write-Output "  usage       $($usage -join ', ')"
-        Write-Output "  chain       $($path.Count) issuer(s) found, $(if ($complete) { "root $($current.GetNameInfo('SimpleName', $false))" } else { 'root NOT found' })"
+        Write-Output "  chain       $($path.Count) issuer(s) found, $(if ($selfSigned) { 'none' } elseif ($complete) { "root $($current.GetNameInfo('SimpleName', $false))" } else { 'root NOT found' })"
+        # The product's own rules (CertificateCatalog), and a chain that can be assembled from the local stores.
+        $reasons = @()
+        if ($expired) { $reasons += 'expired' }
+        if ($cert.NotBefore -gt (Get-Date)) { $reasons += 'not yet valid' }
+        if (-not $rsa -or $rsa.KeySize -lt 2048) { $reasons += 'the key is not RSA of 2048 bits or more' }
+        if ($usage.Count -and "$usage" -notmatch 'DigitalSignature|NonRepudiation') { $reasons += 'the key usage does not allow a signature' }
+        if (-not $complete) { $reasons += 'intermediates or root missing: install the chain of the issuing authority' }
+        Write-Output "  pilot       $(if ($reasons) { "NOT compatible: $($reasons -join '; ')" } else { 'compatible' })"
+        if ($provider -like 'CAPI*') {
+            Write-Output '  note        legacy CAPI provider: the product opens it through Windows, but only a signature proves SHA-256.'
+        }
     }
     if (-not $number) { Write-Output 'No certificate with a private key in CurrentUser\My.' }
     Write-Output 'No private key was opened. Whether the provider signs with SHA-256 is only proven by signing.'
@@ -141,17 +161,39 @@ function Extension-Server {
     finally { $env:SIGNPORT_PILOT_HOST = $null; Pop-Location }
 }
 
+function Protect-Folder {
+    param([string]$Path)
+    New-Item -ItemType Directory -Force -Path $Path | Out-Null
+    if ($onWindows) {
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Native icacls $Path /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /q | Out-Null
+    }
+    else { Native chmod 700 $Path }
+}
+
 function Services {
-    New-Item -ItemType Directory -Force -Path $binding | Out-Null
+    if ((Test-Path -LiteralPath $lab) -and -not (Test-Path -LiteralPath $marker) -and (Get-ChildItem -LiteralPath $lab -Force)) {
+        throw "$lab exists and the pilot did not create it. Move it elsewhere first."
+    }
+    New-Item -ItemType Directory -Force -Path $lab, $binding | Out-Null
+    Write-Utf8 $marker "pilot`n"
     Up
+    # The evidence names the signer's fingerprint: only this user reads it.
+    Protect-Folder (Join-Path $lab 'evidencias')
     Accounts
 }
 
 function Start-Pilot {
     if (-not $onWindows) { throw 'start is for Windows.' }
-    Services
-    Set-Up-Desktop
-    Health
+    try {
+        Services
+        Set-Up-Desktop
+        Health
+    }
+    catch {
+        Write-Host 'The pilot did not start. Run ".\pilot.ps1 stop" before trying again.'
+        throw
+    }
     Write-Output "Session of $Hours h. Sign in at https://localhost/entrar (passwords above), send $lab\documentos\documento-sintetico.pdf, choose the synthetic certificate, sign."
     Write-Output 'Afterwards, in another window: .\pilot.ps1 collect -File <downloaded PDF>, then .\pilot.ps1 stop.'
     Extension-Server
@@ -176,12 +218,7 @@ function Status {
 # The one copy that outlives the pilot: only a PDF the Engine validates, readable by this user only.
 function Preserve {
     param([string]$Pdf)
-    New-Item -ItemType Directory -Force -Path $preserved | Out-Null
-    if ($onWindows) {
-        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        Native icacls $preserved /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /q | Out-Null
-    }
-    else { Native chmod 700 $preserved }
+    Protect-Folder $preserved
     $target = Join-Path $preserved "assinado-$(Get-Date -Format 'yyyyMMdd-HHmmss').pdf"
     Copy-Item -LiteralPath $Pdf -Destination $target
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
@@ -189,24 +226,44 @@ function Preserve {
     Write-Utf8 "$target.sha256" "$hash`n"
     Set-ItemProperty -LiteralPath $target -Name IsReadOnly -Value $true
     Write-Output "Preserved: $target"
-    Write-Output "SHA-256 $hash. Delete the downloaded file yourself: $Pdf"
+    Write-Output "SHA-256 $hash. Delete the downloaded file yourself: $File"
 }
 
 # Everything the pilot created is removed and then looked for again. Only the preserved copy and the evidence stay.
 function Stop-Pilot {
-    $state = Load-State
+    # Nothing is removed from a folder the pilot did not create.
+    if ((Test-Path -LiteralPath $lab) -and -not (Test-Path -LiteralPath $marker) -and (Get-ChildItem -LiteralPath $lab -Force)) {
+        throw "$lab exists and the pilot did not create it: nothing was removed."
+    }
+    $known = $false
+    $state = @{}
+    if (Test-Path $stateFile) {
+        try { $state = Load-State; $known = $true }
+        catch {
+            Move-Item -LiteralPath $stateFile -Destination "$stateFile.unreadable" -Force
+            Write-Output 'state.json cannot be read; kept as state.json.unreadable.'
+        }
+    }
     $certificates = @($state.Keys | Where-Object { $_ -like 'trusted_*' } | ForEach-Object { $state[$_] })
     if ($state.signerThumbprint) { $certificates += "My/$($state.signerThumbprint)" }
     $keyName = $state.keyName
+    $ours = Test-Path -LiteralPath $marker
     $failure = $null
     try { Down } catch { $failure = "$_" }
-    foreach ($path in (Join-Path $lab 'approval'), (Join-Path $lab 'documentos'), (Join-Path $lab 'browser-profile'), $binding) {
-        if (Test-Path -LiteralPath $path) { try { [System.IO.Directory]::Delete($path, $true) } catch { } }
+    $synthetic = Join-Path $lab 'documentos\documento-sintetico.pdf'
+    if ($ours) {
+        # collect.pdf stays behind when a window is closed during "collect".
+        foreach ($file in $synthetic, (Join-Path $lab 'collect.pdf')) { if (Test-Path -LiteralPath $file) { [System.IO.File]::Delete($file) } }
+        foreach ($path in (Join-Path $lab 'approval'), (Join-Path $lab 'browser-profile'), $binding) {
+            if (Test-Path -LiteralPath $path) { try { [System.IO.Directory]::Delete($path, $true) } catch { } }
+        }
+        $documents = Join-Path $lab 'documentos'
+        if ((Test-Path -LiteralPath $documents) -and -not (Get-ChildItem -LiteralPath $documents -Force)) { [System.IO.Directory]::Delete($documents) }
     }
 
     $left = @()
     if ($failure) { $left += $failure }
-    foreach ($item in 'approval', 'documentos', 'browser-profile', 'tls', 'hub.env', 'db.env', 'credenciais.txt', 'state.json') {
+    foreach ($item in 'approval', 'documentos', 'browser-profile', 'collect.pdf', 'tls', 'hub.env', 'db.env', 'credenciais.txt', 'state.json') {
         if (Test-Path -LiteralPath (Join-Path $lab $item)) { $left += "file $lab\$item (is the pilot browser still open?)" }
     }
     foreach ($item in 'session.json', 'host.json', 'trust.json', 'trust.anchor', "$hostName.json", 'binding') {
@@ -227,7 +284,12 @@ function Stop-Pilot {
         if ($keyName -and [System.Security.Cryptography.CngKey]::Exists($keyName)) { $left += "synthetic signer key $keyName" }
     }
     if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete.' }
-    Write-Output 'VERIFIED: registration, session, trust, binding evidence, certificates, key, containers, volumes and pilot files are gone.'
+    Write-Output 'VERIFIED: registration, session, trust, binding evidence, containers, volumes and pilot files are gone.'
+    if ($known) { Write-Output 'VERIFIED: the certificates and the signer key the pilot recorded are gone.' }
+    else {
+        Write-Output 'NOT CHECKED: certificates and signer key, because there is no record of what was installed.'
+        if ($onWindows) { @(Find-LabLeftovers) | ForEach-Object { Write-Output "  synthetic certificate present: $($_.Entry)  (lab.ps1 recover asks before removing)" } }
+    }
     if (Test-Path $preserved) { Write-Output "Kept: $preserved" }
     Write-Output "Kept: $lab\evidencias and $hostData\host.log (sanitized)."
 }
@@ -252,11 +314,39 @@ function Rehearse {
     Write-Output 'Rehearsal of the pilot services passed.'
 }
 
+# The newest PDF downloaded since the pilot started, shown to the person before it is used.
+function Find-Download {
+    $started = (Load-State).started
+    if (-not $started) { return $null }
+    $found = Get-ChildItem -LiteralPath (Join-Path $userHome 'Downloads') -Filter *.pdf -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTimeUtc -gt ([datetime]$started).ToUniversalTime() } |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if (-not $found) { return $null }
+    if ((Read-Host "Use $($found.FullName)? Enter for yes, N for no") -ne '') { return $null }
+    $found.FullName
+}
+
+# Whether the Engine accepts today's official LPA, in a throwaway container: the condition to integrate new pins and to
+# rehearse with the official basis. No certificate is involved and nothing is kept.
+function Official-Basis {
+    $image = 'python:3.13.18-slim-trixie'
+    $run = 'pip install -q --root-user-action=ignore uv==0.13.10 && cd /src/apps/engine && uv sync --locked -q && /venv/bin/python /src/tools/pilot/pilot_official.py /tmp/official'
+    & docker run --rm -e UV_PROJECT_ENVIRONMENT=/venv -v "${root}:/src:ro" $image sh -c $run
+    if ($LASTEXITCODE) { throw 'The official basis cannot be provisioned with what is published and pinned today.' }
+}
+
 function Collect-Pilot {
+    if (-not $File) { $script:File = Find-Download }
     if (-not $File -or -not (Test-Path -LiteralPath $File)) { throw 'Give the downloaded file: pilot.ps1 collect -File <pdf>' }
-    $script:Pdf = $File
-    Collect          # fails when the Engine does not validate the file, so nothing invalid is preserved
-    Preserve $File
+    # One copy is validated and preserved: the downloaded file may change in between.
+    $staged = Join-Path $lab 'collect.pdf'
+    Copy-Item -LiteralPath $File -Destination $staged -Force
+    try {
+        $script:Pdf = $staged
+        Collect          # fails when the Engine does not validate the file, so nothing invalid is preserved
+        Preserve $staged
+    }
+    finally { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
 }
 
 switch ($Action) {
@@ -265,6 +355,7 @@ switch ($Action) {
     'status' { Status }
     'collect' { Collect-Pilot }
     'stop' { Stop-Pilot }
+    'basis' { Official-Basis }
     'services' { Services }
     'rehearse' { Rehearse }
 }

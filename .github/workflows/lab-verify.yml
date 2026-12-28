@@ -105,5 +105,6 @@ jobs:
             Write-Output $report
             if ($report -notmatch 'RSA 2048; CNG, ') { throw 'the key provider is not reported' }
             if ($report -match $cert.Thumbprint) { throw 'the fingerprint is written' }
+            if ($report -match 'SIGNPORT SYNTHETIC HOLDER') { throw 'the holder is written' }
           }
           finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey }
