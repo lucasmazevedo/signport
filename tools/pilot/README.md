@@ -1,0 +1,48 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# Piloto de homologação no Windows 11 (ADR-0025)
+
+Ensaio com **certificado, documento e contas sintéticos**. Nenhum comando aqui usa um certificado real; o uso do A1
+exige autorização própria, a base oficial e outra revisão. **Ainda não executado em Windows.**
+
+Pré-requisitos: os mesmos do D5-LAB (`tools/lab/README.md`, seção 1), incluindo o SDK .NET em `apps\desktop\.dotnet`,
+com o laboratório parado (portas 443, 8880 e 8025 livres).
+
+## Comandos (PowerShell, em `tools\pilot`)
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\pilot.ps1 eligibility                      # diagnóstico do seu A1, sem abrir a chave
+.\pilot.ps1 start                            # tudo até a extensão; deixe a janela aberta
+.\pilot.ps1 status                           # em outra janela: sessão, registro, serviços
+.\pilot.ps1 collect -File <PDF baixado>      # revalida, guarda evidências e a cópia protegida
+.\pilot.ps1 stop                             # remove tudo e confere item por item
+```
+
+## O que o `start` pede a você
+1. `CONFIAR` e o aviso do Windows para a autoridade TLS descartável de `localhost`.
+2. `APROVAR`, depois de ler o que a assinatura acrescenta ao documento de teste: um campo de assinatura invisível,
+   a política (OID `2.999.…`, sintética) e os dois SHA-256. Nada além disso deve aparecer.
+3. Na janela do navegador que abre (perfil descartável): `chrome://extensions`, modo de desenvolvedor, "Carregar sem
+   compactação", a pasta `...-dev` indicada; nas opções da extensão, adicione a origem `https://localhost`.
+
+## Jornada
+Entre como `remetente@signport.test`, envie `%USERPROFILE%\signport-pilot\documentos\documento-sintetico.pdf`, peça a
+assinatura de `signatario@signport.test`, entre como signatário pelo convite (http://127.0.0.1:8025), selecione o
+**TITULAR SINTETICO DE TESTE**, assine, aprove a janela de consentimento, baixe o PDF. Depois `collect` e `stop`.
+
+## Negativos a conferir
+| Situação | Esperado |
+|---|---|
+| Recusar a janela de consentimento | nada assinado |
+| Enviar outro PDF e tentar assinar | recusado antes da janela; `host.log`: `DOCUMENT_NOT_AUTHORIZED` |
+| `status` depois do prazo | `EXPIRED`; o host recusa |
+| Depois do `stop`, recarregar a extensão | o host não responde |
+
+## Ficam no computador depois do `stop`
+`%USERPROFILE%\signport-pilot-preservado\` (PDF assinado e SHA-256, só para o seu usuário),
+`%USERPROFILE%\signport-pilot\evidencias\` e `%LOCALAPPDATA%\SignPort-Pilot\host.log`. O PDF baixado pelo navegador
+é seu para apagar. A pasta da extensão em `apps\extension\.output` é artefato de desenvolvimento, sem segredos.
+
+## Limites
+A chave do Hub fica em um volume do Docker, acessível a quem controla o seu Docker, e some no `stop`. O resultado vale
+sob a PKI sintética: não é conformidade ICP-Brasil. Se o `stop` disser `LEFT`, feche o navegador do piloto e repita;
+`..\lab\lab.ps1 recover` procura sobras de certificados sintéticos.

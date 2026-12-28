@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Formats.Asn1;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -53,11 +54,15 @@ public sealed class PilotHostTests : IDisposable
     private static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private sealed record Preparation(
-        string DocumentSha256, string CertificateSha256, byte[] Pdf, byte[] Attributes)
+        string DocumentSha256, string CertificateSha256, byte[] Certificate, byte[] Pdf, byte[] Attributes)
     {
         public string Digest => Convert.ToBase64String(SHA256.HashData(Attributes));
 
-        public string Increment => PreparationBinding.Describe(Pdf, DocumentSha256)!.Value.Sha256;
+        public PreparationReview? Review()
+        {
+            using X509Certificate2 signer = X509CertificateLoader.LoadCertificate(Certificate);
+            return PreparationBinding.Review(Pdf, Attributes, DocumentSha256, signer);
+        }
     }
 
     private static Preparation[] Fixtures()
@@ -69,6 +74,7 @@ public sealed class PilotHostTests : IDisposable
             .. file.RootElement.GetProperty("cases").EnumerateArray().Select(found => new Preparation(
                 found.GetProperty("documentSha256").GetString()!,
                 found.GetProperty("certificateSha256").GetString()!,
+                found.GetProperty("certificateB64").GetBytesFromBase64(),
                 found.GetProperty("preparedB64").GetBytesFromBase64(),
                 found.GetProperty("attributesB64").GetBytesFromBase64())),
         ];
@@ -80,8 +86,8 @@ public sealed class PilotHostTests : IDisposable
     {
         ["certificateSha256"] = Certificate,
         ["documentSha256"] = First.DocumentSha256,
-        ["incrementSha256"] = First.Increment,
-        ["policyAttributeSha256"] = PreparationBinding.PolicyAttribute(First.Attributes)!,
+        ["incrementSha256"] = First.Review()!.IncrementSha256,
+        ["attributesSha256"] = First.Review()!.AttributesSha256,
         ["instanceId"] = Instance,
         ["issuer"] = Issuer,
         ["machine"] = Machine,
@@ -137,7 +143,7 @@ public sealed class PilotHostTests : IDisposable
     [InlineData("machine", "")]
     [InlineData("instanceId", "")]
     [InlineData("incrementSha256", "abc")]
-    [InlineData("policyAttributeSha256", "abc")]
+    [InlineData("attributesSha256", "abc")]
     public void A_wrong_member_is_no_session(string member, string value)
     {
         JsonObject json = SessionJson();
@@ -301,7 +307,7 @@ public sealed class PilotHostTests : IDisposable
     {
         Assert.NotEqual(Prepared[1].CertificateSha256, First.CertificateSha256);
         Assert.NotEqual(FieldOf(First), FieldOf(Prepared[1]));
-        Assert.Equal(First.Increment, Prepared[1].Increment);
+        Assert.Equal(First.Review()!.IncrementSha256, Prepared[1].Review()!.IncrementSha256);
     }
 
     private static string FieldOf(Preparation preparation)
@@ -330,14 +336,75 @@ public sealed class PilotHostTests : IDisposable
         Assert.False(Holds(Session(), renamed, AttributesFor(renamed)));
     }
 
-    [Fact]
-    public void A_policy_with_another_hash_under_the_same_identifier_is_refused()
+    [Theory]
+    [InlineData("/Subtype /Widget", "/Subtype /Screen")]
+    [InlineData("/Type /Annot", "/Type /Anno#")]
+    [InlineData("/SigFlags 3", "/OpenActi 3")]
+    [InlineData("/FT /Sig", "/AA /Sig")]
+    [InlineData("/Producer", "stream   ")]
+    [InlineData("Z)\n>>", "9)\n>>")]
+    [InlineData("/ModDate (D\\072", "/ModDate (X\\072")]
+    [InlineData("/T (SignPort\\055", "/T ()SignPort\\05")]
+    [InlineData("/ID [ <", "/ID []<")]
+    public void A_revision_outside_the_known_form_cannot_be_approved(string from, string to)
     {
-        // The last byte of the policy hash stands before the qualifiers, which end with the policy address.
+        using X509Certificate2 signer = X509CertificateLoader.LoadCertificate(First.Certificate);
+        byte[] changed = Edited(from, to);
+        Assert.NotNull(First.Review());
+        Assert.Null(PreparationBinding.Review(changed, AttributesFor(changed), First.DocumentSha256, signer));
+    }
+
+    [Fact]
+    public void A_date_no_calendar_offset_can_hold_is_no_time()
+    {
+        string text = Encoding.Latin1.GetString(First.Pdf);
+        int at = text.LastIndexOf("/ModDate (D\\072", StringComparison.Ordinal) + "/ModDate (D\\072".Length;
+        byte[] pdf = Encoding.Latin1.GetBytes(text[..at] + "00010101000000" + text[(at + 14)..]);
+        Assert.Null(PreparationBinding.Times(pdf));
+    }
+
+    /// <summary>The first preparation's attributes with one byte changed, under a session that approved them.</summary>
+    private bool HoldsChanged(string after, int skip)
+    {
         byte[] attributes = [.. First.Attributes];
-        int address = attributes.AsSpan().IndexOf("http://politicas"u8);
-        attributes[address - 20] ^= 1;
-        Assert.False(Holds(Session(), First.Pdf, attributes));
+        int at = attributes.AsSpan().IndexOf(Encoding.ASCII.GetBytes(after));
+        Assert.True(at > 0, after);
+        attributes[at + skip] ^= 1;
+        AsnReader set = new AsnReader(attributes, AsnEncodingRules.DER).ReadSetOf();
+        byte[] policy = [];
+        byte[] certificate = [];
+        while (set.HasData)
+        {
+            AsnReader attribute = set.ReadSequence();
+            string type = attribute.ReadObjectIdentifier();
+            byte[] value = attribute.ReadSetOf().ReadEncodedValue().ToArray();
+            (policy, certificate) = type switch
+            {
+                "1.2.840.113549.1.9.16.2.15" => (value, certificate),
+                "1.2.840.113549.1.9.16.2.47" => (policy, value),
+                _ => (policy, certificate),
+            };
+        }
+
+        return Holds(Session() with { AttributesSha256 = Sha([.. policy, .. certificate]) }, First.Pdf, attributes);
+    }
+
+    [Fact]
+    public void Another_policy_address_is_refused_even_when_approved_by_hash() =>
+        Assert.False(HoldsChanged("PA_PAdES_AD_RB_v1_3", "PA_PAdES_AD_RB_v1_".Length));
+
+    [Fact]
+    public void Another_issuer_or_policy_cannot_be_approved()
+    {
+        using X509Certificate2 signer = X509CertificateLoader.LoadCertificate(First.Certificate);
+        using X509Certificate2 other = X509CertificateLoader.LoadCertificate(Prepared[1].Certificate);
+        byte[] issuer = [.. First.Attributes];
+        issuer[issuer.AsSpan().LastIndexOf("SignPort Synthetic"u8)] ^= 1;
+        Assert.Null(PreparationBinding.Review(First.Pdf, issuer, First.DocumentSha256, signer));
+        byte[] hash = [.. First.Attributes];
+        hash[hash.AsSpan().IndexOf("http://politicas"u8) - 20] ^= 1;
+        Assert.NotEqual(First.Review()!.AttributesSha256, PreparationBinding.Review(First.Pdf, hash, First.DocumentSha256, signer)?.AttributesSha256);
+        Assert.Null(PreparationBinding.Review(First.Pdf, First.Attributes, First.DocumentSha256, other));
     }
 
     [Fact]
@@ -371,7 +438,8 @@ public sealed class PilotHostTests : IDisposable
         Assert.False(Holds(session with { DocumentSha256 = new string('0', 64) }, First.Pdf, First.Attributes));
         Assert.False(Holds(session with { IncrementSha256 = new string('0', 64) }, First.Pdf, First.Attributes));
         Assert.False(Holds(session with { CertificateSha256 = new string('0', 64) }, First.Pdf, First.Attributes));
-        Assert.False(Holds(session with { PolicyAttributeSha256 = new string('0', 64) }, First.Pdf, First.Attributes));
+        Assert.False(Holds(session, [.. "x /ByteRange [0 2147483647 100 1]"u8], First.Attributes));
+        Assert.False(Holds(session with { AttributesSha256 = new string('0', 64) }, First.Pdf, First.Attributes));
         Assert.False(Holds(session, First.Pdf, [1, 2, 3]));
         Assert.False(PreparationBinding.Holds(First.Pdf, First.Attributes, session, "not base64"));
         Assert.False(PreparationBinding.Holds(First.Pdf, First.Attributes, session, Prepared[1].Digest));
@@ -425,7 +493,11 @@ public sealed class PilotHostTests : IDisposable
         string text = Encoding.Latin1.GetString(First.Pdf);
         int at = text.LastIndexOf("/M (D\\072", StringComparison.Ordinal) + "/M (D\\072".Length;
         string date = (clock.Now + (age ?? TimeSpan.Zero)).ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
-        byte[] pdf = Encoding.Latin1.GetBytes(text[..at] + date + text[(at + date.Length)..]);
+        text = text[..at] + date + text[(at + date.Length)..];
+        int modified = text.LastIndexOf("/ModDate (D\\072", StringComparison.Ordinal) + "/ModDate (D\\072".Length;
+        TimeSpan offset = PreparationBinding.Times(First.Pdf)!.Value.Modified.Offset;
+        date = (clock.Now + (age ?? TimeSpan.Zero)).ToOffset(offset).ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        byte[] pdf = Encoding.Latin1.GetBytes(text[..modified] + date + text[(modified + date.Length)..]);
         byte[] attributes = AttributesFor(pdf);
         if (evidence)
         {

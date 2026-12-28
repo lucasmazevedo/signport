@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+# ADR-0025: what the pilot changes over tools/lab/compose.yaml, synthetic data only. Paths are relative to tools/lab.
+# The project name keeps its volumes, keys and normative basis apart from the laboratory's. Driven by pilot.ps1.
+services:
+  engine:
+    environment:
+      SIGNPORT_PILOT_EVIDENCE: /binding
+    volumes:
+      # The one directory the Windows host also reads, never the one that holds its session.
+      - "${PILOT_BINDING}:/binding"
+    command:
+      - sh
+      - -c
+      - >-
+        pip install -q --root-user-action=ignore uv==0.13.10 && uv sync --locked -q &&
+        exec /venv/bin/python /src/tools/pilot/pilot_engine.py --state /signport/engine-state
+        --storage /signport/storage --port 8080 --lab-profile lab-synthetic --sample-pdf /out/documento-sintetico.pdf > /dev/null

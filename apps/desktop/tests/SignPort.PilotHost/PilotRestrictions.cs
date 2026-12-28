@@ -5,6 +5,7 @@ using System.Formats.Asn1;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -23,7 +24,7 @@ internal sealed partial record PilotSession(
     string CertificateSha256,
     string DocumentSha256,
     string IncrementSha256,
-    string PolicyAttributeSha256,
+    string AttributesSha256,
     string InstanceId,
     string Issuer,
     string Machine,
@@ -46,7 +47,7 @@ internal sealed partial record PilotSession(
             || Hex(root, "documentSha256") is not { } document
             || Hex(root, "machine") is not { } machine
             || Hex(root, "incrementSha256") is not { } increment
-            || Hex(root, "policyAttributeSha256") is not { } policy
+            || Hex(root, "attributesSha256") is not { } policy
             || Text(root, "instanceId") is not { Length: > 0 } instance
             || Text(root, "issuer") is not { } issuer
             || !Bounds.IsLoopbackIssuer(issuer)
@@ -140,13 +141,20 @@ internal sealed class PinnedPrompt(Bounds bounds, ISelectionPrompt window, TimeP
     }
 }
 
+/// <summary>The signature policy of the signed attributes, decoded for a person to read.</summary>
+internal sealed record SignaturePolicyValue(string Oid, string Sha256, string Uri);
+
+/// <summary>What the person approves before a session exists.</summary>
+internal sealed record PreparationReview(
+    byte[] Increment, string IncrementSha256, string AttributesSha256, SignaturePolicyValue Policy);
+
 /// <summary>
 /// The proof, from bytes alone, that the digest an authorization asks to sign is over the authorized document and
-/// nothing else a person would see: the signed attributes hash to the digest and are exactly those of the pilot's
-/// certificate and policy; their messageDigest covers the whole prepared PDF but its empty signature; the prepared PDF
-/// begins with exactly the authorized document; and the revision appended to it is, byte for byte, the one approved
-/// for this document, with only the values that change between preparations left out. The files are untrusted; only
-/// the hashes decide.
+/// nothing else a person would see: the signed attributes hash to the digest and are exactly those approved for the
+/// pilot's certificate and policy; their messageDigest covers the whole prepared PDF but its empty signature; the
+/// prepared PDF begins with exactly the authorized document; and the revision appended to it is, byte for byte, the
+/// one approved for this document, with only the values that change between preparations left out. The files are
+/// untrusted; only the hashes decide.
 /// </summary>
 internal static partial class PreparationBinding
 {
@@ -155,7 +163,30 @@ internal static partial class PreparationBinding
     private const string MessageDigestOid = "1.2.840.113549.1.9.4";
     private const string PolicyAttributeOid = "1.2.840.113549.1.9.16.2.15";
     private const string SigningCertificateOid = "1.2.840.113549.1.9.16.2.47";
+    private const string Sha256Oid = "2.16.840.1.101.3.4.2.1";
+    private const string PolicyUriOid = "1.2.840.113549.1.9.16.5.1";
+
+    // ICP-Brasil AD-RB PAdES 1.3, as pinned in docs/references/icp-brasil/sources.json: never taken from the Engine.
+    private const string OfficialPolicyOid = "2.16.76.1.7.1.11.1.3";
+    private const string OfficialPolicyHash = "23e4be4b9b362172e4ebb0e72b86a133ece5aad843d8651c6e38a0ba3f08fc60";
+    private const string PolicyUri = "http://politicas.icpbrasil.gov.br/PA_PAdES_AD_RB_v1_3.der";
+
+    // The private-use policy of the synthetic laboratory, approved only for a certificate marked synthetic.
+    private const string SyntheticPolicyOid = "2.999.7.1.11.1.3";
+
     private const int EntryLength = 20;
+    private const int MaxRevisions = 64;
+
+    // Every name the approved revision may use. An action, a script, another kind of annotation or an appearance
+    // would need a name that is not here.
+    private static readonly HashSet<string> Names = new(
+        [
+            "Type", "Catalog", "Pages", "AcroForm", "Page", "MediaBox", "Contents", "Resources", "Font", "F1", "Parent",
+            "Annots", "ModDate", "Producer", "Fields", "SigFlags", "FT", "Sig", "T", "Annot", "Subtype", "Widget", "F",
+            "Rect", "P", "V", "ByteRange", "Filter", "PBAD_PAdES", "SubFilter", "PBAD.PAdES", "M", "Root", "Info", "ID",
+            "Size", "Prev",
+        ],
+        StringComparer.Ordinal);
 
     public static bool Holds(byte[] prepared, byte[] signedAttributes, PilotSession session, string digestB64)
     {
@@ -163,7 +194,9 @@ internal static partial class PreparationBinding
         if (!Convert.TryFromBase64String(digestB64, digest, out int written) || written != digest.Length
             || !SHA256.HashData(signedAttributes).AsSpan().SequenceEqual(digest)
             || Covered(prepared) is not { } gap
-            || MessageDigest(signedAttributes, session) is not { } message
+            || Read(signedAttributes) is not { } attributes
+            || attributes.CertificateSha256 != session.CertificateSha256
+            || attributes.Sha256 != session.AttributesSha256
             || DocumentLength(prepared.AsSpan(0, gap.Start), session.DocumentSha256) is not { } length
             || Increment(prepared, length) is not { } increment
             || Sha(increment) != session.IncrementSha256)
@@ -174,51 +207,73 @@ internal static partial class PreparationBinding
         using var content = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         content.AppendData(prepared.AsSpan(0, gap.Start));
         content.AppendData(prepared.AsSpan(gap.End));
-        return content.GetHashAndReset().AsSpan().SequenceEqual(message);
+        return content.GetHashAndReset().AsSpan().SequenceEqual(attributes.MessageDigest);
     }
 
-    /// <summary>The signing time the preparation shows to whoever opens the file, which the hash leaves out.</summary>
-    public static DateTimeOffset? SigningTime(byte[] prepared)
+    /// <summary>
+    /// A preparation a person may approve for a certificate: every check of <see cref="Holds"/> that needs no session,
+    /// the certificate's own issuer and serial number in the attributes, and the synthetic policy only for a
+    /// certificate marked synthetic.
+    /// </summary>
+    public static PreparationReview? Review(
+        byte[] prepared, byte[] signedAttributes, string documentSha256, X509Certificate2 certificate)
     {
-        MatchCollection found = SigningTimeValue().Matches(Encoding.Latin1.GetString(prepared));
-        return found.Count > 0 && DateTimeOffset.TryParseExact(
-            found[^1].Groups[1].Value, "yyyyMMddHHmmss", CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTimeOffset at)
-            ? at
+        if (Covered(prepared) is not { } gap
+            || Read(signedAttributes) is not { } attributes
+            || attributes.CertificateSha256 != Sha(certificate.RawData)
+            || !attributes.Issuer.AsSpan().SequenceEqual(certificate.IssuerName.RawData)
+            || !attributes.Serial.AsSpan().SequenceEqual(certificate.SerialNumberBytes.Span)
+            || attributes.Policy.Oid == SyntheticPolicyOid && !Marked().IsMatch(certificate.Subject)
+            || DocumentLength(prepared.AsSpan(0, gap.Start), documentSha256) is not { } length
+            || Increment(prepared, length) is not { } increment)
+        {
+            return null;
+        }
+
+        var session = new PilotSession(
+            attributes.CertificateSha256, documentSha256, Sha(increment), attributes.Sha256, "review", "review",
+            "review", default, default);
+        return Holds(prepared, signedAttributes, session, Convert.ToBase64String(SHA256.HashData(signedAttributes)))
+            ? new PreparationReview(increment, session.IncrementSha256, attributes.Sha256, attributes.Policy)
             : null;
     }
 
-    /// <summary>SHA-256 of the signature policy attribute, hash and qualifiers included.</summary>
-    public static string? PolicyAttribute(byte[] signedAttributes)
+    /// <summary>The times the preparation shows to whoever opens the file, which the hash leaves out.</summary>
+    public static (DateTimeOffset Signed, DateTimeOffset Modified)? Times(byte[] prepared)
     {
-        try
+        string text = Encoding.Latin1.GetString(prepared);
+        MatchCollection signed = SigningDate().Matches(text);
+        MatchCollection modified = ModificationDate().Matches(text);
+        return signed.Count > 0 && modified.Count > 0
+            && Moment(signed[^1]) is { } m && Moment(modified[^1]) is { } changed
+            ? (m, changed)
+            : null;
+    }
+
+    private static DateTimeOffset? Moment(Match date)
+    {
+        if (!DateTime.TryParseExact(
+            date.Groups[1].ValueSpan, "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime at)
+            || at.Year is < 2000 or > 2100)
         {
-            AsnReader set = new AsnReader(signedAttributes, AsnEncodingRules.DER).ReadSetOf();
-            while (set.HasData)
+            return null;
+        }
+
+        var offset = TimeSpan.Zero;
+        if (date.Groups[2].Success)
+        {
+            int hours = int.Parse(date.Groups[3].ValueSpan, CultureInfo.InvariantCulture);
+            int minutes = int.Parse(date.Groups[4].ValueSpan, CultureInfo.InvariantCulture);
+            if (hours > 13 || minutes > 59)
             {
-                AsnReader attribute = set.ReadSequence();
-                if (attribute.ReadObjectIdentifier() == PolicyAttributeOid)
-                {
-                    return Sha(attribute.ReadSetOf().ReadEncodedValue().ToArray());
-                }
+                return null;
             }
 
-            return null;
+            offset = new TimeSpan(hours, minutes, 0) * (date.Groups[2].Value == "3" ? 1 : -1);
         }
-        catch (AsnContentException)
-        {
-            return null;
-        }
-    }
 
-    /// <summary>The appended revision of a preparation of this document, for a person to read before approving it.</summary>
-    public static (string Sha256, byte[] Text)? Describe(byte[] prepared, string documentSha256) =>
-        Covered(prepared) is { } gap
-        && DocumentLength(prepared.AsSpan(0, gap.Start), documentSha256) is { } length
-        && Increment(prepared, length) is { } increment
-        && increment.AsSpan().IndexOf("stream"u8) < 0
-            ? (Sha(increment), increment)
-            : null;
+        return new DateTimeOffset(at, offset);
+    }
 
     private static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
@@ -237,7 +292,7 @@ internal static partial class PreparationBinding
             || Number(match.Groups[1].ValueSpan) is not { } start
             || Number(match.Groups[2].ValueSpan) is not { } end
             || Number(match.Groups[3].ValueSpan) is not { } rest
-            || start <= 0 || end <= start + 2 || end > prepared.Length || (long)end + rest != prepared.Length
+            || start <= 0 || end > prepared.Length || end - 2 <= start || (long)end + rest != prepared.Length
             || prepared[start] != '<' || prepared[end - 1] != '>'
             || prepared.AsSpan(start + 1, end - start - 2).IndexOfAnyExcept((byte)'0') >= 0)
         {
@@ -252,8 +307,9 @@ internal static partial class PreparationBinding
 
     /// <summary>
     /// The appended revision with the empty signature and the values of one preparation left out: the ByteRange, the
-    /// dates, the identifiers, the field name and the offsets. Each offset left out is checked first: a cross-reference
-    /// entry points at its own object inside this revision, and startxref at this table.
+    /// dates, the identifiers, the field name and the offsets. Each of them must appear exactly once in its own form,
+    /// and each offset is checked first: a cross-reference entry points at its own object inside this revision, and
+    /// startxref at this table. A revision with a stream, an escaped name or a name outside the list is none.
     /// </summary>
     private static byte[]? Increment(byte[] prepared, int documentLength)
     {
@@ -282,15 +338,29 @@ internal static partial class PreparationBinding
         }
 
         // Only digits of equal width changed so far: positions before the table still hold.
-        string entries = masked.ToString(table, text.Length - table);
-        string body = text[documentLength..gap.Start] + "<>" + text[gap.End..table];
-        body = ByteRangeWithPadding().Replace(body, "/ByteRange []");
-        body = SigningDate().Replace(body, "$1()");
-        body = FieldName().Replace(body, "/T ()");
-        entries = FileId().Replace(entries, "/ID []");
-        entries = StartXref().Replace(entries, "startxref\n0\n%%EOF\n");
-        return Encoding.Latin1.GetBytes(body + entries);
+        string? entries = masked.ToString(table, text.Length - table);
+        string? body = text[documentLength..gap.Start] + "<>" + text[gap.End..table];
+        body = Only(ByteRangeWithPadding(), body, "/ByteRange []");
+        body = Only(SigningDate(), body, "/M ()");
+        body = Only(ModificationDate(), body, "/ModDate ()");
+        body = Only(FieldName(), body, "/T ()");
+        entries = Only(FileId(), entries, "/ID []");
+        entries = Only(StartXref(), entries, "startxref\n0\n%%EOF\n");
+        if (body is null || entries is null)
+        {
+            return null;
+        }
+
+        string revision = body + entries;
+        return revision.Contains('#', StringComparison.Ordinal)
+            || revision.Contains("stream", StringComparison.Ordinal)
+            || Name().Matches(revision).Any(found => !Names.Contains(found.Groups[1].Value))
+            ? null
+            : Encoding.Latin1.GetBytes(revision);
     }
+
+    private static string? Only(Regex value, string? text, string left) =>
+        text is not null && value.Count(text) == 1 ? value.Replace(text, left) : null;
 
     /// <summary>Where each in-use offset of the final table is written; null unless every one of them is right.</summary>
     private static List<int>? Offsets(string text, int table, int documentLength)
@@ -337,11 +407,15 @@ internal static partial class PreparationBinding
         return string.CompareOrdinal(text, at, "trailer\n", 0, "trailer\n".Length) == 0 ? written : null;
     }
 
+    private sealed record SignedValues(
+        byte[] MessageDigest, string CertificateSha256, byte[] Issuer, byte[] Serial, string Sha256,
+        SignaturePolicyValue Policy);
+
     /// <summary>
-    /// The messageDigest, when the attributes are the four the Engine writes, each once: data content, this digest, the
-    /// session's policy and the session's certificate.
+    /// The four attributes the Engine writes, each once: data content, the message digest, a known signature policy
+    /// and the signing certificate. Their hash covers the last two whole.
     /// </summary>
-    private static byte[]? MessageDigest(byte[] signedAttributes, PilotSession session)
+    private static SignedValues? Read(byte[] signedAttributes)
     {
         try
         {
@@ -350,6 +424,8 @@ internal static partial class PreparationBinding
             reader.ThrowIfNotEmpty();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             byte[]? message = null;
+            byte[]? policy = null;
+            byte[]? certificate = null;
             while (set.HasData)
             {
                 AsnReader attribute = set.ReadSequence();
@@ -368,9 +444,11 @@ internal static partial class PreparationBinding
                     case MessageDigestOid:
                         message = values.ReadOctetString();
                         break;
-                    case PolicyAttributeOid when Sha(values.ReadEncodedValue().ToArray()) == session.PolicyAttributeSha256:
+                    case PolicyAttributeOid:
+                        policy = values.ReadEncodedValue().ToArray();
                         break;
-                    case SigningCertificateOid when Certificate(values) == session.CertificateSha256:
+                    case SigningCertificateOid:
+                        certificate = values.ReadEncodedValue().ToArray();
                         break;
                     default:
                         return null;
@@ -379,7 +457,31 @@ internal static partial class PreparationBinding
                 values.ThrowIfNotEmpty();
             }
 
-            return seen.Count == 4 ? message : null;
+            if (seen.Count != 4 || message is null || policy is null || certificate is null
+                || Policy(policy) is not { } known)
+            {
+                return null;
+            }
+
+            // signingCertificateV2 with one certificate, the default hash (SHA-256) and its issuer and serial number.
+            var outer = new AsnReader(certificate, AsnEncodingRules.DER);
+            AsnReader signing = outer.ReadSequence();
+            AsnReader certificates = signing.ReadSequence();
+            signing.ThrowIfNotEmpty();
+            AsnReader first = certificates.ReadSequence();
+            certificates.ThrowIfNotEmpty();
+            byte[] hash = first.ReadOctetString();
+            AsnReader issuerSerial = first.ReadSequence();
+            first.ThrowIfNotEmpty();
+            AsnReader names = issuerSerial.ReadSequence();
+            AsnReader directory = names.ReadSequence(new Asn1Tag(TagClass.ContextSpecific, 4, isConstructed: true));
+            byte[] issuer = directory.ReadEncodedValue().ToArray();
+            directory.ThrowIfNotEmpty();
+            names.ThrowIfNotEmpty();
+            byte[] serial = issuerSerial.ReadIntegerBytes().ToArray();
+            issuerSerial.ThrowIfNotEmpty();
+            return new SignedValues(
+                message, Convert.ToHexStringLower(hash), issuer, serial, Sha([.. policy, .. certificate]), known);
         }
         catch (AsnContentException)
         {
@@ -387,31 +489,59 @@ internal static partial class PreparationBinding
         }
     }
 
-    /// <summary>The one certificate of signingCertificateV2, with the default hash, SHA-256.</summary>
-    private static string Certificate(AsnReader values)
+    /// <summary>The official policy with its pinned hash, or the synthetic one; one qualifier, the policy address.</summary>
+    private static SignaturePolicyValue? Policy(byte[] encoded)
     {
-        AsnReader signing = values.ReadSequence();
-        AsnReader certificates = signing.ReadSequence();
-        signing.ThrowIfNotEmpty();
-        AsnReader first = certificates.ReadSequence();
-        certificates.ThrowIfNotEmpty();
-        return Convert.ToHexStringLower(first.ReadOctetString());
+        var reader = new AsnReader(encoded, AsnEncodingRules.DER);
+        AsnReader policy = reader.ReadSequence();
+        string oid = policy.ReadObjectIdentifier();
+        AsnReader digest = policy.ReadSequence();
+        AsnReader algorithm = digest.ReadSequence();
+        if (algorithm.ReadObjectIdentifier() != Sha256Oid)
+        {
+            return null;
+        }
+
+        algorithm.ThrowIfNotEmpty();
+        string hash = Convert.ToHexStringLower(digest.ReadOctetString());
+        digest.ThrowIfNotEmpty();
+        AsnReader qualifiers = policy.ReadSequence();
+        policy.ThrowIfNotEmpty();
+        AsnReader qualifier = qualifiers.ReadSequence();
+        qualifiers.ThrowIfNotEmpty();
+        if (qualifier.ReadObjectIdentifier() != PolicyUriOid)
+        {
+            return null;
+        }
+
+        string uri = qualifier.ReadCharacterString(UniversalTagNumber.IA5String);
+        qualifier.ThrowIfNotEmpty();
+        return uri == PolicyUri && (oid == SyntheticPolicyOid || oid == OfficialPolicyOid && hash == OfficialPolicyHash)
+            ? new SignaturePolicyValue(oid, hash, uri)
+            : null;
     }
 
     /// <summary>The length of the revision ending before the signature that is exactly the authorized document.</summary>
     private static int? DocumentLength(ReadOnlySpan<byte> prepared, string documentSha256)
     {
         ReadOnlySpan<byte> marker = "%%EOF"u8;
-        for (int from = 0; prepared[from..].IndexOf(marker) is var found and >= 0; from += found + marker.Length)
+        using var hashed = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        int done = 0;
+        int from = 0;
+        for (int seen = 0; seen < MaxRevisions && prepared[from..].IndexOf(marker) is var found and >= 0; seen++)
         {
             int end = from + found + marker.Length;
             for (int eol = 0; eol <= 2 && end + eol <= prepared.Length; eol++)
             {
-                if (Convert.ToHexStringLower(SHA256.HashData(prepared[..(end + eol)])) == documentSha256)
+                hashed.AppendData(prepared[done..(end + eol)]);
+                done = end + eol;
+                if (Convert.ToHexStringLower(hashed.GetCurrentHash()) == documentSha256)
                 {
-                    return end + eol;
+                    return done;
                 }
             }
+
+            from = end;
         }
 
         return null;
@@ -423,14 +553,14 @@ internal static partial class PreparationBinding
     [GeneratedRegex(@"/ByteRange \[0 \d{1,10} \d{1,10} \d{1,10}\] *")]
     private static partial Regex ByteRangeWithPadding();
 
-    [GeneratedRegex(@"(/M |/ModDate )\(D\\072\d{14}(?:Z|\\05[35]\d\d\\047\d\d\\047)\)")]
+    [GeneratedRegex(@"/M \(D\\072(\d{14})Z\)")]
     private static partial Regex SigningDate();
+
+    [GeneratedRegex(@"/ModDate \(D\\072(\d{14})(?:Z|\\05([35])(\d\d)\\047(\d\d)\\047)\)")]
+    private static partial Regex ModificationDate();
 
     [GeneratedRegex(@"/T \(SignPort\\055[0-9a-f]{32}\)")]
     private static partial Regex FieldName();
-
-    [GeneratedRegex(@"/M \(D\\072(\d{14})Z\)")]
-    private static partial Regex SigningTimeValue();
 
     [GeneratedRegex(@"/ID \[ <[0-9a-f]{32}> <[0-9a-f]{32}> \]")]
     private static partial Regex FileId();
@@ -443,6 +573,12 @@ internal static partial class PreparationBinding
 
     [GeneratedRegex(@"\G(\d{10}) (\d{5}) ([nf]) \n")]
     private static partial Regex Entry();
+
+    [GeneratedRegex(@"/([^\s/<>\[\]()]*)")]
+    private static partial Regex Name();
+
+    [GeneratedRegex(@"(^|, )OU=SIGNPORT-SYNTHETIC(,|$)")]
+    private static partial Regex Marked();
 }
 
 /// <summary>
@@ -521,8 +657,9 @@ internal sealed class PilotSigner(
             return Read(name + ".pdf", MaxPreparedBytes) is { } prepared
                 && Read(name + ".attrs", MaxAttributeBytes) is { } attributes
                 && PreparationBinding.Holds(prepared, attributes, session, claims.SignedAttributesDigestB64)
-                && PreparationBinding.SigningTime(prepared) is { } signed
-                && (signed - time.GetUtcNow()).Duration() <= SigningWindow;
+                && PreparationBinding.Times(prepared) is { } shown
+                && (shown.Signed - time.GetUtcNow()).Duration() <= SigningWindow
+                && (shown.Modified - time.GetUtcNow()).Duration() <= SigningWindow;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

@@ -6,6 +6,7 @@
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Microsoft.Win32;
 using SignPort.Consent;
@@ -38,21 +39,24 @@ internal static class Program
         {
             if (!CallerPolicy.IsBrowserLaunch(arguments))
             {
-                // Read before a session exists, so that the appended revision can be reviewed and approved.
-                if (arguments is ["increment", var file, var document, var attributes])
+                // Read before a session exists, so that what will be signed can be reviewed and approved.
+                if (arguments is ["increment", var file, var document, var attributes, var certificate])
                 {
-                    if (PreparationBinding.Describe(File.ReadAllBytes(file), document) is not { } found
-                        || PreparationBinding.PolicyAttribute(File.ReadAllBytes(attributes)) is not { } attributeSha256)
+                    using X509Certificate2 approved = X509CertificateLoader.LoadCertificateFromFile(certificate);
+                    if (PreparationBinding.Review(
+                        File.ReadAllBytes(file), File.ReadAllBytes(attributes), document, approved) is not { } found)
                     {
-                        streams.Error.Write("Not a preparation of that document.\n"u8);
+                        streams.Error.Write("Not a preparation of that document for that certificate.\n"u8);
                         return TrustCommandLine.Usage;
                     }
 
                     // The bytes are the Engine's: a control sequence must not hide from the person what the hash keeps.
-                    string readable = string.Concat(found.Text.Select(
+                    string readable = string.Concat(found.Increment.Select(
                         value => value is (byte)'\n' or (>= 32 and < 127) ? $"{(char)value}" : $"\\x{value:x2}"));
                     streams.Output.Write(Encoding.ASCII.GetBytes(
-                        $"{readable}\nincrementSha256: {found.Sha256}\npolicyAttributeSha256: {attributeSha256}\n"));
+                        $"{readable}\npolicy: {found.Policy.Oid}\npolicy hash (SHA-256): {found.Policy.Sha256}\n"
+                        + $"policy address: {found.Policy.Uri}\nincrementSha256: {found.IncrementSha256}\n"
+                        + $"attributesSha256: {found.AttributesSha256}\n"));
                     return 0;
                 }
 

@@ -6,7 +6,7 @@ param(
     [string]$Certificate,
     [string]$Document,
     [string]$Increment,
-    [string]$PolicyAttribute,
+    [string]$Attributes,
     [string]$InstanceId,
     [string]$Issuer,
     [ValidateRange(1, 4)][int]$Hours = 2,
@@ -18,23 +18,21 @@ $name = 'org.signport.pilot'
 $directory = Join-Path $env:LOCALAPPDATA 'SignPort-Pilot'
 $manifest = Join-Path $directory "$name.json"
 $keys = foreach ($vendor in 'Google\Chrome', 'Microsoft\Edge') { "HKCU:\Software\$vendor\NativeMessagingHosts\$name" }
-foreach ($key in $keys) {
-    if ((Test-Path -Path $key) -and (Get-Item -Path $key).GetValue('') -ne $manifest) {
-        throw "$key points at another manifest; it is left untouched."
-    }
-}
+$foreign = @($keys | Where-Object { (Test-Path -Path $_) -and (Get-Item -Path $_).GetValue('') -ne $manifest })
 
 if ($Unregister) {
-    foreach ($key in $keys) { if (Test-Path -Path $key) { Remove-Item -Path $key } }
+    foreach ($key in $keys) { if ((Test-Path -Path $key) -and $foreign -notcontains $key) { Remove-Item -Path $key } }
     foreach ($file in 'host.json', 'session.json', 'trust.json', 'trust.anchor', "$name.json") {
         $path = Join-Path $directory $file
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
     $binding = Join-Path $directory 'binding'
     if (Test-Path -LiteralPath $binding) { Remove-Item -LiteralPath $binding -Recurse }
+    if ($foreign) { throw "$($foreign -join ', ') points at another manifest; it is left untouched." }
     Write-Output "Removed the registration of $name. host.log stays in the data directory."
     return
 }
+if ($foreign) { throw "$($foreign -join ', ') points at another manifest; it is left untouched." }
 
 # The host compares with lowercase digits; -match and -eq here would accept either.
 $Certificate = "$Certificate".ToLowerInvariant()
@@ -43,8 +41,8 @@ if ($Certificate -notmatch '^[0-9a-f]{64}$') { throw '-Certificate takes the 64 
 if ($Document -notmatch '^[0-9a-f]{64}$') { throw '-Document takes the 64 hex digits (SHA-256) of the authorized test PDF.' }
 $Increment = "$Increment".ToLowerInvariant()
 if ($Increment -notmatch '^[0-9a-f]{64}$') { throw '-Increment takes the incrementSha256 you reviewed (SignPort.PilotHost.exe increment).' }
-$PolicyAttribute = "$PolicyAttribute".ToLowerInvariant()
-if ($PolicyAttribute -notmatch '^[0-9a-f]{64}$') { throw '-PolicyAttribute takes the policyAttributeSha256 you reviewed.' }
+$Attributes = "$Attributes".ToLowerInvariant()
+if ($Attributes -notmatch '^[0-9a-f]{64}$') { throw '-Attributes takes the attributesSha256 you reviewed.' }
 if (-not $InstanceId) { throw '-InstanceId takes the instance id the pilot Hub shows.' }
 $uri = $null
 if (-not [Uri]::TryCreate($Issuer, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https' -or $uri.Host -ne 'localhost') {
@@ -77,7 +75,7 @@ $expires = $now.AddHours($Hours).ToString($format, [cultureinfo]::InvariantCultu
         certificateSha256 = $Certificate
         documentSha256    = $Document
         incrementSha256   = $Increment
-        policyAttributeSha256 = $PolicyAttribute
+        attributesSha256  = $Attributes
         instanceId        = $InstanceId
         issuer            = $Issuer
         machine           = $machine

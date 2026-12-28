@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 # D5-LAB on Windows 11 (ADR-0024): synthetic data only, no administrator rights. See README.md.
 #   .\lab.ps1 check | up | accounts | desktop | extension | health | collect -Pdf FILE | diagnose | down | recover
+# tools\pilot\pilot.ps1 loads these functions with "functions" and replaces the variables and the few that differ.
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('check', 'up', 'accounts', 'desktop', 'extension', 'health', 'collect', 'diagnose', 'down', 'recover')]
+    [ValidateSet('check', 'up', 'accounts', 'desktop', 'extension', 'health', 'collect', 'diagnose', 'down', 'recover', 'functions')]
     [string]$Command,
     [string]$Pdf
 )
@@ -25,9 +26,11 @@ $hostExe = Join-Path $desktop 'tests\SignPort.AcceptanceHost\bin\Release\campaig
 $register = Join-Path $desktop 'tests\SignPort.AcceptanceHost\register-acceptance-host.ps1'
 $hostData = Join-Path $localData 'SignPort-SyntheticAcceptance'
 $env:LAB_DIR = $lab -replace '\\', '/'
+$composeFiles = @('-f', (Join-Path $PSScriptRoot 'compose.yaml'))
+$hostName = 'org.signport.syntheticacceptance'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-function Compose { & docker compose -f (Join-Path $PSScriptRoot 'compose.yaml') @args; if ($LASTEXITCODE) { throw "docker compose $($args -join ' ') failed ($LASTEXITCODE)" } }
+function Compose { & docker compose @composeFiles @args; if ($LASTEXITCODE) { throw "docker compose $($args -join ' ') failed ($LASTEXITCODE)" } }
 function Native { param($exe) & $exe @args; if ($LASTEXITCODE) { throw "$exe failed ($LASTEXITCODE)" } }
 function Secret { param([int]$bytes = 32)
     $b = New-Object byte[] $bytes
@@ -89,7 +92,7 @@ function Check {
             foreach ($port in 443, 8880, 8025) {
                 if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { $problems += "port $port is in use" }
             }
-            if (Test-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\org.signport.syntheticacceptance') { $problems += 'A registration of the acceptance host already exists.' }
+            if (Test-Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$hostName") { $problems += "A registration of $hostName already exists." }
         }
     }
     if ($problems) { $problems | ForEach-Object { Write-Output "PROBLEM: $_" }; throw 'Prerequisites not met.' }
@@ -138,7 +141,7 @@ function Accounts {
     $lines = @()
     foreach ($account in @(@('remetente@signport.test', 'Remetente'), @('signatario@signport.test', 'Signatario'))) {
         $password = 'lab-' + (Secret 8)
-        "$password`n$password`n" | & docker compose -f (Join-Path $PSScriptRoot 'compose.yaml') exec -T hub php artisan signport:account:create $account[0] "--name=$($account[1])"
+        "$password`n$password`n" | & docker compose @composeFiles exec -T hub php artisan signport:account:create $account[0] "--name=$($account[1])"
         if ($LASTEXITCODE) { throw "Could not create $($account[0])" }
         $lines += "$($account[0])  $password"
     }
@@ -298,7 +301,7 @@ function Collect {
     New-Item -ItemType Directory -Path $out | Out-Null
 
     Compose cp (Resolve-Path -LiteralPath $Pdf).Path engine:/tmp/baixado.pdf
-    $report = & docker compose -f (Join-Path $PSScriptRoot 'compose.yaml') exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py verify --state /signport/engine-state --storage /signport/storage --pdf /tmp/baixado.pdf
+    $report = & docker compose @composeFiles exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py verify --state /signport/engine-state --storage /signport/storage --pdf /tmp/baixado.pdf
     $valid = $LASTEXITCODE -eq 0
     Write-Utf8 "$out\revalidacao.json" (($report -join "`n") + "`n")
 
@@ -401,4 +404,5 @@ switch ($Command) {
     'diagnose' { Diagnose }
     'down' { Down }
     'recover' { Recover }
+    'functions' { }
 }
