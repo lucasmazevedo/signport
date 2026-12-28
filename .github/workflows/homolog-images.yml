@@ -31,7 +31,10 @@ jobs:
       - name: Build
         run: bash infrastructure/homolog/build.sh "$RUNNER_TEMP/composer"
       - name: Start and check
-        run: bash infrastructure/homolog/smoke.sh
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q age > /dev/null
+          bash infrastructure/homolog/smoke.sh
       - name: No secret in the images
         run: |
           set -euo pipefail
@@ -52,7 +55,10 @@ jobs:
           for name in hub web engine; do docker save "signport-$name:$sha" -o "$RUNNER_TEMP/scan/$name.tar"; done
           chmod -R a+rX "$RUNNER_TEMP/scan"
           for name in hub web engine; do
-            # Without a fix: shown, not blocking.
-            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" "$GRYPE_IMAGE" "docker-archive:/scan/$name.tar" --only-notfixed -q | grep -i critical || true
-            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" "$GRYPE_IMAGE" "docker-archive:/scan/$name.tar" --only-fixed --fail-on critical -q
+            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" "$GRYPE_IMAGE" "docker-archive:/scan/$name.tar" -o json -q > "$RUNNER_TEMP/$name.json"
+            jq -e '.source.type == "image" and (.matches | type == "array")' "$RUNNER_TEMP/$name.json" > /dev/null
           done
+          # Critical ones, with where each was found. Without a fix: shown, not blocking.
+          critical='.matches[] | select(.vulnerability.severity == "Critical") | [.vulnerability.fix.state, .vulnerability.id, .artifact.name, .artifact.version, (.vulnerability.fix.versions | join(" ")), .artifact.locations[0].path] | @tsv'
+          for name in hub web engine; do echo "== $name"; jq -r "$critical" "$RUNNER_TEMP/$name.json" | sort -u; done | tee "$RUNNER_TEMP/critical.txt"
+          if grep -q '^fixed' "$RUNNER_TEMP/critical.txt"; then echo 'critical vulnerabilities with a fix available'; exit 1; fi

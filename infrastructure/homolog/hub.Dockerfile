@@ -37,7 +37,11 @@ COPY apps/hub apps/hub
 COPY packages packages
 COPY LICENSES LICENSES
 COPY --from=composer composer.phar /opt/composer/composer.phar
-RUN cd apps/hub && COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_PHAR=/opt/composer/composer.phar sh tools/install-dependencies.sh && rm -rf tests docker
+# The whole tree was verified against the reviewed manifests; only then the development packages leave it.
+RUN cd apps/hub && COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_PHAR=/opt/composer/composer.phar sh tools/install-dependencies.sh \
+ && COMPOSER_ALLOW_SUPERUSER=1 php /opt/composer/composer.phar install --no-dev --no-interaction --no-plugins --no-scripts \
+ && test ! -e vendor/phpstan && test ! -e vendor/pestphp \
+ && rm -rf tests docker
 
 FROM runtime AS hub
 COPY --from=dependencies /app /app

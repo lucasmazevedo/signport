@@ -11,7 +11,8 @@ Imagens e composição propostas no [ADR-0026](../../docs/architecture/ADR-0026-
 | `web.conf`, `web-php.conf` | limites de corpo do Hub e FastCGI por socket Unix |
 | `init-hub.sh` | migrações a cada versão; identidade e chaves só na primeira vez |
 | `build.sh` | constrói as três imagens de um commit, com o SHA como tag |
-| `smoke.sh` | sobe tudo na CI e confere páginas, portas e isolamento |
+| `backup.sh`, `restore.sh` | cópia cifrada com `age` de banco, volumes e configuração, e a volta em volumes vazios |
+| `smoke.sh` | sobe tudo na CI, confere páginas, portas e isolamento, e refaz a instalação a partir de um backup |
 
 ## Build e versão
 `.github/workflows/homolog-images.yml` constrói, sobe uma vez, procura segredos e vulnerabilidades críticas com correção. **Não publica.** As dependências vêm dos lockfiles, o Debian de um snapshot datado e o Composer do verificador do repositório. Duas construções do mesmo commit têm o mesmo conteúdo de dependências, mas não são idênticas byte a byte.

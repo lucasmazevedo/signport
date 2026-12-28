@@ -9,6 +9,7 @@ IMAGE_TAG=$(git -C "$here" rev-parse HEAD); SIGNPORT_ETC=$(mktemp -d)
 set -a; . "$here/bases.env"; set +a
 export IMAGE_TAG SIGNPORT_ETC
 umask 077
+printf 'IMAGE_TAG=%s\n' "$IMAGE_TAG" > "$SIGNPORT_ETC/release.env"
 password=$(openssl rand -hex 24)
 printf 'POSTGRES_USER=signport_hub\nPOSTGRES_DB=signport_hub\nPOSTGRES_PASSWORD=%s\n' "$password" > "$SIGNPORT_ETC/db.env"
 sed -e "s|@DB_PASSWORD@|$password|" -e "s|@APP_KEY@|base64:$(openssl rand -base64 32)|" -e 's|@APP_HOST@|app.homolog.test|' \
@@ -56,4 +57,32 @@ reaches() { dc exec -T engine /venv/bin/python -c 'import socket, sys; s = socke
 code=$(reaches 1.1.1.1 443); [[ $code =~ ^[1-9][0-9]*$ ]] || { echo 'the Engine reaches the internet'; exit 1; }
 code=$(reaches hub 9000); [[ $code =~ ^[1-9][0-9]*$ ]] || { echo 'the Engine reaches PHP-FPM'; exit 1; }
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
+# The whole way back: an encrypted backup, everything destroyed, and the same installation again.
+sql() { dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec psql -U signport_hub -d signport_hub -v ON_ERROR_STOP=1 -Atqc "$0"' "$1"; }
+sql "create table restore_probe as select 'kept' as value"
+dc exec -T hub sh -c 'echo kept > /signport/storage/restore-probe'
+dc exec -T hub sh -c 'echo kept > /signport/signed/restore-probe'
+# The Engine starts healthy on an empty volume, with another PKI and token: its state is compared, not its health.
+engine_state() { dc exec -T engine sha256sum /signport/engine-state/instance.json; }
+engine_before=$(engine_state)
+installation=$(dc exec -T hub php artisan signport:installation:show --no-ansi)
+[[ -n $installation ]]
+safe=$(mktemp -d)
+age-keygen -o "$safe/key" 2> /dev/null
+file=$(BACKUP_AGE_RECIPIENT=$(age-keygen -y "$safe/key") "$here/backup.sh" "$safe")
+if tar -tf "$file" > /dev/null 2>&1; then echo 'the backup is not encrypted'; exit 1; fi
+age -d -i "$safe/key" -o "$safe/backup.tar" "$file"
+refused=$("$here/restore.sh" "$safe/backup.tar" 2>&1) && { echo 'a restore overwrote existing data'; exit 1; }
+grep -q 'has data; nothing was changed' <<< "$refused" || { echo "refused for another reason: $refused"; exit 1; }
+dc down -v > /dev/null 2>&1
+for v in pgdata hubkeys artifacts signed enginestate; do docker volume rm "signport-homolog_$v" > /dev/null; docker volume create "signport-homolog_$v" > /dev/null; done
+rm "$SIGNPORT_ETC"/*.env
+started=$SECONDS
+"$here/restore.sh" "$safe/backup.tar"
+[[ $(sql 'select value from restore_probe') == kept && $(dc exec -T hub cat /signport/storage/restore-probe /signport/signed/restore-probe) == $'kept\nkept' ]] || { echo 'data is missing after the restore'; exit 1; }
+[[ $(keys) == "$before" && $(dc exec -T hub php artisan signport:installation:show --no-ansi) == "$installation" ]] || { echo 'another installation came back'; exit 1; }
+[[ -n $engine_before && $(engine_state) == "$engine_before" ]] || { echo 'the Engine came back with another state'; exit 1; }
+expect 200 app.homolog.test /entrar
+docker images --format '{{.Repository}} {{.Size}}' | grep '^signport-'
+echo "Restored in $((SECONDS - started)) s; encrypted backup of $(stat -c %s "$file") bytes."
 echo 'Smoke test passed.'
