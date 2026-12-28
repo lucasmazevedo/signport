@@ -2,7 +2,8 @@
 # Piloto de homologação no Windows 11 (ADR-0025)
 
 Ensaio com **certificado, documento e contas sintéticos**. Nenhum comando aqui usa um certificado real; o uso do A1
-exige autorização própria, a base oficial e outra revisão. **Ainda não executado em Windows.**
+exige autorização própria, a base oficial e outra revisão. O ensaio sintético já rodou no Windows 11 do mantenedor, com
+versões anteriores a esta; a execução com esta versão ainda falta.
 
 Pré-requisitos: os mesmos do D5-LAB (`tools/lab/README.md`, seção 1), incluindo o SDK .NET em `apps\desktop\.dotnet`,
 com o laboratório parado (portas 443, 8880 e 8025 livres).
@@ -61,10 +62,16 @@ estiver em `main`.
 
 ## Certificado já instalado (bloqueado)
 `.\pilot.ps1 start -Basis official -Hours 1` usa um certificado que já está no Windows. **Esta versão recusa qualquer um**, no
-script e no host: `PilotGate.AuthorizedRealCertificate` está vazio. Abrir a trava é escrever ali, num commit revisado e com a
-autorização do mantenedor para aquele uso, o código que `eligibility` mostra para o certificado. Só ele passa; qualquer
-outro continua recusado. O código não é a impressão digital nem o nome do titular, mas quem já tem o certificado (um PDF assinado basta) consegue confirmar que é ele. Depois do uso, a linha volta a
-vazia, e o `stop` já apagou o host compilado.
+script e no host: `PilotGate.AuthorizedCommitment` está vazio. Para um uso autorizado pelo mantenedor (ADR-0025):
+
+1. `.\pilot.ps1 eligibility` numera os certificados. `.\pilot.ps1 authorize -Certificate N` pede `AUTORIZAR`, guarda um segredo
+   aleatório neste Windows, protegido por DPAPI, e mostra duas linhas públicas. Não abre a chave nem assina.
+2. As duas linhas entram em `PilotRestrictions.cs`, num commit revisado e integrado em `main`. São um HMAC-SHA-256 e um prazo de até
+   72 horas: sem o segredo, não dizem de quem é o certificado, nem a quem tenha o certificado.
+3. O `start` só aceita um commit que esteja em `main`, com o mesmo piloto que `main` tem agora. Outro certificado, outra máquina,
+   segredo ausente ou trocado, prazo vencido ou uma segunda assinatura: recusado.
+4. Depois do uso, um commit devolve as linhas a vazias. Com as evidências guardadas e conferidas, `.\pilot.ps1 conclude` apaga o
+   segredo. Daí em diante ninguém consegue mostrar qual certificado foi autorizado.
 
 O ensaio sintético já percorre esse caminho: depois de emitido, o certificado é procurado no Windows pela impressão digital
 e os emissores saem dos repositórios do Windows (`Export-Chain`), escolhidos pelo identificador de chave.

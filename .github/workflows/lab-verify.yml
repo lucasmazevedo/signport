@@ -14,7 +14,7 @@ on:
       - ".github/workflows/lab-verify.yml"
       - "tools/lab/**"
       - "tools/pilot/**"
-      - "apps/desktop/tests/SignPort.PilotHost/register-pilot-host.ps1"
+      - "apps/desktop/tests/SignPort.PilotHost/**"
 permissions:
   contents: read
 concurrency:
@@ -105,7 +105,7 @@ jobs:
   windows:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,11 +171,30 @@ jobs:
             foreach ($cert in $made) { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue }
           }
           $refused = $false
-          try { ./tools/pilot/pilot.ps1 start -Basis official } catch { $refused = "$_" -match 'separate authorization|not in this Windows' }
+          try { ./tools/pilot/pilot.ps1 start -Basis official } catch { $refused = "$_" -match 'separate authorization|not in this Windows|not in main' }
           if (-not $refused) { throw 'start took the official basis' }
+          exit 0  # git's code for the expected refusal
       - name: A certificate already in Windows, the lock and what the cleanup may touch
         shell: powershell
         run: ./tools/pilot/test-installed.ps1
       - name: A certificate already in Windows, the lock and what the cleanup may touch (PowerShell 7)
         shell: pwsh
         run: ./tools/pilot/test-installed.ps1
+      - name: Pinned .NET SDK
+        shell: bash
+        run: bash tools/ci/install-dotnet.sh apps/desktop/.dotnet
+      - name: The authorization for one real certificate, with the real host
+        shell: powershell
+        run: ./tools/pilot/test-authorization.ps1
+      - name: The authorization for one real certificate, with the real host (PowerShell 7)
+        shell: pwsh
+        run: ./tools/pilot/test-authorization.ps1
+      - name: Killed at known moments, and recovered
+        shell: powershell
+        run: ./tools/pilot/test-interrupted.ps1
+      - name: Killed at known moments, and recovered (PowerShell 7)
+        shell: pwsh
+        run: ./tools/pilot/test-interrupted.ps1
+      - name: The checkout is as it was
+        shell: bash
+        run: test -z "$(git status --porcelain)"

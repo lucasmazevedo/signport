@@ -22,6 +22,11 @@ internal static class Program
 {
     private const int UnsafeEnvironment = 78;
 
+    /// <summary>The answer "no" of "authorized", apart from every failure: pilot.ps1 takes nothing else for a refusal.</summary>
+    private const int NotAuthorized = 3;
+
+    private const int MaxCertificateText = 65_536;
+
     private static int Main(string[] arguments)
     {
         CrashReporting.Harden();
@@ -35,16 +40,31 @@ internal static class Program
             Path.Combine(directory, "host.log"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
         var log = new HostLog(record);
         ProcessFailures.Install(log);
+        var files = new PilotAuthorizationFiles(directory);
+        var authorization = new PilotAuthorization(PilotGate.AuthorizedCommitment, PilotGate.AuthorizedUntil, files);
         try
         {
+            // Before any command too: a dump of "authorize" would hold the secret.
+            if (CrashReporting.RuntimeDumpConfigured())
+            {
+                log.Write(HostEvent.ConfigurationRejected, "RUNTIME_DUMPS_CONFIGURED");
+                return UnsafeEnvironment;
+            }
+
             if (!CallerPolicy.IsBrowserLaunch(arguments))
             {
+                if (arguments is ["authorize", _] or ["authorized"])
+                {
+                    return Authorization(arguments, files, authorization, streams);
+                }
+
                 // Read before a session exists, so that what will be signed can be reviewed and approved.
                 if (arguments is ["increment", var file, var document, var attributes, var certificate])
                 {
                     using X509Certificate2 approved = X509CertificateLoader.LoadCertificateFromFile(certificate);
                     if (PreparationBinding.Review(
-                        File.ReadAllBytes(file), File.ReadAllBytes(attributes), document, approved) is not { } found)
+                        File.ReadAllBytes(file), File.ReadAllBytes(attributes), document, approved,
+                        real => authorization.Covers(real, MachineId(), TimeProvider.System.GetUtcNow())) is not { } found)
                     {
                         streams.Error.Write("Not a preparation of that document for that certificate, or a real certificate, which this version refuses.\n"u8);
                         return TrustCommandLine.Usage;
@@ -72,12 +92,6 @@ internal static class Program
                 return TrustCommandLine.Usage;
             }
 
-            if (CrashReporting.RuntimeDumpConfigured())
-            {
-                log.Write(HostEvent.ConfigurationRejected, "RUNTIME_DUMPS_CONFIGURED");
-                return UnsafeEnvironment;
-            }
-
             if (PilotSession.Load(Path.Combine(directory, "session.json"), TimeProvider.System) is not { } session)
             {
                 log.Write(HostEvent.ConfigurationRejected, "NO_CAMPAIGN_SESSION");
@@ -88,7 +102,7 @@ internal static class Program
             using FallbackProvider providers = SigningServices.Providers();
             var trust = new TrustStore(directory);
             var catalog = new CertificateCatalog(providers, TimeProvider.System);
-            var bounds = new Bounds(session, trust.Load, MachineId, sha => catalog.Find(sha)?.Der, TimeProvider.System);
+            var bounds = new Bounds(session, trust.Load, MachineId, sha => catalog.Find(sha)?.Der, TimeProvider.System, authorization);
             var signer = new PilotSigner(
                 bounds,
                 session,
@@ -119,6 +133,65 @@ internal static class Program
         {
             log.Write(HostEvent.Unhandled, "INTERNAL_ERROR", exception: exception);
             return ProcessFailures.ExitCode;
+        }
+    }
+
+    /// <summary>
+    /// "authorize HOURS" makes the private half and prints the public one; "authorized" asks whether this build and this
+    /// machine authorize that certificate. The public certificate comes in base64 on standard input, so that no file and no
+    /// command line holds it. Nothing printed names the certificate, and the secret is never printed.
+    /// </summary>
+    private static int Authorization(
+        string[] arguments, PilotAuthorizationFiles files, PilotAuthorization authorization, StandardStreams streams)
+    {
+        DateTimeOffset now = TimeProvider.System.GetUtcNow();
+        using X509Certificate2? certificate = Asked(streams.Input);
+        if (certificate is not null && arguments is ["authorized"])
+        {
+            return authorization.Covers(certificate, MachineId(), now) ? 0 : NotAuthorized;
+        }
+
+        if (certificate is not null && arguments is ["authorize", var hours]
+            && int.TryParse(hours, NumberStyles.None, CultureInfo.InvariantCulture, out int count)
+            && count >= 1 && count <= PilotAuthorization.LongestValidity.TotalHours && MachineId() is { } machine)
+        {
+            if (files.Exists)
+            {
+                streams.Error.Write("There is already an authorization on this machine.\n"u8);
+                return TrustCommandLine.Usage;
+            }
+
+            // Whole seconds: the date is part of what the commit says.
+            DateTimeOffset until = DateTimeOffset.FromUnixTimeSeconds(now.AddHours(count).ToUnixTimeSeconds());
+            string commitment = files.Create(certificate, machine, until);
+            streams.Output.Write(Encoding.ASCII.GetBytes(
+                $"AuthorizedCommitment: {commitment}\nAuthorizedUntil: "
+                + $"{until.UtcDateTime.ToString(PilotAuthorization.Format, CultureInfo.InvariantCulture)}\n"));
+            return 0;
+        }
+
+        streams.Error.Write("authorize HOURS (72 at most), or authorized, with the public certificate in base64 on standard input.\n"u8);
+        return TrustCommandLine.Usage;
+    }
+
+    /// <summary>Null for anything but one public certificate. Windows PowerShell may write a byte order mark before it.</summary>
+    private static X509Certificate2? Asked(Stream input)
+    {
+        var text = new byte[MaxCertificateText + 1];
+        int length = input.ReadAtLeast(text, text.Length, throwOnEndOfStream: false);
+        if (length > MaxCertificateText)
+        {
+            return null;
+        }
+
+        try
+        {
+            return X509CertificateLoader.LoadCertificate(
+                Convert.FromBase64String(Encoding.UTF8.GetString(text, 0, length).TrimStart('\uFEFF')));
+        }
+        catch (Exception exception) when (exception is FormatException or CryptographicException)
+        {
+            return null;
         }
     }
 

@@ -37,7 +37,8 @@ $authorityEntry = Add-LabCertificate 'CA' "$lab\authority.cer"
 $personal = New-SelfSignedCertificate -CertStoreLocation Cert:\CurrentUser\My -Subject 'CN=Pessoa de Teste' -KeyAlgorithm RSA -KeyLength 2048
 $there = { (Test-Path "Cert:\CurrentUser\My\$($personal.Thumbprint)") -and (Get-Item "Cert:\CurrentUser\My\$($personal.Thumbprint)").HasPrivateKey }
 
-$source = ${function:Get-AuthorizedCode}
+function Assert-Integrated { }          # main has no such commit yet; test-authorization.ps1 asks the real one
+function Publish-Host { }
 $browsers = ${function:Get-PilotBrowser}
 function Issue-LabSigner {
     $state = Load-State
@@ -55,9 +56,7 @@ function Issue-LabSigner {
 }
 
 try {
-    $locked = { '' }
     foreach ($prefix in $LabKeyPrefix, $LabCapiPrefix) {
-        Set-Item function:Get-AuthorizedCode $locked
         Save-State @{ started = 'x' }
         $script:Basis = 'synthetic'
         Issue-Signer
@@ -70,17 +69,18 @@ try {
         Assert (-not (Test-Path "Cert:\CurrentUser\My\$($state.signerThumbprint)") -and -not (Test-LabKey $state.keyName)) "$prefix what the pilot installed is removed"
     }
 
-    # The certificate of a person, on the official basis. First with the lock as it is in the source.
-    Set-Item function:Get-AuthorizedCode $source
+    # The certificate of a person, on the official basis. First with the lock closed.
     $script:Basis = 'official'
+    function Get-Commitment { '' }
     foreach ($attempt in { Get-SessionCertificate }, { Start-Pilot }, { Services }) {
         Assert ((Refusal $attempt) -match 'separate authorization|not in this Windows') "refused as published: $attempt"
     }
     # Then opened for another certificate, and for this one.
-    function Get-AuthorizedCode { '0' * 64 }
+    function Get-Commitment { '0' * 64 }
+    function Test-Authorized { $false }
     Assert ((Refusal { Get-SessionCertificate }) -match 'not in this Windows') 'opened for one certificate, the others stay refused'
-    function Get-AuthorizedCode { Get-PilotCode $personal }
-    Assert ((Get-SessionCertificate).Thumbprint -eq $personal.Thumbprint) 'the authorized one is found by its code'
+    function Test-Authorized { param($Certificate) $Certificate.Thumbprint -eq $personal.Thumbprint }
+    Assert ((Get-SessionCertificate).Thumbprint -eq $personal.Thumbprint) 'the one the host accepts is found'
     $script:Hours = 2
     Assert ((Refusal { Start-Pilot }) -match 'one hour at most') 'and only for an hour'
     $script:Basis = 'synthetic'
@@ -150,6 +150,11 @@ try {
         $said = @(try { Stop-Pilot } catch { "$_" }) -join "`n"
         Assert ($said -match 'LEFT: 1 of the' -and $said -match 'Cleanup incomplete' -and $said -notmatch $imitation.Thumbprint) "a certificate that disappears is reported, time $time"
     }
+    [System.IO.File]::Delete($inventory)
+    Session
+    [System.IO.File]::WriteAllBytes($inventory, [byte[]]@())
+    $said = @(try { Stop-Pilot } catch { "$_" }) -join "`n"
+    Assert ($said -match 'LEFT: .*is empty' -and $said -notmatch 'VERIFIED: every') 'an empty inventory is no proof that everything is there'
     [System.IO.File]::Delete($inventory)
     function Get-PilotBrowser { throw 'no answer' }
     Session

@@ -25,5 +25,7 @@
     <Compile Include="../SignPort.Core.Tests/Authorizations.cs" Link="Authorizations.cs" />
     <Compile Include="../SignPort.Core.Tests/TestIdentity.cs" Link="TestIdentity.cs" />
     <Compile Include="../SignPort.Core.Tests/WireHub.cs" Link="WireHub.cs" />
+    <Compile Include="../SignPort.PilotHost/PilotRestrictions.cs" Link="PilotRestrictions.cs" />
+    <Compile Include="../SignPort.PilotHost/PilotAuthorizationFiles.cs" Link="PilotAuthorizationFiles.cs" />
   </ItemGroup>
 </Project>

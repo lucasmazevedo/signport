@@ -41,13 +41,34 @@ function Secret { param([int]$bytes = 32)
     -join ($b | ForEach-Object { $_.ToString('x2') })
 }
 function Write-Utf8 { param($path, [string]$text) [System.IO.File]::WriteAllText($path, $text, $utf8) }
+# Whole or not at all: a run cut off while writing leaves the version before, never half of one.
+function Write-Whole { param([string]$path, [string]$text)
+    $bytes = $utf8.GetBytes($text)
+    $file = New-Object System.IO.FileStream("$path.new", [System.IO.FileMode]::Create)
+    try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+    Set-InPlace "$path.new" $path
+}
+function Set-InPlace { param([string]$new, [string]$path)
+    # A scanner or an indexer may hold either file for a moment. Two seconds of that is waited for; anything longer is an error.
+    for ($try = 1; ; $try++) {
+        try {
+            if (Test-Path -LiteralPath $path) { [System.IO.File]::Replace($new, $path, [NullString]::Value) } else { [System.IO.File]::Move($new, $path) }
+            return
+        }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($try -ge 20 -or -not ($cause -is [System.IO.IOException] -or $cause -is [System.UnauthorizedAccessException])) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
 function Load-State {
     $s = @{}
     if (Test-Path $stateFile) { (Get-Content $stateFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $s[$_.Name] = $_.Value } }
     $s
 }
 # Paths given to .NET use "/": it does not translate "\" outside Windows.
-function Save-State { param($s) Write-Utf8 $stateFile ($s | ConvertTo-Json) }
+function Save-State { param($s) Write-Whole $stateFile ($s | ConvertTo-Json) }
 # A clone made before .gitattributes keeps CRLF in files Git has not rewritten since, and a Linux shell cannot run
 # them. Only a file whose sole difference is the line ending is checked out again, so no change is lost.
 function Repair-ShellScripts {
@@ -306,7 +327,9 @@ function Collect {
     New-Item -ItemType Directory -Path $out | Out-Null
 
     Compose cp (Resolve-Path -LiteralPath $Pdf).Path engine:/tmp/baixado.pdf
-    $report = & docker compose @composeFiles exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py verify --state /signport/engine-state --storage /signport/storage --pdf /tmp/baixado.pdf --signer $state.signer
+    # On standard input: a command line is read by any other program.
+    $OutputEncoding = [System.Text.Encoding]::ASCII
+    $report = $state.signer | & docker compose @composeFiles exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py verify --state /signport/engine-state --storage /signport/storage --pdf /tmp/baixado.pdf
     $valid = $LASTEXITCODE -eq 0
     Write-Utf8 "$out\revalidacao.json" (($report -join "`n") + "`n")
 
@@ -360,7 +383,7 @@ function Down {
     foreach ($file in 'hub.env', 'db.env') { if (-not (Test-Path -LiteralPath "$lab/$file")) { Write-Utf8 "$lab/$file" '' } }
     try { Compose --profile build down -v --remove-orphans } catch { $left += 'containers and volumes' }
     if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw "Cleanup incomplete; state.json is kept. $recoverHint" }
-    foreach ($item in 'state.json', 'hub.env', 'db.env', 'credenciais.txt', 'tls') {
+    foreach ($item in 'state.json', 'state.json.new', 'hub.env', 'db.env', 'credenciais.txt', 'tls') {
         $path = Join-Path $lab $item
         # A container writes the TLS files as root, so on Linux they look read-only here and Remove-Item refuses
         # them. Deleting through .NET needs only the folder, which is ours.

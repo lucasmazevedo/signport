@@ -4,7 +4,8 @@
 
     lab_pki.py init   --state DIR --hub-env FILE      the signing PKI of the Engine and the TLS authority of localhost
     lab_pki.py issue  --state DIR --csr FILE --out FILE     a signer certificate for a key that stays on Windows
-    lab_pki.py verify --storage DIR --state DIR --pdf FILE --signer SHA256  revalidates a downloaded PDF with the running Engine
+    lab_pki.py verify --storage DIR --state DIR --pdf FILE  revalidates a downloaded PDF with the running Engine;
+                          the SHA-256 of the certificate of the session comes on standard input, never on a command line
 
 ``init`` writes the ``instance.json`` that apps/hub/tests/Support/engine_server.py loads, so the Engine that serves the
 laboratory is the one the Hub's integration tests use. The signing authority carries OU=SIGNPORT-SYNTHETIC, which the
@@ -17,6 +18,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -255,14 +257,16 @@ def main() -> int:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--storage", type=Path)
     parser.add_argument("--pdf", type=Path)
-    parser.add_argument("--signer", help="SHA-256 of the certificate of the session")
     args = parser.parse_args()
     if args.command == "init":
         init(args.state, args.hub_env)
     elif args.command == "issue":
         issue(args.state, args.csr, args.out)
     else:
-        return verify(args.state, args.storage, args.pdf, args.signer)
+        signer = sys.stdin.readline().strip("\ufeff\r\n ")
+        if not re.fullmatch("[0-9a-f]{64}", signer):
+            raise SystemExit("lab_pki: the SHA-256 of the certificate of the session is expected on standard input")
+        return verify(args.state, args.storage, args.pdf, signer)
     return 0
 
 

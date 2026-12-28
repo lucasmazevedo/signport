@@ -83,39 +83,17 @@ internal sealed partial record PilotSession(
 
 /// <summary>
 /// Closed while empty: only a certificate marked synthetic is offered, reviewed or used. Opening it for one real
-/// certificate, and for no other, is a reviewed change of this line to the code that "pilot.ps1 eligibility" prints for
-/// it, made with the maintainer's authorization for that use (ADR-0025). pilot.ps1 reads the line too.
+/// certificate, and for no other, is a reviewed change of these two lines to what "pilot.ps1 authorize" prints, made with
+/// the maintainer's authorization for that use (ADR-0025). pilot.ps1 reads the first line too, and only to know whether it
+/// is empty.
 /// </summary>
 internal static class PilotGate
 {
-    public static string AuthorizedRealCertificate => "";
+    /// <summary>An HMAC under a secret that never leaves the maintainer's Windows: it tells nobody which certificate.</summary>
+    public static string AuthorizedCommitment => "";
 
-    public static bool Admits(X509Certificate2 certificate) => Admits(certificate, AuthorizedRealCertificate);
-
-    public static bool Admits(X509Certificate2 certificate, string authorized) =>
-        IsSynthetic(certificate) || (authorized.Length != 0 && Code(certificate) == authorized);
-
-    /// <summary>Not the fingerprint, which would name the certificate in a public repository.</summary>
-    public static string Code(X509Certificate2 certificate) => Convert.ToHexStringLower(SHA256.HashData(
-        Encoding.ASCII.GetBytes("signport-pilot:" + Convert.ToHexStringLower(SHA256.HashData(certificate.RawData)))));
-
-    public static bool Admits(byte[]? der)
-    {
-        if (der is null)
-        {
-            return false;
-        }
-
-        try
-        {
-            using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
-            return Admits(certificate);
-        }
-        catch (CryptographicException)
-        {
-            return false;
-        }
-    }
+    /// <summary>When the authorization ends, in UTC (yyyy-MM-ddTHH:mm:ssZ).</summary>
+    public static string AuthorizedUntil => "";
 
     /// <summary>By the decoded attribute, not by the text of the name, where a holder's name could imitate it.</summary>
     public static bool IsSynthetic(X509Certificate2 certificate) =>
@@ -128,12 +106,86 @@ internal static class PilotGate
     private const string Marker = "SIGNPORT-SYNTHETIC";
 }
 
+/// <summary>The private half of the authorization, on this machine.</summary>
+internal interface IPilotAuthorizationStore
+{
+    byte[]? Secret();
+
+    bool Spent();
+
+    /// <summary>Marks the authorization as used, once: false when it already was, or when the mark cannot be written.</summary>
+    bool Spend();
+
+    /// <summary>Takes the mark back, only when no signature left the host.</summary>
+    void Return();
+}
+
+/// <summary>
+/// The authorization for one real certificate, in two halves. The reviewed commit holds the HMAC-SHA-256 of the
+/// certificate's fingerprint, this machine and the end of the authorization; the secret key of that HMAC stays here. Without
+/// the secret the commit names nobody, even to who has the certificate; with another certificate, machine, date or secret
+/// the HMAC is another one, so nothing written on this machine changes which certificate is authorized.
+/// </summary>
+internal sealed class PilotAuthorization(string commitment, string until, IPilotAuthorizationStore store)
+{
+    public const int SecretBytes = 32;
+    public const string Format = "yyyy-MM-dd'T'HH:mm:ss'Z'";
+    public static readonly TimeSpan LongestSession = TimeSpan.FromHours(1);
+    public static readonly TimeSpan LongestValidity = TimeSpan.FromHours(72);
+
+    public static string Commit(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> certificate, string machine, DateTimeOffset until) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(secret, Encoding.ASCII.GetBytes(string.Join(
+            '\n', "signport-pilot-v2", Convert.ToHexStringLower(SHA256.HashData(certificate)), machine,
+            until.UtcDateTime.ToString(Format, CultureInfo.InvariantCulture)))));
+
+    public bool Covers(X509Certificate2 certificate, string? machine, DateTimeOffset now) =>
+        End() is { } end && now < end && end - now <= LongestValidity && machine is not null && Matches(certificate, machine, end)
+        && !store.Spent();
+
+    /// <summary>For a session: an hour at most, and none of it after the authorization.</summary>
+    public bool Covers(X509Certificate2 certificate, string? machine, DateTimeOffset now, PilotSession session) =>
+        session.ExpiresAt - session.CreatedAt <= LongestSession && End() is { } end && session.ExpiresAt <= end
+        && Covers(certificate, machine, now);
+
+    public bool Spend() => store.Spend();
+
+    public void Return() => store.Return();
+
+    private DateTimeOffset? End() =>
+        commitment.Length == 2 * SHA256.HashSizeInBytes && DateTimeOffset.TryParseExact(
+            until, Format, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out DateTimeOffset end)
+            ? end
+            : null;
+
+    private bool Matches(X509Certificate2 certificate, string machine, DateTimeOffset end)
+    {
+        byte[]? secret = null;
+        try
+        {
+            secret = store.Secret();
+            return secret is { Length: SecretBytes } && CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(Commit(secret, certificate.RawData, machine, end)), Encoding.ASCII.GetBytes(commitment));
+        }
+        catch (Exception exception) when (exception is CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+        }
+    }
+}
+
 /// <summary>The bounds of the session, asked again at every use. <c>certificate</c> gives the DER in the store.</summary>
 internal sealed class Bounds(
-    PilotSession session, Func<TrustSnapshot> trust, Func<string?> machine, Func<string, byte[]?> certificate, TimeProvider time)
+    PilotSession session, Func<TrustSnapshot> trust, Func<string?> machine, Func<string, byte[]?> certificate, TimeProvider time,
+    PilotAuthorization authorization)
 {
     private readonly long started = time.GetTimestamp();
     private readonly TimeSpan left = session.ExpiresAt - time.GetUtcNow();
+    private bool spent;
 
     public PilotSession Session => session;
 
@@ -143,7 +195,7 @@ internal sealed class Bounds(
         DateTimeOffset now = time.GetUtcNow();
         if (certificateSha256 != session.CertificateSha256 || now >= session.ExpiresAt || now < session.CreatedAt - PilotSession.Skew
             || time.GetElapsedTime(started) >= left || machine() != session.Machine
-            || !PilotGate.Admits(certificate(certificateSha256)))
+            || !Admits(certificate(certificateSha256), now))
         {
             return false;
         }
@@ -154,6 +206,58 @@ internal sealed class Bounds(
             return trust().Instances is [{ } only] && only.InstanceId == session.InstanceId && only.Issuer == session.Issuer;
         }
         catch (TrustStoreException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Right before the pipeline: a synthetic certificate needs nothing; a real one gives its only use, and gives it back
+    /// only by <see cref="Return"/>.
+    /// </summary>
+    public bool Spend()
+    {
+        if (IsSynthetic())
+        {
+            return true;
+        }
+
+        if (!authorization.Spend())
+        {
+            return false;
+        }
+
+        return spent = true;
+    }
+
+    /// <summary>Only what this instance spent: never the mark of an earlier use.</summary>
+    public void Return()
+    {
+        if (spent)
+        {
+            authorization.Return();
+            spent = false;
+        }
+    }
+
+    private bool IsSynthetic() => Parsed(certificate(session.CertificateSha256), PilotGate.IsSynthetic);
+
+    private bool Admits(byte[]? der, DateTimeOffset now) => Parsed(
+        der, found => PilotGate.IsSynthetic(found) || authorization.Covers(found, session.Machine, now, session));
+
+    private static bool Parsed(byte[]? der, Func<X509Certificate2, bool> rule)
+    {
+        if (der is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
+            return rule(certificate);
+        }
+        catch (CryptographicException)
         {
             return false;
         }
@@ -265,9 +369,10 @@ internal static partial class PreparationBinding
     /// certificate marked synthetic.
     /// </summary>
     public static PreparationReview? Review(
-        byte[] prepared, byte[] signedAttributes, string documentSha256, X509Certificate2 certificate)
+        byte[] prepared, byte[] signedAttributes, string documentSha256, X509Certificate2 certificate,
+        Func<X509Certificate2, bool> authorized)
     {
-        if (!PilotGate.Admits(certificate)
+        if (!(PilotGate.IsSynthetic(certificate) || authorized(certificate))
             || Covered(prepared) is not { } gap
             || Read(signedAttributes) is not { } attributes
             || attributes.CertificateSha256 != Sha(certificate.RawData)
@@ -686,7 +791,27 @@ internal sealed class PilotSigner(
             return Refuse(requestId, "PREPARATION_NOT_BOUND", ErrorCodes.DriverUnavailable);
         }
 
-        return pipeline.Execute(requestId, command, cancel);
+        return Once(bounds, () => pipeline.Execute(requestId, command, cancel))
+            ?? Refuse(requestId, "PILOT_AUTHORIZATION_SPENT", ErrorCodes.DriverUnavailable);
+    }
+
+    /// <summary>One signature for one authorization: null when it was already used. A crash meanwhile leaves it used.</summary>
+    internal static SigningResult? Once(Bounds bounds, Func<SigningResult> sign)
+    {
+        if (!bounds.Spend())
+        {
+            return null;
+        }
+
+        SigningResult result = sign();
+        // The person declined or took the consent back, or the consumption at the Hub was not confirmed in time: a signature,
+        // if one was made at all, was discarded. Any other end keeps the mark.
+        if (result.Code is ErrorCodes.ConsentDeclined or ErrorCodes.AuthorizationConsumeFailed)
+        {
+            bounds.Return();
+        }
+
+        return result;
     }
 
     private bool Bound(AuthorizationClaims claims)

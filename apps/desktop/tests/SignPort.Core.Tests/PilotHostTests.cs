@@ -61,7 +61,7 @@ public sealed class PilotHostTests : IDisposable
         public PreparationReview? Review()
         {
             using X509Certificate2 signer = X509CertificateLoader.LoadCertificate(Certificate);
-            return PreparationBinding.Review(Pdf, Attributes, DocumentSha256, signer);
+            return PreparationBinding.Review(Pdf, Attributes, DocumentSha256, signer, _ => false);
         }
     }
 
@@ -166,7 +166,9 @@ public sealed class PilotHostTests : IDisposable
     // ---- bounds
 
     private Bounds Bounds(Func<TrustSnapshot>? trust = null, Func<string?>? machine = null) =>
-        new(Session(), trust ?? (() => hub.Trust), machine ?? (() => Machine), Stored, clock);
+        new(Session(), trust ?? (() => hub.Trust), machine ?? (() => Machine), Stored, clock, Closed);
+
+    private static PilotAuthorization Closed => new("", "", new Store(null));
 
     private static byte[]? Stored(string sha256) => sha256 == Certificate ? First.Certificate : null;
 
@@ -178,25 +180,196 @@ public sealed class PilotHostTests : IDisposable
             .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)).RawData;
     }
 
-    [Fact]
-    public void A_real_certificate_is_refused_unless_it_is_the_authorized_one()
-    {
-        Assert.Matches("^([0-9a-f]{64})?$", PilotGate.AuthorizedRealCertificate);
-        Assert.True(PilotGate.Admits(First.Certificate));
-        byte[] real = Unmarked();
-        PilotSession session = Session() with { CertificateSha256 = Sha(real) };
-        Assert.False(new Bounds(session, () => hub.Trust, () => Machine, _ => real, clock).Allows(Sha(real)));
-        Assert.False(new Bounds(Session(), () => hub.Trust, () => Machine, _ => null, clock).Allows(Certificate));
-        Assert.False(new Bounds(Session(), () => hub.Trust, () => Machine, _ => [0x30, 0x00], clock).Allows(Certificate));
-        Assert.False(PilotGate.Admits(Unmarked("CN=\"x, OU=SIGNPORT-SYNTHETIC, y\"")));
-        Assert.False(PilotGate.Admits(Unmarked("OU=SIGNPORT-SYNTHETIC-NOT")));
+    // ---- the authorization for one real certificate
 
-        using X509Certificate2 authorized = X509CertificateLoader.LoadCertificate(real);
-        using X509Certificate2 another = X509CertificateLoader.LoadCertificate(Unmarked());
-        Assert.False(PilotGate.Admits(authorized, ""));
-        Assert.True(PilotGate.Admits(authorized, PilotGate.Code(authorized)));
-        Assert.False(PilotGate.Admits(another, PilotGate.Code(authorized)));
-        Assert.False(PilotGate.Admits(authorized, Sha(real)));
+    private static readonly byte[] Real = Unmarked();
+
+    private sealed class Store(byte[]? secret) : IPilotAuthorizationStore
+    {
+        public byte[]? Kept { get; set; } = secret;
+
+        public bool Used { get; set; }
+
+        public bool Unwritable { get; init; }
+
+        // As the file does: a copy every time, which the caller clears.
+        public byte[]? Secret() => Kept is [0xFF, ..] ? throw new CryptographicException("altered") : (byte[]?)Kept?.Clone();
+
+        public bool Spent() => Used;
+
+        public bool Spend() => !Unwritable && !Used && (Used = true);
+
+        public void Return() => Used = false;
+    }
+
+    private static byte[] Secret(byte first = 1) => [first, .. new byte[PilotAuthorization.SecretBytes - 1]];
+
+    private static string Text(DateTimeOffset at) =>
+        at.ToString(PilotAuthorization.Format, System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>What the reviewed commit says for <see cref="Real"/>, this machine and a day from now.</summary>
+    private PilotAuthorization Authorization(Store store, DateTimeOffset? until = null, string? commitment = null)
+    {
+        DateTimeOffset end = until ?? clock.Now.AddDays(1);
+        return new(commitment ?? PilotAuthorization.Commit(Secret(), Real, Machine, end), Text(end), store);
+    }
+
+    private PilotSession RealSession(int minutes = 60) =>
+        Load(SessionJson(TimeSpan.FromMinutes(minutes)))! with { CertificateSha256 = Sha(Real) };
+
+    private bool Allowed(PilotAuthorization authorization, PilotSession? session = null, string? machine = Machine, byte[]? stored = null)
+    {
+        session ??= RealSession();
+        return new Bounds(session, () => hub.Trust, () => machine, _ => stored ?? Real, clock, authorization).Allows(session.CertificateSha256);
+    }
+
+    [Fact]
+    public void As_published_no_real_certificate_is_authorized()
+    {
+        // Both lines empty, or both as "authorize" prints them.
+        Assert.Matches("^([0-9a-f]{64})?$", PilotGate.AuthorizedCommitment);
+        Assert.Matches("^(20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$", PilotGate.AuthorizedUntil);
+        Assert.Equal(PilotGate.AuthorizedCommitment.Length == 0, PilotGate.AuthorizedUntil.Length == 0);
+        Assert.False(Allowed(new PilotAuthorization(PilotGate.AuthorizedCommitment, PilotGate.AuthorizedUntil, new Store(Secret()))));
+        Assert.False(Allowed(new PilotAuthorization("", "", new Store(Secret()))));
+        Assert.False(Allowed(new PilotAuthorization("", Text(clock.Now.AddDays(1)), new Store(Secret()))));
+        Assert.False(Allowed(Authorization(new Store(Secret()), commitment: new string('0', 64))));
+    }
+
+    [Fact]
+    public void Only_a_decoded_marker_makes_a_certificate_synthetic()
+    {
+        Assert.False(new Bounds(Session(), () => hub.Trust, () => Machine, _ => null, clock, Closed).Allows(Certificate));
+        Assert.False(new Bounds(Session(), () => hub.Trust, () => Machine, _ => [0x30, 0x00], clock, Closed).Allows(Certificate));
+        foreach (string subject in (string[])["CN=\"x, OU=SIGNPORT-SYNTHETIC, y\"", "OU=SIGNPORT-SYNTHETIC-NOT"])
+        {
+            using X509Certificate2 imitation = X509CertificateLoader.LoadCertificate(Unmarked(subject));
+            Assert.False(PilotGate.IsSynthetic(imitation));
+        }
+    }
+
+    [Fact]
+    public void The_commitment_is_an_HMAC_over_everything_it_binds()
+    {
+        DateTimeOffset end = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        // Written out, so that the format cannot drift between who authorizes and who checks.
+        byte[] expected = HMACSHA256.HashData(
+            Secret(), Encoding.ASCII.GetBytes($"signport-pilot-v2\n{Sha(Real)}\n{Machine}\n2027-01-15T08:00:00Z"));
+        string commitment = PilotAuthorization.Commit(Secret(), Real, Machine, end);
+        Assert.Equal(Convert.ToHexStringLower(expected), commitment);
+        Assert.Equal(5, new HashSet<string>
+        {
+            commitment,
+            PilotAuthorization.Commit(Secret(2), Real, Machine, end),
+            PilotAuthorization.Commit(Secret(), Unmarked(), Machine, end),
+            PilotAuthorization.Commit(Secret(), Real, new string('0', 64), end),
+            PilotAuthorization.Commit(Secret(), Real, Machine, end.AddSeconds(1)),
+        }.Count);
+    }
+
+    [Fact]
+    public void The_authorized_certificate_is_allowed_and_no_local_change_puts_another_in_its_place()
+    {
+        var store = new Store(Secret());
+        PilotAuthorization authorization = Authorization(store);
+        Assert.True(Allowed(authorization));
+
+        // Everything an operator can rewrite here: the session, the certificate in the store, and the secret.
+        byte[] another = Unmarked();
+        PilotSession session = RealSession() with { CertificateSha256 = Sha(another) };
+        Assert.False(Allowed(authorization, session, stored: another));
+        for (byte guess = 0; guess < 64; guess++)
+        {
+            store.Kept = Secret(guess);
+            Assert.False(Allowed(authorization, session, stored: another));
+        }
+    }
+
+    [Fact]
+    public void A_secret_that_is_missing_altered_or_another_refuses()
+    {
+        foreach (byte[]? kept in (byte[]?[])[null, [], new byte[31], [.. Secret(), 0], Secret(2), [0xFF, 1, 2]])
+        {
+            Assert.False(Allowed(Authorization(new Store(kept))));
+        }
+    }
+
+    [Fact]
+    public void The_authorization_ends_and_never_outlives_what_it_says()
+    {
+        var store = new Store(Secret());
+        Assert.False(Allowed(Authorization(store, clock.Now)));
+        Assert.False(Allowed(Authorization(store, clock.Now.AddMinutes(59))));      // the session would outlive it
+        Assert.True(Allowed(Authorization(store, clock.Now.AddHours(72))));
+        Assert.False(Allowed(Authorization(store, clock.Now.AddHours(73))));
+        Assert.False(Allowed(Authorization(store), RealSession(61)));
+        // The same commitment with another date written beside it.
+        DateTimeOffset end = clock.Now.AddDays(1);
+        string commitment = PilotAuthorization.Commit(Secret(), Real, Machine, end);
+        Assert.False(Allowed(new PilotAuthorization(commitment, Text(end.AddHours(1)), store)));
+        Assert.False(Allowed(new PilotAuthorization(commitment, "2027", store)));
+    }
+
+    [Fact]
+    public void Another_machine_is_not_the_authorized_one()
+    {
+        string machine = new('a', 64);
+        Assert.False(Allowed(Authorization(new Store(Secret())), RealSession() with { Machine = machine }, machine));
+        Assert.False(Allowed(Authorization(new Store(Secret())), machine: null));
+    }
+
+    [Fact]
+    public void One_authorization_gives_one_signature()
+    {
+        var store = new Store(Secret());
+        Bounds bounds = new(RealSession(), () => hub.Trust, () => Machine, _ => Real, clock, Authorization(store));
+        Assert.True(bounds.Spend());
+        Assert.False(bounds.Spend());
+        Assert.False(bounds.Allows(Sha(Real)));
+        bounds.Return();
+        Assert.True(bounds.Allows(Sha(Real)));
+        Assert.False(new Bounds(RealSession(), () => hub.Trust, () => Machine, _ => Real, clock, Authorization(
+            new Store(Secret()) { Unwritable = true })).Spend());
+
+        // A synthetic certificate has no authorization to spend.
+        var untouched = new Store(null);
+        Assert.True(new Bounds(Session(), () => hub.Trust, () => Machine, Stored, clock, Authorization(untouched)).Spend());
+        Assert.False(untouched.Used);
+
+        // Nor does it give back the use of an earlier real one, even when it is gone from Windows by then.
+        var used = new Store(Secret()) { Used = true };
+        byte[]? there = Stored(Certificate);
+        Bounds synthetic = new(Session(), () => hub.Trust, () => Machine, _ => there, clock, Authorization(used));
+        Assert.True(synthetic.Spend());
+        there = null;
+        synthetic.Return();
+        Assert.True(used.Used);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(ErrorCodes.InternalError, true)]
+    [InlineData(ErrorCodes.PinCancelled, true)]
+    [InlineData(ErrorCodes.ConsentDeclined, false)]
+    [InlineData(ErrorCodes.AuthorizationConsumeFailed, false)]
+    public void Only_an_answer_that_discards_the_signature_gives_the_authorization_back(string? code, bool used)
+    {
+        var store = new Store(Secret());
+        PilotSession session = RealSession();
+        var bounds = new Bounds(session, () => hub.Trust, () => Machine, _ => Real, clock, Authorization(store));
+        Assert.Equal(code, PilotSigner.Once(bounds, () => new SigningResult(code, null))!.Code);
+        Assert.Equal(used, store.Used);
+        Assert.Equal(used, PilotSigner.Once(bounds, () => new SigningResult(null, null)) is null);
+    }
+
+    [Fact]
+    public void A_crash_while_signing_leaves_the_authorization_used()
+    {
+        var store = new Store(Secret());
+        var bounds = new Bounds(RealSession(), () => hub.Trust, () => Machine, _ => Real, clock, Authorization(store));
+        Assert.Throws<IOException>(() => PilotSigner.Once(bounds, () => throw new IOException("cut off")));
+        Assert.True(store.Used);
+        Assert.Null(PilotSigner.Once(bounds, () => new SigningResult(null, null)));
     }
 
     [Fact]
@@ -272,7 +445,7 @@ public sealed class PilotHostTests : IDisposable
     }
 
     private string? Choose(Window window, PilotSession session) =>
-        new PinnedPrompt(new Bounds(session, () => hub.Trust, () => Machine, Stored, clock), window, clock)
+        new PinnedPrompt(new Bounds(session, () => hub.Trust, () => Machine, Stored, clock, Closed), window, clock)
             .Choose(
                 new SelectionRequest(default, "https://localhost:8443", "issuer", null, TimeSpan.FromMinutes(2), []),
                 TestContext.Current.CancellationToken);
@@ -382,7 +555,7 @@ public sealed class PilotHostTests : IDisposable
         using X509Certificate2 signer = X509CertificateLoader.LoadCertificate(First.Certificate);
         byte[] changed = Edited(from, to);
         Assert.NotNull(First.Review());
-        Assert.Null(PreparationBinding.Review(changed, AttributesFor(changed), First.DocumentSha256, signer));
+        Assert.Null(PreparationBinding.Review(changed, AttributesFor(changed), First.DocumentSha256, signer, _ => false));
     }
 
     [Fact]
@@ -431,11 +604,11 @@ public sealed class PilotHostTests : IDisposable
         using X509Certificate2 other = X509CertificateLoader.LoadCertificate(Prepared[1].Certificate);
         byte[] issuer = [.. First.Attributes];
         issuer[issuer.AsSpan().LastIndexOf("SignPort Synthetic"u8)] ^= 1;
-        Assert.Null(PreparationBinding.Review(First.Pdf, issuer, First.DocumentSha256, signer));
+        Assert.Null(PreparationBinding.Review(First.Pdf, issuer, First.DocumentSha256, signer, _ => false));
         byte[] hash = [.. First.Attributes];
         hash[hash.AsSpan().IndexOf("http://politicas"u8) - 20] ^= 1;
-        Assert.NotEqual(First.Review()!.AttributesSha256, PreparationBinding.Review(First.Pdf, hash, First.DocumentSha256, signer)?.AttributesSha256);
-        Assert.Null(PreparationBinding.Review(First.Pdf, First.Attributes, First.DocumentSha256, other));
+        Assert.NotEqual(First.Review()!.AttributesSha256, PreparationBinding.Review(First.Pdf, hash, First.DocumentSha256, signer, _ => false)?.AttributesSha256);
+        Assert.Null(PreparationBinding.Review(First.Pdf, First.Attributes, First.DocumentSha256, other, _ => false));
     }
 
     [Fact]
@@ -547,7 +720,7 @@ public sealed class PilotHostTests : IDisposable
         var pipeline = new Pipeline();
         using var record = new MemoryStream();
         var signer = new PilotSigner(
-            new Bounds(session, () => hub.Trust, () => Machine, Stored, clock), session, () => hub.Trust, directory, pipeline,
+            new Bounds(session, () => hub.Trust, () => Machine, Stored, clock, Closed), session, () => hub.Trust, directory, pipeline,
             new HostLog(record), clock, VerificationPolicy.Default);
         return (signer.Execute("r", hub.Command(claims), TestContext.Current.CancellationToken), pipeline.Calls);
     }
@@ -624,8 +797,12 @@ public sealed class PilotHostTests : IDisposable
             Assert.DoesNotContain(replaced, host + restrictions, StringComparison.Ordinal);
         }
 
-        // The one line pilot.ps1 reads to know whether a real certificate may be used.
-        Assert.Contains("public static string AuthorizedRealCertificate => \"", restrictions, StringComparison.Ordinal);
+        // A dump would hold the secret of "authorize": the check comes before every command, not only before a browser's session.
+        int dumps = host.IndexOf("if (CrashReporting.RuntimeDumpConfigured())", StringComparison.Ordinal);
+        Assert.True(dumps > 0 && dumps < host.IndexOf("if (!CallerPolicy.IsBrowserLaunch(arguments))", StringComparison.Ordinal));
+
+        // The line pilot.ps1 reads to know whether a real certificate may be used.
+        Assert.Contains("public static string AuthorizedCommitment => \"", restrictions, StringComparison.Ordinal);
         string script = File.ReadAllText(Path.Combine(folder, "register-pilot-host.ps1"));
         Assert.Contains("[ValidateRange(1, 4)][int]$Hours = 2", script, StringComparison.Ordinal);
         Assert.Contains("org.signport.pilot", script, StringComparison.Ordinal);
