@@ -156,6 +156,8 @@ Preparation, commands, experiments and the evidence record are in [`docs/archite
 
 `tests/SignPort.AcceptanceHost` is the synthetic acceptance host of [ADR-0023](../../docs/architecture/ADR-0023-p3-d5-synthetic-signing-and-page-contracts.md), for the first signature through the browser with synthetic data: protocol 2 with the trust actions, the certificate selection and the real signing pipeline, under `org.signport.syntheticacceptance` and `%LOCALAPPDATA%\SignPort-SyntheticAcceptance`. It offers and signs with one certificate, pinned for at most 24 h, whose subject and issuer carry `OU=SIGNPORT-SYNTHETIC` (against a mistake, not a security control), trusts `https://localhost` issuers only and never enumerates certificates for a browser. Publish with `dotnet publish tests/SignPort.AcceptanceHost -c Release --no-restore`, register with `register-acceptance-host.ps1 -Certificate <sha256>` and remove with `-Unregister`. It has not run on Windows.
 
+`tests/SignPort.PilotHost` is the homologation pilot of [ADR-0025](../../docs/architecture/ADR-0025-a1-homologation-pilot.md), under `org.signport.pilot` and `%LOCALAPPDATA%\SignPort-Pilot`: one certificate, one test document, one installation and one machine, for two hours by default and four at most, `https://localhost` only, and no consent window without proof that the digest is over the authorized document and the approved appended revision. It is never registered by the product scripts, referenced by `src/` or distributed. It has not run on Windows, and using a real certificate needs the maintainer's authorization at the time.
+
 ## Not established
 
 - Windows 11 x64 behaviour: hosted CI is Windows Server.

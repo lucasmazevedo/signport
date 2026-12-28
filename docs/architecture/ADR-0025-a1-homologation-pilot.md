@@ -1,0 +1,50 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# ADR-0025 — Homologation pilot with one real A1 certificate
+
+Status: Accepted for implementation and testing with synthetic material (27/12/2026, maintainer decision). Using a real certificate needs a separate authorization, given at the time of execution.
+
+## Context
+
+D5-LAB proves the complete journey with a synthetic certificate. The product host does not sign (`StageGates.OperationalSigning = false`), the synthetic acceptance host shows only certificates marked `OU=SIGNPORT-SYNTHETIC`, and the hardware harness signs with a real A1 without the Hub or the product's windows. The laboratory Engine trusts only its own synthetic PKI and the Hub publishes only a `valid` result, so a real certificate there would end without a signed PDF: the pilot needs the official normative basis, and therefore an LPA the Engine accepts.
+
+## Decision
+
+A **pilot**: a separate test composition for one person, one machine and a short time. It is not D5-OPERACIONAL and not an operational risk acceptance.
+
+1. **Separation from the product.** `apps/desktop/tests/SignPort.PilotHost`, host name `org.signport.pilot`, its own data directory. It composes the real parts and only refuses more. The product host, the acceptance host, the stage gates and the empty PKCS#11 allow-list are unchanged; only the Windows certificate store is used. The Hub runs in development mode; production mode still refuses. Pilot volumes, keys and normative basis are separate from the laboratory's.
+2. **`https://localhost` only**, checked by the trust command and at every use; a throwaway TLS authority trusted for the current user with the person's confirmation; ports on 127.0.0.1; no new listener.
+3. **One machine, one installation, one certificate**, by SHA-256 fingerprint. The synthetic marker is not required in this host only.
+4. **Session** of two hours by default and four at most; the host itself refuses a longer one, a clock turned back, and an authorization that would outlive the session.
+5. **One authorized test document**, by SHA-256, and **one approved appended revision**. Before the consent window the host requires proof, from the prepared PDF and the signed attributes exported by the pilot's Engine launcher, that:
+   - the signed attributes hash to the authorized digest and are exactly the four the Engine writes, naming the session's certificate and carrying exactly the approved signature policy attribute;
+   - their `messageDigest` covers the whole prepared PDF but an empty signature;
+   - the prepared PDF begins with exactly the authorized document;
+   - the revision appended to it has the SHA-256 the maintainer approved after reading it (`SignPort.PilotHost.exe increment`). A revision with a stream cannot be approved. The signing time must be within ten minutes of now and the field name of the form `SignPort-<32 hex>`. Only the values of one preparation are left out of that hash: ByteRange, dates, file identifiers, field name and cross-reference offsets, each offset checked against what it points at.
+
+   The files are not trusted; only the hashes decide. A different pyHanko version or document needs a new approval. No contract changes.
+6. **Key and consent.** The private key stays in the Windows store; no PFX, password or PEM. The product's consent window, unchanged: one approval, one signature. The authorization is the Hub's JWS, verified against the pinned key and consumed once before the key is opened.
+7. **Hub signing key on disk**, without KMS or HSM, only during the local pilot, readable by the pilot's user only, and removed and checked at cleanup. This extends the custody waiver of ADR-0024, which covered only the synthetic laboratory, to this pilot.
+8. **Holder policy (H-1) not enforced**, for this personal and controlled homologation only; never for production or third parties.
+9. **Official basis** for the Engine: pinned ICP-Brasil roots, pinned LPA and policy, online revocation, AD-RB PAdES 1.3, no timestamp. Only `valid` publishes.
+10. **Not distributed.** Code only under `tests/` and `tools/`; nothing under `src/` names it; only a development server of the extension may name its host.
+11. **Evidence and cleanup.** Audit records without identity. A protected local copy of the signed PDF is kept for validation by the maintainer; the registration, trust authority, volumes, keys, basis, binding evidence and browser profile are removed.
+
+Not implemented yet, and **blocking for a real certificate**: the Engine launcher that exports the evidence (mounting only the `binding` directory into the Engine, never the session); the pilot environment of §2 and §7 (throwaway TLS authority, loopback ports, separate volumes, restricted Hub key); the protected copy of the signed PDF; and the cleanup of §11 that removes and then verifies each item. The registration script removes only what it created.
+
+Before a real certificate: the refusal and artifact tests; the whole journey on Windows with a synthetic certificate; an independent security review with no open critical, high or medium finding; Quick and Targeted CI green; the certificate's eligibility, algorithm and chain checked without using the key; and the maintainer's authorization.
+
+## Alternatives
+
+Dropping the marker in the acceptance host would weaken D5-LAB. Opening the product gate is D5-OPERACIONAL without its prerequisites. The synthetic basis with a real certificate could publish only by loosening validation. A remote HTTPS staging pilot is not covered and needs an amendment.
+
+## Security and licensing impact
+
+A composition now exists that signs with a real certificate under another gate. Whoever controls the Windows account and the local Hub could request a signature, which still needs the person's approval in the window. Personal data stays in local volumes until cleanup. No new dependency.
+
+## Consequences
+
+It allows a first signature with a real certificate through the product's interface, in homologation. It changes no acceptance count and replaces neither D5-OPERACIONAL nor its prerequisites.
+
+## Validation evidence
+
+Portable tests of the restrictions and of the composition (`PilotHostTests`), which read two real preparations of the synthetic test document (`pilot-binding.json`), the Engine export test (`test_pilot_evidence.py`) and the extension switch test (`pilot-host.test.mjs`). Nothing has run on Windows yet.
