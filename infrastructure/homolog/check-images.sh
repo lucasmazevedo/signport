@@ -34,5 +34,20 @@ for name in hub web engine postgres mailpit; do
   jq -r "$rows" "$out/$name.json" > "$out/$name.tsv"
   echo "== $name"; grep -E '^(Critical|High|Medium)' "$out/$name.tsv" || true
 done | tee "$out/findings.txt"
+# What is really installed, and what the scanner does not see: libraries compiled into a Python or PHP package. They read
+# the documents and speak to the network, so their versions are compared by hand (docs of the homologation).
+echo '== versions of what reads documents, XML and the network'
+in_image() { docker run --rm --network none --user 0 --entrypoint "$2" "signport-$1:$sha" "${@:3}"; }
+in_image hub php -r 'printf("hub: PHP %s, OpenSSL %s, libxml2 %s, libcurl %s, ICU %s\n", PHP_VERSION, OPENSSL_VERSION_TEXT, LIBXML_DOTTED_VERSION, curl_version()["version"], INTL_ICU_VERSION); echo "hub: modules ", implode(" ", get_loaded_extensions()), "\n";'
+in_image engine /venv/bin/python -c 'import ssl, sqlite3, zlib, importlib.metadata as m
+from lxml import etree
+from cryptography.hazmat.backends.openssl.backend import backend
+print("engine: OpenSSL", ssl.OPENSSL_VERSION, "| SQLite", sqlite3.sqlite_version, "| zlib", zlib.ZLIB_RUNTIME_VERSION)
+print("engine, inside packages: libxml2", ".".join(map(str, etree.LIBXML_VERSION)), "(lxml) |", backend.openssl_version_text(), "(cryptography)")
+print("engine:", " ".join(sorted(d.name + "=" + d.version for d in m.distributions())))'
+in_image web nginx -V 2>&1 | grep -E '^nginx|^built with' | sed 's/^/web: /'
+for name in hub web engine postgres mailpit; do
+  jq -r '[.matches[] | select(.vulnerability.severity | IN("Critical", "High", "Medium")) | {i: .vulnerability.id, s: .vulnerability.severity}] | unique | group_by(.s)[] | "\(.[0].s) \(length)"' "$out/$name.json" | tr '\n' ' ' | sed "s/^/unique in $name: /"; echo
+done
 if grep -P '^High\tfixed' "$out/findings.txt" > /dev/null; then echo '::warning::high vulnerabilities with a fix available: see the list above'; fi
 if grep -P '^Critical\tfixed' "$out/findings.txt"; then echo 'critical vulnerabilities with a fix available'; exit 1; fi

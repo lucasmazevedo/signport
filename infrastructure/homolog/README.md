@@ -15,7 +15,9 @@ Imagens e composição do [ADR-0026](../../docs/architecture/ADR-0026-remote-syn
 | `backup.sh`, `restore.sh`, `fingerprint.sql` | cópia de banco, volumes e configuração, restaurada num banco descartável e comparada antes de ser cifrada com `age`; a volta em volumes vazios confere cada arquivo e cada linha antes de subir os serviços |
 | `keep.sh`, `keep-test.sh` | cópias guardadas no servidor: 7 diárias, 4 semanais, 3 de antes de versão nova, limite de 20 GB; confere cada uma pelo SHA-256 e nunca apaga a mais nova íntegra |
 | `package.sh`, `transport-test.sh` | imagens de um commit num pacote cifrado, sem registro; o teste importa num Docker real, recusa pacote adulterado e volta de versão |
-| `check-images.sh` | segredos e vulnerabilidades conhecidas das cinco imagens |
+| `release.sh`, `release-test.sh` | troca de versão: tudo o que pode recusar vem antes de parar um serviço, com backup antes da versão nova; o teste recusa, quebra e mata a troca no meio, num Docker real, e volta com um comando; se a versão nova já mudou o banco, volta pela cópia feita antes dela. Também faz a primeira instalação e, com `recover`, a volta sozinha depois de uma queda |
+| `volume-test.sh` | tempo, processador, memória e disco de cópia e de volta completa com 2.000 documentos de 500 kB e um milhão de linhas |
+| `check-images.sh` | segredos e vulnerabilidades conhecidas das cinco imagens, e as versões das bibliotecas embutidas em pacotes, que o scanner não vê |
 | `smoke.sh` | sobe tudo na CI, confere páginas, portas e isolamento, aplica carga pequena, migra para uma versão nova e volta à anterior pelo backup |
 
 ## Build e versão
@@ -28,8 +30,16 @@ A chave emissora sintética não pode estar no volume do Engine (ADR-0026). Nest
 3. `issuer.sh remove`, com ela na entrada padrão, apaga o original.
 4. `issuer.sh check` tem de passar. Enquanto falhar, o proxy público não aponta para a aplicação.
 
+## Texto claro durante uma cópia
+Enquanto a cópia é feita e provada, banco, volumes e configuração existem em claro numa pasta do dono, com permissão 700, e num banco descartável sem rede. Somem no fim, também quando algo falha. Depois de uma queda de energia, a cópia seguinte os apaga antes de começar. Nenhum contêiner da aplicação monta essa pasta, e a chave que abre as cópias nunca está no servidor.
+
 ## Cópias locais
 Risco aceito só nesta homologação sintética: as cópias ficam no próprio servidor, e a perda total dele pode levá-las junto. Um destino externo e independente é requisito para produção. A cópia já sai cifrada de `backup.sh`; um destino externo só precisa receber o arquivo. A chave privada nunca fica no servidor, então a prova de que uma cópia guardada abre é do mantenedor, fora dele.
 
+## Depois de uma queda
+`release.sh recover`, chamado no boot pelo servidor, termina de voltar de uma troca interrompida ou sobe o que ficou parado. Recusa, e espera uma pessoa, em dois casos: a versão nova já mudou o banco, ou uma volta por cópia não terminou (`restore-unfinished`). Nos dois o caminho é `empty` e `restore`; antes de apagar, rode `restore` uma vez: ele tem de recusar só por haver dados. Enquanto uma troca não termina, nenhuma cópia nova é feita: ela guardaria um banco já mudado com o nome da versão antiga.
+
 ## Primeira inicialização interrompida
+Cortada durante a criação da PKI sintética, a primeira subida não continua: `release.sh empty unfinished` apaga o que ninguém usou, e `up` começa de novo. Só vale enquanto nenhuma versão chegou a subir.
+
 `init-hub.sh` retoma do passo que faltou. Se a queda ocorrer entre um passo e o registro dele, a repetição para com "already initialized" ou por já haver chave ativa. Nesse caso confira com `php artisan signport:installation:show` e crie, no volume de chaves, só o registro que falta: `/signport/steps/identity` ou `/signport/steps/key`.

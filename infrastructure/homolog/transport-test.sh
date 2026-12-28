@@ -80,13 +80,18 @@ refused 'other images' 'a package with the images of another version' "$top/bad"
 copy; cp "$top/$new/layers.txt" "$top/bad/"; resum
 refused 'the imported images are not' 'a package that describes other images' "$top/bad" "$old"
 
-load "$top/$old" "$old"
+# On the server the same goes through release.sh, which keeps the composition of the commit beside its images.
+stage() { RELEASE_ROOT=$top/root "$here/release.sh" load "$1" "$2" "$(sum "$1")"; }
+copy; printf x >> "$top/bad/images.tar.gz"
+if stage "$top/bad" "$old" > /dev/null 2>&1 || [[ -n $(ls -A "$top/root/versions" 2> /dev/null) ]]; then fail 'a damaged package became a version'; fi
+stage "$top/$old" "$old"
+[[ $(ls -A "$top/root/versions") == "$old" ]] && cmp "$top/root/versions/$old/app/compose.yaml" <(git -C "$here" show "$old:infrastructure/homolog/compose.yaml") || fail 'the composition of the commit was not kept'
 up "$old"; echo 'ok: the imported version runs'
 if load "$top/$old" "$old" > /dev/null 2>&1; then fail 'a version was imported over itself'; fi
 copy; rm -rf "$top/bad"; cp -r "$top/$new" "$top/bad"; printf x >> "$top/bad/images.tar.gz"
 if load "$top/bad" "$new" > /dev/null 2>&1; then fail 'an altered new version was imported'; fi
 runs "$old"; echo 'ok: a refused new version leaves the running one alone'
-load "$top/$new" "$new"
+stage "$top/$new" "$new"
 up "$new"; echo 'ok: the new version runs'
 up "$old"; echo 'ok: and back to the previous one, with the same data'
 echo 'Transport test passed.'

@@ -5,7 +5,8 @@
 #   keep.sh add DIR daily|version FILE   moves FILE in, then rotates: 7 daily, 4 weekly, 3 taken before a new version
 #   keep.sh check DIR                    reads every copy again and compares it with its SHA-256
 # KEEP_LIMIT_BYTES (default 20 GB) bounds the whole directory. An old copy goes only after the new one was read back
-# whole; the newest whole copy of all is never removed; a damaged one is reported, not counted and not removed.
+# whole; the newest whole copy of all is never removed, and the newest one from before a new version goes last; a damaged
+# one is reported, not counted and not removed.
 # Exit 3: the copy is kept, but something needs a person. FILE is already encrypted: nothing here can read it.
 set -euo pipefail
 command=${1:-} dir=${2:?directory}
@@ -60,17 +61,19 @@ case $command in
     rotate daily 7; rotate weekly 4; rotate version 3
     # Above the limit, the oldest goes first, and the one just made never.
     if (( $(size) > limit )); then
+      # The only way back to the previous version, perhaps.
+      before=$(sound version | tail -1)
       warn "above the limit of $limit bytes: fewer copies are kept"
       while IFS= read -r old; do
         (( $(size) > limit )) || break
         [[ -z $old || $old == "$new" ]] || drop "$old"
-      done < <(for class in version daily weekly; do sound "$class"; done | awk -F/ '{print $NF "\t" $0}' | LC_ALL=C sort | cut -f2-)
+      done < <(for class in version daily weekly; do sound "$class"; done | { grep -vxF "$before" || true; } | awk -F/ '{print $NF "\t" $0}' | LC_ALL=C sort | cut -f2-; echo "$before")
       (( $(size) <= limit )) || warn 'one copy alone is above the limit'
     fi
     check
     echo "kept: ${new#"$dir"/}"
     ;;
   check) check; (( attention )) || echo 'every kept copy is whole' ;;
-  *) sed -n '4,10p' "$0" >&2; exit 1 ;;
+  *) sed -n '4,11p' "$0" >&2; exit 1 ;;
 esac
 exit "$attention"

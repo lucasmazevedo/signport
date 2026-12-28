@@ -49,5 +49,11 @@ is 'the newest are kept' "$(names daily)" '20270203 20270204 20270205 '
 is 'the size respects the limit' "$(( $(du -sb "$dir" | cut -f1) <= 350000 ))" 1
 is 'one copy above the limit' "$(status env KEEP_LIMIT_BYTES=50000 "$here/keep.sh" add "$dir" daily "$(fake 20270206T060000Z 100000)")" 3
 is 'is kept, alone' "$(names daily)$(names weekly)" '20270206 '
+new
+"$here/keep.sh" add "$dir" version "$(fake 20270131T060000Z 100000)" > /dev/null
+for day in 01 02 03 04 05; do KEEP_LIMIT_BYTES=350000 "$here/keep.sh" add "$dir" daily "$(fake 202702${day}T060000Z 100000)" > /dev/null 2>&1 || (( $? == 3 )); done
+is 'above the limit, the copy from before a version goes last' "$(names version)$(names daily)" '20270131 20270204 20270205 '
+new
+"$here/keep.sh" add "$dir" daily "$(fake 20270206T060000Z)" > /dev/null
 is 'an older name, from a clock that went back, is not removed at once' "$(status "$here/keep.sh" add "$dir" daily "$(fake 20270101T060000Z)")" 0
 is 'and stays' "$(names daily)" '20270101 20270206 '
