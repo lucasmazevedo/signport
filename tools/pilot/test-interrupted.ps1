@@ -118,7 +118,8 @@ function Assert-Recovered { param([string]$keyName, [string]$what)
 }
 
 New-Item -ItemType Directory -Force -Path $Folder | Out-Null
-$personal = New-SelfSignedCertificate -CertStoreLocation Cert:\CurrentUser\My -Subject 'CN=Pessoa de Teste' -KeyAlgorithm RSA -KeyLength 2048
+# A validity of its own: "authorize" refuses two certificates that look the same, and the runner may hold another one of a year.
+$personal = New-SelfSignedCertificate -CertStoreLocation Cert:\CurrentUser\My -Subject 'CN=Pessoa de Teste' -KeyAlgorithm RSA -KeyLength 2048 -NotAfter (Get-Date).AddDays(130)
 $there = { (Test-Path "Cert:\CurrentUser\My\$($personal.Thumbprint)") -and (Get-Item "Cert:\CurrentUser\My\$($personal.Thumbprint)").HasPrivateKey }
 try {
     # While the synthetic signer is installed: key there, certificate there, both written down.
