@@ -10,6 +10,7 @@ namespace App\Domain\Installation\Keys;
 use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\Installation;
 use App\Domain\Installation\InstallationStore;
 use App\Domain\Installation\OperatingMode;
@@ -478,7 +479,7 @@ final readonly class KeyAdministration
 
     private function installationForNewTrust(): Installation
     {
-        $refusal = $this->operatingMode->modeRefusalReason();
+        $refusal = $this->operatingMode->capabilityRefusalReason(Capability::InstallationAndKeys);
         if ($refusal !== null) {
             throw new KeyCommandRefused($refusal);
         }

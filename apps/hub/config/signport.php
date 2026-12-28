@@ -10,11 +10,13 @@ declare(strict_types=1);
 $seconds = static fn (mixed $value): mixed => is_string($value) && ctype_digit($value) ? (int) $value : $value;
 
 return [
-    // production | development | testing | prealpha. No default: missing or unknown is closed.
+    // production | development | testing | prealpha | staging. No default: missing or unknown is closed.
     'operating_mode' => env('SIGNPORT_OPERATING_MODE'),
+    // Staging only (ADR-0026): "issuer,console", exactly the two origins approved for that server.
+    'staging_origins' => env('SIGNPORT_STAGING_ORIGINS'),
     'max_body_bytes' => 65536,
     // The signing selection from the signer's page (ADR-0022): off unless set to the literal true, and even then only in
-    // development and testing. No holder policy (H-1) is applied: synthetic material only.
+    // development, testing and staging. No holder policy (H-1) is applied: synthetic material only.
     'browser_selection' => env('SIGNPORT_BROWSER_SELECTION') === true,
     // The real Engine finalization under the synthetic laboratory profile (D5-LAB, ADR-0024): off unless set to the
     // literal true, and even then only in development and testing. Otherwise the Engine port stays inert.
@@ -52,7 +54,8 @@ return [
     'audit_retention_days' => $seconds(env('SIGNPORT_AUDIT_RETENTION_DAYS', 90)),
 
     // Private Hub-to-Engine channel (plan §16.3). The base URL and the bearer token have no default: missing is closed.
-    // https is mandatory; http only in development and testing towards a loopback or private address (EXC-01).
+    // https is mandatory; http only in development and testing towards a loopback or private address
+    // (EXC-01), and in staging towards a private address (ADR-0026).
     'engine' => [
         'base_url' => env('ENGINE_BASE_URL'),
         'service_token' => env('ENGINE_SERVICE_TOKEN'),

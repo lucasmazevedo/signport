@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # ADR-0026 — Remote synthetic homologation: a staging mode with named capabilities
 
-Status: architecture accepted by the maintainer on 27/12/2026, under the conditions below. The mode is not implemented; only the images and composition in `infrastructure/homolog` exist, and no server runs them. The deployment needs its own authorization.
+Status: architecture accepted by the maintainer on 27/12/2026, under the conditions below. The mode is implemented as described here; the CI runs it with the images and composition in `infrastructure/homolog`, and no server does. The deployment needs its own authorization.
 
 ## Conditions of acceptance
 
@@ -26,14 +26,14 @@ The clients also limit what a remote Hub can do. The product's Desktop composes 
 
 ## Decision
 
-**1. A mode `staging`, refused unless everything around it is right.** `Mode::Staging` is usable only when `APP_ENV` is `staging` in both the runtime and the configured environment, `APP_DEBUG` is false, issuer and Console origins are `https`, distinct, not loopback and equal to an exact list in the configuration, and registration is closed. Anything else refuses, like an unknown mode today. `APP_ENV=staging` with any other mode also refuses.
+**1. A mode `staging`, refused unless everything around it is right.** `Mode::Staging` is usable only when `APP_ENV` is `staging` in both the runtime and the configured environment, `APP_DEBUG` is false, issuer and Console origins are `https`, distinct, not loopback and equal to an exact list in the configuration, registration is closed and laboratory finalization is off. Anything else refuses, like an unknown mode today, and the server then answers every route with 503, accounts and uploads included. `APP_ENV=staging` with any other mode also refuses.
 
-**2. Closed by construction, opened by name.** Today most callers ask only whether `modeRefusalReason()` is null, and read that as "development or testing". A new mode that returned null there would silently open the laboratory finalization, result admission, Engine dispatch, reconciliation, secret administration and more. So `staging` **keeps** a refusal in `modeRefusalReason()`, and a separate question, `permits(Capability)`, opens what the table lists. A caller that is not changed stays closed.
+**2. Closed by construction, opened by name.** Today most callers ask only whether `modeRefusalReason()` is null, and read that as "development or testing". A new mode that returned null there would silently open the laboratory finalization, result admission, Engine dispatch, reconciliation, secret administration and more. So `staging` **keeps** a refusal in `modeRefusalReason()`, and a separate question, `capabilityRefusalReason(Capability)`, opens what the table lists. A caller that is not changed stays closed.
 
 | Capability | production | staging | development |
 |---|---|---|---|
 | Identity, keys, invitations, requests | no (unchanged) | yes | yes |
-| Upload and reading of synthetic documents | no (unchanged) | yes | yes |
+| Upload and reading of synthetic documents | as today: no mode check | yes | yes |
 | Certificate selection through the browser | no | yes | yes |
 | Signing authorization issue and consumption | no | no, until item 5 | yes |
 | Laboratory finalization | no | no, until item 5 | yes |
@@ -47,7 +47,7 @@ The clients also limit what a remote Hub can do. The product's Desktop composes 
 
 **3. Key custody.** The waiver of ADR-0024 is extended to this one installation, for keys generated on it, trusted by no other installation and destroyed at the transition. The risk is stated: whoever reads the server's files can issue authorizations for clients that trust this Hub. It is acceptable because those clients hold synthetic certificates only and nothing signs remotely. The requirement is unchanged for production.
 
-Private keys on the server: the Hub's authorization keys; the web server's TLS keys; and the authority of the synthetic PKI, which the laboratory keeps in the Engine's volume to issue synthetic signer certificates. None belongs to a user: a signer's key is created on the signer's computer, which sends a request only.
+Private keys on the server: the Hub's authorization keys; the web server's TLS keys; and, sealed, the issuing key of the synthetic PKI. The running Engine does not need that key, so `issuer.sh` encrypts it to the maintainer's public key and, once the maintainer proves that the copy opens, removes it from the Engine's volume; the server is not opened before that; issuing a certificate takes the maintainer's private key, and the key in clear exists only in memory for that moment. The root key is never written. The PKI is used by no other installation and never in production. None belongs to a user: a signer's key is created on the signer's computer, which sends a request only.
 
 **4. Isolation.**
 - App and Console on separate hosts, each an exact origin. No wildcard in CORS, CSP, cookies, trusted hosts or extension origins. Session cookies stay host-only, `Secure`, `SameSite=Strict`; CSRF and CSP are not changed.
@@ -83,7 +83,7 @@ A change to security controls, to be reviewed as one: `OperatingMode` and **ever
 
 ## Consequences
 
-- The laboratory's revocation evidence lasts seven days and its PKI is created once. A lasting server needs a renewal step, to be designed with the implementation.
+- The laboratory's revocation evidence lasts seven days, which inspection of a certificate does not use. Its policy basis lasts 60 days, after which the Engine stops being ready: the synthetic PKI is then created again, with an empty Engine state, new synthetic certificates and the old key destroyed. Nothing is extended.
 - The application is not deployed until this is accepted and implemented. The server shows static pages meanwhile.
 - Changing the domain means: DNS and certificates; `infra` domain file and the Hub origins; new sessions, since cookies are host-only; a new issuer in every authorization; and removing the old installation from each Desktop and extension, then adding the new one.
 - **Transition to production on the same server.** Verified backup of the evidence; then a clean reinstallation of the operating system with the same provisioning scripts, which is preferred to cleaning, because it proves by construction that no laboratory component, key or trust remains. New database, volumes, credentials and keys, with the custody ADR-0024 requires; images from approved commits only; no credential, token or key reused, those of the homologation revoked; security review, load test, restore test and contingency plan; the maintainer's explicit authorization.

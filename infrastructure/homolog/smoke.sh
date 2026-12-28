@@ -26,6 +26,13 @@ dc config -q
 out=$(mktemp -d); chmod 777 "$out"
 dc run --rm --no-deps -v "$out:/out" engine /venv/bin/python /src/tools/lab/lab_pki.py init --state /signport/engine-state --hub-env /out/token.env
 sudo cat "$out/token.env" >> "$SIGNPORT_ETC/hub.env"
+safe=$(mktemp -d)
+age-keygen -o "$safe/key" 2> /dev/null
+BACKUP_AGE_RECIPIENT=$(age-keygen -y "$safe/key"); export BACKUP_AGE_RECIPIENT
+"$here/issuer.sh" seal "$safe/issuer.age"
+if "$here/issuer.sh" check 2> /dev/null; then echo 'the check does not see the issuing key'; exit 1; fi
+if openssl genpkey -algorithm RSA 2> /dev/null | openssl pkey -pubout | "$here/issuer.sh" remove 2> /dev/null; then echo 'removed without proof'; exit 1; fi
+age -d -i "$safe/key" "$safe/issuer.age" | openssl pkey -pubout | "$here/issuer.sh" remove
 dc up -d --wait db
 # The reviewed runtime check, except for what differs on purpose: patch version, Debian inventory, no unzip.
 runtime=$(dc run --rm --no-deps hub php tools/check-runtime.php 2>&1 || true)
@@ -56,6 +63,22 @@ reaches() { dc exec -T engine /venv/bin/python -c 'import socket, sys; s = socke
 [[ $(reaches 172.30.40.10 8080) == 0 ]] || { echo 'the probe does not work'; exit 1; }
 code=$(reaches 1.1.1.1 443); [[ $code =~ ^[1-9][0-9]*$ ]] || { echo 'the Engine reaches the internet'; exit 1; }
 code=$(reaches hub 9000); [[ $code =~ ^[1-9][0-9]*$ ]] || { echo 'the Engine reaches PHP-FPM'; exit 1; }
+# The running Engine cannot issue a certificate; the sealed key still can.
+"$here/issuer.sh" check
+openssl req -new -newkey rsa:2048 -nodes -keyout "$safe/signer.key" -subj /CN=request -out "$safe/signer.csr" 2> /dev/null
+age -d -i "$safe/key" "$safe/issuer.age" | "$here/issuer.sh" issue "$safe/signer.csr" "$safe/signer.cer"
+dc exec -T engine cat /signport/engine-state/intermediate.pem > "$safe/intermediate.pem"
+openssl x509 -inform DER -in "$safe/signer.cer" -out "$safe/signer.pem"
+openssl verify -partial_chain -trusted "$safe/intermediate.pem" "$safe/signer.pem"
+# Staging, and what it refuses: authorizations of a signature, and any change around it.
+for action in issue replay consume revoke start_attempt; do
+  if refused=$(dc exec -T hub php artisan signport:gate:check "$action" 2>&1); then echo "staging allows $action"; exit 1; fi
+  grep -q 'staging mode' <<< "$refused" || { echo "$action refused for another reason: $refused"; exit 1; }
+done
+for change in APP_DEBUG=true APP_ENV=local SIGNPORT_OPERATING_MODE=development SIGNPORT_REGISTRATION=open SIGNPORT_STAGING_ORIGINS= SIGNPORT_LAB_FINALIZATION=true; do
+  if refused=$(dc run --rm --no-deps -T -e "$change" hub php artisan signport:secrets:rotate hmac 2>&1); then echo "staging opens with $change"; exit 1; fi
+  grep -q staging <<< "$refused" || { echo "refused for another reason with $change: $refused"; exit 1; }
+done
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 # Not killed under a small load (the peak below counts cache, so it may touch the limit): pages through PHP-FPM, and documents read by the Engine at the same time.
 seq 400 | xargs -P 12 -I{} curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: app.homolog.test' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/entrar | sort | uniq -c | tee "$page.load" &
@@ -86,6 +109,7 @@ for service in db hub worker web engine; do
 done
 # The whole way back: an encrypted backup, everything destroyed, and the same installation again.
 sql() { dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec psql -U signport_hub -d signport_hub -v ON_ERROR_STOP=1 -Atqc "$0"' "$1"; }
+[[ $(sql 'select environment from installation') == staging ]] || { echo 'the installation is not a staging one'; exit 1; }
 sql "create table restore_probe as select 'kept' as value"
 dc exec -T hub sh -c 'echo kept > /signport/storage/restore-probe; head -c 300000 /dev/urandom > /signport/storage/restore-probe.bin'
 dc exec -T hub sh -c 'echo kept > /signport/signed/restore-probe'
@@ -94,9 +118,7 @@ engine_state() { dc exec -T engine sha256sum /signport/engine-state/instance.jso
 engine_before=$(engine_state)
 installation=$(dc exec -T hub php artisan signport:installation:show --no-ansi)
 [[ -n $installation ]]
-safe=$(mktemp -d)
-age-keygen -o "$safe/key" 2> /dev/null
-file=$(BACKUP_AGE_RECIPIENT=$(age-keygen -y "$safe/key") "$here/backup.sh" "$safe")
+file=$("$here/backup.sh" "$safe")
 if tar -tf "$file" > /dev/null 2>&1; then echo 'the backup is not encrypted'; exit 1; fi
 age -d -i "$safe/key" -o "$safe/backup.tar" "$file"
 refused=$("$here/restore.sh" "$safe/backup.tar" 2>&1) && { echo 'a restore overwrote existing data'; exit 1; }

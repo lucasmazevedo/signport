@@ -18,6 +18,8 @@ if ($argc !== 1 && ! $plan) {
 $root = dirname(__DIR__);
 $guard = 'app/Domain/Installation/OperatingMode.php';
 $gate = 'app/Domain/Installation/StageGate.php';
+$staging = 'app/Domain/Installation/StagingProfile.php';
+$stagingTests = ['tests/Integration/StagingTest.php', 'tests/Integration/SelectionHttpTest.php'];
 $renderer = 'app/Http/CanonicalErrorRenderer.php';
 $correlation = 'app/Http/Middleware/CorrelationId.php';
 $body = 'app/Http/Middleware/LimitRequestBody.php';
@@ -238,6 +240,27 @@ $mutations = [
     [$guard, '$this->stageGate->satisfies($action) ? null', 'true ? null'],
     [$guard, '?? ($this->serviceGate)()->refusalReason()', ''],
     [$guard, 'if ($reason !== null) {', "if (\$reason === 'x') {"],
+    // ADR-0026: staging.
+    [$guard, '$this->capabilityRefusalReason(Capability::CertificateSelection) ??', 'null ??', $isolated],
+    [$guard, '?? $this->gateRefusalReason(AuthorizationAction::Issue)', '', $isolated],
+    [$guard, "if (\$this->mode() !== Mode::Staging && \$this->runtimeEnvironment !== 'staging' && \$this->configuredEnvironment !== 'staging') {", 'if (true) {', $stagingTests],
+    [$guard, "Mode::Staging => 'staging mode',", 'Mode::Staging => null,'],
+    [$guard, "if (\$this->mode() !== Mode::Staging && (\$this->runtimeEnvironment === 'staging' || \$this->configuredEnvironment === 'staging')) {", 'if (false) {'],
+    [$guard, "\$this->runtimeEnvironment === 'staging' || \$this->configuredEnvironment === 'staging'", "\$this->runtimeEnvironment === 'staging'"],
+    [$guard, '$this->staging === null ? $refusal : $this->staging->refusalReason()', '$this->staging?->refusalReason()'],
+    [$guard, ' || $this->mode() !== Mode::Staging || ! $capability->openInStaging()', ' || ! $capability->openInStaging()'],
+    [$staging, "\$this->runtimeEnvironment !== 'staging' || ", ''],
+    [$staging, " || \$this->configuredEnvironment !== 'staging'", ''],
+    [$staging, '$this->debug !== false', '$this->debug === true'],
+    [$staging, '! self::isPublicOrigin($this->issuerOrigin) || ', ''],
+    [$staging, ' || ! self::isPublicOrigin($this->consoleOrigin)', ''],
+    [$staging, '$this->issuerOrigin === $this->consoleOrigin', 'false'],
+    [$staging, "\$this->apiOrigin !== null && \$this->apiOrigin !== ''", 'false'],
+    [$staging, "! is_string(\$this->origins) || explode(',', \$this->origins) !== [\$this->issuerOrigin, \$this->consoleOrigin]", 'false'],
+    [$staging, "\$this->registration !== 'closed'", 'false'],
+    [$staging, '$this->laboratoryFinalization !== false', 'false'],
+    [$staging, " && preg_match('/\\.(localhost|local|internal)\\z/', \$origin) !== 1", ''],
+    [$engineSettings, 'if ($mode === Mode::Staging && ! self::isPrivateLiteral($host)) {', 'if (false) {'],
     [$gate, "return false;\n            }", "return true;\n            }"],
     [$gate, 'StageDependency::RestoreEnforcement, StageDependency::Issuance,', 'StageDependency::RestoreEnforcement,'],
     [$gate, 'AuthorizationAction::Consume, AuthorizationAction::Revoke => [...$base, StageDependency::Issuance],', 'AuthorizationAction::Consume, AuthorizationAction::Revoke => $base,'],
@@ -435,7 +458,7 @@ $mutations = [
     // no idle connection exists to reuse today and deleting them is an equivalent mutant.)
     // ('expect' => false is not mutated: requests are capped at 256 KiB and Guzzle adds Expect only above 1 MiB, so the
     // mutant is equivalent; the option is defence in depth.)
-    [$provider, '$this->app->make(OperatingMode::class)->modeRefusalReason() === null ? $this->app->make(OperatingMode::class)->mode() : null,', '$this->app->make(OperatingMode::class)->mode(),'],
+    [$provider, '$this->app->make(OperatingMode::class)->capabilityRefusalReason(Capability::CertificateInspection) === null ? $this->app->make(OperatingMode::class)->mode() : null,', '$this->app->make(OperatingMode::class)->mode(),'],
     [$engineClient, "'Preparation', \$correlationId, ['Idempotency-Key' => \$idempotencyKey]", "'Preparation', \$correlationId, []"],
     [$engineClient, "['Idempotency-Key' => \$idempotencyKey],\n            static fn", "[],\n            static fn"],
     [$engineClient, '|| $attempt >= self::SAFE_RETRIES', ''],

@@ -17,6 +17,7 @@ use App\Domain\Finalization\FinalizationEngine;
 use App\Domain\Finalization\HolderPolicy;
 use App\Domain\Finalization\UnconfiguredFinalizationEngine;
 use App\Domain\Finalization\UnimplementedHolderPolicy;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\IdentityConfiguration;
 use App\Domain\Installation\IdentityUnavailable;
 use App\Domain\Installation\InstallationGate;
@@ -26,6 +27,7 @@ use App\Domain\Installation\OperatingMode;
 use App\Domain\Installation\RecoveryJournal;
 use App\Domain\Installation\ServiceGate;
 use App\Domain\Installation\StageGate;
+use App\Domain\Installation\StagingProfile;
 use App\Domain\LocalAuthorization\ConsumeAuthorization;
 use App\Domain\LocalAuthorization\DecisionClock;
 use App\Domain\LocalAuthorization\IssueAuthorization;
@@ -89,6 +91,11 @@ final class SignPortServiceProvider extends ServiceProvider
                 $this->app instanceof Application && $this->app->configurationIsCached(),
                 $this->app->make(StageGate::class),
                 fn (): ServiceGate => $this->app->make(ServiceGate::class),
+                new StagingProfile(
+                    (string) $this->app->environment(), is_string($environment) ? $environment : 'production', config('app.debug'),
+                    config('signport.issuer_origin'), config('signport.console_origin'), config('signport.api_origin'),
+                    config('signport.staging_origins'), config('signport.registration'), config('signport.lab_finalization'),
+                ),
             );
         });
 
@@ -127,9 +134,9 @@ final class SignPortServiceProvider extends ServiceProvider
             return new EngineSettings(
                 self::text($engine['base_url'] ?? null) ?? throw new InvalidArgumentException('ENGINE_BASE_URL is not set'),
                 self::text($engine['service_token'] ?? null) ?? throw new InvalidArgumentException('ENGINE_SERVICE_TOKEN is not set'),
-                // EXC-01: plain HTTP needs a usable development or testing mode in a non-production environment, so
-                // the mode counts only when nothing (APP_ENV=production included) refuses it.
-                $this->app->make(OperatingMode::class)->modeRefusalReason() === null ? $this->app->make(OperatingMode::class)->mode() : null,
+                // EXC-01: plain HTTP needs a usable development, testing or staging mode in a non-production environment,
+                // so the mode counts only when nothing (APP_ENV=production included) refuses it.
+                $this->app->make(OperatingMode::class)->capabilityRefusalReason(Capability::CertificateInspection) === null ? $this->app->make(OperatingMode::class)->mode() : null,
                 self::text($engine['ca_bundle'] ?? null),
                 self::text($engine['client_certificate'] ?? null),
                 self::text($engine['client_key'] ?? null),
