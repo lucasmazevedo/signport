@@ -25,15 +25,21 @@ This is a successful synthetic journey with local adjustments. It does **not** s
 
 Two selection receipts with one signed attempt are expected here: since migration `000047` a request keeps the receipt of a withdrawn selection, and at most one selection of a request is pending or accepted.
 
+### Second physical run: clean clone (2026-12-27), as reported by the maintainer
+
+Windows 11 build 26300, Docker 29.10.2, commit `27689c99999514e19729984ba2739e5d0591525f` (#143) without local changes, synthetic data only. The journey completed and the evidence was collected by the script as published: attempts signed 1; selections accepted 1; validation reports valid 1, `trust_bundle_version lab-2026.12`. SHA-256 of the signed PDF: `351e0e7f4d3e6e584a562383bd4a8e2380101ba1e8ef59f6d94d4e67989bb0ba`. `valid` is the Engine's decision under the synthetic PKI, not ICP-Brasil conformity.
+
+This closes the reproduction left pending above. **Still pending: the maintainer's confirmation that the browser profile was a new one.**
+
 ### Mutation campaign
 
 No complete Hub campaign had passed since `aec2a742` (20/12): later runs were not made, and on `a92202a2` it stopped at a stale anchor left by #133. Run in full locally, it also had fourteen survivors: mutants of functions that migrations `000031`, `000040` and `000041` redefine, which changed nothing. They now target the definition in force and are killed. The campaign is split into four CI jobs: the last passing `hub` job took 111 of its 120 minutes.
 
 | Milestone | State | Evidence and what is missing |
 |---|---|---|
-| D5-LAB implementation | integrated, with the corrections (#142, main `dedb243b`) | development and testing only; none formally accepted |
-| D5-LAB automated validation | passed on `dedb243b` (27/12) | Full Milestone CI `signing-path` (run 52165883951, `hub` in four jobs) and Targeted CI `extension` (run 52165887087); by design the full mode leaves out `extension` and `browser-acquisition`; no automated run covers Docker Desktop, the `Root` store prompts or the native windows |
-| D5-LAB physical demonstration | succeeded once (27/12) with local adjustments | pending: clean clone on `dedb243b` or later, unchanged, in a confirmed new browser profile |
+| D5-LAB implementation | integrated, with the corrections (#142) and the journey revision (#143), main `27689c99` | development and testing only; none formally accepted |
+| D5-LAB automated validation | passed on `27689c99` (27/12) | Full Milestone CI `signing-path` (run 52197196924; `hub` in four jobs of 149 mutations, 0 survivors). Targeted CI `extension` last ran on `dedb243b` (run 52165887087), before #143, which changed only the Hub; by design the full mode leaves out `extension` and `browser-acquisition`; no automated run covers Docker Desktop, the `Root` store prompts or the native windows |
+| D5-LAB physical demonstration | succeeded (27/12) without local changes | repeated the same day on a clean clone of `27689c99`, unchanged; pending: confirmation of a new browser profile |
 | D5-OPERACIONAL | blocked | revocation per instance (decided, not implemented); Windows 11 window, provider and token with a real browser; trust directory audit; H-1 legal validation and enforcement; tamper-evident audit with alerts; KMS or HSM; signed installed binary; explicit authorization |
 
 A D5-LAB result does not conclude D5 and enables nothing.
@@ -61,7 +67,7 @@ Merging the relay is therefore a maintainer decision to proceed ahead of the par
 
 | Milestone | Requirements | Today |
 |---|---|---|
-| D5-LAB | relay (#132); synthetic acceptance host (#135); Windows laboratory setup; one recorded run Hub, page, extension, Desktop, Engine with the PDF validated and downloaded; rotation rehearsal; online-consumption guard; Full Milestone CI | open |
+| D5-LAB | relay (#132); synthetic acceptance host (#135); Windows laboratory setup; one recorded run Hub, page, extension, Desktop, Engine with the PDF validated and downloaded; rotation rehearsal; online-consumption guard; Full Milestone CI | met on `27689c99`, except the confirmation of a new browser profile; not formally accepted |
 | D5-OPERACIONAL | revocation per instance; Windows 11 window, provider and token with a real browser; trust directory audit; H-1 validation; tamper-evident audit with alerts; KMS or HSM; explicit authorization | blocked by decision and environment |
 | Production (beyond D5) | signed and installed binary (O-1), installer and update channel, incident and operator documents | blocked by decision |
 
