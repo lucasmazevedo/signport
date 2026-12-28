@@ -5,7 +5,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [[ ${CI:-} == true ]] || { echo 'for a disposable CI runner only' >&2; exit 1; }
-IMAGE_TAG=$(git -C "$here" rev-parse HEAD); SIGNPORT_ETC=$(mktemp -d)
+IMAGE_TAG=$(git -C "$here" rev-parse HEAD); SIGNPORT_ETC=${SIGNPORT_ETC:-$(mktemp -d)}
 set -a; . "$here/bases.env"; set +a
 export IMAGE_TAG SIGNPORT_ETC
 umask 077
@@ -118,7 +118,21 @@ engine_state() { dc exec -T engine sha256sum /signport/engine-state/instance.jso
 engine_before=$(engine_state)
 installation=$(dc exec -T hub php artisan signport:installation:show --no-ansi)
 [[ -n $installation ]]
+# No container reaches a directory of the server, where the copies are kept.
+[[ -z $(docker ps -aq --filter label=com.docker.compose.project=signport-homolog | xargs docker inspect -f '{{range .Mounts}}{{if ne .Type "volume"}}{{.Source}} {{end}}{{end}}' | tr -d ' \n') ]] || { echo 'a container mounts a directory of the host'; exit 1; }
+running() { [[ $(dc ps --services --status running | sort | tr '\n' ' ') == 'db engine hub mail web worker ' ]] || { echo "$1: not every service is running"; exit 1; }; }
+mkdir -p "$safe/kept" "$safe/other"
+# A dump that does not give the same database back is no backup.
+cp "$here"/* "$safe/other/"; echo 'select random();' >> "$safe/other/fingerprint.sql"
+refused=$("$safe/other/backup.sh" "$safe/kept" 2>&1) && { echo 'a backup that does not restore was kept'; exit 1; }
+grep -q 'does not restore to the same database' <<< "$refused" || { echo "refused for another reason: $refused"; exit 1; }
+[[ -z $(find "$safe/kept" -name 'signport-*' -o -name 'work.*') && -z $(docker ps -aq --filter name=signport-backup-check) ]] || { echo 'a refused backup left something'; exit 1; }
+running 'after a refused backup'
 file=$("$here/backup.sh" "$safe")
+running 'after a backup'
+"$here/keep.sh" add "$safe/kept" daily "$file"
+file=$(find "$safe/kept/daily" -name '*.tar.age')
+"$here/keep.sh" check "$safe/kept"
 if tar -tf "$file" > /dev/null 2>&1; then echo 'the backup is not encrypted'; exit 1; fi
 age -d -i "$safe/key" -o "$safe/backup.tar" "$file"
 refused=$("$here/restore.sh" "$safe/backup.tar" 2>&1) && { echo 'a restore overwrote existing data'; exit 1; }

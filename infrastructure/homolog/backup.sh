@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 # backup.sh DIR: database, volumes and configuration in one file encrypted to BACKUP_AGE_RECIPIENT (an age public
-# key). The private key never belongs on this machine. Prints the file; sending it elsewhere is the caller's part.
+# key). The private key never belongs on this machine, so the content is proven before it is encrypted: the dump is
+# restored in a disposable database and compared. Prints the file; keep.sh puts it among the kept ones.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 target=${1:?directory of the encrypted file}
@@ -18,15 +19,24 @@ rm -rf "$target"/work.??????
 work=$(mktemp -d "$target/work.XXXXXX")
 file=$target/signport-$(date -u +%Y%m%dT%H%M%SZ).tar.age
 # The writers stop so that the parts agree with each other, and those that were running come back even if something fails.
-running=$(dc ps --services --status running | grep -xE 'hub|worker|engine' || true)
+# The list is on disk until they are back: after a power loss, the next run still knows it.
+stopped=$target/.stopped
+for _ in $(seq 1 60); do ! dc exec -T db pg_isready -q -U signport_hub -d signport_hub 2> /dev/null || break; sleep 1; done
+running=$(dc ps --services --status running --status restarting)
+running=$({ echo "$running"; cat "$stopped" 2> /dev/null || true; } | grep -xE 'hub|worker|engine' | sort -u || true)
 finish() {
   local status=$?
+  [[ -z ${probe:-} ]] || docker rm -fv "$probe" > /dev/null 2>&1 || true
   rm -rf "$work" "$file.part"
-  # shellcheck disable=SC2086 # service names
-  [[ -z $running ]] || dc start $running > /dev/null 2>&1 || { echo 'the services did not come back' >&2; status=1; }
+  resume || { echo 'the services did not come back' >&2; status=1; }
   exit "$status"
 }
+resume() {
+  # shellcheck disable=SC2086 # service names
+  [[ -z $running ]] || { dc start $running > /dev/null 2>&1 && rm -f "$stopped" && running=; }
+}
 trap finish EXIT
+[[ -z $running ]] || echo "$running" > "$stopped"
 dc stop hub worker engine > /dev/null 2>&1
 dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec pg_dump -U signport_hub -Fc signport_hub' > "$work/database.dump"
 fingerprint > "$work/database.txt"
@@ -35,6 +45,21 @@ for volume in hubkeys artifacts signed enginestate; do
   docker run --rm --network none -v "signport-homolog_$volume:/v:ro" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -cf - . > "$work/$volume.tar"
 done
 tar -C "$SIGNPORT_ETC" -cf "$work/config.tar" .
+resume
+for volume in hubkeys artifacts signed enginestate; do tar -tf "$work/$volume.tar" > /dev/null; done
+# Its own volume, no network, no port, and gone at the end.
+probe=signport-backup-check-$$
+docker run -d --name "$probe" --network none --memory 1g --cpus 1 --log-driver none -e POSTGRES_USER=signport_hub -e POSTGRES_DB=signport_hub \
+  -e POSTGRES_HOST_AUTH_METHOD=trust "$POSTGRES_IMAGE" postgres -c listen_addresses= > /dev/null
+for _ in $(seq 1 60); do
+  # Process 1 is the server only after the initialization, which runs a temporary one.
+  ! docker exec "$probe" sh -c 'grep -qx postgres /proc/1/comm && pg_isready -q -U signport_hub -d signport_hub' || break
+  sleep 1
+done
+docker exec -i "$probe" pg_restore -U signport_hub -d signport_hub --exit-on-error < "$work/database.dump"
+docker exec -i "$probe" psql -U signport_hub -d signport_hub -v ON_ERROR_STOP=1 -qAt < "$here/fingerprint.sql" > "$work/checked.txt"
+cmp "$work/database.txt" "$work/checked.txt" >&2 || { echo 'the dump does not restore to the same database; nothing was kept' >&2; exit 1; }
+rm "$work/checked.txt"
 tar -C "$work" -cf - . | age -r "$BACKUP_AGE_RECIPIENT" -o "$file.part"
-mv "$file.part" "$file"
+sync "$file.part"; mv "$file.part" "$file"
 echo "$file"

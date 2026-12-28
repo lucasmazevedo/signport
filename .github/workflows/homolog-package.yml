@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+#
+# The images of one commit of main, encrypted to the maintainer, for the homologation server (ADR-0026). By hand only,
+# on main only, and after the approval of the environment "homologation". No credential of the server exists here and no
+# registry receives an image: the maintainer fetches the package, verifies its provenance and sends it.
+name: Homologation package
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: homolog-package
+jobs:
+  # GitHub creates a missing environment without any protection: this job, which has no permission, stops that.
+  protected:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: The environment asks for an approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/homologation" -q '[.protection_rules[].type] | join(" ")')
+          [[ " $rules " == *' required_reviewers '* ]] || { echo 'the environment homologation has no required reviewer'; exit 1; }
+  package:
+    needs: protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: homologation     # variable IMAGE_AGE_RECIPIENT, an age public key
+    permissions:
+      contents: read
+      id-token: write             # keyless signature of the provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Authenticated Composer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/ci/verify-composer.sh "$RUNNER_TEMP/composer"
+      - name: Build
+        run: bash infrastructure/homolog/build.sh "$RUNNER_TEMP/composer"
+      - name: Start and check
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q age > /dev/null
+          bash infrastructure/homolog/smoke.sh
+      - name: Secrets and known vulnerabilities
+        run: bash infrastructure/homolog/check-images.sh "$RUNNER_TEMP/reports"
+      - name: Encrypted package
+        env:
+          IMAGE_AGE_RECIPIENT: ${{ vars.IMAGE_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          bash infrastructure/homolog/package.sh pack "$GITHUB_SHA" "out/signport-$GITHUB_SHA.tar.age"
+          sha256sum out/*.age | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*.age
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: homolog-package
+          path: out/*.age
+          retention-days: 1
+          if-no-files-found: error

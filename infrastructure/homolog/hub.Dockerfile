@@ -57,8 +57,9 @@ RUN chown -R www-data:www-data storage bootstrap/cache \
 USER www-data
 
 FROM ${NGINX_BASE} AS web
-# CVE-2026-4738: fixed by Alpine after this base image was built. Remove when a newer base has it.
-RUN apk add --no-cache zlib=1.4-r0
+# Fixed by Alpine after this base image was built: CVE-2026-4738 (zlib) and five of BusyBox. Remove when a newer base has
+# them. curl is not used here and has open findings.
+RUN apk add --no-cache zlib=1.4-r0 busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 && apk del --no-cache curl && ! command -v curl
 COPY infrastructure/homolog/web.conf /etc/nginx/conf.d/default.conf
 COPY infrastructure/homolog/web-php.conf /etc/nginx/signport-php.conf
 COPY --from=front /app/apps/hub/public /app/apps/hub/public

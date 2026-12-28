@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 #
-# Images of the remote homologation (ADR-0026): build, start once with generated secrets, scan. Nothing is
-# published, no secret is used and nothing is deployed. Publishing is a separate change, to be authorized.
+# Images of the remote homologation (ADR-0026): build, start once with generated secrets, scan, and take them through
+# the transport of package.sh. Nothing is published, no secret is used and nothing is deployed.
 name: Homologation images
 on:
   workflow_dispatch:
@@ -24,44 +24,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Authenticated Composer
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/ci/verify-composer.sh "$RUNNER_TEMP/composer"
       - name: Build
         run: bash infrastructure/homolog/build.sh "$RUNNER_TEMP/composer"
+      - name: Rotation of the local copies
+        run: bash infrastructure/homolog/keep-test.sh
       - name: Start and check
         run: |
           set -euo pipefail
           sudo apt-get update -q > /dev/null && sudo apt-get install -y -q age > /dev/null
-          bash infrastructure/homolog/smoke.sh
-      - name: No secret in the images
-        run: |
-          set -euo pipefail
-          sha=$(git rev-parse HEAD)
-          for name in hub web engine; do
-            docker history --no-trunc --format '{{.CreatedBy}}' "signport-$name:$sha" > history.txt
-            if grep -iE 'token=|password=|secret=|BEGIN [A-Z ]*PRIVATE KEY' history.txt; then exit 1; fi
-            found=$(docker run --rm --network none --user 0 --entrypoint sh "signport-$name:$sha" -c \
-              'find / -xdev \( -path /proc -o -path /sys -o -path /etc/ssl -o -path "*/vendor" -o -path "*/site-packages" \) -prune -o \( -name .env -o -name "*.key" -o -name "*.pfx" -o -name "*.p12" \) -print')
-            [[ -z $found ]] || { echo "$name: $found"; exit 1; }
-          done
-      - name: Known vulnerabilities
-        run: |
-          set -euo pipefail
-          . infrastructure/homolog/bases.env
-          sha=$(git rev-parse HEAD)
-          mkdir -p "$RUNNER_TEMP/scan"
-          for name in hub web engine; do docker save "signport-$name:$sha" -o "$RUNNER_TEMP/scan/$name.tar"; done
-          # The two that are used as published: the same ones the composition ran.
-          docker save "$POSTGRES_IMAGE" -o "$RUNNER_TEMP/scan/postgres.tar"
-          docker save "$MAIL_IMAGE" -o "$RUNNER_TEMP/scan/mailpit.tar"
-          chmod -R a+rX "$RUNNER_TEMP/scan"
-          for name in hub web engine postgres mailpit; do
-            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" "$GRYPE_IMAGE" "docker-archive:/scan/$name.tar" -o json -q > "$RUNNER_TEMP/$name.json"
-            jq -e '.source.type == "image" and (.matches | type == "array")' "$RUNNER_TEMP/$name.json" > /dev/null
-          done
-          # Critical ones, with where each was found. Without a fix: shown, not blocking.
-          critical='.matches[] | select(.vulnerability.severity == "Critical") | [.vulnerability.fix.state, .vulnerability.id, .artifact.name, .artifact.version, (.vulnerability.fix.versions | join(" ")), .artifact.locations[0].path] | @tsv'
-          for name in hub web engine postgres mailpit; do echo "== $name"; jq -r "$critical" "$RUNNER_TEMP/$name.json" | sort -u; done | tee "$RUNNER_TEMP/critical.txt"
-          if grep -q '^fixed' "$RUNNER_TEMP/critical.txt"; then echo 'critical vulnerabilities with a fix available'; exit 1; fi
+          echo "SIGNPORT_ETC=$(mktemp -d)" >> "$GITHUB_ENV"
+      - run: bash infrastructure/homolog/smoke.sh
+      - name: Secrets and known vulnerabilities
+        run: bash infrastructure/homolog/check-images.sh "$RUNNER_TEMP/reports"
+      # The key is made here and dies here; the package never leaves this machine.
+      - name: Transport, altered packages and rollback on a real Docker
+        run: bash infrastructure/homolog/transport-test.sh
