@@ -29,7 +29,7 @@ A **pilot**: a separate test composition for one person, one machine and a short
 10. **Not distributed.** Code only under `tests/` and `tools/`; nothing under `src/` names it; only a development server of the extension may name its host.
 11. **Evidence and cleanup.** Audit records without identity. A protected local copy of the signed PDF is kept for validation by the maintainer; the registration, trust authority, volumes, keys, basis, binding evidence and browser profile are removed.
 
-`tools/pilot/pilot.ps1` composes the synthetic pilot: the Engine launcher (mounting only the `binding` directory), its own Docker project and volumes, loopback ports, a throwaway TLS authority, the approval of the appended revision, the protected copy of the signed PDF and a cleanup that removes and then looks for each item. It has not run on Windows. It takes no real certificate: **blocking for one** are the official normative basis in the pilot environment, which does not exist yet, the synthetic journey on Windows and the maintainer's separate authorization.
+`tools/pilot/pilot.ps1` composes the synthetic pilot: the Engine launcher (mounting only the `binding` directory), its own Docker project and volumes, loopback ports, a throwaway TLS authority, the approval of the appended revision, the protected copy of the signed PDF and a cleanup that removes and then looks for each item. It has not run on Windows. It takes no real certificate: **blocking for one** are an LPA in force for the official basis (`-Basis official` provisions it for the rehearsal without Windows; `start` refuses it), the step that takes an installed certificate, the synthetic journey on Windows and the maintainer's separate authorization.
 
 Before a real certificate: the refusal and artifact tests; the whole journey on Windows with a synthetic certificate; an independent security review with no open critical, high or medium finding; Quick and Targeted CI green; the certificate's eligibility, algorithm and chain checked without using the key; and the maintainer's authorization.
 
@@ -47,4 +47,4 @@ It allows a first signature with a real certificate through the product's interf
 
 ## Validation evidence
 
-Portable tests of the restrictions and of the composition (`PilotHostTests`), which read two real preparations of the synthetic test document (`pilot-binding.json`), the Engine export test (`test_pilot_evidence.py`) and the extension switch test (`pilot-host.test.mjs`). Nothing has run on Windows yet.
+Portable tests of the restrictions and of the composition (`PilotHostTests`), which read two real preparations of the synthetic test document (`pilot-binding.json`), the Engine export test (`test_pilot_evidence.py`), the environment tests with a synthetic stand-in of the official basis: chain, altered basis, missing and online revocation (`test_pilot_environment.py`) and the extension switch test (`pilot-host.test.mjs`). Nothing has run on Windows yet.

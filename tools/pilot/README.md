@@ -52,7 +52,13 @@ assinatura de `signatario@signport.test`, entre como signatário pelo convite (h
 `.\pilot.ps1 basis` baixa os artefatos oficiais, confere os SHA-256 de `docs/references/icp-brasil/sources.json` e
 provisiona um Engine descartável. Não usa certificado. Com os pins novos, só pode dar certo a partir de
 31/12/2026 21:00 (America/Fortaleza), quando a LPA do ciclo seguinte passa a ser aceita. Nenhum comando mexe no relógio
-nem dispensa verificação. O piloto com a base oficial e certificado real **ainda não existe**.
+nem dispensa verificação.
+
+`-Basis official` provisiona a mesma base dentro do volume do piloto e troca o Engine para ela. Serve só ao `rehearse`
+e ao `services`, sem Windows: o Engine tem de ficar pronto e recusar um certificado sintético. O `start` recusa essa opção.
+A cadeia pública do certificado sai dos repositórios do Windows (`Export-Chain`), escolhida pelo identificador de chave.
+O piloto com certificado real **ainda não existe**: faltam a autorização e o passo que usa um certificado já instalado,
+no lugar do que o laboratório emite.
 
 ### Conferência do PDF no VALIDAR (para a assinatura real, depois de autorizada)
 Envie a cópia de `signport-pilot-preservado` em https://validar.iti.gov.br e anote situação da assinatura, política,

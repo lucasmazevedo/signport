@@ -4,14 +4,17 @@
 #   .\pilot.ps1 eligibility | start [-Hours 1..4] [-SignerKey cng|capi] | status | collect [-File PDF] | stop
 #   -SignerKey capi: the synthetic signer's key is asked from the legacy provider of type 1, as an imported A1 often is.
 #   .\pilot.ps1 basis        can the official ICP-Brasil basis be provisioned today? No certificate, nothing kept.
+#   -Basis official: the Engine on the official basis instead of the synthetic one. "start" refuses it: a real
+#   certificate needs the maintainer's separate authorization. "rehearse" uses it to see a synthetic one refused.
 #   "services" and "rehearse" are the parts that also run without Windows, for CI.
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('eligibility', 'start', 'status', 'collect', 'stop', 'basis', 'services', 'rehearse')]
+    [ValidateSet('eligibility', 'start', 'status', 'collect', 'stop', 'basis', 'services', 'rehearse', 'functions')]
     [string]$Action,
     [string]$File,
     [ValidateRange(1, 4)][int]$Hours = 2,
-    [ValidateSet('cng', 'capi')][string]$SignerKey = 'cng'
+    [ValidateSet('cng', 'capi')][string]$SignerKey = 'cng',
+    [ValidateSet('synthetic', 'official')][string]$Basis = 'synthetic'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\lab\lab.ps1') functions
@@ -36,25 +39,42 @@ $preserved = Join-Path $userHome 'signport-pilot-preservado'
 
 # ---- eligibility: public data and store metadata only. No private key is opened and nothing is downloaded.
 
+# The issuers of a certificate in the local stores, nearest first: a path to look at, not a validation. When two
+# authorities share a name, the key identifier the certificate carries tells which one signed it.
+function Find-Issuers {
+    param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate)
+    $known = foreach ($name in 'CA', 'Root') {
+        foreach ($location in 'CurrentUser', 'LocalMachine') { Get-ChildItem "Cert:\$location\$name" }
+    }
+    $path = @(); $current = $Certificate
+    while ($path.Count -lt 8 -and $current.Subject -ne $current.Issuer) {
+        $named = @($known | Where-Object { $_.Subject -eq $current.Issuer })
+        $wanted = @($current.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.35' })[0]
+        if ($wanted) {
+            $wanted = [BitConverter]::ToString($wanted.RawData) -replace '-', ''
+            $named = @($named | Where-Object {
+                    $own = @($_.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.14' })[0]
+                    -not $own -or $wanted.Contains($own.SubjectKeyIdentifier)
+                })
+        }
+        if (-not $named) { break }
+        $current = $named[0]
+        $path += $current
+    }
+    $path
+}
+
 function Eligibility {
     if (-not $onWindows) { throw 'eligibility is for Windows.' }
     Add-LabKeyInfo
-    $issuers = foreach ($name in 'CA', 'Root') {
-        foreach ($location in 'CurrentUser', 'LocalMachine') { Get-ChildItem "Cert:\$location\$name" }
-    }
     $number = 0
     foreach ($cert in @(Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.HasPrivateKey })) {
         $number++
         $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
         $key = if ($rsa) { "RSA $($rsa.KeySize)" } else { 'not RSA' }
-        # Issuers by name in the local stores: a path to look at, not a validation.
-        $path = @(); $current = $cert
-        while ($path.Count -lt 8 -and $current.Subject -ne $current.Issuer) {
-            $current = @($issuers | Where-Object { $_.Subject -eq $current.Issuer })[0]
-            if (-not $current) { break }
-            $path += $current
-        }
-        $complete = [bool]($current -and $current.Subject -eq $current.Issuer)
+        $path = @(Find-Issuers $cert)
+        $current = if ($path) { $path[-1] } else { $cert }
+        $complete = $current.Subject -eq $current.Issuer
         $usage = @($cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.15' } | ForEach-Object { $_.KeyUsages })
         $expired = $cert.NotAfter -lt (Get-Date)
         # The holder's name, the fingerprint and the serial number are never written.
@@ -87,13 +107,46 @@ function Eligibility {
 
 # ---- what the pilot does differently from the laboratory
 
+# The public certificates of the issuers, from the Windows stores to files. No private key is involved.
+function Export-Chain {
+    param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate, [string]$Folder)
+    $issuers = @(Find-Issuers $Certificate)
+    if (-not $issuers -or $issuers[-1].Subject -ne $issuers[-1].Issuer) { throw 'The chain is not complete in the Windows stores.' }
+    New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+    for ($i = 0; $i -lt $issuers.Count; $i++) {
+        $file = Join-Path $Folder "issuer-$i.cer"
+        [System.IO.File]::WriteAllBytes($file, $issuers[$i].RawData)
+        $file
+    }
+}
+
+# The official basis is provisioned inside the pilot's own volume, and the Engine starts again on it. It fails, and the
+# pilot with it, when what is published today is not what the repository pins or is not in force.
+function Use-OfficialBasis {
+    Compose exec -T engine /venv/bin/python /src/tools/pilot/pilot_official.py /signport/engine-state/official
+    $script:composeFiles += @('-f', (Join-Path $PSScriptRoot 'compose.official.yaml'))
+    Compose up -d --no-deps --force-recreate engine
+}
+
 function Approve-Preparation {
-    param([string]$Certificate)
+    param([string]$Certificate, [string[]]$Chain = @())
     # Only the path is returned: everything else the commands say goes to the console.
     Compose exec -T hub curl -sf -o /dev/null --retry 90 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/health/ready | Out-Host
     Compose cp $Certificate engine:/tmp/signer.cer | Out-Host
-    Compose exec -T engine /venv/bin/python /src/tools/pilot/pilot_prepare.py --state /signport/engine-state --storage /signport/storage `
-        --evidence /binding --certificate /tmp/signer.cer --document /out/documento-sintetico.pdf --out /tmp/approval | Out-Host
+    $issuers = @()
+    foreach ($file in $Chain) {
+        $issuers += "/tmp/issuer-$($issuers.Count).cer"
+        Compose cp $file "engine:$($issuers[-1])" | Out-Host
+    }
+    if ($issuers) { $issuers = @('--chain') + $issuers }
+    # What it says on stderr is the reason: kept, so that a refusal is told apart from any other failure.
+    $said = & {
+        $ErrorActionPreference = 'Continue'
+        & docker compose @composeFiles exec -T engine /venv/bin/python /src/tools/pilot/pilot_prepare.py `
+            --state /signport/engine-state --storage /signport/storage --evidence /binding --certificate /tmp/signer.cer `
+            --document /out/documento-sintetico.pdf --out /tmp/approval @issuers 2>&1 | ForEach-Object { "$_" }
+    }
+    if ($LASTEXITCODE) { throw "The preparation failed. $($said -join ' ')" }
     $approval = Join-Path $lab 'approval'
     if (Test-Path $approval) { Remove-Item $approval -Recurse -Force }
     Compose cp engine:/tmp/approval $approval | Out-Host
@@ -158,6 +211,7 @@ function Protect-Folder {
 }
 
 function Services {
+    if ($onWindows -and $Basis -eq 'official') { throw 'The official basis is rehearsed without Windows only.' }
     if ((Test-Path -LiteralPath $lab) -and -not (Test-Path -LiteralPath $marker) -and (Get-ChildItem -LiteralPath $lab -Force)) {
         throw "$lab exists and the pilot did not create it. Move it elsewhere first."
     }
@@ -167,10 +221,14 @@ function Services {
     # The evidence names the signer's fingerprint: only this user reads it.
     Protect-Folder (Join-Path $lab 'evidencias')
     Accounts
+    if ($Basis -eq 'official') { Use-OfficialBasis }
 }
 
 function Start-Pilot {
     if (-not $onWindows) { throw 'start is for Windows.' }
+    if ($Basis -eq 'official') {
+        throw 'Refused: the official basis is for a real certificate, which needs the separate authorization of ADR-0025.'
+    }
     try {
         Services
         Set-Up-Desktop
@@ -293,6 +351,19 @@ function Rehearse {
     ) -join ' && '
     Compose exec -T engine sh -c $request
     Compose cp engine:/tmp/signer.cer "$lab/tls/signer.cer"
+    if ($Basis -eq 'official') {
+        $refused = $false
+        try { $null = Approve-Preparation "$lab/tls/signer.cer" @("$lab/tls/intermediate.cer", "$lab/tls/root.cer") }
+        catch {
+            if ("$_" -notmatch 'the certificate is (invalid|indeterminate) for this Engine') { throw }
+            $refused = $true
+        }
+        if (-not $refused) { throw 'the official basis accepted a synthetic certificate' }
+        Compose exec -T hub curl -sf -o /dev/null http://127.0.0.1:8080/health/ready
+        if (Get-ChildItem $binding) { throw 'the refused step left evidence behind' }
+        Write-Output 'Rehearsal on the official basis passed: the Engine is ready on it and refuses a synthetic certificate.'
+        return
+    }
     $approval = Approve-Preparation "$lab/tls/signer.cer"
     foreach ($name in 'approval.pdf', 'approval.attrs') {
         if (-not (Test-Path (Join-Path $approval $name))) { throw "the approval step did not give $name" }
@@ -345,4 +416,5 @@ switch ($Action) {
     'basis' { Official-Basis }
     'services' { Services }
     'rehearse' { Rehearse }
+    'functions' { }
 }

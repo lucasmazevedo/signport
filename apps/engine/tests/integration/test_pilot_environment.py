@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import socket
 import subprocess
@@ -13,12 +14,14 @@ import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtensionOID, NameOID
 
 ENGINE = Path(__file__).resolve().parents[2]
 ROOT = ENGINE.parents[1]
@@ -133,12 +136,20 @@ from support import normative
 normative.install_from_env(os.environ)
 crls, create = json.loads(os.environ["STAND_IN_CRLS"]), app.create_app
 app.create_app = lambda env: create({**env, **crls})
+if port := os.environ.get("STAND_IN_CRL_PORT"):
+    from signport_engine.validation import service
+    from support import netlab
+    lookup = netlab.fake_lookup({"crl.signport.invalid": ["127.0.0.1"]})
+    options = service.NetworkOptions(netlab.lab_policy(int(port)), lookup)
+    service.NetworkOptions = lambda: options
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
 
-def provisioned(tmp_path: Path, laboratory_state: Path) -> tuple[Path, str, dict[str, str]]:
+def provisioned(
+    tmp_path: Path, laboratory_state: Path, *, online: bool = False
+) -> tuple[Path, str, dict[str, str]]:
     """A directory as pilot_official.py leaves it, holding the synthetic basis of one laboratory."""
     from support import engine, normative
 
@@ -169,7 +180,7 @@ def provisioned(tmp_path: Path, laboratory_state: Path) -> tuple[Path, str, dict
         check=True,
         timeout=60,
     )
-    config = {"instance_id": engine.INSTANCE_ID, "state_key": key, "online_revocation": False} | bundles
+    config = {"instance_id": engine.INSTANCE_ID, "state_key": key, "online_revocation": online} | bundles
     (workdir / "config.json").write_text(json.dumps(config))
     crls = {name: value for name, value in basis.items() if name.startswith("ENGINE_LAB_")}
     return workdir, basis[normative.ENV_KEY], crls
@@ -208,3 +219,72 @@ def test_a_provisioned_basis_accepts_only_a_certificate_valid_under_it(tmp_path:
     ):  # no revocation data: refused, not assumed
         pilot.prepare(certificate, "--chain", *issuers)
     assert not pilot.out.exists()
+
+
+def test_a_basis_other_than_the_one_provisioned_does_not_start(tmp_path: Path) -> None:
+    from support import normative
+
+    state = laboratory(tmp_path, "state")
+    workdir, basis, crls = provisioned(tmp_path, state)
+    config = json.loads((workdir / "config.json").read_text())
+    config["ENGINE_POLICY_BUNDLE_SHA256"] = "0" * 64
+    (workdir / "config.json").write_text(json.dumps(config))
+    launcher = ["-c", OFFICIAL_STAND_IN, PILOT_ENGINE]
+    env = {normative.ENV_KEY: basis, "STAND_IN_CRLS": json.dumps(crls)}
+    with (
+        pytest.raises(json.JSONDecodeError),  # it ends without its first line
+        Pilot(tmp_path, state).engine(launcher, "--official-basis", str(workdir), **env),
+    ):
+        pass
+
+
+def test_revocation_is_asked_online_and_a_revoked_certificate_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support import normative, pki
+    from support.netlab import LabServer, Route
+
+    with LabServer() as server:
+
+        def served_here(issuer: str) -> Any:
+            slug = issuer.lower().replace(" ", "-")
+            uri = x509.UniformResourceIdentifier(f"http://crl.signport.invalid:{server.port}/{slug}.crl")
+            return x509.CRLDistributionPoints([x509.DistributionPoint([uri], None, None, None)])
+
+        monkeypatch.setattr(pki, "_crl_dp", served_here)
+        monkeypatch.setattr(pki, "synthetic_name", pki.synthetic_name)  # lab_pki replaces it
+        lab = runpy.run_path(str(ROOT / "tools" / "lab" / "lab_pki.py"))
+        state = tmp_path / "state"
+        (tmp_path / "hub.env").touch()
+        lab["init"](state, tmp_path / "hub.env")
+        for name in ("signer", "revoked"):
+            signing_request(state / f"{name}.csr")
+            lab["issue"](state, state / f"{name}.csr", state / f"{name}.cer")
+
+        def load(name: str) -> x509.Certificate:
+            return x509.load_der_x509_certificate((state / f"{name}.cer").read_bytes())
+
+        def path_of(certificate: x509.Certificate) -> str:
+            points: Any = certificate.extensions.get_extension_for_oid(
+                ExtensionOID.CRL_DISTRIBUTION_POINTS
+            ).value
+            return urlsplit(points[0].full_name[0].value).path
+
+        key: Any = serialization.load_pem_private_key((state / "intermediate.key").read_bytes(), None)
+        revoked = pki.make_crl(pki.Issued(load("intermediate"), key), [load("revoked")])
+        server.routes[path_of(load("signer"))] = Route(body=revoked.public_bytes(serialization.Encoding.DER))
+        root_crl = (state / "lab-revocation" / "root.crl").read_bytes()
+        server.routes[path_of(load("intermediate"))] = Route(body=root_crl)
+
+        workdir, basis, _ = provisioned(tmp_path, state, online=True)
+        pilot = Pilot(tmp_path, state)
+        issuers = [str(state / "intermediate.cer"), str(state / "root.cer")]
+        env = {normative.ENV_KEY: basis, "STAND_IN_CRLS": "{}", "STAND_IN_CRL_PORT": str(server.port)}
+        launcher = ["-c", OFFICIAL_STAND_IN, PILOT_ENGINE]
+        with pilot.engine(launcher, "--official-basis", str(workdir), **env):
+            with pytest.raises(Failed, match=r"is invalid .*revocation failed"):
+                pilot.prepare(state / "revoked.cer", "--chain", *issuers)
+            assert not pilot.out.exists()
+            pilot.prepare(state / "signer.cer", "--chain", *issuers)
+        assert {request.path for request in server.seen} == set(server.routes)
+    pilot.nothing_is_left()
