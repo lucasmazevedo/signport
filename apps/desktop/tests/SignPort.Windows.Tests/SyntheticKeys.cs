@@ -104,9 +104,29 @@ internal sealed class SyntheticKey : IDisposable
     /// <summary>What the store says of the key's provider, read from the store and not from this object.</summary>
     public (uint Type, string Provider) StoredProvider()
     {
+        (uint type, string provider, _) = ProviderRecord.Get(FromStore());
+        return (type, provider);
+    }
+
+    /// <summary>The key as the product asks for it, for tests that look at what came back.</summary>
+    public RSA OpenFromStore() => FromStore().GetRSAPrivateKey()!;
+
+    /// <summary>The key through CryptoAPI and the recorded provider, which the platform tries only when CNG does not answer.</summary>
+    public RSACryptoServiceProvider OpenRecordedCsp()
+    {
+        (uint type, string provider, string container) = ProviderRecord.Get(FromStore());
+        return new RSACryptoServiceProvider(new CspParameters((int)type, provider, container)
+        {
+            KeyNumber = (int)KeyNumber.Exchange,
+            Flags = CspProviderFlags.UseExistingKey,
+        });
+    }
+
+    private X509Certificate2 FromStore()
+    {
         using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
         store.Open(OpenFlags.ReadOnly);
-        return ProviderRecord.Get(store.Certificates.Single(c => c.RawData.AsSpan().SequenceEqual(certificate.RawData)));
+        return store.Certificates.Single(c => c.RawData.AsSpan().SequenceEqual(certificate.RawData));
     }
 
     /// <summary>The certificate stays in the store while its key is gone, as with an absent device.</summary>
@@ -168,7 +188,7 @@ internal static class ProviderRecord
         }
     }
 
-    public static (uint Type, string Provider) Get(X509Certificate2 certificate)
+    public static (uint Type, string Provider, string Container) Get(X509Certificate2 certificate)
     {
         uint size = 0;
         if (!CertGetCertificateContextProperty(certificate.Handle, KeyProviderInfo, 0, ref size))
@@ -185,7 +205,7 @@ internal static class ProviderRecord
             }
 
             Info info = Marshal.PtrToStructure<Info>(data);
-            return (info.Type, Marshal.PtrToStringUni(info.Provider)!);
+            return (info.Type, Marshal.PtrToStringUni(info.Provider)!, Marshal.PtrToStringUni(info.Container)!);
         }
         finally
         {

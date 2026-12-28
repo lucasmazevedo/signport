@@ -4,8 +4,10 @@
 #   .\pilot.ps1 eligibility | start [-Hours 1..4] [-SignerKey cng|capi] | status | collect [-File PDF] | stop
 #   -SignerKey capi: the synthetic signer's key is asked from the legacy provider of type 1, as an imported A1 often is.
 #   .\pilot.ps1 basis        can the official ICP-Brasil basis be provisioned today? No certificate, nothing kept.
-#   -Basis official: the Engine on the official basis instead of the synthetic one. "start" refuses it: a real
-#   certificate needs the maintainer's separate authorization. "rehearse" uses it to see a synthetic one refused.
+#   -Basis official: the Engine on the official basis instead of the synthetic one. "rehearse" uses it to see a
+#   synthetic certificate refused.
+#   start -Basis official: the one real certificate authorized in PilotRestrictions.cs, already in Windows. Refused, here
+#   and in the host, while that line is empty; filling it is a reviewed change with the maintainer's authorization.
 #   "services" and "rehearse" are the parts that also run without Windows, for CI.
 param(
     [Parameter(Mandatory = $true, Position = 0)]
@@ -33,6 +35,8 @@ $recoverHint = 'Close the pilot browser, start Docker Desktop and run "pilot.ps1
 # Written when the pilot creates its folder: only a folder that carries it is emptied by "stop".
 $marker = Join-Path $lab '.signport-pilot'
 $hostExe = Join-Path $desktop 'tests\SignPort.PilotHost\bin\Release\campaign\SignPort.PilotHost.exe'
+# Every copy that a build leaves, not only the published one.
+$hostBuilds = @('bin\Release', 'obj\Release', 'bin\Debug', 'obj\Debug' | ForEach-Object { Join-Path $desktop "tests\SignPort.PilotHost\$_" })
 $register = Join-Path $desktop 'tests\SignPort.PilotHost\register-pilot-host.ps1'
 $composeFiles = @('-p', 'signport-pilot', '-f', (Join-Path $root 'tools\lab\compose.yaml'), '-f', (Join-Path $PSScriptRoot 'compose.yaml'))
 $preserved = Join-Path $userHome 'signport-pilot-preservado'
@@ -96,6 +100,7 @@ function Eligibility {
         if (-not $rsa -or $rsa.KeySize -lt 2048) { $reasons += 'the key is not RSA of 2048 bits or more' }
         if ($usage.Count -and "$usage" -notmatch 'DigitalSignature|NonRepudiation') { $reasons += 'the key usage does not allow a signature' }
         if (-not $complete) { $reasons += 'intermediates or root missing: install the chain of the issuing authority' }
+        if (-not $reasons) { Write-Output "  code        $(Get-PilotCode $cert)  (what the authorization of ADR-0025 names; not the fingerprint)" }
         Write-Output "  pilot       $(if ($reasons) { "NOT compatible: $($reasons -join '; ')" } else { 'compatible' })"
         if ($provider -like 'CAPI*') {
             Write-Output '  note        legacy CAPI provider: the product opens it through Windows, but only a signature proves SHA-256.'
@@ -120,12 +125,112 @@ function Export-Chain {
     }
 }
 
+function Get-Sha256 { param([byte[]]$Bytes)
+    $hash = [System.Security.Cryptography.SHA256]::Create()
+    try { -join ($hash.ComputeHash($Bytes) | ForEach-Object { $_.ToString('x2') }) } finally { $hash.Dispose() }
+}
+# What names a certificate in the lock without being its fingerprint (PilotGate.Code).
+function Get-PilotCode { param($Certificate) Get-Sha256 ([System.Text.Encoding]::ASCII.GetBytes("signport-pilot:$(Get-Sha256 $Certificate.RawData)")) }
+
+# The host's own lock, read from the source it is built from: one line opens or closes both.
+function Get-AuthorizedCode {
+    $source = Get-Content -Raw -LiteralPath (Join-Path $desktop 'tests\SignPort.PilotHost\PilotRestrictions.cs')
+    $found = [regex]::Matches($source, 'AuthorizedRealCertificate => "([0-9a-f]{64})?";')
+    if ($found.Count -ne 1) { throw 'The lock of the pilot host was not found.' }
+    $found[0].Groups[1].Value
+}
+
+# The certificate of the session, from public data: no private key is opened. On the official basis, the authorized one
+# and no other; on the synthetic basis, the one the laboratory has just installed.
+function Get-SessionCertificate {
+    if ($Basis -eq 'official') {
+        $code = Get-AuthorizedCode
+        if (-not $code) { throw 'Refused: a real certificate needs the separate authorization of ADR-0025, and this version is locked.' }
+        $cert = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object { (Get-PilotCode $_) -eq $code })[0]
+        if (-not $cert) { throw 'The authorized certificate is not in this Windows.' }
+        if (Test-LabMarker $cert) { throw 'The official basis accepts no synthetic certificate.' }
+    }
+    else {
+        $wanted = (Load-State).signer
+        $cert = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object { (Get-Sha256 $_.RawData) -eq $wanted })[0]
+        if (-not $cert) { throw 'The synthetic certificate is not in this Windows.' }
+        if (-not (Test-LabMarker $cert)) { throw 'A real certificate is used on the official basis only.' }
+    }
+    if (-not $cert.HasPrivateKey) { throw 'That certificate has no private key in this Windows.' }
+    if ($cert.NotAfter -lt (Get-Date) -or $cert.NotBefore -gt (Get-Date)) { throw 'That certificate is not in its validity period.' }
+    $cert
+}
+
+# The laboratory's step issues and installs a synthetic signer. Either way, from here on the certificate is one that is
+# already in Windows, found by its fingerprint, and its issuers come from the Windows stores.
+${function:Issue-LabSigner} = ${function:Issue-Signer}
+function Issue-Signer {
+    if ($Basis -ne 'official') { Issue-LabSigner }
+    $cert = Get-SessionCertificate
+    if ($Basis -eq 'official') {
+        Add-LabKeyInfo
+        $recorded = [SignPortLab.KeyInfo]::Read($cert.Handle)
+        Write-Host 'The certificate this session will use, and no other:'
+        Write-Host "  issuer      $($cert.GetNameInfo('SimpleName', $true))"
+        Write-Host "  valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))"
+        Write-Host "  key         $(if ($recorded.Type) { "CAPI type $($recorded.Type)" } else { 'CNG' }), $($recorded.Provider)"
+        if ((Read-Host 'Type USAR to go on with it') -cne 'USAR') { throw 'Not confirmed.' }
+        # Only the fingerprint: nothing here makes the cleanup think the pilot installed it.
+        $state = Load-State
+        $state.signer = Get-Sha256 $cert.RawData
+        Save-State $state
+    }
+    [System.IO.File]::WriteAllBytes("$lab/tls/signer.cer", $cert.RawData)
+    $null = Export-Chain $cert "$lab/tls/issuers"
+}
+
+# The certificates with a key that were in Windows before the pilot added anything, and which key each one points to. In a
+# file of its own, which only a cleanup that found all of them removes.
+$inventory = Join-Path $lab 'inventario.txt'
+function Read-Inventory {
+    Add-LabKeyInfo
+    foreach ($cert in @(Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.HasPrivateKey })) {
+        $key = [SignPortLab.KeyInfo]::Read($cert.Handle)
+        Get-Sha256 ([System.Text.Encoding]::UTF8.GetBytes("$($cert.Thumbprint)|$($key.Type)|$($key.Provider)|$($key.Container)"))
+    }
+}
+function Save-Inventory {
+    if (-not (Test-Path -LiteralPath $inventory)) { Write-Utf8 $inventory ("$(@(Read-Inventory) -join "`n")`n") }
+}
+function Test-Inventory {
+    if (-not (Test-Path -LiteralPath $inventory)) { return }
+    $now = @(Read-Inventory)
+    $before = @(Get-Content -LiteralPath $inventory | Where-Object { $_ })
+    $missing = @($before | Where-Object { $now -notcontains $_ }).Count
+    if ($missing) { "$missing of the $($before.Count) certificates that were in Windows before the pilot: missing, or with another key. The pilot removes only what it created; $inventory is kept until this is explained" }
+}
+
+# Only processes started on the pilot's own profile folder: a personal browser has another one, or names none.
+function Get-PilotBrowser {
+    $folder = [regex]::Escape((Join-Path $lab 'browser-profile'))
+    Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match "--user-data-dir=`"?$folder`"?(\s|$)" }
+}
+function Stop-PilotBrowser {
+    $running = @(Get-PilotBrowser)
+    if (-not $running) { return }
+    Write-Output 'Closing the browser of the pilot (its own profile only).'
+    foreach ($one in $running) { try { $null = (Get-Process -Id $one.ProcessId).CloseMainWindow() } catch { } }
+    for ($i = 0; $i -lt 10 -and @(Get-PilotBrowser); $i++) { Start-Sleep -Milliseconds 500 }
+    # Asked again right before: a process number may have been given to another program.
+    foreach ($one in @(Get-PilotBrowser)) { Stop-Process -Id $one.ProcessId -Force -ErrorAction SilentlyContinue }
+    for ($i = 0; $i -lt 10 -and @(Get-PilotBrowser); $i++) { Start-Sleep -Milliseconds 500 }
+}
+
 # The official basis is provisioned inside the pilot's own volume, and the Engine starts again on it. It fails, and the
 # pilot with it, when what is published today is not what the repository pins or is not in force.
 function Use-OfficialBasis {
     Compose exec -T engine /venv/bin/python /src/tools/pilot/pilot_official.py /signport/engine-state/official
     $script:composeFiles += @('-f', (Join-Path $PSScriptRoot 'compose.official.yaml'))
     Compose up -d --no-deps --force-recreate engine
+    $state = Load-State
+    $state.basis = 'official'
+    Save-State $state
 }
 
 function Approve-Preparation {
@@ -164,7 +269,7 @@ function Register-Host {
     }
     finally { Pop-Location }
 
-    $approval = Approve-Preparation "$lab/tls/signer.cer"
+    $approval = Approve-Preparation "$lab/tls/signer.cer" @(Get-ChildItem "$lab/tls/issuers" | Sort-Object Name | ForEach-Object { $_.FullName })
     $document = "$lab/documentos/documento-sintetico.pdf"
     $documentSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $document).Hash.ToLowerInvariant()
     $review = @(& $hostExe increment "$approval/approval.pdf" $documentSha "$approval/approval.attrs" "$lab/tls/signer.cer")
@@ -211,7 +316,7 @@ function Protect-Folder {
 }
 
 function Services {
-    if ($onWindows -and $Basis -eq 'official') { throw 'The official basis is rehearsed without Windows only.' }
+    if ($onWindows -and $Basis -eq 'official') { $null = Get-SessionCertificate }
     if ((Test-Path -LiteralPath $lab) -and -not (Test-Path -LiteralPath $marker) -and (Get-ChildItem -LiteralPath $lab -Force)) {
         throw "$lab exists and the pilot did not create it. Move it elsewhere first."
     }
@@ -227,10 +332,14 @@ function Services {
 function Start-Pilot {
     if (-not $onWindows) { throw 'start is for Windows.' }
     if ($Basis -eq 'official') {
-        throw 'Refused: the official basis is for a real certificate, which needs the separate authorization of ADR-0025.'
+        # Before anything starts: a certificate this version refuses costs nothing.
+        $null = Get-SessionCertificate
+        # Its revocation is checked when the session opens and again on the signed file: keep the interval short.
+        if ($Hours -gt 1) { throw 'With a real certificate the session lasts one hour at most: -Hours 1.' }
     }
     try {
         Services
+        Save-Inventory
         Set-Up-Desktop
         Health
     }
@@ -238,15 +347,16 @@ function Start-Pilot {
         Write-Host 'The pilot did not start. Run ".\pilot.ps1 stop" before trying again.'
         throw
     }
-    Write-Output "Session of $Hours h. Sign in at https://localhost/entrar (passwords above), send $lab\documentos\documento-sintetico.pdf, choose the synthetic certificate, sign."
-    Write-Output 'Afterwards, in another window: .\pilot.ps1 collect -File <downloaded PDF>, then .\pilot.ps1 stop.'
+    Write-Output "Session of $Hours h. Sign in at https://localhost/entrar (passwords above), send $lab\documentos\documento-sintetico.pdf, choose the $(if ($Basis -eq 'official') { 'certificate you confirmed' } else { 'synthetic certificate' }), sign."
+    Write-Output 'Afterwards, in another window: .\pilot.ps1 collect. Then close the pilot browser, press Ctrl+C here, and .\pilot.ps1 stop.'
     Extension-Server
 }
 
 function Status {
     $session = Join-Path $hostData 'session.json'
     if (Test-Path $session) {
-        $expires = [datetime]::Parse((Get-Content $session -Raw | ConvertFrom-Json).expiresAt).ToUniversalTime()
+        # Text in Windows PowerShell, already a date in PowerShell 7: the cast takes both.
+        $expires = ([datetime](Get-Content $session -Raw | ConvertFrom-Json).expiresAt).ToUniversalTime()
         $left = $expires - (Get-Date).ToUniversalTime()
         Write-Output "session $(if ($left.TotalSeconds -gt 0) { "open, $([int]$left.TotalMinutes) min left" } else { 'EXPIRED: run stop' })"
     }
@@ -274,6 +384,14 @@ function Preserve {
 }
 
 # Everything the pilot created is removed and then looked for again. Only the preserved copy and the evidence stay.
+function Remove-Folder { param([string]$path)
+    # A closed browser lets go of its files a moment later.
+    for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $path); $i++) {
+        if ($i) { Start-Sleep -Milliseconds 500 }
+        try { [System.IO.Directory]::Delete($path, $true) } catch { }
+    }
+}
+
 function Stop-Pilot {
     # Nothing is removed from a folder the pilot did not create.
     if ((Test-Path -LiteralPath $lab) -and -not (Test-Path -LiteralPath $marker) -and (Get-ChildItem -LiteralPath $lab -Force)) {
@@ -292,27 +410,32 @@ function Stop-Pilot {
     if ($state.signerThumbprint) { $certificates += "My/$($state.signerThumbprint)" }
     $keyName = $state.keyName
     $ours = Test-Path -LiteralPath $marker
-    $failure = $null
-    try { Down } catch { $failure = "$_" }
+    $failure = @()
+    if ($onWindows -and $ours) { try { Stop-PilotBrowser } catch { $failure += "browser of the pilot: $_" } }
+    try { Down } catch { $failure += "$_" }
     $synthetic = Join-Path $lab 'documentos\documento-sintetico.pdf'
     if ($ours) {
         # collect.pdf stays behind when a window is closed during "collect".
         foreach ($file in $synthetic, (Join-Path $lab 'collect.pdf')) { if (Test-Path -LiteralPath $file) { [System.IO.File]::Delete($file) } }
-        foreach ($path in (Join-Path $lab 'approval'), (Join-Path $lab 'browser-profile'), $binding) {
-            if (Test-Path -LiteralPath $path) { try { [System.IO.Directory]::Delete($path, $true) } catch { } }
-        }
+        foreach ($path in (Join-Path $lab 'approval'), (Join-Path $lab 'browser-profile'), $binding) { Remove-Folder $path }
         $documents = Join-Path $lab 'documentos'
         if ((Test-Path -LiteralPath $documents) -and -not (Get-ChildItem -LiteralPath $documents -Force)) { [System.IO.Directory]::Delete($documents) }
     }
 
+    # The built host goes too, and with it whatever the lock said when it was compiled. It is inside the repository, so it
+    # needs no marker.
+    $hostBuilds | ForEach-Object { Remove-Folder $_ }
+
     $left = @()
-    if ($failure) { $left += $failure }
+    $left += $failure
     foreach ($item in 'approval', 'documentos', 'browser-profile', 'collect.pdf', 'tls', 'hub.env', 'db.env', 'credenciais.txt', 'state.json') {
         if (Test-Path -LiteralPath (Join-Path $lab $item)) { $left += "file $lab\$item (is the pilot browser still open?)" }
     }
+    if (Test-Path -LiteralPath "$stateFile.unreadable") { $left += "file $stateFile.unreadable: look for synthetic certificates with lab.ps1 recover, then delete it by hand" }
     foreach ($item in 'session.json', 'host.json', 'trust.json', 'trust.anchor', "$hostName.json", 'binding') {
         if (Test-Path -LiteralPath (Join-Path $hostData $item)) { $left += "file $hostData\$item" }
     }
+    foreach ($path in $hostBuilds) { if (Test-Path -LiteralPath $path) { $left += "the compiled host in $path" } }
     if (& docker ps -aq --filter label=com.docker.compose.project=signport-pilot) { $left += 'containers of signport-pilot' }
     if ($LASTEXITCODE) { $left += 'Docker did not answer: containers not checked' }
     if (& docker volume ls -q --filter label=com.docker.compose.project=signport-pilot) { $left += 'volumes of signport-pilot (Hub key, database, documents)' }
@@ -327,6 +450,8 @@ function Stop-Pilot {
         }
         try { if ($keyName -and (Test-LabKey $keyName)) { $left += "synthetic signer key $keyName" } }
         catch { $left += "synthetic signer key $keyName (could not be checked)" }
+        $inventoried = Test-Path -LiteralPath $inventory
+        $left += @(Test-Inventory)
     }
     if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete.' }
     Write-Output 'VERIFIED: registration, session, trust, binding evidence, containers, volumes and pilot files are gone.'
@@ -335,6 +460,11 @@ function Stop-Pilot {
         Write-Output 'NOT CHECKED: certificates and signer key, because there is no record of what was installed.'
         if ($onWindows) { @(Find-LabLeftovers) | ForEach-Object { Write-Output "  synthetic certificate present: $($_.Entry)  (lab.ps1 recover asks before removing)" } }
     }
+    if ($inventoried) {
+        [System.IO.File]::Delete($inventory)
+        Write-Output 'VERIFIED: every certificate that was in Windows before the pilot is still there, with the same key reference.'
+    }
+    elseif ($onWindows) { Write-Output 'NOT CHECKED: the certificates that were there before, because there is no inventory (already checked, or never taken).' }
     if (Test-Path $preserved) { Write-Output "Kept: $preserved" }
     Write-Output "Kept: $lab\evidencias and $hostData\host.log (sanitized)."
 }

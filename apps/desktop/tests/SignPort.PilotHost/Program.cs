@@ -46,7 +46,7 @@ internal static class Program
                     if (PreparationBinding.Review(
                         File.ReadAllBytes(file), File.ReadAllBytes(attributes), document, approved) is not { } found)
                     {
-                        streams.Error.Write("Not a preparation of that document for that certificate.\n"u8);
+                        streams.Error.Write("Not a preparation of that document for that certificate, or a real certificate, which this version refuses.\n"u8);
                         return TrustCommandLine.Usage;
                     }
 
@@ -87,7 +87,8 @@ internal static class Program
             CallerPolicy policy = CallerPolicy.Load(Path.Combine(directory, "host.json"), log);
             using FallbackProvider providers = SigningServices.Providers();
             var trust = new TrustStore(directory);
-            var bounds = new Bounds(session, trust.Load, MachineId, TimeProvider.System);
+            var catalog = new CertificateCatalog(providers, TimeProvider.System);
+            var bounds = new Bounds(session, trust.Load, MachineId, sha => catalog.Find(sha)?.Der, TimeProvider.System);
             var signer = new PilotSigner(
                 bounds,
                 session,

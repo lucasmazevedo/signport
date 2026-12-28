@@ -152,5 +152,11 @@ jobs:
             foreach ($cert in $made) { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue }
           }
           $refused = $false
-          try { ./tools/pilot/pilot.ps1 start -Basis official } catch { $refused = "$_" -match 'separate authorization' }
+          try { ./tools/pilot/pilot.ps1 start -Basis official } catch { $refused = "$_" -match 'separate authorization|not in this Windows' }
           if (-not $refused) { throw 'start took the official basis' }
+      - name: A certificate already in Windows, the lock and what the cleanup may touch
+        shell: powershell
+        run: ./tools/pilot/test-installed.ps1
+      - name: A certificate already in Windows, the lock and what the cleanup may touch (PowerShell 7)
+        shell: pwsh
+        run: ./tools/pilot/test-installed.ps1

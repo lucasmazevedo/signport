@@ -163,7 +163,10 @@ function Desktop-Host {
     Write-Output "  $($shown.Subject)"
     Write-Output "  thumbprint $($shown.Thumbprint)"
     if ((Read-Host 'Type CONFIAR to continue') -cne 'CONFIAR') { throw 'Not confirmed; nothing was changed.' }
-    foreach ($item in @(@('Root', 'lab-tls-root.cer'), @('CA', 'root.cer'), @('CA', 'intermediate.cer'))) {
+    $trusted = @(, @('Root', 'lab-tls-root.cer'))
+    # The pilot on the official basis has no synthetic signer, and so no use for its authorities.
+    if ($basis -ne 'official') { $trusted += @('CA', 'root.cer'), @('CA', 'intermediate.cer') }
+    foreach ($item in $trusted) {
         $file = "$lab/tls/$($item[1])"
         $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($file)
         # Written down before it is installed, so that an interrupted run can still remove it.
@@ -303,7 +306,7 @@ function Collect {
     New-Item -ItemType Directory -Path $out | Out-Null
 
     Compose cp (Resolve-Path -LiteralPath $Pdf).Path engine:/tmp/baixado.pdf
-    $report = & docker compose @composeFiles exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py verify --state /signport/engine-state --storage /signport/storage --pdf /tmp/baixado.pdf
+    $report = & docker compose @composeFiles exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py verify --state /signport/engine-state --storage /signport/storage --pdf /tmp/baixado.pdf --signer $state.signer
     $valid = $LASTEXITCODE -eq 0
     Write-Utf8 "$out\revalidacao.json" (($report -join "`n") + "`n")
 
@@ -312,11 +315,11 @@ function Collect {
     if (Test-Path (Join-Path $hostData 'host.log')) { Copy-Item (Join-Path $hostData 'host.log') "$out\host.log" }
     @(
         "sha $($state.sha)", "windows $([Environment]::OSVersion.Version)", "docker $(& docker version --format '{{.Server.Version}}')",
-        "signer_sha256 $($state.signer)", "pdf_sha256 $((Get-FileHash -Algorithm SHA256 -LiteralPath $Pdf).Hash.ToLowerInvariant())",
+        "signer_sha256 $(if ($state.basis -eq 'official') { 'withheld' } else { $state.signer })", "pdf_sha256 $((Get-FileHash -Algorithm SHA256 -LiteralPath $Pdf).Hash.ToLowerInvariant())",
         "collected $((Get-Date).ToUniversalTime().ToString('o'))", ''
     ) + (Compose images) | Set-Content -Encoding utf8 "$out\ambiente.txt"
     Copy-Item (Join-Path $PSScriptRoot 'etapas.md') "$out\etapas.md"
-    Write-Output "Revalidation by the Engine: $(if ($valid) { 'VALID (laboratory PKI)' } else { 'NOT VALID' })"
+    Write-Output "Revalidation by the Engine: $(if ($valid) { if ($state.basis -eq 'official') { 'VALID (official basis)' } else { 'VALID (laboratory PKI)' } } else { 'NOT VALID' })"
     Write-Output "Evidence: $out  (fill etapas.md; check the files before sharing them)"
     if (-not $valid) { throw 'The downloaded PDF did not validate.' }
 }

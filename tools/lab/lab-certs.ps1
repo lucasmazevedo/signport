@@ -2,7 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 # D5-LAB certificate handling, apart so that CI can run it on Windows. Everything is for the current user only, and
 # everything the laboratory creates carries OU=SIGNPORT-SYNTHETIC, which is how it is found again if a run is cut off.
-$LabMarker = '(^|, )OU=SIGNPORT-SYNTHETIC(,|$)'
+# The organizational unit SIGNPORT-SYNTHETIC in the encoded subject. The displayed text can be imitated by a name.
+function Test-LabMarker { param($Certificate)
+    $text = -join ([System.Text.Encoding]::ASCII.GetBytes('SIGNPORT-SYNTHETIC') | ForEach-Object { $_.ToString('X2') })
+    ([BitConverter]::ToString($Certificate.SubjectName.RawData) -replace '-', '') -match "060355040B(0C|13)12$text"
+}
 $LabKeyPrefix = 'signport-lab-'
 # A key whose name starts like this is asked from a legacy provider of type 1, as an imported A1 often is.
 $LabCapiPrefix = "${LabKeyPrefix}capi-"
@@ -62,7 +66,7 @@ function Open-LabStore { param([string]$Name)
 # Returns "Store/Thumbprint". Refuses a certificate without the marker.
 function Add-LabCertificate { param([string]$Store, [string]$Path)
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Path)
-    if ($cert.Subject -notmatch $LabMarker) { throw "Not a laboratory certificate: $Path" }
+    if (-not (Test-LabMarker $cert)) { throw "Not a laboratory certificate: $Path" }
     $opened = Open-LabStore $Store
     try { $opened.Add($cert) } finally { $opened.Close() }   # Windows asks to confirm a Root one
     "$Store/$($cert.Thumbprint)"
@@ -74,7 +78,7 @@ function Remove-LabCertificate { param([string]$Entry)
     try {
         foreach ($cert in @($store.Certificates | Where-Object { $_.Thumbprint -eq $thumbprint })) {
             # Whatever the record says, a certificate of the person is never removed.
-            if ($cert.Subject -notmatch $LabMarker) { throw "Not a laboratory certificate; kept: $Entry" }
+            if (-not (Test-LabMarker $cert)) { throw "Not a laboratory certificate; kept: $Entry" }
             $store.Remove($cert)
         }
     }
@@ -99,7 +103,7 @@ function New-LabKeyRequest { param([string]$KeyName)
 # Puts the issued certificate, joined to its key, into the personal store. Returns thumbprint and SHA-256.
 function Install-LabSigner { param([string]$Path, [string]$KeyName)
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Path)
-    if ($cert.Subject -notmatch $LabMarker) { throw "Not a laboratory certificate: $Path" }
+    if (-not (Test-LabMarker $cert)) { throw "Not a laboratory certificate: $Path" }
     if ($KeyName.StartsWith($LabCapiPrefix)) {
         Add-LabKeyInfo
         [SignPortLab.KeyInfo]::Write($cert.Handle, $KeyName, $LabCapiProvider, 1)
@@ -131,7 +135,7 @@ function Find-LabLeftovers {
     foreach ($name in 'Root', 'CA', 'My') {
         $store = Open-LabStore $name
         try {
-            foreach ($cert in @($store.Certificates | Where-Object { $_.Subject -match $LabMarker })) {
+            foreach ($cert in @($store.Certificates | Where-Object { Test-LabMarker $_ })) {
                 $keyName = $null
                 if ($cert.HasPrivateKey) { $keyName = [SignPortLab.KeyInfo]::Read($cert.Handle).Container }
                 # Other synthetic test hierarchies carry the marker too: in Root only a laboratory TLS authority,

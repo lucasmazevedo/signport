@@ -166,7 +166,38 @@ public sealed class PilotHostTests : IDisposable
     // ---- bounds
 
     private Bounds Bounds(Func<TrustSnapshot>? trust = null, Func<string?>? machine = null) =>
-        new(Session(), trust ?? (() => hub.Trust), machine ?? (() => Machine), clock);
+        new(Session(), trust ?? (() => hub.Trust), machine ?? (() => Machine), Stored, clock);
+
+    private static byte[]? Stored(string sha256) => sha256 == Certificate ? First.Certificate : null;
+
+    /// <summary>A certificate as a person's would be: everything right but the synthetic marker.</summary>
+    private static byte[] Unmarked(string subject = "CN=Pessoa de Teste, OU=Certificado A1")
+    {
+        using var key = RSA.Create(2048);
+        return new CertificateRequest(subject, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)).RawData;
+    }
+
+    [Fact]
+    public void A_real_certificate_is_refused_unless_it_is_the_authorized_one()
+    {
+        Assert.Matches("^([0-9a-f]{64})?$", PilotGate.AuthorizedRealCertificate);
+        Assert.True(PilotGate.Admits(First.Certificate));
+        byte[] real = Unmarked();
+        PilotSession session = Session() with { CertificateSha256 = Sha(real) };
+        Assert.False(new Bounds(session, () => hub.Trust, () => Machine, _ => real, clock).Allows(Sha(real)));
+        Assert.False(new Bounds(Session(), () => hub.Trust, () => Machine, _ => null, clock).Allows(Certificate));
+        Assert.False(new Bounds(Session(), () => hub.Trust, () => Machine, _ => [0x30, 0x00], clock).Allows(Certificate));
+        Assert.False(PilotGate.Admits(Unmarked("CN=\"x, OU=SIGNPORT-SYNTHETIC, y\"")));
+        Assert.False(PilotGate.Admits(Unmarked("OU=SIGNPORT-SYNTHETIC-NOT")));
+
+        using X509Certificate2 authorized = X509CertificateLoader.LoadCertificate(real);
+        using X509Certificate2 another = X509CertificateLoader.LoadCertificate(Unmarked());
+        Assert.False(PilotGate.Admits(authorized, ""));
+        Assert.True(PilotGate.Admits(authorized, PilotGate.Code(authorized)));
+        Assert.False(PilotGate.Admits(another, PilotGate.Code(authorized)));
+        Assert.False(PilotGate.Admits(authorized, Sha(real)));
+    }
 
     [Fact]
     public void Only_the_pinned_certificate_is_allowed()
@@ -241,7 +272,7 @@ public sealed class PilotHostTests : IDisposable
     }
 
     private string? Choose(Window window, PilotSession session) =>
-        new PinnedPrompt(new Bounds(session, () => hub.Trust, () => Machine, clock), window, clock)
+        new PinnedPrompt(new Bounds(session, () => hub.Trust, () => Machine, Stored, clock), window, clock)
             .Choose(
                 new SelectionRequest(default, "https://localhost:8443", "issuer", null, TimeSpan.FromMinutes(2), []),
                 TestContext.Current.CancellationToken);
@@ -516,7 +547,7 @@ public sealed class PilotHostTests : IDisposable
         var pipeline = new Pipeline();
         using var record = new MemoryStream();
         var signer = new PilotSigner(
-            new Bounds(session, () => hub.Trust, () => Machine, clock), session, () => hub.Trust, directory, pipeline,
+            new Bounds(session, () => hub.Trust, () => Machine, Stored, clock), session, () => hub.Trust, directory, pipeline,
             new HostLog(record), clock, VerificationPolicy.Default);
         return (signer.Execute("r", hub.Command(claims), TestContext.Current.CancellationToken), pipeline.Calls);
     }
@@ -580,7 +611,7 @@ public sealed class PilotHostTests : IDisposable
         foreach (string composed in (string[])[
             "SigningServices.Create(", "new WpfConsentPrompt(", "new WpfSelectionPrompt(", "new WpfTrustRemovalPrompt(",
             "new PilotSigner(", "new PinnedSelection(", "new PinnedPrompt(", "TrustProvisioner.CreateHandler", "inventory: InventoryAccess.Refused",
-            "\"SignPort-Pilot\""])
+            "\"SignPort-Pilot\"", "sha => catalog.Find(sha)?.Der"])
         {
             Assert.Contains(composed, host, StringComparison.Ordinal);
         }
@@ -593,6 +624,8 @@ public sealed class PilotHostTests : IDisposable
             Assert.DoesNotContain(replaced, host + restrictions, StringComparison.Ordinal);
         }
 
+        // The one line pilot.ps1 reads to know whether a real certificate may be used.
+        Assert.Contains("public static string AuthorizedRealCertificate => \"", restrictions, StringComparison.Ordinal);
         string script = File.ReadAllText(Path.Combine(folder, "register-pilot-host.ps1"));
         Assert.Contains("[ValidateRange(1, 4)][int]$Hours = 2", script, StringComparison.Ordinal);
         Assert.Contains("org.signport.pilot", script, StringComparison.Ordinal);

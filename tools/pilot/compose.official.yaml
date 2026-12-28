@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 # ADR-0025: the pilot's Engine on the official ICP-Brasil basis, which pilot_official.py must have provisioned in the
-# Engine's volume. pilot.ps1 uses it for "services" and "rehearse" with -Basis official; "start" refuses it. It has no laboratory profile, so no synthetic
+# Engine's volume. pilot.ps1 uses it for "services" and "rehearse" with -Basis official; "start" too, for the one authorized certificate. It has no laboratory profile, so no synthetic
 # certificate is accepted, and it fetches revocation data from the certification authorities. Used after compose.yaml.
 services:
   engine:

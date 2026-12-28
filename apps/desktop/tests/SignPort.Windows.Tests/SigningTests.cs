@@ -48,6 +48,41 @@ public sealed class SigningTests
         Assert.Equal((1u, ProviderRecord.Enhanced), synthetic.StoredProvider());
     }
 
+    /// <summary>
+    /// Which path signs. The store records a provider; the platform asks CNG for the key first, and only without an
+    /// answer the recorded CSP. What signs in <see cref="UserStoreSigningKeys"/> is the object this same call returns.
+    /// </summary>
+    [Theory]
+    [InlineData("cng", "Microsoft Software Key Storage Provider")]
+    [InlineData("capi", "Microsoft Enhanced RSA and AES Cryptographic Provider")]
+    [InlineData("capi-type-1", ProviderRecord.Enhanced)]
+    public void The_key_is_served_through_CNG_whatever_the_store_records(string kind, string provider)
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey synthetic = SyntheticKey.Of(kind);
+
+        using RSA key = synthetic.OpenFromStore();
+
+        RSACng cng = Assert.IsType<RSACng>(key);
+        Assert.Equal(provider, cng.Key.Provider?.Provider);
+    }
+
+    /// <summary>So a SHA-256 signature by such a key is evidence of the CNG path: its own CryptoAPI cannot make one.</summary>
+    [Fact]
+    public void The_type_1_provider_itself_refuses_SHA_256()
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey synthetic = SyntheticKey.CapiType1();
+        using RSACryptoServiceProvider key = synthetic.OpenRecordedCsp();
+
+#pragma warning disable CA5350 // A control: the provider answers and the key is there; only SHA-256 is refused.
+        Assert.NotEmpty(key.SignHash(SHA1.HashData(Digest), HashAlgorithmName.SHA1, RSASignaturePadding.Pkcs1));
+#pragma warning restore CA5350
+        CryptographicException refused = Assert.ThrowsAny<CryptographicException>(
+            () => key.SignHash(Digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        Assert.Equal(unchecked((int)0x80090008), refused.HResult); // NTE_BAD_ALGID
+    }
+
     /// <summary>The pipeline passes the consent window as the parent of a provider window.</summary>
     [Theory]
     [InlineData("cng")]

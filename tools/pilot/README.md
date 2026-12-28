@@ -54,14 +54,31 @@ provisiona um Engine descartável. Não usa certificado. Com os pins novos, só 
 31/12/2026 21:00 (America/Fortaleza), quando a LPA do ciclo seguinte passa a ser aceita. Nenhum comando mexe no relógio
 nem dispensa verificação.
 
-`-Basis official` provisiona a mesma base dentro do volume do piloto e troca o Engine para ela. Serve só ao `rehearse`
-e ao `services`, sem Windows: o Engine tem de ficar pronto e recusar um certificado sintético. O `start` recusa essa opção.
-A cadeia pública do certificado sai dos repositórios do Windows (`Export-Chain`), escolhida pelo identificador de chave.
-O piloto com certificado real **ainda não existe**: faltam a autorização e o passo que usa um certificado já instalado,
-no lugar do que o laboratório emite.
+`-Basis official` provisiona a mesma base dentro do volume do piloto e troca o Engine para ela. Sem certificado, serve só
+ao `rehearse` e ao `services`, sem Windows: o Engine tem de ficar pronto e recusar um certificado sintético.
+
+## Certificado já instalado (bloqueado)
+`.\pilot.ps1 start -Basis official -Hours 1` usa um certificado que já está no Windows. **Esta versão recusa qualquer um**, no
+script e no host: `PilotGate.AuthorizedRealCertificate` está vazio. Abrir a trava é escrever ali, num commit revisado e com a
+autorização do mantenedor para aquele uso, o código que `eligibility` mostra para o certificado. Só ele passa; qualquer
+outro continua recusado. O código não é a impressão digital nem o nome do titular, mas quem já tem o certificado (um PDF assinado basta) consegue confirmar que é ele. Depois do uso, a linha volta a
+vazia, e o `stop` já apagou o host compilado.
+
+O ensaio sintético já percorre esse caminho: depois de emitido, o certificado é procurado no Windows pela impressão digital
+e os emissores saem dos repositórios do Windows (`Export-Chain`), escolhidos pelo identificador de chave.
+
+- Uma sessão, um certificado, um documento. O Engine confere cadeia, política e revogação antes do `APROVAR`; sem resposta
+  de revogação, recusa. Depois de assinar, só publica um resultado `valid`.
+- A revogação é conferida ao abrir a sessão e de novo no PDF assinado. Entre as duas, no máximo uma hora: se o certificado
+  for revogado nesse intervalo, a chave é usada, mas nada é publicado.
+- O `collect` só aceita um PDF com uma única assinatura, a do certificado da sessão, e não grava a impressão digital dele.
+- O `stop` remove só o que o piloto criou. Um certificado sem a marca nunca é removido, e a limpeza confere se todos os que
+  havia antes continuam lá, com a mesma referência de chave.
+- O `stop` fecha o navegador do piloto pela pasta de perfil. Outro navegador aberto não é tocado. Pode ser repetido.
 
 ### Conferência do PDF no VALIDAR (para a assinatura real, depois de autorizada)
-Envie a cópia de `signport-pilot-preservado` em https://validar.iti.gov.br e anote situação da assinatura, política,
+Confira antes o SHA-256 do arquivo com o `.sha256` ao lado. Envie a cópia de `signport-pilot-preservado` em
+https://validar.iti.gov.br e anote situação da assinatura, política,
 cadeia e revogação. O envio entrega o documento e os dados do titular ao ITI: use só o PDF de teste.
 
 ## Limites

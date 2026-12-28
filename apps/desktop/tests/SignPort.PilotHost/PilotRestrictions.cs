@@ -81,8 +81,56 @@ internal sealed partial record PilotSession(
     private static partial Regex Sha256Hex();
 }
 
-/// <summary>The bounds of the session, asked again at every use.</summary>
-internal sealed class Bounds(PilotSession session, Func<TrustSnapshot> trust, Func<string?> machine, TimeProvider time)
+/// <summary>
+/// Closed while empty: only a certificate marked synthetic is offered, reviewed or used. Opening it for one real
+/// certificate, and for no other, is a reviewed change of this line to the code that "pilot.ps1 eligibility" prints for
+/// it, made with the maintainer's authorization for that use (ADR-0025). pilot.ps1 reads the line too.
+/// </summary>
+internal static class PilotGate
+{
+    public static string AuthorizedRealCertificate => "";
+
+    public static bool Admits(X509Certificate2 certificate) => Admits(certificate, AuthorizedRealCertificate);
+
+    public static bool Admits(X509Certificate2 certificate, string authorized) =>
+        IsSynthetic(certificate) || (authorized.Length != 0 && Code(certificate) == authorized);
+
+    /// <summary>Not the fingerprint, which would name the certificate in a public repository.</summary>
+    public static string Code(X509Certificate2 certificate) => Convert.ToHexStringLower(SHA256.HashData(
+        Encoding.ASCII.GetBytes("signport-pilot:" + Convert.ToHexStringLower(SHA256.HashData(certificate.RawData)))));
+
+    public static bool Admits(byte[]? der)
+    {
+        if (der is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(der);
+            return Admits(certificate);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>By the decoded attribute, not by the text of the name, where a holder's name could imitate it.</summary>
+    public static bool IsSynthetic(X509Certificate2 certificate) =>
+        certificate.SubjectName.EnumerateRelativeDistinguishedNames().Any(
+            part => !part.HasMultipleElements
+                && part.GetSingleElementType().Value == OrganizationalUnit
+                && part.GetSingleElementValue() == Marker);
+
+    private const string OrganizationalUnit = "2.5.4.11";
+    private const string Marker = "SIGNPORT-SYNTHETIC";
+}
+
+/// <summary>The bounds of the session, asked again at every use. <c>certificate</c> gives the DER in the store.</summary>
+internal sealed class Bounds(
+    PilotSession session, Func<TrustSnapshot> trust, Func<string?> machine, Func<string, byte[]?> certificate, TimeProvider time)
 {
     private readonly long started = time.GetTimestamp();
     private readonly TimeSpan left = session.ExpiresAt - time.GetUtcNow();
@@ -94,7 +142,8 @@ internal sealed class Bounds(PilotSession session, Func<TrustSnapshot> trust, Fu
         // The wall clock may be turned back; the time already spent in this process may not.
         DateTimeOffset now = time.GetUtcNow();
         if (certificateSha256 != session.CertificateSha256 || now >= session.ExpiresAt || now < session.CreatedAt - PilotSession.Skew
-            || time.GetElapsedTime(started) >= left || machine() != session.Machine)
+            || time.GetElapsedTime(started) >= left || machine() != session.Machine
+            || !PilotGate.Admits(certificate(certificateSha256)))
         {
             return false;
         }
@@ -218,12 +267,13 @@ internal static partial class PreparationBinding
     public static PreparationReview? Review(
         byte[] prepared, byte[] signedAttributes, string documentSha256, X509Certificate2 certificate)
     {
-        if (Covered(prepared) is not { } gap
+        if (!PilotGate.Admits(certificate)
+            || Covered(prepared) is not { } gap
             || Read(signedAttributes) is not { } attributes
             || attributes.CertificateSha256 != Sha(certificate.RawData)
             || !attributes.Issuer.AsSpan().SequenceEqual(certificate.IssuerName.RawData)
             || !attributes.Serial.AsSpan().SequenceEqual(certificate.SerialNumberBytes.Span)
-            || attributes.Policy.Oid == SyntheticPolicyOid && !Marked().IsMatch(certificate.Subject)
+            || attributes.Policy.Oid == SyntheticPolicyOid && !PilotGate.IsSynthetic(certificate)
             || DocumentLength(prepared.AsSpan(0, gap.Start), documentSha256) is not { } length
             || Increment(prepared, length) is not { } increment)
         {
@@ -576,9 +626,6 @@ internal static partial class PreparationBinding
 
     [GeneratedRegex(@"/([^\s/<>\[\]()]*)")]
     private static partial Regex Name();
-
-    [GeneratedRegex(@"(^|, )OU=SIGNPORT-SYNTHETIC(,|$)")]
-    private static partial Regex Marked();
 }
 
 /// <summary>
