@@ -4,8 +4,11 @@
 # D5-LAB (tools/lab) on disposable GitHub-hosted runners, synthetic data only. Linux: the services come up, answer
 # over HTTPS with the laboratory certificate, create the accounts and are removed. Windows: the scripts parse and the
 # certificate handling works and leaves nothing behind. Neither runs the browser journey, which needs a person.
+# By hand, on a branch: what the Engine says today of the pinned official ICP-Brasil basis, without any certificate but a
+# synthetic one, which it has to refuse.
 name: Laboratory verification
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - ".github/workflows/lab-verify.yml"
@@ -15,9 +18,25 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: lab-verify-${{ github.event.pull_request.number }}
+  group: lab-verify-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  official-basis:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The Engine accepts the pinned basis at this moment
+        shell: pwsh
+        run: ./tools/pilot/pilot.ps1 basis
+      - name: The pilot services run on it and refuse a synthetic certificate
+        shell: pwsh
+        run: |
+          try { ./tools/pilot/pilot.ps1 rehearse -Basis official }
+          finally { ./tools/pilot/pilot.ps1 stop }
   services:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04

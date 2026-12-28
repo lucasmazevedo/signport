@@ -55,7 +55,9 @@ provisiona um Engine descartável. Não usa certificado. Com os pins novos, só 
 nem dispensa verificação.
 
 `-Basis official` provisiona a mesma base dentro do volume do piloto e troca o Engine para ela. Sem certificado, serve só
-ao `rehearse` e ao `services`, sem Windows: o Engine tem de ficar pronto e recusar um certificado sintético.
+ao `rehearse` e ao `services`, sem Windows: o Engine tem de ficar pronto e recusar um certificado sintético. A CI roda os dois
+passos à mão, num ramo que tenha os pins vigentes: *Laboratory verification*, "Run workflow". O botão só existe depois que esse disparo
+estiver em `main`.
 
 ## Certificado já instalado (bloqueado)
 `.\pilot.ps1 start -Basis official -Hours 1` usa um certificado que já está no Windows. **Esta versão recusa qualquer um**, no

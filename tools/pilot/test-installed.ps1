@@ -9,7 +9,8 @@ function Assert { param([bool]$condition, [string]$what) if (-not $condition) { 
 function Refusal { param([scriptblock]$of) try { $null = & $of; '' } catch { "$_" } }
 function Sha { param($cert) Get-Sha256 $cert.RawData }
 
-$lab = Join-Path $env:RUNNER_TEMP 'pilot-installed-test'
+# One folder per run: the two PowerShells run this one after the other.
+$lab = Join-Path $env:RUNNER_TEMP "pilot-installed-test-$PID"
 $stateFile = Join-Path $lab 'state.json'
 $register = Join-Path $lab 'none.ps1'
 $inventory = Join-Path $lab 'inventario.txt'
@@ -113,6 +114,35 @@ try {
     Assert (& $there) 'a record that names it by mistake does not remove it'
     [System.IO.File]::Delete($stateFile); [System.IO.File]::Delete($inventory)
 
+    # What a run cut off leaves, not the cut itself. The name of the key is recorded before the key is made, so three moments: only the key, the
+    # certificate already in Windows and not recorded, and a record cut in the middle.
+    foreach ($prefix in $LabKeyPrefix, $LabCapiPrefix) {
+        foreach ($moment in 'after the key', 'after the certificate') {
+            Session
+            Issue-LabSigner
+            $state = Load-State
+            $signerEntry = "Cert:\CurrentUser\My\$($state.signerThumbprint)"
+            if ($moment -eq 'after the key') { Remove-LabCertificate "My/$($state.signerThumbprint)" }
+            Assert ((Test-LabKey $state.keyName) -and (Test-Path $signerEntry) -eq ($moment -eq 'after the certificate')) "$prefix cut off ${moment}: that is what is there"
+            Save-State @{ started = 'x'; keyName = $state.keyName }
+            $said = @(Stop-Pilot) -join "`n"
+            Assert (-not (Test-Path $signerEntry) -and -not (Test-LabKey $state.keyName)) "$prefix cut off $moment, nothing synthetic is left"
+            Assert ($said -match 'VERIFIED: every certificate that was in Windows' -and (& $there)) "$prefix cut off $moment, the certificate of the person stays"
+        }
+    }
+    $prefix = $LabKeyPrefix
+    Session
+    Issue-LabSigner
+    $state = Load-State
+    Write-Utf8 $stateFile '{ "started": "x", "keyNa'
+    $said = @(try { Stop-Pilot } catch { "$_" }) -join "`n"
+    Assert ($said -match 'LEFT: file .*state\.json\.unreadable' -and $said -match 'Cleanup incomplete' -and (& $there)) 'a record cut in the middle is reported, never taken for a clean end'
+    $found = @(Find-LabLeftovers | Where-Object { $_.KeyName -eq $state.keyName })
+    Assert ($found.Count -eq 1 -and $found[0].Entry -eq "My/$($state.signerThumbprint)") 'and recovery finds what it installed'
+    Remove-LabCertificate $found[0].Entry
+    Remove-LabKey $state.keyName
+    [System.IO.File]::Delete("$stateFile.unreadable"); if (Test-Path $inventory) { [System.IO.File]::Delete($inventory) }
+
     # One that disappears is reported until it is explained, however many times.
     Session
     Remove-Item "Cert:\CurrentUser\My\$($imitation.Thumbprint)" -DeleteKey
@@ -125,6 +155,7 @@ try {
     Session
     $said = @(try { Stop-Pilot } catch { "$_" }) -join "`n"
     Assert ($said -match 'LEFT: browser of the pilot' -and -not (Test-Path $stateFile)) 'a browser that cannot be checked does not stop the rest of the cleanup'
+    [System.IO.File]::Delete($inventory)
     Set-Item function:Get-PilotBrowser $browsers
 
     # Two browsers: the pilot's own profile, and another one standing for the person's.
@@ -137,11 +168,13 @@ try {
     for ($i = 0; $i -lt 40 -and -not (Test-Path "$others\DevToolsActivePort") -or -not @(Get-PilotBrowser); $i++) { if ($i -gt 60) { break }; Start-Sleep -Milliseconds 500 }
     $personalBrowser = { @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($others) }) }
     Assert (@(Get-PilotBrowser).Count -gt 0) 'the browser of the pilot is found'
-    $kept = @(& $personalBrowser | ForEach-Object { $_.ProcessId })
-    Assert ($kept.Count -gt 0) 'and so is the other one'
+    # The browser itself, not its helpers (--type=...), which start and end on their own.
+    $kept = @(& $personalBrowser | Where-Object { $_.CommandLine -notmatch '\s--type=' })
+    Assert ($kept.Count -eq 1) 'and so is the other one'
     Stop-PilotBrowser
     Assert (@(Get-PilotBrowser).Count -eq 0) 'the browser of the pilot is closed'
-    Assert (-not @($kept | Where-Object { -not (Get-Process -Id $_ -ErrorAction SilentlyContinue) })) 'the other browser is untouched'
+    $still = @(& $personalBrowser | Where-Object { $_.ProcessId -eq $kept[0].ProcessId -and $_.CreationDate -eq $kept[0].CreationDate })
+    Assert ($still.Count -eq 1) 'the other browser is untouched'
     Stop-PilotBrowser
     & $personalBrowser | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Assert (& $there) 'the certificate of the person is there at the end'
