@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using SignPort.Cryptography;
@@ -69,6 +70,45 @@ internal sealed class SyntheticKey : IDisposable
         });
     }
 
+    /// <summary>
+    /// What an imported A1 often is: the certificate names "Microsoft Enhanced Cryptographic Provider v1.0", of
+    /// type 1 (PROV_RSA_FULL), whose own CryptoAPI has no SHA-256. The key is in the user's RSA containers, which
+    /// the Microsoft providers share, and only the certificate's record says which provider to ask.
+    /// </summary>
+    public static SyntheticKey CapiType1()
+    {
+        string container = $"signport-test-{Guid.NewGuid():N}";
+        CspParameters Parameters(CspProviderFlags flags) => new(24, null, container)
+        {
+            KeyNumber = (int)KeyNumber.Exchange,
+            Flags = flags,
+        };
+        using var rsa = new RSACryptoServiceProvider(2048, Parameters(CspProviderFlags.UseNonExportableKey)) { PersistKeyInCsp = true };
+        using X509Certificate2 signed = SelfSigned(rsa);
+        X509Certificate2 certificate = X509CertificateLoader.LoadCertificate(signed.RawData);
+        ProviderRecord.Set(certificate, container, ProviderRecord.Enhanced, type: 1);
+        return new SyntheticKey(certificate, () =>
+        {
+            using var existing = new RSACryptoServiceProvider(Parameters(CspProviderFlags.UseExistingKey)) { PersistKeyInCsp = false };
+        });
+    }
+
+    public static SyntheticKey Of(string provider) => provider switch
+    {
+        "cng" => Cng(),
+        "capi" => Capi(),
+        "capi-type-1" => CapiType1(),
+        _ => throw new ArgumentOutOfRangeException(nameof(provider)),
+    };
+
+    /// <summary>What the store says of the key's provider, read from the store and not from this object.</summary>
+    public (uint Type, string Provider) StoredProvider()
+    {
+        using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+        store.Open(OpenFlags.ReadOnly);
+        return ProviderRecord.Get(store.Certificates.Single(c => c.RawData.AsSpan().SequenceEqual(certificate.RawData)));
+    }
+
     /// <summary>The certificate stays in the store while its key is gone, as with an absent device.</summary>
     public void DeleteKey()
     {
@@ -100,5 +140,80 @@ internal sealed class SyntheticKey : IDisposable
             "CN=SIGNPORT SINTETICO:00000000000", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         DateTimeOffset now = DateTimeOffset.UtcNow;
         return request.CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
+    }
+}
+
+/// <summary>CERT_KEY_PROV_INFO_PROP_ID of a certificate: which provider Windows asks for its key.</summary>
+internal static class ProviderRecord
+{
+    public const string Enhanced = "Microsoft Enhanced Cryptographic Provider v1.0";
+    private const uint KeyProviderInfo = 2;
+
+    public static void Set(X509Certificate2 certificate, string container, string provider, uint type)
+    {
+        nint containerName = Marshal.StringToHGlobalUni(container);
+        nint providerName = Marshal.StringToHGlobalUni(provider);
+        try
+        {
+            var info = new Info { Container = containerName, Provider = providerName, Type = type, KeySpec = (uint)KeyNumber.Exchange };
+            if (!CertSetCertificateContextProperty(certificate.Handle, KeyProviderInfo, 0, in info))
+            {
+                throw new CryptographicException(Marshal.GetLastPInvokeError());
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(containerName);
+            Marshal.FreeHGlobal(providerName);
+        }
+    }
+
+    public static (uint Type, string Provider) Get(X509Certificate2 certificate)
+    {
+        uint size = 0;
+        if (!CertGetCertificateContextProperty(certificate.Handle, KeyProviderInfo, 0, ref size))
+        {
+            throw new CryptographicException(Marshal.GetLastPInvokeError());
+        }
+
+        nint data = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            if (!CertGetCertificateContextProperty(certificate.Handle, KeyProviderInfo, data, ref size))
+            {
+                throw new CryptographicException(Marshal.GetLastPInvokeError());
+            }
+
+            Info info = Marshal.PtrToStructure<Info>(data);
+            return (info.Type, Marshal.PtrToStringUni(info.Provider)!);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(data);
+        }
+    }
+
+#pragma warning disable SYSLIB1054 // The generated marshalling needs unsafe code, which this project does not allow.
+    [DllImport("crypt32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CertSetCertificateContextProperty(nint context, uint property, uint flags, in Info data);
+
+    [DllImport("crypt32.dll", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CertGetCertificateContextProperty(nint context, uint property, nint data, ref uint size);
+#pragma warning restore SYSLIB1054
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Info
+    {
+        public nint Container;
+        public nint Provider;
+        public uint Type;
+        public uint Flags;
+        public uint ParameterCount;
+        public nint Parameters;
+        public uint KeySpec;
     }
 }

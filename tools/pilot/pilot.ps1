@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 # The pilot of ADR-0025 on Windows 11, synthetic data only. See README.md. Nothing here uses a real certificate.
-#   .\pilot.ps1 eligibility | start [-Hours 1..4] | status | collect [-File PDF] | stop
+#   .\pilot.ps1 eligibility | start [-Hours 1..4] [-SignerKey cng|capi] | status | collect [-File PDF] | stop
+#   -SignerKey capi: the synthetic signer's key is asked from the legacy provider of type 1, as an imported A1 often is.
 #   .\pilot.ps1 basis        can the official ICP-Brasil basis be provisioned today? No certificate, nothing kept.
 #   "services" and "rehearse" are the parts that also run without Windows, for CI.
 param(
@@ -9,7 +10,8 @@ param(
     [ValidateSet('eligibility', 'start', 'status', 'collect', 'stop', 'basis', 'services', 'rehearse')]
     [string]$Action,
     [string]$File,
-    [ValidateRange(1, 4)][int]$Hours = 2
+    [ValidateRange(1, 4)][int]$Hours = 2,
+    [ValidateSet('cng', 'capi')][string]$SignerKey = 'cng'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\lab\lab.ps1') functions
@@ -36,25 +38,7 @@ $preserved = Join-Path $userHome 'signport-pilot-preservado'
 
 function Eligibility {
     if (-not $onWindows) { throw 'eligibility is for Windows.' }
-    if (-not ('SignPortPilot.KeyInfo' -as [type])) {
-        Add-Type -Namespace SignPortPilot -Name KeyInfo -MemberDefinition @'
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-public struct Info { public string Container; public string Provider; public uint Type; public uint Flags; public uint Count; public System.IntPtr Params; public uint KeySpec; }
-[System.Runtime.InteropServices.DllImport("crypt32.dll", SetLastError = true)]
-private static extern bool CertGetCertificateContextProperty(System.IntPtr context, uint property, System.IntPtr data, ref uint size);
-// CERT_KEY_PROV_INFO_PROP_ID: what the store recorded about the key. The provider and its key are not touched.
-public static string Describe(System.IntPtr context) {
-    uint size = 0;
-    if (!CertGetCertificateContextProperty(context, 2, System.IntPtr.Zero, ref size)) return "not recorded";
-    System.IntPtr data = System.Runtime.InteropServices.Marshal.AllocHGlobal((int)size);
-    try {
-        if (!CertGetCertificateContextProperty(context, 2, data, ref size)) return "not recorded";
-        Info info = (Info)System.Runtime.InteropServices.Marshal.PtrToStructure(data, typeof(Info));
-        return (info.Type == 0 ? "CNG, " : "CAPI type " + info.Type + ", ") + info.Provider;
-    } finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(data); }
-}
-'@
-    }
+    Add-LabKeyInfo
     $issuers = foreach ($name in 'CA', 'Root') {
         foreach ($location in 'CurrentUser', 'LocalMachine') { Get-ChildItem "Cert:\$location\$name" }
     }
@@ -79,7 +63,9 @@ public static string Describe(System.IntPtr context) {
         $selfSigned = $cert.Subject -eq $cert.Issuer
         Write-Output "  issuer      $(if ($selfSigned) { 'self-signed (name withheld)' } else { $cert.GetNameInfo('SimpleName', $true) })"
         Write-Output "  valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))$(if ($expired) { '  EXPIRED' })"
-        $provider = [SignPortPilot.KeyInfo]::Describe($cert.Handle)
+        $recorded = [SignPortLab.KeyInfo]::Read($cert.Handle)
+        $provider = if (-not $recorded.Provider) { 'not recorded' }
+            else { "$(if ($recorded.Type) { "CAPI type $($recorded.Type)" } else { 'CNG' }), $($recorded.Provider)" }
         Write-Output "  key         $key; $provider"
         Write-Output "  usage       $($usage -join ', ')"
         Write-Output "  chain       $($path.Count) issuer(s) found, $(if ($selfSigned) { 'none' } elseif ($complete) { "root $($current.GetNameInfo('SimpleName', $false))" } else { 'root NOT found' })"
@@ -281,7 +267,8 @@ function Stop-Pilot {
             $store, $thumbprint = $entry -split '/'
             if (Test-Path "Cert:\CurrentUser\$store\$thumbprint") { $left += "certificate $entry" }
         }
-        if ($keyName -and [System.Security.Cryptography.CngKey]::Exists($keyName)) { $left += "synthetic signer key $keyName" }
+        try { if ($keyName -and (Test-LabKey $keyName)) { $left += "synthetic signer key $keyName" } }
+        catch { $left += "synthetic signer key $keyName (could not be checked)" }
     }
     if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete.' }
     Write-Output 'VERIFIED: registration, session, trust, binding evidence, containers, volumes and pilot files are gone.'

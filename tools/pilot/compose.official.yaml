@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+# ADR-0025, prepared and not reachable from pilot.ps1: the pilot's Engine on the official ICP-Brasil basis, which
+# pilot_official.py must have provisioned in the Engine's volume. It has no laboratory profile, so no synthetic
+# certificate is accepted, and it fetches revocation data from the certification authorities. Used after compose.yaml.
+services:
+  engine:
+    command:
+      - sh
+      - -c
+      - >-
+        pip install -q --root-user-action=ignore uv==0.13.10 && uv sync --locked -q &&
+        exec /venv/bin/python /src/tools/pilot/pilot_engine.py --state /signport/engine-state
+        --storage /signport/storage --port 8080 --official-basis /signport/engine-state/official
+        --sample-pdf /out/documento-sintetico.pdf > /dev/null

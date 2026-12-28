@@ -95,6 +95,9 @@ jobs:
       - name: Certificate handling, and nothing left
         shell: powershell
         run: ./tools/lab/test-certs.ps1
+      - name: Certificate handling, and nothing left (PowerShell 7)
+        shell: pwsh
+        run: ./tools/lab/test-certs.ps1
       - name: Pilot eligibility reads public data only, under Windows PowerShell 5.1
         shell: powershell
         run: |

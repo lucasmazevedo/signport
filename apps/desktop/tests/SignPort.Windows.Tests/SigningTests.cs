@@ -25,10 +25,11 @@ public sealed class SigningTests
     [Theory]
     [InlineData("cng")]
     [InlineData("capi")]
+    [InlineData("capi-type-1")]
     public void A_software_key_signs_the_digest_as_given(string provider)
     {
         SyntheticKey.RequireUserStore();
-        using SyntheticKey synthetic = provider == "cng" ? SyntheticKey.Cng() : SyntheticKey.Capi();
+        using SyntheticKey synthetic = SyntheticKey.Of(provider);
 
         using ISigningKey key = new UserStoreSigningKeys().Open(synthetic.Sha256, parentWindow: 0);
         byte[] signature = key.SignHash(Digest);
@@ -37,14 +38,25 @@ public sealed class SigningTests
         Assert.False(synthetic.Verifies(SHA256.HashData(Digest), signature));
     }
 
+    /// <summary>Otherwise the cases above would say "type 1" and test something else.</summary>
+    [Fact]
+    public void The_type_1_key_is_recorded_as_an_imported_A1_is()
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey synthetic = SyntheticKey.CapiType1();
+
+        Assert.Equal((1u, ProviderRecord.Enhanced), synthetic.StoredProvider());
+    }
+
     /// <summary>The pipeline passes the consent window as the parent of a provider window.</summary>
     [Theory]
     [InlineData("cng")]
     [InlineData("capi")]
+    [InlineData("capi-type-1")]
     public void A_key_opened_with_a_parent_window_still_signs(string provider)
     {
         SyntheticKey.RequireUserStore();
-        using SyntheticKey synthetic = provider == "cng" ? SyntheticKey.Cng() : SyntheticKey.Capi();
+        using SyntheticKey synthetic = SyntheticKey.Of(provider);
         byte[]? signature = null;
         var window = new Thread(() =>
         {
@@ -94,10 +106,11 @@ public sealed class SigningTests
     [Theory]
     [InlineData("cng")]
     [InlineData("capi")]
+    [InlineData("capi-type-1")]
     public void Provider_use_leaves_the_pipe_to_frames(string provider)
     {
         SyntheticKey.RequireUserStore();
-        using SyntheticKey synthetic = provider == "cng" ? SyntheticKey.Cng() : SyntheticKey.Capi();
+        using SyntheticKey synthetic = SyntheticKey.Of(provider);
 
         var (exit, output, error) = TestData.RunTestHost(TestData.Framed(TestData.Request("getVersion")), "provider", synthetic.Sha256);
 

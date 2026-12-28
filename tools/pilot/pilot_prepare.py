@@ -3,8 +3,9 @@
 """One preparation of the test document by the running pilot Engine, to be read before a session exists.
 
 It asks the Engine exactly what the Hub asks, with a certificate only: no key is used and nothing is signed.
-The exported PDF and signed attributes are copied to ``--out``; the preparation is then cancelled and its files
-removed.
+The certificate must be valid under the basis the Engine is running on, or there is nothing to approve:
+preparing does not look at that, and the refusal would otherwise come only after the signature. The exported
+PDF and signed attributes are copied to ``--out``; the preparation is then cancelled and its files removed.
 """
 
 import argparse
@@ -34,14 +35,39 @@ def call(
         return json.load(reply)
 
 
+def refuse_unless_valid(port: int, token: str, certificate: str, chain: list[str]) -> None:
+    report = call(
+        port,
+        token,
+        "POST",
+        "/v1/certificates/validate",
+        {"certificate_der_b64": certificate, "chain_der_b64": chain},
+    )
+    if report["decision"] != "valid":
+        # Names of checks and their status only: nothing that identifies the holder.
+        checks = ", ".join(f"{name} {check['status']}" for name, check in sorted(report["checks"].items()))
+        raise SystemExit(f"pilot_prepare: the certificate is {report['decision']} for this Engine ({checks})")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     for name in ("--state", "--storage", "--evidence", "--certificate", "--document", "--out"):
         parser.add_argument(name, type=Path, required=True)
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument(
+        "--chain",
+        type=Path,
+        nargs="+",
+        help="issuers of the certificate, DER, nearest first; without it, those of the laboratory",
+    )
     args = parser.parse_args()
 
     instance = json.loads((args.state / "instance.json").read_text())
+    chain = instance["chain_der_b64"]
+    if args.chain:
+        chain = [base64.b64encode(issuer.read_bytes()).decode() for issuer in args.chain]
+    certificate = base64.b64encode(args.certificate.read_bytes()).decode()
+    refuse_unless_valid(args.port, instance["token"], certificate, chain)
     document = args.document.read_bytes()
     ref = f"originals/{uuid.uuid4()}/{uuid.uuid4()}.pdf"
     stored = args.storage / ref
@@ -58,8 +84,8 @@ def main() -> int:
                 "document_version_id": str(uuid.uuid4()),
                 "storage_ref": ref,
                 "document_sha256": hashlib.sha256(document).hexdigest(),
-                "certificate_der_b64": base64.b64encode(args.certificate.read_bytes()).decode(),
-                "chain_der_b64": instance["chain_der_b64"],
+                "certificate_der_b64": certificate,
+                "chain_der_b64": chain,
                 "policy": "icpbr-pades-rb",
                 "digest_algorithm": "SHA-256",
                 "signature_algorithm": "RSA_PKCS1_V1_5",

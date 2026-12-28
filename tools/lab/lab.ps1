@@ -176,7 +176,7 @@ function Desktop-Host {
 function Issue-Signer {
     $state = Load-State
     # The signer key is created here, not exportable, and never leaves this computer.
-    $state.keyName = "$LabKeyPrefix$([guid]::NewGuid().ToString('N'))"
+    $state.keyName = "$(if ($signerKey -eq 'capi') { $LabCapiPrefix } else { $LabKeyPrefix })$([guid]::NewGuid().ToString('N'))"
     Save-State $state
     Write-Utf8 "$lab/tls/signer.csr" (New-LabKeyRequest $state.keyName)
     Compose cp "$lab/tls/signer.csr" engine:/tmp/signer.csr

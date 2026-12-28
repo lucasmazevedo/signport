@@ -24,6 +24,12 @@ Set-ExecutionPolicy -Scope Process Bypass
 3. Na janela do navegador que abre (perfil descartável): `chrome://extensions`, modo de desenvolvedor, "Carregar sem
    compactação", a pasta `...-dev` indicada; nas opções da extensão, adicione a origem `https://localhost`.
 
+## Chave CNG ou CAPI
+Um A1 importado costuma ficar num provedor CAPI legado, o "Microsoft Enhanced Cryptographic Provider v1.0" (tipo 1), que
+sozinho não faz SHA-256. O Desktop não o usa assim: pede a chave ao Windows, que atende pelo CNG. Para ensaiar esse
+caminho com certificado sintético: `.\pilot.ps1 start -SignerKey capi`. Sem a opção, a chave sintética é CNG. Nenhuma das
+duas toca nos seus certificados.
+
 ## Jornada
 Entre como `remetente@signport.test`, envie `%USERPROFILE%\signport-pilot\documentos\documento-sintetico.pdf`, peça a
 assinatura de `signatario@signport.test`, entre como signatário pelo convite (http://127.0.0.1:8025), selecione o
