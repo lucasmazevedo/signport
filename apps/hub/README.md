@@ -3,7 +3,7 @@
 Hub da fase P1.5 (ADR-0013). Estado: bootstrap (A1), núcleo criptográfico (A3a), identidade da instalação com keyring (A2a) persistência de domínio (A2b) e o cliente do Engine (A4a) e despacho durável de `StartAttempt` (A4b), aceitos após o CI pós-merge da PR #55 do plano `docs/plans/P1.5-authorization-foundation.md`. Sem autenticação: `GET /.well-known/jwks.json` e `GET /api/v1/instance`; as demais rotas (App, Console, API pública e assinaturas) estão descritas nas seções próprias. Os endpoints de autorização (emissão, consumo e revogação) estão descritos nas seções A5 e A6a; produção continua proibida. Licença: `AGPL-3.0-or-later`. Consulte AGENTS.md e SPEC.md na raiz.
 
 ## Runtime
-Tudo roda na imagem derivada revisada (`docker/Dockerfile`: PHP 8.4.28, OpenSSL 3.5.9, `linux/amd64`, por digest de plataforma), com PostgreSQL 18.7. O PHP do host não é usado. A aceitação das imagens base (sem assinatura do publisher) vale somente para desenvolvimento e CI pré-alpha (M-A06).
+Tudo roda na imagem derivada revisada (`docker/Dockerfile`: PHP 8.4.29, OpenSSL 3.5.10, `linux/amd64`, por digest de plataforma), com PostgreSQL 18.7. O PHP do host não é usado. A aceitação das imagens base (sem assinatura do publisher) vale somente para desenvolvimento e CI pré-alpha (M-A06).
 
 ```sh
 docker build --platform linux/amd64 -t signport-hub-runtime:a1 apps/hub/docker
