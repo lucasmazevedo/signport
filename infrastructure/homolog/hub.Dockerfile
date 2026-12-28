@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+# Hub images of the remote homologation: targets "hub" (PHP-FPM, also the worker) and "web" (static files and FastCGI).
+# Context: `git archive` of one commit. Named context "composer": the phar authenticated by tools/ci/verify-composer.sh.
+ARG PHP_FPM_BASE
+ARG NODE_BASE
+ARG NGINX_BASE
+
+FROM ${NODE_BASE} AS front
+WORKDIR /app
+COPY apps/hub apps/hub
+COPY packages packages
+COPY LICENSES LICENSES
+RUN cd apps/hub && corepack enable && pnpm install --frozen-lockfile && pnpm run build
+
+FROM ${PHP_FPM_BASE} AS runtime
+# The snapshot fixes every Debian version (see apps/hub/docker/Dockerfile for the signature and expiry reasoning).
+# It is newer than that one because this base image is.
+ARG DEBIAN_SNAPSHOT=20261220T000000Z
+RUN printf 'Types: deb\nURIs: https://snapshot.debian.org/archive/debian/%s\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\nCheck-Valid-Until: no\n\nTypes: deb\nURIs: https://snapshot.debian.org/archive/debian-security/%s\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\nCheck-Valid-Until: no\n' "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends libpq5 libicu76 libpq-dev libicu-dev \
+ && docker-php-ext-install -j"$(nproc)" pdo_pgsql intl \
+ && apt-mark manual libpq5 libicu76 \
+ && apt-get purge -y --auto-remove libpq-dev libicu-dev \
+ && rm -rf /var/lib/apt/lists/*
+# The same settings as the reviewed Hub runtime.
+RUN printf 'serialize_precision=-1\nexpose_php=Off\npost_max_size=128K\nfile_uploads=Off\ndisplay_errors=Off\ndisplay_startup_errors=Off\nhtml_errors=Off\nlog_errors=On\n' > /usr/local/etc/php/conf.d/zz-signport.ini
+# FastCGI has no authentication: whoever reaches it runs PHP as the Hub. A Unix socket shared with "web" only, no port.
+RUN printf '[www]\nlisten = /run/signport-fpm/hub.sock\nlisten.mode = 0666\npm = dynamic\npm.max_children = 12\npm.start_servers = 3\npm.min_spare_servers = 2\npm.max_spare_servers = 4\npm.max_requests = 500\nrequest_terminate_timeout = 150s\n' > /usr/local/etc/php-fpm.d/zzz-signport.conf \
+ && install -d -o www-data -g www-data -m 755 /run/signport-fpm
+
+FROM runtime AS dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY apps/hub apps/hub
+COPY packages packages
+COPY LICENSES LICENSES
+COPY --from=composer composer.phar /opt/composer/composer.phar
+RUN cd apps/hub && COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_PHAR=/opt/composer/composer.phar sh tools/install-dependencies.sh && rm -rf tests docker
+
+FROM runtime AS hub
+COPY --from=dependencies /app /app
+COPY --from=front /app/apps/hub/public/build /app/apps/hub/public/build
+COPY infrastructure/homolog/init-hub.sh /usr/local/bin/signport-init
+WORKDIR /app/apps/hub
+RUN chown -R www-data:www-data storage bootstrap/cache \
+ && install -d -o www-data -g www-data -m 750 /signport /signport/storage /signport/signed
+USER www-data
+
+FROM ${NGINX_BASE} AS web
+COPY infrastructure/homolog/web.conf /etc/nginx/conf.d/default.conf
+COPY infrastructure/homolog/web-php.conf /etc/nginx/signport-php.conf
+COPY --from=front /app/apps/hub/public /app/apps/hub/public

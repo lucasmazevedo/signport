@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+#
+# Images of the remote homologation (ADR-0026, proposed): build, start once with generated secrets, scan. Nothing is
+# published, no secret is used and nothing is deployed. Publishing is a separate change, to be authorized.
+name: Homologation images
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/homolog-images.yml"
+      - "infrastructure/homolog/**"
+permissions:
+  contents: read
+concurrency:
+  group: homolog-images-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Authenticated Composer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/ci/verify-composer.sh "$RUNNER_TEMP/composer"
+      - name: Build
+        run: bash infrastructure/homolog/build.sh "$RUNNER_TEMP/composer"
+      - name: Start and check
+        run: bash infrastructure/homolog/smoke.sh
+      - name: No secret in the images
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          for name in hub web engine; do
+            docker history --no-trunc --format '{{.CreatedBy}}' "signport-$name:$sha" > history.txt
+            if grep -iE 'token=|password=|secret=|BEGIN [A-Z ]*PRIVATE KEY' history.txt; then exit 1; fi
+            found=$(docker run --rm --network none --user 0 --entrypoint sh "signport-$name:$sha" -c \
+              'find / -xdev \( -path /proc -o -path /sys -o -path /etc/ssl -o -path "*/vendor" -o -path "*/site-packages" \) -prune -o \( -name .env -o -name "*.key" -o -name "*.pfx" -o -name "*.p12" \) -print')
+            [[ -z $found ]] || { echo "$name: $found"; exit 1; }
+          done
+      - name: Known vulnerabilities
+        run: |
+          set -euo pipefail
+          . infrastructure/homolog/bases.env
+          sha=$(git rev-parse HEAD)
+          mkdir -p "$RUNNER_TEMP/scan"
+          for name in hub web engine; do docker save "signport-$name:$sha" -o "$RUNNER_TEMP/scan/$name.tar"; done
+          chmod -R a+rX "$RUNNER_TEMP/scan"
+          for name in hub web engine; do
+            # Without a fix: shown, not blocking.
+            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" "$GRYPE_IMAGE" "docker-archive:/scan/$name.tar" --only-notfixed -q | grep -i critical || true
+            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" "$GRYPE_IMAGE" "docker-archive:/scan/$name.tar" --only-fixed --fail-on critical -q
+          done

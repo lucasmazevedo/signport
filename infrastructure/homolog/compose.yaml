@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+# Synthetic homologation on one 6 GB server (ADR-0026, proposed). Only "web" and "mail" publish a port, on 127.0.0.1.
+name: signport-homolog
+
+x-hub: &hub
+  image: signport-hub:${IMAGE_TAG:?}
+  user: "33:33"
+  env_file: ["${SIGNPORT_ETC:-/etc/signport}/hub.env"]
+  volumes: ["hubkeys:/signport", "artifacts:/signport/storage", "signed:/signport/signed", "dbsocket:/var/run/postgresql", "fpmsocket:/run/signport-fpm"]
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  pids_limit: 128
+
+services:
+  db:
+    image: ${POSTGRES_IMAGE:?}
+    env_file: ["${SIGNPORT_ETC:-/etc/signport}/db.env"]
+    environment: { POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256" }
+    # No network at all: the Hub accepts a database only when it is local or behind verified TLS, and this one is
+    # reached through its Unix socket.
+    command: ["postgres", "-c", "listen_addresses="]
+    network_mode: none
+    volumes: ["pgdata:/var/lib/postgresql", "dbsocket:/var/run/postgresql"]
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: 1.5
+    healthcheck: { test: ["CMD-SHELL", "grep -qx postgres /proc/1/comm && pg_isready -U signport_hub -d signport_hub"], interval: 10s, retries: 10 }
+
+  hub:
+    <<: *hub
+    networks: [engine, mail]
+    depends_on: { db: { condition: service_healthy } }
+    mem_limit: 1g
+    cpus: 2
+    healthcheck: { test: ["CMD", "php", "artisan", "signport:readiness"], interval: 60s, timeout: 30s, retries: 3 }
+
+  worker:
+    <<: *hub
+    command: ["php", "artisan", "signport:outbox:work"]
+    networks: [engine, mail]
+    depends_on: { db: { condition: service_healthy } }
+    mem_limit: 384m
+    cpus: 0.5
+
+  web:
+    image: signport-web:${IMAGE_TAG:?}
+    ports: ["127.0.0.1:8080:8080"]
+    networks: [edge]
+    depends_on: [hub]
+    restart: unless-stopped
+    mem_limit: 128m
+    volumes: ["fpmsocket:/run/signport-fpm"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    # Through PHP-FPM: an unknown host is refused by the Hub with 404.
+    healthcheck: { test: ["CMD-SHELL", "wget -q -S -O /dev/null http://127.0.0.1:8080/ 2>&1 | grep -q ' 404 '"], interval: 30s, retries: 5 }
+
+  engine:
+    image: signport-engine:${IMAGE_TAG:?}
+    # The first line on standard output carries the service token: not kept.
+    command:
+      - sh
+      - -c
+      - >-
+        exec /venv/bin/python /src/apps/hub/tests/Support/engine_server.py --state /signport/engine-state
+        --storage /signport/storage --host 172.30.40.10 --port 8080 --lab-profile lab-synthetic > /dev/null
+    volumes: ["enginestate:/signport/engine-state", "artifacts:/signport/storage"]
+    networks: { engine: { ipv4_address: 172.30.40.10 } }
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 1536m
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "/venv/bin/python", "-c", "import urllib.request;urllib.request.urlopen('http://172.30.40.10:8080/health/ready',timeout=5)"]
+      interval: 30s
+
+  # No e-mail leaves the server: invitations are read through an SSH tunnel to 127.0.0.1:8025.
+  mail:
+    image: ${MAIL_IMAGE:?}
+    ports: ["127.0.0.1:8025:8025"]
+    networks: [mail, maildesk]
+    restart: unless-stopped
+    mem_limit: 128m
+
+# Created by the server preparation, so that "compose down -v" deletes no data.
+networks:
+  edge: { external: true, name: signport-homolog_edge }
+  engine: { external: true, name: signport-homolog_engine }
+  mail: { external: true, name: signport-homolog_mail }
+  maildesk: { external: true, name: signport-homolog_maildesk }
+
+volumes:
+  dbsocket: {}
+  fpmsocket: {}
+  pgdata: { external: true, name: signport-homolog_pgdata }
+  hubkeys: { external: true, name: signport-homolog_hubkeys }
+  artifacts: { external: true, name: signport-homolog_artifacts }
+  signed: { external: true, name: signport-homolog_signed }
+  enginestate: { external: true, name: signport-homolog_enginestate }
