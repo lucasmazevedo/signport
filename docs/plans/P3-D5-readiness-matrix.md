@@ -48,7 +48,7 @@ What the evidence does not show, stated so that the acceptance is not read as mo
 
 This acceptance does not authorize D5-OPERACIONAL, nor any real signature.
 
-### Synthetic rehearsals of the pilot host (ADR-0025, PR #145, not merged)
+### Synthetic rehearsals of the pilot host (ADR-0025, PR #145, integrated on 29/12/2026)
 
 Two physical runs by the maintainer on Windows 11 (10.0.26300.0, Docker 29.10.2), with a synthetic certificate, document and accounts. The results are the maintainer's report with the script's output.
 
