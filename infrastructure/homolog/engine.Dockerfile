@@ -11,9 +11,10 @@ COPY apps/hub/tests/Support/engine_server.py /src/apps/hub/tests/Support/engine_
 COPY packages/protocol /src/packages/protocol
 COPY tools/lab/lab_pki.py /src/tools/lab/lab_pki.py
 WORKDIR /src/apps/engine
-# pytest stays: the test launcher imports it. What only checks code does not, nor the installer itself.
+# pytest stays: the test launcher imports it. What only checks code does not, nor the installer itself. The shell
+# remembers where a command it ran was, hence `hash -r` before asking again.
 RUN uv sync --locked --no-cache -q \
  && uv pip uninstall -q --python /venv/bin/python ruff pyright nodeenv hypothesis \
- && pip uninstall -y -q --root-user-action=ignore uv && ! command -v uv \
+ && pip uninstall -y -q --root-user-action=ignore uv && hash -r && ! command -v uv \
  && install -d -o 33 -g 33 -m 750 /signport /signport/engine-state /signport/storage
 USER 33:33
