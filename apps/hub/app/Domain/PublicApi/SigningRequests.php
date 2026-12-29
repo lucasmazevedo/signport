@@ -16,6 +16,7 @@ use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\Documents\ApplicationIdentity;
 use App\Domain\DomainRefused;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\Signatures\Invitations;
 use App\Domain\Signatures\Purpose;
@@ -74,7 +75,7 @@ final readonly class SigningRequests
             if ($stored !== null) {
                 return ['replayed' => true, 'body' => $stored + ['replayed' => true]];
             }
-            $mode = $this->operatingMode->modeRefusalReason();
+            $mode = $this->operatingMode->capabilityRefusalReason(Capability::Requests);
             if ($mode !== null) {
                 throw DomainRefused::unavailable($mode);
             }
@@ -197,7 +198,7 @@ final readonly class SigningRequests
         return Locks::decision($this->database, function () use ($who, $requestId): array {
             $this->access->require($who, Scope::RequestsWrite);
             $this->owned($who, $requestId, lock: true);
-            $mode = $this->operatingMode->modeRefusalReason();
+            $mode = $this->operatingMode->capabilityRefusalReason(Capability::Requests);
             if ($mode !== null) {
                 throw DomainRefused::unavailable($mode);
             }

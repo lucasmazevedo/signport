@@ -21,7 +21,7 @@ final readonly class IdentityConfiguration
 
     public static function validated(mixed $issuerOrigin, mixed $displayName, mixed $sourceCodeUrl, OperatingMode $operatingMode, SchemaValidator $schemas): self
     {
-        $refusal = $operatingMode->modeRefusalReason();
+        $refusal = $operatingMode->capabilityRefusalReason(Capability::InstallationAndKeys);
         $environment = $operatingMode->mode();
         if ($refusal !== null || $environment === null) {
             throw new IdentityUnavailable($refusal ?? 'operating mode missing or unknown');

@@ -11,6 +11,7 @@ use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\LocalAuthorization\AuthorizationRevocation;
 use App\Domain\LocalAuthorization\AuthorizationRevocationReason;
@@ -39,7 +40,7 @@ final readonly class SigningWorkflow
     /** @return string the request id */
     public function createRequest(Actor $actor, string $versionId, string $signerMembershipId, Purpose $purpose, bool $selfRequested = false, ?Closure $commit = null): string
     {
-        $refusal = $this->operatingMode->modeRefusalReason();
+        $refusal = $this->operatingMode->capabilityRefusalReason(Capability::Requests);
         if ($refusal !== null) {
             throw DomainRefused::unavailable($refusal);
         }

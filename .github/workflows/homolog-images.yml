@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+#
+# Images of the remote homologation (ADR-0026): build, start once with generated secrets, scan, and take them through
+# the transport of package.sh. Nothing is published, no secret is used and nothing is deployed.
+name: Homologation images
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/homolog-images.yml"
+      - "infrastructure/homolog/**"
+permissions:
+  contents: read
+concurrency:
+  group: homolog-images-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      BACKUP_RESERVE_BYTES: "1000000000"      # a runner has little to spare
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Authenticated Composer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/ci/verify-composer.sh "$RUNNER_TEMP/composer"
+      - name: Build
+        run: bash infrastructure/homolog/build.sh "$RUNNER_TEMP/composer"
+      - name: Rotation of the local copies
+        run: bash infrastructure/homolog/keep-test.sh
+      - name: Start and check
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q age > /dev/null
+          echo "SIGNPORT_ETC=$(mktemp -d)" >> "$GITHUB_ENV"
+      - run: bash infrastructure/homolog/smoke.sh
+      - name: Secrets and known vulnerabilities
+        run: bash infrastructure/homolog/check-images.sh "$RUNNER_TEMP/reports"
+      # The key is made here and dies here; the package never leaves this machine.
+      - name: Transport, altered packages and rollback on a real Docker
+        run: bash infrastructure/homolog/transport-test.sh
+      - name: A change of version that is refused, fails or is cut off
+        run: bash infrastructure/homolog/release-test.sh
+      - name: No content in the logs of Docker
+        run: bash infrastructure/homolog/log-test.sh
+      - name: Backup and restore of a representative volume
+        run: bash infrastructure/homolog/volume-test.sh
