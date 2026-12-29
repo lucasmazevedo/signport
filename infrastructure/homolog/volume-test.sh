@@ -40,5 +40,6 @@ restore=$SECONDS; spent restore
 [[ $(sql 'select count(*) from volume_probe') == 1000000 ]] || { echo 'rows are missing'; exit 1; }
 echo "backup: $backup s, $size bytes; restore, from the encrypted copy to every service up: $restore s"
 (( restore < 7200 )) || { echo 'above the two hours of the objective'; exit 1; }
-[[ -z $(find "$safe" -name 'work.*' -o -name 'restore.*') ]] || { echo 'plaintext was left'; exit 1; }
+# The directories the two scripts work in, not the measurements above (restore.use).
+left=$(find "$safe" -type d \( -name 'work.??????' -o -name 'restore.??????' \)); [[ -z $left ]] || { echo "plaintext was left: $left"; exit 1; }
 echo 'Volume test passed.'
