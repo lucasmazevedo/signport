@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Lucas Azevedo
 # D5-LAB on Windows 11 (ADR-0024): synthetic data only, no administrator rights. See README.md.
 #   .\lab.ps1 check | up | accounts | desktop | extension | health | collect -Pdf FILE | diagnose | down | recover
+# tools\pilot\pilot.ps1 loads these functions with "functions" and replaces the variables and the few that differ.
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('check', 'up', 'accounts', 'desktop', 'extension', 'health', 'collect', 'diagnose', 'down', 'recover')]
+    [ValidateSet('check', 'up', 'accounts', 'desktop', 'extension', 'health', 'collect', 'diagnose', 'down', 'recover', 'functions')]
     [string]$Command,
     [string]$Pdf
 )
@@ -25,9 +26,13 @@ $hostExe = Join-Path $desktop 'tests\SignPort.AcceptanceHost\bin\Release\campaig
 $register = Join-Path $desktop 'tests\SignPort.AcceptanceHost\register-acceptance-host.ps1'
 $hostData = Join-Path $localData 'SignPort-SyntheticAcceptance'
 $env:LAB_DIR = $lab -replace '\\', '/'
+$composeFiles = @('-f', (Join-Path $PSScriptRoot 'compose.yaml'))
+$hostName = 'org.signport.syntheticacceptance'
+$script:labCommand = 'lab.ps1'
+$recoverHint = 'Try "lab.ps1 recover".'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-function Compose { & docker compose -f (Join-Path $PSScriptRoot 'compose.yaml') @args; if ($LASTEXITCODE) { throw "docker compose $($args -join ' ') failed ($LASTEXITCODE)" } }
+function Compose { & docker compose @composeFiles @args; if ($LASTEXITCODE) { throw "docker compose $($args -join ' ') failed ($LASTEXITCODE)" } }
 function Native { param($exe) & $exe @args; if ($LASTEXITCODE) { throw "$exe failed ($LASTEXITCODE)" } }
 function Secret { param([int]$bytes = 32)
     $b = New-Object byte[] $bytes
@@ -36,13 +41,34 @@ function Secret { param([int]$bytes = 32)
     -join ($b | ForEach-Object { $_.ToString('x2') })
 }
 function Write-Utf8 { param($path, [string]$text) [System.IO.File]::WriteAllText($path, $text, $utf8) }
+# Whole or not at all: a run cut off while writing leaves the version before, never half of one.
+function Write-Whole { param([string]$path, [string]$text)
+    $bytes = $utf8.GetBytes($text)
+    $file = New-Object System.IO.FileStream("$path.new", [System.IO.FileMode]::Create)
+    try { $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+    Set-InPlace "$path.new" $path
+}
+function Set-InPlace { param([string]$new, [string]$path)
+    # A scanner or an indexer may hold either file for a moment. Two seconds of that is waited for; anything longer is an error.
+    for ($try = 1; ; $try++) {
+        try {
+            if (Test-Path -LiteralPath $path) { [System.IO.File]::Replace($new, $path, [NullString]::Value) } else { [System.IO.File]::Move($new, $path) }
+            return
+        }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($try -ge 20 -or -not ($cause -is [System.IO.IOException] -or $cause -is [System.UnauthorizedAccessException])) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
 function Load-State {
     $s = @{}
     if (Test-Path $stateFile) { (Get-Content $stateFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $s[$_.Name] = $_.Value } }
     $s
 }
 # Paths given to .NET use "/": it does not translate "\" outside Windows.
-function Save-State { param($s) Write-Utf8 $stateFile ($s | ConvertTo-Json) }
+function Save-State { param($s) Write-Whole $stateFile ($s | ConvertTo-Json) }
 # A clone made before .gitattributes keeps CRLF in files Git has not rewritten since, and a Linux shell cannot run
 # them. Only a file whose sole difference is the line ending is checked out again, so no change is lost.
 function Repair-ShellScripts {
@@ -89,7 +115,7 @@ function Check {
             foreach ($port in 443, 8880, 8025) {
                 if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { $problems += "port $port is in use" }
             }
-            if (Test-Path 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\org.signport.syntheticacceptance') { $problems += 'A registration of the acceptance host already exists.' }
+            if (Test-Path "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$hostName") { $problems += "A registration of $hostName already exists." }
         }
     }
     if ($problems) { $problems | ForEach-Object { Write-Output "PROBLEM: $_" }; throw 'Prerequisites not met.' }
@@ -98,7 +124,7 @@ function Check {
 
 function Up {
     Check
-    if (Test-Path $stateFile) { throw 'A laboratory already exists. Run "lab.ps1 down" first.' }
+    if (Test-Path $stateFile) { throw "An environment already exists, complete or not. Run `"$labCommand down`" first." }
     New-Item -ItemType Directory -Force -Path $lab, "$lab/tls", "$lab/documentos", "$lab/evidencias" | Out-Null
     $db = Secret
     $appKey = New-Object byte[] 32
@@ -138,7 +164,7 @@ function Accounts {
     $lines = @()
     foreach ($account in @(@('remetente@signport.test', 'Remetente'), @('signatario@signport.test', 'Signatario'))) {
         $password = 'lab-' + (Secret 8)
-        "$password`n$password`n" | & docker compose -f (Join-Path $PSScriptRoot 'compose.yaml') exec -T hub php artisan signport:account:create $account[0] "--name=$($account[1])"
+        "$password`n$password`n" | & docker compose @composeFiles exec -T hub php artisan signport:account:create $account[0] "--name=$($account[1])"
         if ($LASTEXITCODE) { throw "Could not create $($account[0])" }
         $lines += "$($account[0])  $password"
     }
@@ -149,16 +175,19 @@ function Accounts {
 
 function Desktop-Host {
     $state = Load-State
-    if (-not $state.started) { throw 'Run "lab.ps1 up" first.' }
+    if (-not $state.started) { throw "Run `"$labCommand up`" first." }
 
-    Write-Output 'Trusting the laboratory TLS authority for your Windows user until "lab.ps1 down".'
+    Write-Output "Trusting the laboratory TLS authority for your Windows user until `"$labCommand down`"."
     Write-Output 'Its private key was never stored: it can validate only the laboratory certificate for localhost.'
     Write-Output 'Windows will show one warning. Compare its name and thumbprint with these:'
     $shown = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("$lab/tls/lab-tls-root.cer")
     Write-Output "  $($shown.Subject)"
     Write-Output "  thumbprint $($shown.Thumbprint)"
     if ((Read-Host 'Type CONFIAR to continue') -cne 'CONFIAR') { throw 'Not confirmed; nothing was changed.' }
-    foreach ($item in @(@('Root', 'lab-tls-root.cer'), @('CA', 'root.cer'), @('CA', 'intermediate.cer'))) {
+    $trusted = @(, @('Root', 'lab-tls-root.cer'))
+    # The pilot on the official basis has no synthetic signer, and so no use for its authorities.
+    if ($basis -ne 'official') { $trusted += @('CA', 'root.cer'), @('CA', 'intermediate.cer') }
+    foreach ($item in $trusted) {
         $file = "$lab/tls/$($item[1])"
         $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($file)
         # Written down before it is installed, so that an interrupted run can still remove it.
@@ -171,7 +200,7 @@ function Desktop-Host {
 function Issue-Signer {
     $state = Load-State
     # The signer key is created here, not exportable, and never leaves this computer.
-    $state.keyName = "$LabKeyPrefix$([guid]::NewGuid().ToString('N'))"
+    $state.keyName = "$(if ($signerKey -eq 'capi') { $LabCapiPrefix } else { $LabKeyPrefix })$([guid]::NewGuid().ToString('N'))"
     Save-State $state
     Write-Utf8 "$lab/tls/signer.csr" (New-LabKeyRequest $state.keyName)
     Compose cp "$lab/tls/signer.csr" engine:/tmp/signer.csr
@@ -187,7 +216,7 @@ function Issue-Signer {
 function Set-Up-Desktop {
     $before = Load-State
     if ($before.signer -or $before.keyName -or @($before.Keys | Where-Object { $_ -like 'trusted_*' }).Count) {
-        throw 'The desktop step already ran, or did not finish. Run "lab.ps1 down" to start over.'
+        throw "The desktop step already ran, or did not finish. Run `"$labCommand down`" to start over."
     }
     $done = $false
     try { Desktop-Host; Issue-Signer; Register-Host; $done = $true }
@@ -298,7 +327,9 @@ function Collect {
     New-Item -ItemType Directory -Path $out | Out-Null
 
     Compose cp (Resolve-Path -LiteralPath $Pdf).Path engine:/tmp/baixado.pdf
-    $report = & docker compose -f (Join-Path $PSScriptRoot 'compose.yaml') exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py verify --state /signport/engine-state --storage /signport/storage --pdf /tmp/baixado.pdf
+    # On standard input: a command line is read by any other program.
+    $OutputEncoding = [System.Text.Encoding]::ASCII
+    $report = $state.signer | & docker compose @composeFiles exec -T engine /venv/bin/python /src/tools/lab/lab_pki.py verify --state /signport/engine-state --storage /signport/storage --pdf /tmp/baixado.pdf
     $valid = $LASTEXITCODE -eq 0
     Write-Utf8 "$out\revalidacao.json" (($report -join "`n") + "`n")
 
@@ -307,11 +338,11 @@ function Collect {
     if (Test-Path (Join-Path $hostData 'host.log')) { Copy-Item (Join-Path $hostData 'host.log') "$out\host.log" }
     @(
         "sha $($state.sha)", "windows $([Environment]::OSVersion.Version)", "docker $(& docker version --format '{{.Server.Version}}')",
-        "signer_sha256 $($state.signer)", "pdf_sha256 $((Get-FileHash -Algorithm SHA256 -LiteralPath $Pdf).Hash.ToLowerInvariant())",
+        "signer_sha256 $(if ($state.basis -eq 'official') { 'withheld' } else { $state.signer })", "pdf_sha256 $((Get-FileHash -Algorithm SHA256 -LiteralPath $Pdf).Hash.ToLowerInvariant())",
         "collected $((Get-Date).ToUniversalTime().ToString('o'))", ''
     ) + (Compose images) | Set-Content -Encoding utf8 "$out\ambiente.txt"
     Copy-Item (Join-Path $PSScriptRoot 'etapas.md') "$out\etapas.md"
-    Write-Output "Revalidation by the Engine: $(if ($valid) { 'VALID (laboratory PKI)' } else { 'NOT VALID' })"
+    Write-Output "Revalidation by the Engine: $(if ($valid) { if ($state.basis -eq 'official') { 'VALID (official basis)' } else { 'VALID (laboratory PKI)' } } else { 'NOT VALID' })"
     Write-Output "Evidence: $out  (fill etapas.md; check the files before sharing them)"
     if (-not $valid) { throw 'The downloaded PDF did not validate.' }
 }
@@ -351,8 +382,8 @@ function Down {
     New-Item -ItemType Directory -Force -Path $lab | Out-Null
     foreach ($file in 'hub.env', 'db.env') { if (-not (Test-Path -LiteralPath "$lab/$file")) { Write-Utf8 "$lab/$file" '' } }
     try { Compose --profile build down -v --remove-orphans } catch { $left += 'containers and volumes' }
-    if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw 'Cleanup incomplete; state.json is kept. Try "lab.ps1 recover".' }
-    foreach ($item in 'state.json', 'hub.env', 'db.env', 'credenciais.txt', 'tls') {
+    if ($left) { $left | ForEach-Object { Write-Output "LEFT: $_" }; throw "Cleanup incomplete; state.json is kept. $recoverHint" }
+    foreach ($item in 'state.json', 'state.json.new', 'hub.env', 'db.env', 'credenciais.txt', 'tls') {
         $path = Join-Path $lab $item
         # A container writes the TLS files as root, so on Linux they look read-only here and Remove-Item refuses
         # them. Deleting through .NET needs only the folder, which is ours.
@@ -401,4 +432,5 @@ switch ($Command) {
     'diagnose' { Diagnose }
     'down' { Down }
     'recover' { Recover }
+    'functions' { }
 }

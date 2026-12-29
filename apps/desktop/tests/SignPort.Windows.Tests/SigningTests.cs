@@ -25,10 +25,11 @@ public sealed class SigningTests
     [Theory]
     [InlineData("cng")]
     [InlineData("capi")]
+    [InlineData("capi-type-1")]
     public void A_software_key_signs_the_digest_as_given(string provider)
     {
         SyntheticKey.RequireUserStore();
-        using SyntheticKey synthetic = provider == "cng" ? SyntheticKey.Cng() : SyntheticKey.Capi();
+        using SyntheticKey synthetic = SyntheticKey.Of(provider);
 
         using ISigningKey key = new UserStoreSigningKeys().Open(synthetic.Sha256, parentWindow: 0);
         byte[] signature = key.SignHash(Digest);
@@ -37,14 +38,60 @@ public sealed class SigningTests
         Assert.False(synthetic.Verifies(SHA256.HashData(Digest), signature));
     }
 
+    /// <summary>Otherwise the cases above would say "type 1" and test something else.</summary>
+    [Fact]
+    public void The_type_1_key_is_recorded_as_an_imported_A1_is()
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey synthetic = SyntheticKey.CapiType1();
+
+        Assert.Equal((1u, ProviderRecord.Enhanced), synthetic.StoredProvider());
+    }
+
+    /// <summary>
+    /// Which path signs. The store records a provider; the platform asks CNG for the key first, and only without an
+    /// answer the recorded CSP. What signs in <see cref="UserStoreSigningKeys"/> is the object this same call returns.
+    /// </summary>
+    [Theory]
+    [InlineData("cng", "Microsoft Software Key Storage Provider")]
+    [InlineData("capi", "Microsoft Enhanced RSA and AES Cryptographic Provider")]
+    [InlineData("capi-type-1", ProviderRecord.Enhanced)]
+    public void The_key_is_served_through_CNG_whatever_the_store_records(string kind, string provider)
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey synthetic = SyntheticKey.Of(kind);
+
+        using RSA key = synthetic.OpenFromStore();
+
+        RSACng cng = Assert.IsType<RSACng>(key);
+        Assert.Equal(provider, cng.Key.Provider?.Provider);
+    }
+
+    /// <summary>So a SHA-256 signature by such a key is evidence of the CNG path: its own CryptoAPI cannot make one.</summary>
+    [Fact]
+    public void The_type_1_provider_itself_refuses_SHA_256()
+    {
+        SyntheticKey.RequireUserStore();
+        using SyntheticKey synthetic = SyntheticKey.CapiType1();
+        using RSACryptoServiceProvider key = synthetic.OpenRecordedCsp();
+
+#pragma warning disable CA5350 // A control: the provider answers and the key is there; only SHA-256 is refused.
+        Assert.NotEmpty(key.SignHash(SHA1.HashData(Digest), HashAlgorithmName.SHA1, RSASignaturePadding.Pkcs1));
+#pragma warning restore CA5350
+        CryptographicException refused = Assert.ThrowsAny<CryptographicException>(
+            () => key.SignHash(Digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        Assert.Equal(unchecked((int)0x80090008), refused.HResult); // NTE_BAD_ALGID
+    }
+
     /// <summary>The pipeline passes the consent window as the parent of a provider window.</summary>
     [Theory]
     [InlineData("cng")]
     [InlineData("capi")]
+    [InlineData("capi-type-1")]
     public void A_key_opened_with_a_parent_window_still_signs(string provider)
     {
         SyntheticKey.RequireUserStore();
-        using SyntheticKey synthetic = provider == "cng" ? SyntheticKey.Cng() : SyntheticKey.Capi();
+        using SyntheticKey synthetic = SyntheticKey.Of(provider);
         byte[]? signature = null;
         var window = new Thread(() =>
         {
@@ -94,10 +141,11 @@ public sealed class SigningTests
     [Theory]
     [InlineData("cng")]
     [InlineData("capi")]
+    [InlineData("capi-type-1")]
     public void Provider_use_leaves_the_pipe_to_frames(string provider)
     {
         SyntheticKey.RequireUserStore();
-        using SyntheticKey synthetic = provider == "cng" ? SyntheticKey.Cng() : SyntheticKey.Capi();
+        using SyntheticKey synthetic = SyntheticKey.Of(provider);
 
         var (exit, output, error) = TestData.RunTestHost(TestData.Framed(TestData.Request("getVersion")), "provider", synthetic.Sha256);
 
