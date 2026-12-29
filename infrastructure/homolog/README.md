@@ -12,9 +12,10 @@ Imagens e composição do [ADR-0026](../../docs/architecture/ADR-0026-remote-syn
 | `init-hub.sh` | migrações a cada versão; identidade e chaves só na primeira vez |
 | `issuer.sh` | tira a chave emissora sintética do Engine, cifrada, e emite um certificado sintético quando preciso |
 | `build.sh` | constrói as três imagens de um commit, com o SHA como tag |
-| `backup.sh`, `restore.sh`, `fingerprint.sql` | cópia de banco, volumes e configuração, restaurada num banco descartável e comparada antes de ser cifrada com `age`; a volta em volumes vazios confere cada arquivo e cada linha antes de subir os serviços |
+| `backup.sh`, `restore.sh`, `fingerprint.sql` | cópia de banco, volumes e configuração, restaurada num banco descartável e comparada antes de ser cifrada com `age`; sem espaço livre com folga (`BACKUP_RESERVE_BYTES`), recusa antes de parar serviço e sem apagar cópia; a volta em volumes vazios confere cada arquivo e cada linha antes de subir os serviços |
 | `keep.sh`, `keep-test.sh` | cópias guardadas no servidor: 7 diárias, 4 semanais, 3 de antes de versão nova, limite de 20 GB; confere cada uma pelo SHA-256 e nunca apaga a mais nova íntegra |
 | `package.sh`, `transport-test.sh` | imagens de um commit num pacote cifrado, sem registro; o teste importa num Docker real, recusa pacote adulterado e volta de versão |
+| `log-test.sh` | marcadores sintéticos em cada volume, no banco e na configuração; procura-os nos logs do Docker, no journal e na saída dos scripts depois de backup, backup que falha, falta de espaço e volta; antes, prova que acusa o defeito conhecido |
 | `release.sh`, `release-test.sh` | troca de versão: tudo o que pode recusar vem antes de parar um serviço, com backup antes da versão nova; o teste recusa, quebra e mata a troca no meio, num Docker real, e volta com um comando; se a versão nova já mudou o banco, volta pela cópia feita antes dela. Também faz a primeira instalação e, com `recover`, a volta sozinha depois de uma queda |
 | `volume-test.sh` | tempo, processador, memória e disco de cópia e de volta completa com 2.000 documentos de 500 kB e um milhão de linhas |
 | `check-images.sh` | segredos e vulnerabilidades conhecidas das cinco imagens, e as versões das bibliotecas embutidas em pacotes, que o scanner não vê |

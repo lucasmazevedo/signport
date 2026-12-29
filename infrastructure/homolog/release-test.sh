@@ -9,6 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 [[ ${CI:-} == true ]] || { echo 'for a disposable CI runner only' >&2; exit 1; }
 : "${SIGNPORT_ETC:?the configuration smoke.sh left}"
 fail() { echo "FAILED: $*" >&2; exit 1; }
+reserve=${BACKUP_RESERVE_BYTES:-}
 RELEASE_ROOT=$(mktemp -d); export RELEASE_ROOT RELEASE_WAIT=180
 copies=$(mktemp -d)
 safe=$(mktemp -d); age-keygen -o "$safe/key" 2> /dev/null
@@ -17,7 +18,7 @@ new=$(git -C "$here" rev-parse HEAD)
 old=$(git -C "$here" rev-parse -q --verify 'HEAD^2' || git -C "$here" rev-parse 'HEAD^')
 broken=$(printf 'b%.0s' {1..40}) lost=$(printf 'c%.0s' {1..40}) unsafe=$(printf 'd%.0s' {1..40}) migrating=$(printf 'f%.0s' {1..40})
 third=$(printf 'a%.0s' {1..40}) slow=$(printf '9%.0s' {1..40})
-printf '#!/usr/bin/env bash\nset -euo pipefail\n[[ ! -e %q/no-backup ]] || exit 1\n%q/app/backup.sh %q > /dev/null\n' "$copies" "$RELEASE_ROOT" "$copies" > "$copies/backup"
+printf '#!/usr/bin/env bash\nset -euo pipefail\n[[ -n ${BACKUP_CHECK_ONLY:-} || ! -e %q/no-backup ]] || exit 1\n%q/app/backup.sh %q > /dev/null\n' "$copies" "$RELEASE_ROOT" "$copies" > "$copies/backup"
 chmod +x "$copies/backup"; export RELEASE_BACKUP=$copies/backup
 version() { mkdir -p "$RELEASE_ROOT/versions/$1"; cp -R "$here" "$RELEASE_ROOT/versions/$1/app"; }
 images() { local name; for name in hub web engine; do docker tag "signport-$name:$new" "signport-$name:$1"; done; }
@@ -77,6 +78,10 @@ refused 'load the package of' 'a version without its composition' "$lost"
 refused 'not in staging mode' 'a version that is not a staging one' "$unsafe"
 refused 'are not here' 'a version without images' "$(printf 'e%.0s' {1..40})"
 
+export BACKUP_RESERVE_BYTES=900000000000000
+refused 'nothing was stopped' 'a change without space for its backup' "$new"
+unset BACKUP_RESERVE_BYTES; [[ -z ${reserve:-} ]] || export BACKUP_RESERVE_BYTES=$reserve
+
 touch "$copies/no-backup"
 if release up "$new" > /dev/null 2>&1; then fail 'changed without a backup'; fi
 rm "$copies/no-backup"; runs "$old" 'without a backup the current version comes back by itself'
@@ -105,6 +110,7 @@ cut "$checking" "$here/release.sh" up "$new"
 [[ -n $(plaintext) ]] || fail 'the backup was not cut off in the middle'
 [[ $(stat -c %a "$copies"/work.*) == 700 && -z $(find "$copies"/work.* -type f -perm /077) ]] || fail 'others can read the plaintext of a backup that was cut off'
 release rollback > "$copies/log" 2>&1 || { tail -20 "$copies/log"; fail 'no way back from a backup that was cut off'; }
+[[ -z $(docker ps -aq --filter name=signport-backup-) ]] || fail 'the database of the check, in the clear, stays after a cut'
 runs "$old" 'cut off during the backup, one command brings the services back'
 # The daily backup, cut off while the services are stopped for it: the next one starts them again.
 cut "[[ -s $copies/.stopped && -s \$(echo $copies/work.*/database.dump) ]]" "$here/backup.sh" "$copies"
@@ -169,6 +175,7 @@ back() {   # CURRENT VERSION, AFTER
     # shellcheck disable=SC2086 # a command and its argument
     if said=$(release $command 2>&1); then fail "$command on a restore that did not finish"; fi
     grep -q 'a restore did not finish' <<< "$said" || fail "$command refused for another reason: $said"
+    [[ ! -e $RELEASE_ROOT/restoring ]] || fail "$command leaves the plaintext of the restore that was cut off"
   done
   if said=$("$here/backup.sh" "$copies" 2>&1); then fail 'a backup of a restore that did not finish'; fi
   grep -q 'restore-unfinished: finish it' <<< "$said" || fail "the backup was refused for another reason: $said"
@@ -226,6 +233,7 @@ sudo test ! -e "$SIGNPORT_ETC/release.env" || fail 'the first start was not cut 
 if said=$(first up "$old" 2>&1); then fail 'a first start went on over a PKI that was cut off'; fi
 grep -q 'release.sh empty unfinished' <<< "$said" || fail "the way out is not said: $said"
 first empty unfinished > "$copies/log" 2>&1 || { tail -20 "$copies/log"; fail 'a first start that was cut off is not erased'; }
+[[ -z $(sudo find "$RELEASE_ROOT" -maxdepth 1 -name 'token.*') ]] || fail 'the token of a first start that was cut off stays'
 started=$SECONDS
 first up "$old" > "$copies/log" 2>&1 || { tail -30 "$copies/log"; fail 'the first start of a server'; }
 echo "first start: $((SECONDS - started)) s"

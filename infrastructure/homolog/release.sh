@@ -25,13 +25,24 @@ dc() { docker compose -f "$app/compose.yaml" "$@"; }
 start() { dc up -d --wait --wait-timeout "$wait"; }
 complete() { [[ $1 =~ ^[0-9a-f]{40}$ ]] || die 'a version is a whole commit SHA'; }
 
+gone() {   # What a cut left: with -v, because the database of the check has everything in the clear
+  local ids
+  for _ in $(seq 1 30); do
+    ids=$(docker ps -aq --filter 'name=^/?signport-backup-(read|check)-' --filter 'name=^/?signport-restore-'); [[ -n $ids ]] || return 0
+    # shellcheck disable=SC2086 # one that is already going away is not an error
+    docker rm -fv $ids > /dev/null 2>&1 || sleep 1
+  done
+  echo 'containers of an earlier run stay' >&2; return 1
+}
+# Plaintext of a run that was killed: a restore, or the token of a first start.
+tidy() { rm -rf "${root:?}/restoring" "${root:?}"/token.??????; }
 # A container belongs to Docker, not to the script that asked for it: a migration whose script was killed would still commit.
 settle() {
-  docker ps -aq --filter name=signport-restore- | xargs -r docker rm -f > /dev/null
+  gone
   docker ps -aq --filter label=com.docker.compose.project=signport-homolog --filter label=com.docker.compose.oneoff=True | xargs -r docker rm -f > /dev/null
-  [[ ! -e $root/restoring ]] || rm -r "${root:?}/restoring"      # plaintext of a restore that was killed
+  tidy
 }
-whole() { [[ ! -e $etc/restore-unfinished ]] || die 'refused: a restore did not finish, or did not begin after the data was erased. release.sh empty COMMIT, then release.sh restore FILE'; }
+whole() { tidy; [[ ! -e $etc/restore-unfinished ]] || die 'refused: a restore did not finish, or did not begin after the data was erased. release.sh empty COMMIT, then release.sh restore FILE'; }
 
 copy='' staging=''
 finish() {
@@ -123,7 +134,7 @@ initialize() {
   secrets
   # The synthetic PKI and the Engine's token, once. The token goes straight to hub.env.
   if ! grep -q '^ENGINE_SERVICE_TOKEN=' "$etc/hub.env"; then
-    local tmp; tmp=$(mktemp -d); chown 33:33 "$tmp"
+    local tmp; tmp=$(mktemp -d "$root/token.XXXXXX"); chown 33:33 "$tmp"
     dc run --rm --no-deps -v "$tmp:/out" engine /venv/bin/python /src/tools/lab/lab_pki.py init --state /signport/engine-state --hub-env /out/token.env ||
       { rm -r "${tmp:?}"; die 'the synthetic PKI was not made. If an earlier first start was cut off: release.sh empty unfinished, then up again'; }
     cat "$tmp/token.env" >> "$etc/hub.env"; rm -r "${tmp:?}"
@@ -145,6 +156,10 @@ up() {
     choose "$current"      # a change that failed may have left another composition chosen
     knows_schema "$tag"
     [[ $current == "$tag" || -n ${RELEASE_BACKUP:-} ]] || die 'no backup command: the version does not change'
+    if [[ ! -e $etc/attempt && $current != "$tag" ]]; then
+      # What an earlier cut left stopped starts again: nobody has to know that it was cut.
+      BACKUP_CHECK_ONLY=1 $RELEASE_BACKUP || { [[ ! -e $etc/changing ]] || { start; rm -f "$etc/changing"; }; die 'the backup before the change would not be made: nothing was stopped'; }
+    fi
     # Nobody writes between the backup and the migration: the backup starts nothing that was already stopped.
     # From here to the end, the way back is the current version, also when it stops halfway.
     : > "$etc/changing"
@@ -191,6 +206,7 @@ empty() {
   if [[ ${1:-} == unfinished ]]; then
     # Nobody ever used it: the version is recorded only after it starts.
     [[ -z ${IMAGE_TAG:-} && ! -e $etc/release.env && -e $etc/attempt ]] || die 'there is no first start that was cut off; nothing was erased'
+    tidy
     docker ps -aq --filter label=com.docker.compose.project=signport-homolog | xargs -r docker rm -f > /dev/null
   else
     [[ -n ${IMAGE_TAG:-} && ${1:-} == "$IMAGE_TAG" ]] || die 'to erase the data, say the commit of the current version'

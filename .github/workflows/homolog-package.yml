@@ -47,6 +47,8 @@ jobs:
       - name: Build
         run: bash infrastructure/homolog/build.sh "$RUNNER_TEMP/composer"
       - name: Start and check
+        env:
+          BACKUP_RESERVE_BYTES: "1000000000"      # a runner has little to spare
         run: |
           set -euo pipefail
           sudo apt-get update -q > /dev/null && sudo apt-get install -y -q age > /dev/null

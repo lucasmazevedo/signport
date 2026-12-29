@@ -19,7 +19,7 @@ for name in hub.env db.env; do
 done
 for volume in pgdata hubkeys artifacts signed enginestate; do
   docker volume inspect "signport-homolog_$volume" > /dev/null
-  left=$(docker run --rm --network none -v "signport-homolog_$volume:/v:ro" "$POSTGRES_IMAGE" ls -A /v)
+  left=$(docker run --rm --network none --log-driver none -v "signport-homolog_$volume:/v:ro" "$POSTGRES_IMAGE" ls -A /v)
   [[ -z $left ]] || { echo "the volume signport-homolog_$volume has data; nothing was changed" >&2; exit 1; }
 done
 # From here until everything was compared, no version may start on this data (release.sh).
@@ -37,13 +37,13 @@ set -a; . "$SIGNPORT_ETC/release.env"; set +a
 dc() { docker compose -f "$here/compose.yaml" "$@"; }
 fingerprint() { dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec psql -U signport_hub -d signport_hub -v ON_ERROR_STOP=1 -qAt' < "$here/fingerprint.sql"; }
 for volume in hubkeys artifacts signed enginestate; do
-  docker run --rm --name "signport-restore-$$" --network none -i -v "signport-homolog_$volume:/v" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -xpf - < "$work/$volume.tar"
+  docker run --rm --name "signport-restore-$$" --network none --log-driver none -i -v "signport-homolog_$volume:/v" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -xpf - < "$work/$volume.tar"
 done
 dc up -d --wait db
 dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec pg_restore -U signport_hub -d signport_hub --exit-on-error' < "$work/database.dump"
 # Before anything can write: every file and every row, against the backup.
 for volume in hubkeys artifacts signed enginestate; do
-  docker run --rm --name "signport-restore-$$" --network none -i -v "signport-homolog_$volume:/v:ro" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -df - < "$work/$volume.tar" ||
+  docker run --rm --name "signport-restore-$$" --network none --log-driver none -i -v "signport-homolog_$volume:/v:ro" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -df - < "$work/$volume.tar" ||
     { echo "the volume $volume differs from the backup; the services were not started" >&2; exit 1; }
 done
 fingerprint > "$work/restored.txt"

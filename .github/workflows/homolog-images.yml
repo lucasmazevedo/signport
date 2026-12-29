@@ -20,6 +20,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    env:
+      BACKUP_RESERVE_BYTES: "1000000000"      # a runner has little to spare
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,5 +48,7 @@ jobs:
         run: bash infrastructure/homolog/transport-test.sh
       - name: A change of version that is refused, fails or is cut off
         run: bash infrastructure/homolog/release-test.sh
+      - name: No content in the logs of Docker
+        run: bash infrastructure/homolog/log-test.sh
       - name: Backup and restore of a representative volume
         run: bash infrastructure/homolog/volume-test.sh

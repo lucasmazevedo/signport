@@ -20,7 +20,8 @@ services:
     environment: { POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256" }
     # No network at all: the Hub accepts a database only when it is local or behind verified TLS, and this one is
     # reached through its Unix socket.
-    command: ["postgres", "-c", "listen_addresses="]
+    # Its errors go to a log of Docker: without the details, where the values of a row go, and without the statement.
+    command: ["postgres", "-c", "listen_addresses=", "-c", "log_error_verbosity=terse", "-c", "log_min_error_statement=panic"]
     network_mode: none
     volumes: ["pgdata:/var/lib/postgresql", "dbsocket:/var/run/postgresql"]
     restart: unless-stopped
