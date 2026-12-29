@@ -82,6 +82,25 @@ Assessed on 26/12/2026. `composer audit --locked` reports two advisories on 3.15
 - Publisher authenticity is not established (D-A15 pending): GitHub reports the commit signature as valid, the version was adopted on the day it was published, and no attestation was verified.
 - The MD-04 approval above does not cover this `composer.lock`. The maintainer approved the new lock (SHA-256 above) on 26/12/2026, before the commit; it was merged in #127, and the CI jobs in the derived image passed on the pull request and on main `ac86b6b3`.
 
+## Security update: three packages, 28/12/2026 (approval pending)
+
+Assessed on 28/12/2026. `composer audit --locked` reports four advisories, and every CI job that installs the Hub stops at them:
+
+| Package | From | To | Advisories |
+|---|---|---|---|
+| `egulias/email-validator` | 4.0.5 (`9bef884e12278a7b89b64adbfb9379c021d3c102`) | 4.0.7 (`e5e9c9f956ab8539002cc7c5569f119cd7b599b5`) | GHSA-gqww-hx7q-rvq (high, SMTP command injection through a CRLF in a quoted local part), GHSA-8fc8-4g95-gg3 (high, quadratic CPU time on long Unicode labels) |
+| `league/commonmark` | 2.11.1 (`8e4f42619bc20a38add5d6b901420d5fea19b98d`) | 2.12.0 (`10aa7e58cf977bd51c3207d9b2535681b1d3d0c6`) | GHSA-5gh6-chcf-gv (medium, unlimited fetching in the Embed extension) |
+| `nette/utils` | 4.1.6 (`6bf24518accf32cf845bca305e0b92078700fd01`) | 4.1.7 (`08d394957db169a7295fcd455f63af200721610d`) | GHSA-hccp-p4jh-xqp3 (low, quadratic CPU time in `Strings::toAscii()` and `webalize()`) |
+
+- `email-validator` goes to 4.0.7 and not to 4.0.6: the advisories list versions up to 4.0.5, but the comparison of the tags shows both fixes only in 4.0.7. The other two are the lowest fixed versions.
+- **Use in the Hub.** `email-validator` is reached: Symfony Mailer checks with it the address a person registered or invited. `Credentials::email()` runs before, refuses control characters, anything `FILTER_VALIDATE_EMAIL` refuses and more than 254 bytes, so neither input of the advisories is known to pass. That is a reading of the code, not a test of the advisories, and the update is needed anyway. The Hub sends plain text mail and configures neither the Embed extension nor Markdown input; no call to the two `nette/utils` methods was found outside the package.
+- Three packages change, by `composer update` with exact versions. `composer.json`, the `content-hash`, the `require` of the three and the other 123 packages are unchanged. Licences unchanged (MIT, BSD-3-Clause, and BSD-3-Clause chosen among those of `nette/utils`). No plugin, no script.
+- `composer.lock` SHA-256 `888655d3e407fc724df655a5475091b10407408a7350b6f8aa4073cb2ada7bc3` becomes `88bc54c208fe6db0649370b21265353337c58cd89e4430790dbab627a6c0b085`; `vendor-manifest.sources.txt` `267b47267562f300455f696cb844c81dd772bdfe3bb6f48903885fcd1fc571aa` becomes `2ef956929f040d37573b831cbb66301d9f7deeb375b8f046ef39d3ad57c44050`, changing only under the three packages and in Composer's `installed.json` and `installed.php`; `vendor-manifest.generated.txt` is unchanged (`59fa880638cb59008297030cda6f71764132368b5016b5118dac18bacfa5a166`).
+- Both manifests were generated from a copy outside Git with Composer 2.11.4 (pinned SHA-256; release attestation verified). **Not the reviewed image:** macOS, PHP 8.4.26. The same environment first reproduced both previous manifests. The CI job in the derived image is the check that counts.
+- The three installed trees are identical to `git archive` of the locked commits.
+- Publisher authenticity is not established (D-A15 pending): GitHub reports the commit signatures of `email-validator` and `commonmark` as valid and the commit of `nette/utils` as unsigned; two of the versions were adopted on the day they were published, and no attestation was verified.
+- **The MD-04 approval above does not cover this `composer.lock`, and the maintainer's approval of the new lock is PENDING.** It is needed before merge.
+
 ## Before any distribution
 
 The built bundle carries no third-party notices. Add them, review the MPL-2.0 build tooling and verify attestation identities before distributing a build or an image.
