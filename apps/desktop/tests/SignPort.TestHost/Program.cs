@@ -144,11 +144,10 @@ internal static class Program
         new InvalidOperationException($"middle {secret}", new IOException($"inner {secret}")),
         new ArgumentException($"sibling {secret}", secret));
 
-    private static void Abandon(string secret)
-    {
-        var task = Task.Run(() => throw Fault(secret));
-        ((IAsyncResult)task).AsyncWaitHandle.WaitOne();
-    }
+    // On this thread: a pool thread still refers to the task for a moment after it completes, and one collection may come
+    // too early. Not inlined, so that nothing here refers to it either.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void Abandon(string secret) => new Task(() => throw Fault(secret)).RunSynchronously(TaskScheduler.Default);
 
     private sealed class AfterWrite(Stream inner, Action action) : Stream
     {
