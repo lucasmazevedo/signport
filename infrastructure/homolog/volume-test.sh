@@ -29,7 +29,9 @@ sql "create table volume_probe as select n, md5(n::text) as value, now() - n * i
 sql 'create unique index volume_probe_n on volume_probe (n)'
 echo "volume: $(dc exec -T hub sh -c 'ls /signport/storage/volume | wc -l') documents, database of $(sql 'select pg_size_pretty(pg_database_size(current_database()))')"
 watch_phase backup; SECONDS=0; file=$("$here/backup.sh" "$safe")
-backup=$SECONDS; spent backup; size=$(stat -c %s "$file")
+backup=$SECONDS; spent backup > "$safe/spent"; cat "$safe/spent"; size=$(stat -c %s "$file")
+# The open parts, the encrypted file and the database of the check: about two and a half times. More is a copy nobody asked for.
+extra=$(sed -n 's/.*disk up to \([0-9]*\) MiB more$/\1/p' "$safe/spent"); (( extra * 1048576 < 3 * size )) || { echo 'the backup writes more than it should'; exit 1; }
 watch_phase restore; SECONDS=0; age -d -i "$safe/key" -o "$safe/backup.tar" "$file"
 dc down -v > /dev/null 2>&1
 for v in pgdata hubkeys artifacts signed enginestate; do docker volume rm "signport-homolog_$v" > /dev/null; docker volume create "signport-homolog_$v" > /dev/null; done

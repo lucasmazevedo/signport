@@ -52,7 +52,8 @@ dc exec -T db sh -c 'PGPASSWORD=$POSTGRES_PASSWORD exec pg_dump -U signport_hub 
 fingerprint > "$work/database.txt"
 [[ -s $work/database.txt ]] || { echo "the database has no table" >&2; exit 1; }
 for volume in hubkeys artifacts signed enginestate; do
-  docker run --rm --network none -v "signport-homolog_$volume:/v:ro" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -cf - . > "$work/$volume.tar"
+  # Without a log: the content, keys included, would be written a second time, in the clear.
+  docker run --rm --network none --log-driver none -v "signport-homolog_$volume:/v:ro" "$POSTGRES_IMAGE" tar -C /v --numeric-owner -cf - . > "$work/$volume.tar"
 done
 tar -C "$SIGNPORT_ETC" -cf "$work/config.tar" .
 resume
