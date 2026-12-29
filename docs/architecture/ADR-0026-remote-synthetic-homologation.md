@@ -57,7 +57,7 @@ Private keys on the server: the Hub's authorization keys; the web server's TLS k
 - PHP-FPM listens on a Unix socket shared with the web container only: FastCGI has no authentication, and a compromised Engine must not reach it.
 - The mail catcher relays nothing. This rests on its configuration: its network is not closed, because its page is read through a published local port.
 - The settings of `hub.env.template` are those of `development`, for the CI only. A server refuses to start with them: the deployment accepts `staging` and nothing else.
-- Synthetic data only. No real certificate is used on or against this server, and the pilot of ADR-0025 (pending, pull request #145) stays on `https://localhost`.
+- Synthetic data only. No real certificate is used on or against this server, and the pilot of ADR-0025 (pull request #145, integrated on 29/12/2026) stays on `https://localhost`.
 
 **5. Signing against the remote Hub is a separate decision.** It needs a test host that accepts one exact non-loopback issuer, fixed when it is registered. That widens a control ADR-0024 relies on, so it is not proposed here.
 

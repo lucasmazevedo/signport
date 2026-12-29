@@ -15,7 +15,7 @@ RUN cd apps/hub && corepack enable && pnpm install --frozen-lockfile && pnpm run
 
 FROM ${PHP_FPM_BASE} AS runtime
 # The snapshot fixes every Debian version (see apps/hub/docker/Dockerfile for the signature and expiry reasoning).
-# It is newer than that one because this base image is.
+# The same date as there, because the base images are of the same PHP.
 ARG DEBIAN_SNAPSHOT=20261220T000000Z
 RUN printf 'Types: deb\nURIs: https://snapshot.debian.org/archive/debian/%s\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\nCheck-Valid-Until: no\n\nTypes: deb\nURIs: https://snapshot.debian.org/archive/debian-security/%s\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\nCheck-Valid-Until: no\n' "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list.d/debian.sources \
  && apt-get update \

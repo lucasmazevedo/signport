@@ -34,10 +34,10 @@ if "$here/issuer.sh" check 2> /dev/null; then echo 'the check does not see the i
 if openssl genpkey -algorithm RSA 2> /dev/null | openssl pkey -pubout | "$here/issuer.sh" remove 2> /dev/null; then echo 'removed without proof'; exit 1; fi
 age -d -i "$safe/key" "$safe/issuer.age" | openssl pkey -pubout | "$here/issuer.sh" remove
 dc up -d --wait db
-# The reviewed runtime check, except for what differs on purpose: patch version, Debian inventory, no unzip.
+# The reviewed runtime check, except for what differs on purpose: Debian inventory, no unzip.
 runtime=$(dc run --rm --no-deps hub php tools/check-runtime.php 2>&1 || true)
 grep -q '^ok   module set' <<< "$runtime" || { echo "$runtime"; exit 1; }
-unexpected=$(grep '^FAIL ' <<< "$runtime" | grep -vE '^FAIL (php version|openssl version|unzip present|debian package inventory):' || true)
+unexpected=$(grep '^FAIL ' <<< "$runtime" | grep -vE '^FAIL (unzip present|debian package inventory):' || true)
 [[ -z $unexpected ]] || { echo "$unexpected"; exit 1; }
 keys() { dc run --rm --no-deps hub sh -c 'cd /signport && find keyring sealing hmac passphrase -type f -exec sha256sum {} + | sort'; }
 dc run --rm hub sh /usr/local/bin/signport-init

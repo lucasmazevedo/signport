@@ -112,6 +112,14 @@ cut "$checking" "$here/release.sh" up "$new"
 release rollback > "$copies/log" 2>&1 || { tail -20 "$copies/log"; fail 'no way back from a backup that was cut off'; }
 [[ -z $(docker ps -aq --filter name=signport-backup-) ]] || fail 'the database of the check, in the clear, stays after a cut'
 runs "$old" 'cut off during the backup, one command brings the services back'
+# The same cut, and no space when it is tried again: refused, but nobody is left without services, nor without a copy.
+cut "$checking" "$here/release.sh" up "$new"
+[[ -e $SIGNPORT_ETC/changing && ! -e $SIGNPORT_ETC/attempt ]] || fail 'not cut off during the backup'
+made=$(sha256sum "$copies"/signport-*.age)
+if said=$(BACKUP_RESERVE_BYTES=900000000000000 "$here/release.sh" up "$new" 2>&1); then fail 'changed without space for the backup'; fi
+grep -q 'no space for a backup' <<< "$said" || fail "refused for another reason: $said"
+[[ $(sha256sum "$copies"/signport-*.age) == "$made" && -z $(plaintext) ]] || fail 'a copy changed, or plaintext stays'
+runs "$old" 'without space after a cut, the services come back and every copy is still there'
 # The daily backup, cut off while the services are stopped for it: the next one starts them again.
 cut "[[ -s $copies/.stopped && -s \$(echo $copies/work.*/database.dump) ]]" "$here/backup.sh" "$copies"
 "$here/backup.sh" "$copies" > /dev/null

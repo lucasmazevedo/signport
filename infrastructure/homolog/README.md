@@ -37,6 +37,18 @@ Enquanto a cópia é feita e provada, banco, volumes e configuração existem em
 ## Cópias locais
 Risco aceito só nesta homologação sintética: as cópias ficam no próprio servidor, e a perda total dele pode levá-las junto. Um destino externo e independente é requisito para produção. A cópia já sai cifrada de `backup.sh`; um destino externo só precisa receber o arquivo. A chave privada nunca fica no servidor, então a prova de que uma cópia guardada abre é do mantenedor, fora dele.
 
+## Medidas de backup e volta
+Feitas na CI (GitHub Actions, executor de 4 processadores), nunca no servidor. Uma execução de cada: 2.000 documentos de 500 kB e um banco de 1 milhão de linhas. Servem para comparar e dimensionar, não para prometer.
+
+| | Antes (`09c29b87`, execução 52415729469) | Depois (`963a42dd`, execução 52495058970) |
+|---|---|---|
+| Disco a mais durante o backup | 4.876 MiB | 2.185 MiB |
+| Serviços parados | 42 s | 20 s |
+| Backup inteiro | 51 s | 31 s |
+| Volta, da cópia cifrada aos serviços no ar | 40 s | 44 s |
+
+A diferença é uma falha corrigida, não uma otimização: o conteúdo dos volumes, chaves inclusive, ia também para o log do Docker, aberto. `log-test.sh` existe para que não volte. O objetivo de volta é de 2 horas; no servidor, falta medir. Cópias mais rápidas e sem parada são requisito para produção, não daqui.
+
 ## Depois de uma queda
 `release.sh recover`, chamado no boot pelo servidor, termina de voltar de uma troca interrompida ou sobe o que ficou parado. Recusa, e espera uma pessoa, em dois casos: a versão nova já mudou o banco, ou uma volta por cópia não terminou (`restore-unfinished`). Nos dois o caminho é `empty` e `restore`; antes de apagar, rode `restore` uma vez: ele tem de recusar só por haver dados. Enquanto uma troca não termina, nenhuma cópia nova é feita: ela guardaria um banco já mudado com o nome da versão antiga.
 

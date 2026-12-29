@@ -158,7 +158,7 @@ up() {
     [[ $current == "$tag" || -n ${RELEASE_BACKUP:-} ]] || die 'no backup command: the version does not change'
     if [[ ! -e $etc/attempt && $current != "$tag" ]]; then
       # What an earlier cut left stopped starts again: nobody has to know that it was cut.
-      BACKUP_CHECK_ONLY=1 $RELEASE_BACKUP || { [[ ! -e $etc/changing ]] || { start; rm -f "$etc/changing"; }; die 'the backup before the change would not be made: nothing was stopped'; }
+      BACKUP_CHECK_ONLY=1 $RELEASE_BACKUP || { [[ ! -e $etc/changing ]] || { start; rm -f "$etc/changing"; }; die 'the backup before the change would not be made: nothing was stopped, and what an earlier cut had stopped runs again'; }
     fi
     # Nobody writes between the backup and the migration: the backup starts nothing that was already stopped.
     # From here to the end, the way back is the current version, also when it stops halfway.
