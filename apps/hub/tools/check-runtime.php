@@ -9,8 +9,8 @@ declare(strict_types=1);
 // Run inside the image: php tools/check-runtime.php
 
 $expected = [
-    'php' => '8.4.28',
-    'openssl_prefix' => 'OpenSSL 3.5.9 ',
+    'php' => '8.4.29',
+    'openssl_prefix' => 'OpenSSL 3.5.10 ',
     'modules' => [
         'Core', 'ctype', 'curl', 'date', 'dom', 'fileinfo', 'filter', 'hash', 'iconv', 'intl', 'json', 'libxml',
         'mbstring', 'mysqlnd', 'openssl', 'pcre', 'PDO', 'pdo_pgsql', 'pdo_sqlite', 'Phar', 'posix', 'random',

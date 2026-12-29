@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Lucas Azevedo
+# Known vulnerabilities of the reviewed Hub runtime. Fails when a critical one has a fix; nothing is suppressed.
+name: Hub runtime scan
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: [apps/hub/docker/**, apps/hub/tools/dpkg-inventory.txt, .github/workflows/hub-runtime-scan.yml]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GRYPE_IMAGE: anchore/grype@sha256:bb0b4784870fe47d6afaab78d5e52627e03378d65eedefa7ec66267025586efe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --platform linux/amd64 -t signport-hub-runtime:scan apps/hub/docker
+      - name: Known vulnerabilities
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/scan"
+          docker save signport-hub-runtime:scan -o "$RUNNER_TEMP/scan/runtime.tar"
+          chmod -R a+rX "$RUNNER_TEMP/scan"
+          docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" "$GRYPE_IMAGE" docker-archive:/scan/runtime.tar -o json -q > "$RUNNER_TEMP/runtime.json"
+          jq -e '.source.type == "image" and (.matches | type == "array")' "$RUNNER_TEMP/runtime.json" > /dev/null
+          jq -r '[.matches[].vulnerability | "\(.severity) \(.fix.state)"] | group_by(.)[] | "\(length) \(.[0])"' "$RUNNER_TEMP/runtime.json"
+          jq -r '.matches[] | select(.vulnerability.severity == "Critical") | [.vulnerability.fix.state, .vulnerability.id, .artifact.name, .artifact.version, (.vulnerability.fix.versions | join(" ")), .artifact.locations[0].path] | @tsv' "$RUNNER_TEMP/runtime.json" | sort -u | tee "$RUNNER_TEMP/critical.txt"
+          if grep -q '^fixed' "$RUNNER_TEMP/critical.txt"; then echo 'critical vulnerabilities with a fix available'; exit 1; fi
