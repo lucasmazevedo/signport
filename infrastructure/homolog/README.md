@@ -40,12 +40,12 @@ Risco aceito só nesta homologação sintética: as cópias ficam no próprio se
 ## Medidas de backup e volta
 Feitas na CI (GitHub Actions, executor de 4 processadores), nunca no servidor. Uma execução de cada: 2.000 documentos de 500 kB e um banco de 1 milhão de linhas. Servem para comparar e dimensionar, não para prometer.
 
-| | Antes (`09c29b87`, execução 52415729469) | Depois (`963a42dd`, execução 52495058970) |
-|---|---|---|
-| Disco a mais durante o backup | 4.876 MiB | 2.185 MiB |
-| Serviços parados | 42 s | 20 s |
-| Backup inteiro | 51 s | 31 s |
-| Volta, da cópia cifrada aos serviços no ar | 40 s | 44 s |
+| | Antes (`09c29b87`, execução 52415729469) | Depois (`963a42dd`, execução 52495058970) | Em `main` (`fcc155f2`, execução 52633005705) |
+|---|---|---|---|
+| Disco a mais durante o backup | 4.876 MiB | 2.185 MiB | 2.185 MiB |
+| Serviços parados | 42 s | 20 s | 19 s |
+| Backup inteiro | 51 s | 31 s | 30 s |
+| Volta, da cópia cifrada aos serviços no ar | 40 s | 44 s | 42 s |
 
 A diferença é uma falha corrigida, não uma otimização: o conteúdo dos volumes, chaves inclusive, ia também para o log do Docker, aberto. `log-test.sh` existe para que não volte. O objetivo de volta é de 2 horas; no servidor, falta medir. Cópias mais rápidas e sem parada são requisito para produção, não daqui.
 
