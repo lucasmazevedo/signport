@@ -3,8 +3,8 @@
 #
 # Reviewed derived PHP runtime for the SignPort Hub (P1.5 stage A1, S-7b).
 # Base: the approved linux/amd64 platform manifest (plan §29.7, M-A06 limited
-# acceptance: development and pre-alpha CI only). No tags. The 8.4.29 digest is
-# pending that acceptance: docs/architecture/notes/hub-php-8.4.29.md.
+# acceptance: development and pre-alpha CI only). No tags. The 8.4.29 digest was
+# accepted on 29/12/2026: docs/architecture/notes/hub-php-8.4.29.md.
 # Debian inputs: snapshot.debian.org at a fixed timestamp with exact versions.
 # Release signatures are verified by apt with the base image's Debian archive
 # keyring. Check-Valid-Until is disabled for these two snapshot sources only,
