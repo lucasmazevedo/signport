@@ -1807,7 +1807,9 @@ def test_signature_value_and_signed_attributes_tampering(tmp_path: Path, lab: La
     value[-12] ^= 0xFF  # inside the RSA value: no unsigned attributes, then three EOC pairs
     bad_value = authenticate(load(tmp_path / "v", lab, lpa=lpa, signature=bytes(value)), lab, tmp_path)
     assert (bad_value.status, bad_value.reason) == (LpaStatus.FAILED, "LPA_SIGNATURE_INVALID")
-    time_at = signature.rindex(b"\x17\x0d") + 4  # last UTCTime: signingTime, after the certificates
+    # Last UTCTime (YYMMDDHHMMSSZ): signingTime, after the certificates. The last digit of the seconds:
+    # changed, it is still a time on any day; another month may not have the day.
+    time_at = signature.rindex(b"\x17\x0d") + 2 + 11
     attrs = bytearray(signature)
     attrs[time_at] ^= 0x01
     bad_attrs = authenticate(load(tmp_path / "a", lab, lpa=lpa, signature=bytes(attrs)), lab, tmp_path)
@@ -2027,7 +2029,8 @@ def test_detached_ber_over_another_lpa_or_altered_is_refused(tmp_path: Path, lab
     other = make_lpa(lab, next_update=NOW + dt.timedelta(days=61))
     good = ber_detached(sign_lpa(lpa, lab.signer, signing_time=NOW - dt.timedelta(days=1)))
     assert verdict(tmp_path / "o", lab, other, good) == (LpaStatus.FAILED, MISMATCH)
-    for name, at in (("value", len(good) - 12), ("attributes", good.rindex(b"\x17\x0d") + 4)):
+    # In signingTime, the last digit of the seconds: changed, it is still a time on any day.
+    for name, at in (("value", len(good) - 12), ("attributes", good.rindex(b"\x17\x0d") + 2 + 11)):
         altered = bytearray(good)
         altered[at] ^= 0x01
         assert verdict(tmp_path / name, lab, lpa, bytes(altered)) == (
