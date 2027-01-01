@@ -9,6 +9,7 @@ namespace App\Domain\Signatures;
 
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\Keys\SigningKeyring;
 use App\Domain\Installation\Mode;
@@ -24,7 +25,7 @@ use Illuminate\Database\Connection;
 
 /**
  * The selection of ADR-0022 for the signer's own page, signed with the key of the installation, so that the Desktop can
- * verify it against what it trusts. Development and testing only, with synthetic material, and only when switched on:
+ * verify it against what it trusts. Development, testing and staging only, with synthetic material, and only when switched on:
  * no holder policy (H-1) is applied, so it is closed everywhere else. It starts no preparation and no signature.
  */
 final readonly class BrowserSelection
@@ -109,8 +110,8 @@ final readonly class BrowserSelection
     public static function requireOpen(Repository $configuration, OperatingMode $operatingMode): void
     {
         if ($configuration->get('signport.browser_selection') !== true
-            || ! in_array($operatingMode->mode(), [Mode::Development, Mode::Testing], true)
-            || $operatingMode->modeRefusalReason() !== null) {
+            || ! in_array($operatingMode->mode(), [Mode::Development, Mode::Testing, Mode::Staging], true)
+            || $operatingMode->capabilityRefusalReason(Capability::CertificateSelection) !== null) {
             throw DomainRefused::notFound();
         }
     }

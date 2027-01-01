@@ -13,4 +13,5 @@ enum Mode: string
     case Development = 'development';
     case Testing = 'testing';
     case Prealpha = 'prealpha';
+    case Staging = 'staging';
 }

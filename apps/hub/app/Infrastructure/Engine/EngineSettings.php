@@ -63,8 +63,11 @@ final readonly class EngineSettings
         $scheme = $parts['scheme'];
         $host = trim($parts['host'], '[]');
         if ($scheme === 'http') {
-            if (! in_array($mode, [Mode::Development, Mode::Testing], true)) {
-                throw new InvalidArgumentException('ENGINE_BASE_URL must be https outside development and testing (EXC-01)');
+            if (! in_array($mode, [Mode::Development, Mode::Testing, Mode::Staging], true)) {
+                throw new InvalidArgumentException('ENGINE_BASE_URL must be https outside development, testing and staging (EXC-01)');
+            }
+            if ($mode === Mode::Staging && ! self::isPrivateLiteral($host)) {
+                throw new InvalidArgumentException('in staging, plain http is accepted only towards a private address (ADR-0026)');
             }
             if (! self::isLoopbackOrPrivate($host)) {
                 throw new InvalidArgumentException('plain http is accepted only towards loopback or private addresses (EXC-01)');
@@ -99,6 +102,13 @@ final readonly class EngineSettings
     public function authorization(): string
     {
         return ($this->authorizationHeader)();
+    }
+
+    /** ADR-0026: the Engine of a staging server is on an internal network of its own, never on this host or by name. */
+    private static function isPrivateLiteral(string $host): bool
+    {
+        return filter_var($host, FILTER_VALIDATE_IP) !== false && self::isLoopbackOrPrivate($host)
+            && ! str_starts_with($host, '127.') && inet_pton($host) !== inet_pton('::1');
     }
 
     /**

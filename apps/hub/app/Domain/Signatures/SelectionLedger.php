@@ -11,6 +11,7 @@ use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\InstallationIdentity;
 use App\Domain\Installation\Keys\SigningKeyring;
 use App\Domain\Installation\OperatingMode;
@@ -289,7 +290,7 @@ final readonly class SelectionLedger
         if ($this->database->transactionLevel() !== 0) {
             throw DomainRefused::conflict('a selection requires its own transaction');
         }
-        $refusal = $this->operatingMode->modeRefusalReason();
+        $refusal = $this->operatingMode->capabilityRefusalReason(Capability::CertificateSelection);
         if ($refusal !== null) {
             throw DomainRefused::unavailable($refusal);
         }

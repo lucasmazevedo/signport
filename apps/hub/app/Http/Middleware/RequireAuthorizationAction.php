@@ -13,7 +13,7 @@ use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
-/** HTTP entry point of the operating-mode and stage-gate guard: 'signport.gate:consume'. */
+/** HTTP entry point of the operating-mode and stage-gate guard: 'signport.gate:consume', or 'signport.gate:selection'. */
 final readonly class RequireAuthorizationAction
 {
     public function __construct(private OperatingMode $operatingMode) {}
@@ -21,6 +21,11 @@ final readonly class RequireAuthorizationAction
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next, string $action): Response
     {
+        if ($action === 'selection') {
+            $this->operatingMode->requireSelection();
+
+            return $next($request);
+        }
         // An unknown action name is a programming error and fails with 500, never open.
         $this->operatingMode->require(AuthorizationAction::from($action));
 

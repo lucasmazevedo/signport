@@ -4,18 +4,39 @@
 # D5-LAB (tools/lab) on disposable GitHub-hosted runners, synthetic data only. Linux: the services come up, answer
 # over HTTPS with the laboratory certificate, create the accounts and are removed. Windows: the scripts parse and the
 # certificate handling works and leaves nothing behind. Neither runs the browser journey, which needs a person.
+# By hand, on a branch: what the Engine says today of the pinned official ICP-Brasil basis, without any certificate but a
+# synthetic one, which it has to refuse.
 name: Laboratory verification
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - ".github/workflows/lab-verify.yml"
       - "tools/lab/**"
+      - "tools/pilot/**"
+      - "apps/desktop/tests/SignPort.PilotHost/**"
 permissions:
   contents: read
 concurrency:
-  group: lab-verify-${{ github.event.pull_request.number }}
+  group: lab-verify-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  official-basis:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The Engine accepts the pinned basis at this moment
+        shell: pwsh
+        run: ./tools/pilot/pilot.ps1 basis
+      - name: The pilot services run on it and refuse a synthetic certificate
+        shell: pwsh
+        run: |
+          try { ./tools/pilot/pilot.ps1 rehearse -Basis official }
+          finally { ./tools/pilot/pilot.ps1 stop }
   services:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
@@ -67,10 +88,24 @@ jobs:
           ./tools/lab/lab.ps1 down
           if (docker ps -aq --filter label=com.docker.compose.project=signport-lab) { throw 'containers left' }
           if (docker volume ls -q --filter label=com.docker.compose.project=signport-lab) { throw 'volumes left' }
+      - name: Pilot services and approval preparation (ADR-0025), and nothing left
+        shell: pwsh
+        run: |
+          try { ./tools/pilot/pilot.ps1 rehearse }
+          finally { ./tools/pilot/pilot.ps1 stop }
+      - name: A failure that is not a refusal does not pass for one
+        shell: pwsh
+        run: |
+          . ./tools/pilot/pilot.ps1 functions
+          function Compose { }
+          $said = $null
+          try { $null = Approve-Preparation 'none.cer' } catch { $said = "$_" }
+          if ($said -notmatch 'The preparation failed' -or $said -match 'for this Engine') { throw "unexpected: $said" }
+          exit 0  # the failure above was the expected one
   windows:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +114,7 @@ jobs:
         shell: powershell
         run: |
           $bad = 0
-          foreach ($file in Get-ChildItem tools/lab/*.ps1) {
+          foreach ($file in Get-ChildItem tools/lab/*.ps1, tools/pilot/*.ps1, apps/desktop/tests/SignPort.PilotHost/*.ps1) {
             $errors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
             foreach ($e in $errors) { Write-Output "$($file.Name): $($e.Extent.StartLineNumber): $($e.Message)"; $bad++ }
@@ -88,3 +123,78 @@ jobs:
       - name: Certificate handling, and nothing left
         shell: powershell
         run: ./tools/lab/test-certs.ps1
+      - name: Certificate handling, and nothing left (PowerShell 7)
+        shell: pwsh
+        run: ./tools/lab/test-certs.ps1
+      - name: Pilot eligibility reads public data only, under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = New-SelfSignedCertificate -CertStoreLocation Cert:\CurrentUser\My -Subject 'CN=SIGNPORT SYNTHETIC HOLDER' -KeyAlgorithm RSA -KeyLength 2048
+          try {
+            $report = (./tools/pilot/pilot.ps1 eligibility) -join "`n"
+            Write-Output $report
+            if ($report -notmatch 'RSA 2048; CNG, ') { throw 'the key provider is not reported' }
+            if ($report -match $cert.Thumbprint) { throw 'the fingerprint is written' }
+            if ($report -match 'SIGNPORT SYNTHETIC HOLDER') { throw 'the holder is written' }
+          }
+          finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey }
+      - name: The issuers come from the Windows stores, told apart by their key
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./tools/pilot/pilot.ps1 functions
+          $made = @(); $added = @()
+          $authority = @{ KeyUsage = 'CertSign', 'CRLSign'; TextExtension = '2.5.29.19={text}CA=true'; KeyAlgorithm = 'RSA'; KeyLength = 2048; CertStoreLocation = 'Cert:\CurrentUser\My' }
+          try {
+            $root = New-SelfSignedCertificate @authority -Subject 'CN=SIGNPORT SYNTHETIC ROOT'; $made += $root
+            $issuers = foreach ($n in 1, 2) { New-SelfSignedCertificate @authority -Subject 'CN=SIGNPORT SYNTHETIC ISSUER' -Signer $root }
+            $made += $issuers
+            $ca = New-Object System.Security.Cryptography.X509Certificates.X509Store('CA', 'CurrentUser')
+            $ca.Open('ReadWrite')
+            foreach ($cert in $made) { $ca.Add((New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(, $cert.RawData))); $added += $cert }
+            foreach ($issuer in $issuers) {
+              $leaf = New-SelfSignedCertificate -Subject 'CN=SIGNPORT SYNTHETIC HOLDER' -Signer $issuer -KeyAlgorithm RSA -KeyLength 2048 -CertStoreLocation Cert:\CurrentUser\My
+              $made += $leaf
+              $files = @(Export-Chain $leaf (Join-Path $env:RUNNER_TEMP $leaf.Thumbprint))
+              $found = @($files | ForEach-Object { (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($_)).Thumbprint })
+              if ("$found" -ne "$($issuer.Thumbprint) $($root.Thumbprint)") { throw 'the wrong issuers were exported' }
+            }
+            $ca.Remove($root)
+            $refused = $false
+            try { $null = Export-Chain $leaf (Join-Path $env:RUNNER_TEMP 'none') } catch { $refused = $true }
+            if (-not $refused) { throw 'an incomplete chain was exported' }
+            Write-Output 'ok: the issuers are exported, nearest first, and an incomplete chain is refused'
+          }
+          finally {
+            foreach ($cert in $added) { $ca.Remove($cert) }
+            foreach ($cert in $made) { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue }
+          }
+          $refused = $false
+          try { ./tools/pilot/pilot.ps1 start -Basis official } catch { $refused = "$_" -match 'separate authorization|not in this Windows|not in main' }
+          if (-not $refused) { throw 'start took the official basis' }
+          exit 0  # git's code for the expected refusal
+      - name: A certificate already in Windows, the lock and what the cleanup may touch
+        shell: powershell
+        run: ./tools/pilot/test-installed.ps1
+      - name: A certificate already in Windows, the lock and what the cleanup may touch (PowerShell 7)
+        shell: pwsh
+        run: ./tools/pilot/test-installed.ps1
+      - name: Pinned .NET SDK
+        shell: bash
+        run: bash tools/ci/install-dotnet.sh apps/desktop/.dotnet
+      - name: The authorization for one real certificate, with the real host
+        shell: powershell
+        run: ./tools/pilot/test-authorization.ps1
+      - name: The authorization for one real certificate, with the real host (PowerShell 7)
+        shell: pwsh
+        run: ./tools/pilot/test-authorization.ps1
+      - name: Killed at known moments, and recovered
+        shell: powershell
+        run: ./tools/pilot/test-interrupted.ps1
+      - name: Killed at known moments, and recovered (PowerShell 7)
+        shell: pwsh
+        run: ./tools/pilot/test-interrupted.ps1
+      - name: The checkout is as it was
+        shell: bash
+        run: test -z "$(git status --porcelain)"

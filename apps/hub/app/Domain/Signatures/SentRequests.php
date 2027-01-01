@@ -14,6 +14,7 @@ use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
 use App\Domain\Finalization\ResultState;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\PublicApi\Entitlements;
 use App\Domain\PublicApi\InstallationSecrets;
@@ -194,7 +195,7 @@ final readonly class SentRequests
 
     private function requireUsableMode(): void
     {
-        $refusal = $this->operatingMode->modeRefusalReason();
+        $refusal = $this->operatingMode->capabilityRefusalReason(Capability::Requests);
         if ($refusal !== null) {
             throw DomainRefused::unavailable($refusal);
         }

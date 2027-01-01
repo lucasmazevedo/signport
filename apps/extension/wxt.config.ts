@@ -10,10 +10,14 @@ if (!built) throw new Error("SIGNPORT_ARTIFACT must be candidate or synthetic");
 // ADR-0023: a development server of the tool (`wxt`) may talk to the synthetic acceptance host instead, when asked to.
 // It needs the command and the mode: `wxt build --mode development` and `wxt zip` produce artifacts, and
 // `wxt --mode production` writes to the product output directory. A forgotten .env file must not turn any of them.
-const nativeHost = (command: string, mode: string): string =>
-  command === "serve" && mode === "development" && process.env.SIGNPORT_ACCEPTANCE_HOST === "1"
-    ? "org.signport.syntheticacceptance"
-    : built;
+// ADR-0025: the same switch for the pilot host. Asking for both test hosts selects neither.
+const nativeHost = (command: string, mode: string): string => {
+  const development = command === "serve" && mode === "development";
+  const acceptance = process.env.SIGNPORT_ACCEPTANCE_HOST === "1";
+  const pilot = process.env.SIGNPORT_PILOT_HOST === "1";
+  if (!development || acceptance === pilot) return built;
+  return pilot ? "org.signport.pilot" : "org.signport.syntheticacceptance";
+};
 // P3-Q13: `localhost` is accepted only by a development run of the tool. No built artifact accepts it, the synthetic one
 // included: the synthetic artifact differs from the candidate in the host name only, so that what is tested is what is
 // distributed. No build accepts an IP address.

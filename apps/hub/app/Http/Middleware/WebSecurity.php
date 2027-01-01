@@ -59,7 +59,7 @@ final class WebSecurity
     private function development(): array
     {
         $hot = public_path('hot');
-        if (app()->environment('production') || ! is_file($hot)) {
+        if (app()->environment('production', 'staging') || ! is_file($hot)) {
             return ['', ''];
         }
         $url = trim((string) file_get_contents($hot));

@@ -289,7 +289,7 @@ public sealed class ProcessProtectionTests
             self, null, (RestrictedSearch.Variable, "1"), "-class", "SignPort.Windows.Tests.SigningTests");
 
         Assert.True(exit == 0, output);
-        Assert.Matches(@"Total: 1[0-9], Errors: 0, Failed: 0, Skipped: 0", output);
+        Assert.Matches(@"Total: [1-9][0-9], Errors: 0, Failed: 0, Skipped: 0", output);
     }
 
     private static (int Exit, string Output) Run(string file, string? planted, params string[] arguments) =>

@@ -25,15 +25,59 @@ This is a successful synthetic journey with local adjustments. It does **not** s
 
 Two selection receipts with one signed attempt are expected here: since migration `000047` a request keeps the receipt of a withdrawn selection, and at most one selection of a request is pending or accepted.
 
+### Second physical run: clean clone (2026-12-27), as reported by the maintainer
+
+Windows 11 build 26300, Docker 29.10.2, commit `27689c99999514e19729984ba2739e5d0591525f` (#143) without local changes, synthetic data only. The journey completed and the evidence was collected by the script as published: attempts signed 1; selections accepted 1; validation reports valid 1, `trust_bundle_version lab-2026.12`. SHA-256 of the signed PDF: `351e0e7f4d3e6e584a562383bd4a8e2380101ba1e8ef59f6d94d4e67989bb0ba`. `valid` is the Engine's decision under the synthetic PKI, not ICP-Brasil conformity.
+
+This closes the reproduction left pending above. The maintainer confirmed on 27/12/2026 that the Chrome profile was a new one.
+
+### Formal acceptance of D5-LAB (27/12/2026)
+
+The maintainer accepted D5-LAB, in the synthetic scope only, on `27689c99999514e19729984ba2739e5d0591525f`, provided that every documented criterion is met. Each one, from ADR-0024 and "What each milestone needs" below:
+
+| Criterion | Met by |
+|---|---|
+| Real integration of Hub, page, extension, Desktop and Engine | relay (#132), acceptance host (#135), real Engine finalization (#138) |
+| Windows laboratory setup | #139, with the corrections of #142; CI on Windows in each change |
+| One recorded run, with the PDF validated and downloaded | both physical runs above; the second on a clean, unchanged clone and in a new browser profile |
+| Synthetic certificates and trust only | the laboratory's own PKI; the acceptance host refuses any other certificate |
+| Rotation rehearsal and online-consumption guard | #136, in the Hub suite of the Full Milestone CI |
+| Full Milestone CI | run 52197196924 on the accepted commit, 0 surviving mutants |
+
+What the evidence does not show, stated so that the acceptance is not read as more: the physical runs are the maintainer's report with the script's output, not an automated check; and Targeted CI `extension` last ran on `dedb243b`, before a change that touched the Hub only.
+
+This acceptance does not authorize D5-OPERACIONAL, nor any real signature.
+
+### Synthetic rehearsals of the pilot host (ADR-0025, PR #145, integrated on 29/12/2026)
+
+Two physical runs by the maintainer on Windows 11 (10.0.26300.0, Docker 29.10.2), with a synthetic certificate, document and accounts. The results are the maintainer's report with the script's output.
+
+| | CNG key | CAPI type 1 key |
+|---|---|---|
+| Commit | `cc52f71fc9f0231080f9f142f68191c56965b318` | `30690f21593a0753cddd3d095dd859afb7cbefaa` |
+| Database | attempt `signed` 1, selection `accepted` 1, validation `valid` 1 | the same |
+| Engine | `completed`, `valid`, `lab-2026.12`; the eight applicable checks passed, timestamp not applicable | the same |
+| PDF, SHA-256 | `5ab57dde04f33b937c1c889323f5272338ffa3f3a36c1d591190bdd4de038b0d` | `66f4f457e46024deae6fdc3ad7b22ae63f3c16d31bf5aa116b8f9a34f9efd80e` |
+| Synthetic certificate, SHA-256 | `51d723c65e70bcb26c7425a5dfe6eb55c9c2953c3c9592bb987c2b67f0737dff` | `41bb3f261f9b600e019ba6431775b00f05e2dfffaa35338dc22b3dcb990aa50a` |
+| Cleanup | complete after the pilot's browser was closed; the first `stop` found its profile in use | complete, no error |
+
+Between the two commits neither the product nor the pilot host changed: only the kind of synthetic key, the review shown before the approval, and tests. After them the pilot host gained the lock for one authorized certificate and the scripts a new cleanup; the product's sources are the same. Those additions have automated tests only.
+
+**Which provider signed.** What the store records and what signs are two things. In the second run the certificate names `Microsoft Enhanced Cryptographic Provider v1.0`, type 1. The host asks .NET for the key, and .NET 10 asks Windows with `CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG`, which uses CNG only; the recorded CSP is tried only if that fails. The type 1 provider has no SHA-256 of its own, so a valid SHA-256 signature is consistent with the CNG path alone. This is an inference from the code and the result: the host's log records outcomes, not the provider. Windows tests in PR #145 check it directly, and passed on Windows Server 2025 on 28/12/2026 (Targeted CI run 52268162774, `8585931d`): for keys recorded under CNG, CryptoAPI and the type 1 provider, the object that signs is CNG's (`RSACng`) and names the recorded provider, and the type 1 provider, asked by itself, signs SHA-1 and refuses SHA-256 (`NTE_BAD_ALGID`). That run as a whole failed, on an older test that pinned how many tests its child process runs; the count is corrected afterwards. How CNG serves such a key underneath is internal to Windows and is not claimed here.
+
+**Automated on Windows since then.** On `b7d02edee7f4626b3aa0e869c7205b4682c5b28d` the Laboratory verification (run 52272737687) passed on `windows-2025` in Windows PowerShell 5.1 and PowerShell 7, with synthetic certificates only: a certificate already in the store is used and stays, with its private key; what an interrupted run leaves behind, reproduced at three moments, is cleaned up or reported, and a second cleanup is safe; another certificate and a session longer than one hour are refused. The interruption itself was not provoked, and the refusal of an expired session is covered by the portable tests, not here. This is not a run of the maintainer's machine, and the authorization of one real certificate (ADR-0025, amendment of 28/12/2026) came after it.
+
+Neither run authorizes a real certificate.
+
 ### Mutation campaign
 
 No complete Hub campaign had passed since `aec2a742` (20/12): later runs were not made, and on `a92202a2` it stopped at a stale anchor left by #133. Run in full locally, it also had fourteen survivors: mutants of functions that migrations `000031`, `000040` and `000041` redefine, which changed nothing. They now target the definition in force and are killed. The campaign is split into four CI jobs: the last passing `hub` job took 111 of its 120 minutes.
 
 | Milestone | State | Evidence and what is missing |
 |---|---|---|
-| D5-LAB implementation | integrated, with the corrections (#142, main `dedb243b`) | development and testing only; none formally accepted |
-| D5-LAB automated validation | passed on `dedb243b` (27/12) | Full Milestone CI `signing-path` (run 52165883951, `hub` in four jobs) and Targeted CI `extension` (run 52165887087); by design the full mode leaves out `extension` and `browser-acquisition`; no automated run covers Docker Desktop, the `Root` store prompts or the native windows |
-| D5-LAB physical demonstration | succeeded once (27/12) with local adjustments | pending: clean clone on `dedb243b` or later, unchanged, in a confirmed new browser profile |
+| D5-LAB implementation | integrated, with the corrections (#142) and the journey revision (#143), main `27689c99` | development and testing only; accepted 27/12/2026 |
+| D5-LAB automated validation | passed on `27689c99` (27/12) | Full Milestone CI `signing-path` (run 52197196924; `hub` in four jobs of 149 mutations, 0 survivors). Targeted CI `extension` last ran on `dedb243b` (run 52165887087), before #143, which changed only the Hub; by design the full mode leaves out `extension` and `browser-acquisition`; no automated run covers Docker Desktop, the `Root` store prompts or the native windows |
+| D5-LAB physical demonstration | succeeded (27/12) without local changes | repeated the same day on a clean clone of `27689c99`, unchanged, in a new browser profile |
 | D5-OPERACIONAL | blocked | revocation per instance (decided, not implemented); Windows 11 window, provider and token with a real browser; trust directory audit; H-1 legal validation and enforcement; tamper-evident audit with alerts; KMS or HSM; signed installed binary; explicit authorization |
 
 A D5-LAB result does not conclude D5 and enables nothing.
@@ -61,7 +105,7 @@ Merging the relay is therefore a maintainer decision to proceed ahead of the par
 
 | Milestone | Requirements | Today |
 |---|---|---|
-| D5-LAB | relay (#132); synthetic acceptance host (#135); Windows laboratory setup; one recorded run Hub, page, extension, Desktop, Engine with the PDF validated and downloaded; rotation rehearsal; online-consumption guard; Full Milestone CI | open |
+| D5-LAB | relay (#132); synthetic acceptance host (#135); Windows laboratory setup; one recorded run Hub, page, extension, Desktop, Engine with the PDF validated and downloaded; rotation rehearsal; online-consumption guard; Full Milestone CI | met on `27689c99`; formally accepted 27/12/2026, synthetic scope only |
 | D5-OPERACIONAL | revocation per instance; Windows 11 window, provider and token with a real browser; trust directory audit; H-1 validation; tamper-evident audit with alerts; KMS or HSM; explicit authorization | blocked by decision and environment |
 | Production (beyond D5) | signed and installed binary (O-1), installer and update channel, incident and operator documents | blocked by decision |
 

@@ -11,6 +11,7 @@ use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\PublicApi\InstallationSecrets;
 use App\Infrastructure\Database\Locks;
@@ -88,7 +89,7 @@ final readonly class HostedInvitation
      */
     public function claim(string $userId, string $requestId, #[SensitiveParameter] string $tokenSha256): void
     {
-        $refusal = $this->operatingMode->modeRefusalReason();
+        $refusal = $this->operatingMode->capabilityRefusalReason(Capability::Requests);
         if ($refusal !== null) {
             throw DomainRefused::unavailable($refusal);
         }

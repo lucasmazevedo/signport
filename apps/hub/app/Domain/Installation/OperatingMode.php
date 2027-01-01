@@ -24,22 +24,17 @@ final readonly class OperatingMode
         private bool $configurationCached,
         private StageGate $stageGate,
         private Closure $serviceGate,
+        private ?StagingProfile $staging = null,
     ) {}
 
     public function require(AuthorizationAction $action): void
     {
-        $reason = $this->refusalReason($action);
-
-        if ($reason !== null) {
-            throw new ActionRefused($action, $reason);
-        }
+        $this->refuse($action, $this->refusalReason($action));
     }
 
     public function refusalReason(AuthorizationAction $action): ?string
     {
-        return $this->modeRefusalReason()
-            ?? $this->stageRefusalReason($action)
-            ?? ($this->serviceGate)()->refusalReason();
+        return $this->modeRefusalReason() ?? $this->gateRefusalReason($action);
     }
 
     public function mode(): ?Mode
@@ -56,6 +51,9 @@ final readonly class OperatingMode
         if ($this->runtimeEnvironment === 'production' || $this->configuredEnvironment === 'production') {
             return 'production environment';
         }
+        if ($this->mode() !== Mode::Staging && ($this->runtimeEnvironment === 'staging' || $this->configuredEnvironment === 'staging')) {
+            return 'staging environment without the staging mode';
+        }
 
         return match ($this->mode()) {
             null => 'operating mode missing or unknown',
@@ -64,7 +62,54 @@ final readonly class OperatingMode
             // Testing relaxes the stage gate: both environments must say testing, and never from a cache.
             Mode::Testing => $this->isTestingEnvironment() ? null : 'testing mode outside a testing environment',
             Mode::Development => null,
+            // Always: most callers read "no refusal" as development or testing. What staging opens is asked by name.
+            Mode::Staging => 'staging mode',
         };
+    }
+
+    /** The same question for an entry point that staging may open (ADR-0026): the only way in for that mode. */
+    public function capabilityRefusalReason(Capability $capability): ?string
+    {
+        $refusal = $this->modeRefusalReason();
+        if ($refusal === null || $this->mode() !== Mode::Staging || ! $capability->openInStaging()) {
+            return $refusal;
+        }
+
+        return $this->staging === null ? $refusal : $this->staging->refusalReason();
+    }
+
+    /**
+     * The selection of a certificate from the browser needs what issuing an authorization needs, except that staging opens
+     * it by name (ADR-0026) and issuing stays closed there.
+     */
+    public function requireSelection(): void
+    {
+        $this->refuse(
+            AuthorizationAction::Issue,
+            $this->capabilityRefusalReason(Capability::CertificateSelection) ?? $this->gateRefusalReason(AuthorizationAction::Issue),
+        );
+    }
+
+    /** Why a staging server serves nothing at all; null in every other installation. */
+    public function stagingRefusalReason(): ?string
+    {
+        if ($this->mode() !== Mode::Staging && $this->runtimeEnvironment !== 'staging' && $this->configuredEnvironment !== 'staging') {
+            return null;
+        }
+
+        return $this->capabilityRefusalReason(Capability::InstallationAndKeys);
+    }
+
+    private function refuse(AuthorizationAction $action, ?string $reason): void
+    {
+        if ($reason !== null) {
+            throw new ActionRefused($action, $reason);
+        }
+    }
+
+    private function gateRefusalReason(AuthorizationAction $action): ?string
+    {
+        return $this->stageRefusalReason($action) ?? ($this->serviceGate)()->refusalReason();
     }
 
     private function stageRefusalReason(AuthorizationAction $action): ?string

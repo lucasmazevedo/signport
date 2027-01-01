@@ -43,9 +43,16 @@ export const MUTANTS = [
   [
     "build: a production-mode development server may name the acceptance host",
     "wxt.config.ts",
-    'mode === "development" && process.env',
-    "process.env",
+    ' && mode === "development";',
+    ";",
     ["tests/unit/acceptance-host.test.mjs"],
+  ],
+  [
+    "build: asking for both test hosts still selects one",
+    "wxt.config.ts",
+    "acceptance === pilot",
+    "!(acceptance || pilot)",
+    ["tests/unit/pilot-host.test.mjs"],
   ],
   [
     "sign: a refusal elsewhere cuts off a signature already asked",

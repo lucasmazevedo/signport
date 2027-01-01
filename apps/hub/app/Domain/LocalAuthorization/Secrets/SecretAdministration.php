@@ -11,6 +11,7 @@ use App\Domain\Audit\ActorType;
 use App\Domain\Audit\AuditEvent;
 use App\Domain\Audit\AuditRecorder;
 use App\Domain\DomainRefused;
+use App\Domain\Installation\Capability;
 use App\Domain\Installation\OperatingMode;
 use App\Domain\LocalAuthorization\AuthorizationRevocation;
 use App\Infrastructure\Cryptography\Keyring\Keyring;
@@ -43,7 +44,7 @@ final readonly class SecretAdministration
      */
     public function rotate(SecretKind $kind): string
     {
-        $refusal = $this->operatingMode->modeRefusalReason();
+        $refusal = $this->operatingMode->capabilityRefusalReason(Capability::InstallationAndKeys);
         if ($refusal !== null) {
             throw DomainRefused::unavailable($refusal);
         }

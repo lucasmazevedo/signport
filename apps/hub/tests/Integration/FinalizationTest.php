@@ -102,6 +102,22 @@ it('admits a result into a durable finalization with a sealed signature and its 
         ->and(strtotime($f->finalization_deadline))->toBeLessThanOrEqual(time() + 3601);
 });
 
+it('leaves a due finalization alone in staging', function (): void {
+    $attempt = fzAdmitted();
+    $before = [fzState($attempt), DB::table('signing_finalizations')->where('attempt_id', $attempt)->value('lease_token')];
+    app()->detectEnvironment(fn (): string => 'staging');
+    config()->set('app.env', 'staging');
+    config()->set('signport.operating_mode', 'staging');
+
+    expect(app(Finalizer::class)->runDue())->toBe(0)
+        ->and([fzState($attempt), DB::table('signing_finalizations')->where('attempt_id', $attempt)->value('lease_token')])->toBe($before);
+    app()->detectEnvironment(fn (): string => 'testing');
+    config()->set('app.env', 'testing');
+    config()->set('signport.operating_mode', 'testing');
+    // It was due: outside staging the same call reaches the Engine, which has no answer scripted.
+    expect(fn () => app(Finalizer::class)->runDue())->toThrow(LogicException::class, 'nothing scripted');
+});
+
 it('completes, copies, validates and publishes once: one artifact, one capture, one event', function (): void {
     $attempt = fzAdmitted();
     $this->fake->script('complete', fzArtifact($attempt))->script('start', ValidationStart::accepted('val_1'))->script('read', fzValid());
