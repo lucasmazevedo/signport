@@ -19,7 +19,7 @@ export IMAGE_TAG=$new
 page() { [[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: app.homolog.test' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/entrar) == 200 ]] || fail "no page under $1"; }
 runs() {   # COMMIT: what each container really runs, and the page
   local service image
-  for service in hub:hub worker:hub web:web engine:engine; do
+  for service in hub:hub worker:hub web:web engine:engine mail:mail; do
     image=$(docker inspect -f '{{.Config.Image}} {{index .Config.Labels "test.version"}}' "signport-homolog-${service%%:*}-1")
     [[ $image == "signport-${service#*:}:$1 $1" ]] || fail "${service%%:*} runs $image instead of $1"
   done
@@ -32,7 +32,7 @@ IMAGE_AGE_RECIPIENT=$(age-keygen -y "$top/key"); export IMAGE_AGE_RECIPIENT
 dc stop > /dev/null 2>&1; dc rm -f > /dev/null 2>&1
 # Two versions with the same program, told apart by a label and a file; the packages are of real commits.
 for sha in "$old" "$new"; do
-  for name in hub web engine; do
+  for name in hub web engine mail; do
     printf 'FROM signport-%s:%s\nLABEL test.version=%s\nCOPY version /version\n' "$name" "$new" "$sha" > "$top/Dockerfile"
     mkdir -p "$top/context"; echo "$sha" > "$top/context/version"
     docker build -q -t "signport-$name:$sha" -f "$top/Dockerfile" "$top/context" > /dev/null
@@ -44,9 +44,9 @@ for sha in "$old" "$new"; do
   mkdir "$top/$sha"; age -d -i "$top/key" "$top/$sha.age" | tar -C "$top/$sha" -xf -
 done
 echo "packages: $(stat -c %s "$top/$old.age") and $(stat -c %s "$top/$new.age") bytes"
-# This Docker forgets everything: images, cache and the two published ones.
+# This Docker forgets everything: images, cache and the published one.
 docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '^signport-' | xargs docker image rm -f > /dev/null
-docker image rm -f "$POSTGRES_IMAGE" "$MAIL_IMAGE" > /dev/null
+docker image rm -f "$POSTGRES_IMAGE" > /dev/null
 docker builder prune -af > /dev/null; docker image prune -f > /dev/null
 # Untagged ones too: a layer left here could stand in for one that the package lacks.
 none() { ! docker image ls -a --format '{{.Repository}}:{{.Tag}}' | grep -E '^signport-|^<none>:<none>$' >&2 || fail "images are here after: $1"; }

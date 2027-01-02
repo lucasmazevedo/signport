@@ -6,12 +6,13 @@ Imagens e composição do [ADR-0026](../../docs/architecture/ADR-0026-remote-syn
 |---|---|
 | `bases.env` | imagens-base por digest |
 | `hub.Dockerfile` | `hub` (PHP-FPM e worker) e `web` (Nginx) |
+| `mail.Dockerfile` | só o programa do Mailpit, sem sistema em volta; as mensagens somem a cada troca de versão |
 | `engine.Dockerfile` | Engine com o lançador de teste e a PKI do laboratório; nunca produção |
 | `compose.yaml` | serviços, limites para 6 GB, redes; banco sem rede, por socket Unix |
 | `web.conf`, `web-php.conf` | limites de corpo do Hub e FastCGI por socket Unix |
 | `init-hub.sh` | migrações a cada versão; identidade e chaves só na primeira vez |
 | `issuer.sh` | tira a chave emissora sintética do Engine, cifrada, e emite um certificado sintético quando preciso |
-| `build.sh` | constrói as três imagens de um commit, com o SHA como tag |
+| `build.sh` | constrói as quatro imagens de um commit, com o SHA como tag |
 | `backup.sh`, `restore.sh`, `fingerprint.sql` | cópia de banco, volumes e configuração, restaurada num banco descartável e comparada antes de ser cifrada com `age`; sem espaço livre com folga (`BACKUP_RESERVE_BYTES`), recusa antes de parar serviço e sem apagar cópia; a volta em volumes vazios confere cada arquivo e cada linha antes de subir os serviços |
 | `keep.sh`, `keep-test.sh` | cópias guardadas no servidor: 7 diárias, 4 semanais, 3 de antes de versão nova, limite de 20 GB; confere cada uma pelo SHA-256 e nunca apaga a mais nova íntegra |
 | `package.sh`, `transport-test.sh` | imagens de um commit num pacote cifrado, sem registro; o teste importa num Docker real, recusa pacote adulterado e volta de versão |
@@ -22,7 +23,7 @@ Imagens e composição do [ADR-0026](../../docs/architecture/ADR-0026-remote-syn
 | `smoke.sh` | sobe tudo na CI, confere páginas, portas e isolamento, aplica carga pequena, migra para uma versão nova e volta à anterior pelo backup |
 
 ## Build e versão
-`.github/workflows/homolog-images.yml` constrói, sobe, faz e desfaz uma cópia, procura segredos e vulnerabilidades (também nas imagens do PostgreSQL e do Mailpit, usadas como publicadas) e leva as imagens pelo transporte. **Não publica.** Falha se uma vulnerabilidade crítica tiver correção; mostra todas as críticas, altas e médias. `.github/workflows/homolog-package.yml` gera o pacote cifrado com atestado de procedência: só à mão, só em `main`, só com aprovação do ambiente `homologation`. A imagem do Hub sai sem compilador, `make`, `curl` nem pacotes de desenvolvimento. As dependências vêm dos lockfiles, o Debian de um snapshot datado e o Composer do verificador do repositório. Duas construções do mesmo commit têm o mesmo conteúdo de dependências, mas não são idênticas byte a byte. Exceção: as correções da `zlib` e do BusyBox vêm do repositório vivo do Alpine, em versão exata; se ele as trocar, a construção falha.
+`.github/workflows/homolog-images.yml` constrói, sobe, faz e desfaz uma cópia, procura segredos e vulnerabilidades (também na imagem do PostgreSQL, usada como publicada) e leva as imagens pelo transporte. **Não publica.** Falha se uma vulnerabilidade crítica tiver correção; mostra todas as críticas, altas e médias. `.github/workflows/homolog-package.yml` gera o pacote cifrado com atestado de procedência: só à mão, só em `main`, só com aprovação do ambiente `homologation`. A imagem do Hub sai sem compilador, `make`, `curl` nem pacotes de desenvolvimento. As dependências vêm dos lockfiles, o Debian de um snapshot datado e o Composer do verificador do repositório. Duas construções do mesmo commit têm o mesmo conteúdo de dependências, mas não são idênticas byte a byte. Exceção: as correções da `zlib` e do BusyBox vêm do repositório vivo do Alpine, em versão exata; se ele as trocar, a construção falha.
 
 ## Antes de abrir o servidor
 A chave emissora sintética não pode estar no volume do Engine (ADR-0026). Nesta ordem, uma vez:

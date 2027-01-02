@@ -19,3 +19,4 @@ hub() {
 hub hub
 hub web
 build -f "$here/engine.Dockerfile" -t "signport-engine:$sha" --build-arg "PYTHON_BASE=$PYTHON_BASE"
+build -f "$here/mail.Dockerfile" -t "signport-mail:$sha" --build-arg "MAIL_BASE=$MAIL_BASE" --label org.opencontainers.image.licenses=MIT

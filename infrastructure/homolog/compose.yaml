@@ -82,7 +82,11 @@ services:
 
   # No e-mail leaves the server: invitations are read through an SSH tunnel to 127.0.0.1:8025.
   mail:
-    image: ${MAIL_IMAGE:?}
+    image: signport-mail:${IMAGE_TAG:?}
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]      # the messages: gone with the container
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     ports: ["127.0.0.1:8025:8025"]
     networks: [mail, maildesk]
     restart: unless-stopped

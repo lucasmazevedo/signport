@@ -69,6 +69,21 @@ Between the two commits neither the product nor the pilot host changed: only the
 
 Neither run authorizes a real certificate.
 
+### First signature with a real certificate (ADR-0025, 01/01/2027)
+
+One authorized signature, by the maintainer on Windows 11, as reported with the script's output and the ITI's report. The report and the file stay with the maintainer, because they carry the holder's data.
+
+| | Result |
+|---|---|
+| Commit | `dd6ca95b4ecf4369bddf63f66df15be06c41bde7` |
+| Database | attempt `signed` 1, selection `accepted` 1, validation `valid` 1 |
+| Certificate | ICP-Brasil A1 of a legal person, already in Windows; `eligibility` had shown its key as CAPI type 1 |
+| ITI VALIDAR (conformity verifier 2.33.2, document validator 3.5.5) | approved on 01/01/2027, 22:37 (America/Sao_Paulo): one signature, one anchored; certification path, asymmetric cipher and digest approved; structure conforms; no alert |
+| Policy and attributes | `PA_PAdES_AD_RB_v1_3.der`; policy identifier, content type, signing certificate v2, message digest and signature dictionary valid |
+| Certificates in the report | four, each with "Assinatura" true and "Expirado (LCR)" false |
+
+The ITI's report states an **offline** source of verification, so it is not evidence of an online revocation check. The pilot's official basis configures the Engine for online revocation and only `valid` is published; that the lists were fetched in this run is inferred from that, not read from a log. This is one certificate, one provider and one document; it accepts neither D7b nor D5-OPERACIONAL.
+
 ### Mutation campaign
 
 No complete Hub campaign had passed since `aec2a742` (20/12): later runs were not made, and on `a92202a2` it stopped at a stale anchor left by #133. Run in full locally, it also had fourteen survivors: mutants of functions that migrations `000031`, `000040` and `000041` redefine, which changed nothing. They now target the definition in force and are killed. The campaign is split into four CI jobs: the last passing `hub` job took 111 of its 120 minutes.

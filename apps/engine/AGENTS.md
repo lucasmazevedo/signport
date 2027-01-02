@@ -56,6 +56,7 @@ Assinaturas incrementais (E6a):
 - DocMDP e FieldMDP são cumulativos: certificação P=1, `/Lock /P 1` ou um FieldMDP (`/Reference` ou `/Lock` do campo) que trave o novo campo recusam a preparação. O pyHanko não aplica `/Lock` nem FieldMDP de aprovações ao assinar (B9): a verificação é do Engine.
 - Pós-condições: prefixo idêntico ao original, campos AcroForm preservados e diff analysis de cada assinatura anterior (para o seu `/Reference` e o seu `/Lock`) sem alteração não permitida; repetidas sobre o PDF finalizado e na recuperação.
 - `certify` nunca é verdadeiro: o Engine não certifica documentos na API v1.
+- O XMP do documento é XML não confiável (`pdf/metadata.py`): assinar não o lê nem altera; na análise de alterações só é lido se mudou e sem DTD. Não usar `IncrementalPdfFileWriter` nem `DEFAULT_DIFF_POLICY` do pyHanko diretamente.
 
 Validação (E5):
 - Todo `ValidationContext` sai de uma única fábrica, com trust store explícito. Nunca use raízes do sistema/`certifi`, `extra_trust_roots`, o parâmetro legado `revocation_mode` nem os fetchers padrão do certvalidator.
