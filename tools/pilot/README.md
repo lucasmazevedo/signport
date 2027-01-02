@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Piloto de homologação no Windows 11 (ADR-0025)
 
-Ensaio com **certificado, documento e contas sintéticos**. Nenhum comando aqui usa um certificado real; o uso do A1
-exige autorização própria, a base oficial e outra revisão. O ensaio sintético já rodou no Windows 11 do mantenedor, com
-versões anteriores a esta; a execução com esta versão ainda falta.
+Ensaio com **certificado, documento e contas sintéticos**. Com a trava vazia, como nesta versão, nenhum comando aqui usa um
+certificado real: isso exige autorização própria, a base oficial e outra revisão. Em 01/01/2027, no Windows 11 do mantenedor,
+o ensaio sintético final passou e, com uma autorização de uso único já encerrada, um A1 real assinou o PDF de teste.
 
 Pré-requisitos: os mesmos do D5-LAB (`tools/lab/README.md`, seção 1), incluindo o SDK .NET em `apps\desktop\.dotnet`,
 com o laboratório parado (portas 443, 8880 e 8025 livres).
