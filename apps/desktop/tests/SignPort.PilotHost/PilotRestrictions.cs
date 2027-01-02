@@ -90,10 +90,10 @@ internal sealed partial record PilotSession(
 internal static class PilotGate
 {
     /// <summary>An HMAC under a secret that never leaves the maintainer's Windows: it tells nobody which certificate.</summary>
-    public static string AuthorizedCommitment => "";
+    public static string AuthorizedCommitment => "07fb11a1c80f0893182e92ccee45b076af8eec7e8b3bd9d83795a09401a798b1";
 
     /// <summary>When the authorization ends, in UTC (yyyy-MM-ddTHH:mm:ssZ).</summary>
-    public static string AuthorizedUntil => "";
+    public static string AuthorizedUntil => "2027-01-04T23:48:54Z";
 
     /// <summary>By the decoded attribute, not by the text of the name, where a holder's name could imitate it.</summary>
     public static bool IsSynthetic(X509Certificate2 certificate) =>
