@@ -24,7 +24,6 @@ from typing import cast
 from asn1crypto import algos, cms
 from asn1crypto import x509 as asn1_x509
 from cryptography import x509
-from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.pdf_utils.misc import PdfError
 from pyhanko.sign import fields, signers
 from pyhanko.sign.signers.pdf_byterange import PreparedByteRangeDigest
@@ -41,6 +40,7 @@ from signport_engine.cms.raw_signature import (
     verify_raw_rsa_signature,
 )
 from signport_engine.errors import EngineError, ErrorCode
+from signport_engine.pdf.metadata import SigningWriter
 from signport_engine.pdf.prior_signatures import (
     PriorSignatureError,
     check_new_field,
@@ -131,9 +131,9 @@ def _external_signer(
     )
 
 
-def _open_incremental(pdf: bytes) -> IncrementalPdfFileWriter:
+def _open_incremental(pdf: bytes) -> SigningWriter:
     try:
-        writer = IncrementalPdfFileWriter(BytesIO(pdf), strict=True)
+        writer = SigningWriter(BytesIO(pdf), strict=True)
     except (PdfError, ValueError, KeyError, TypeError):
         raise EngineError(ErrorCode.DOCUMENT_INVALID, "PDF is malformed or unsupported.") from None
     if writer.prev.encrypted:

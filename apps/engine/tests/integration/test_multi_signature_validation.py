@@ -211,7 +211,7 @@ def test_unclassifiable_changes_are_indeterminate(
         raise ValueError("synthetic analysis failure")
 
     doc = sign(sign(pdf, pki, "A"), pki, "B")
-    monkeypatch.setattr(pdfsig.DEFAULT_DIFF_POLICY, "review_file", boom)
+    monkeypatch.setattr(pdfsig.DIFF_POLICY, "review_file", boom)
     r = validate(ctx, doc, pki)
     assert check(by_name(r)["A"], "modifications") == (
         CheckStatus.INDETERMINATE,
@@ -370,7 +370,7 @@ def test_an_other_level_change_is_not_permitted_not_a_docmdp_violation(
         return DiffResult(ModificationLevel.OTHER, set())
 
     doc = sign(sign(pdf, pki, "A"), pki, "B")
-    monkeypatch.setattr(pdfsig.DEFAULT_DIFF_POLICY, "review_file", other)
+    monkeypatch.setattr(pdfsig.DIFF_POLICY, "review_file", other)
     r = validate(ctx, doc, pki)
     assert check(by_name(r)["A"], "modifications") == (CheckStatus.FAILED, pdfsig.MODIFICATION_NOT_PERMITTED)
 

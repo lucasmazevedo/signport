@@ -620,9 +620,9 @@ def test_an_unclassified_or_failed_diff_analysis_is_never_permitted(
     def boom(*_a: object, **_k: object) -> DiffResult:
         raise ValueError("synthetic analysis failure")
 
-    monkeypatch.setattr(ps.DEFAULT_DIFF_POLICY, "review_file", other)
+    monkeypatch.setattr(ps.DIFF_POLICY, "review_file", other)
     refused(pki, original, "exceed")
-    monkeypatch.setattr(ps.DEFAULT_DIFF_POLICY, "review_file", boom)
+    monkeypatch.setattr(ps.DIFF_POLICY, "review_file", boom)
     refused(pki, original, "could not be analysed")
 
 

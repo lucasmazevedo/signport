@@ -45,11 +45,13 @@ from typing import Any
 
 from pyhanko.pdf_utils import generic
 from pyhanko.pdf_utils.reader import PdfFileReader
-from pyhanko.sign.diff_analysis import DEFAULT_DIFF_POLICY, ModificationLevel, SuspiciousModification
+from pyhanko.sign.diff_analysis import ModificationLevel, SuspiciousModification
 from pyhanko.sign.fields import FieldMDPSpec, MDPPerm, SigSeedSubFilter, enumerate_sig_fields
 from pyhanko.sign.validation.generic_cms import validate_sig_integrity
 from pyhanko.sign.validation.pdf_embedded import EmbeddedPdfSignature
 from pyhanko.sign.validation.status import SignatureCoverageLevel
+
+from signport_engine.pdf.metadata import DIFF_POLICY
 
 MAX_PRIOR_SIGNATURES = 20
 MAX_REVISIONS = 64
@@ -602,7 +604,7 @@ def _modifications(
     allowed = ceiling.value if ceiling is not None else ModificationLevel.ANNOTATIONS.value
     for spec in (None, *prior.locks()):
         try:
-            result = DEFAULT_DIFF_POLICY.review_file(
+            result = DIFF_POLICY.review_file(
                 reader, sig.signed_revision, field_mdp_spec=spec, doc_mdp=ceiling
             )
         except Exception:  # noqa: BLE001 - diff analysis failure: never assumed permitted
