@@ -9,7 +9,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "$*" >&2; exit 1; }
-names='hub web engine'
+names='hub web engine mail'
 parts=$'app.tar.gz\nimages.tar.gz\nlayers.txt\nmanifest.txt'
 layers() { local name; for name in $names; do docker image inspect "signport-$name:$1" --format "signport-$name:$1 {{.Os}}/{{.Architecture}} {{json .RootFS.Layers}}"; done; }
 umask 077
@@ -28,11 +28,11 @@ pack() {
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || die 'the whole commit SHA'
   . "$here/bases.env"
   work=$(mktemp -d); part=$file.part
-  docker save "signport-hub:$sha" "signport-web:$sha" "signport-engine:$sha" | gzip > "$work/images.tar.gz"
+  docker save "signport-hub:$sha" "signport-web:$sha" "signport-engine:$sha" "signport-mail:$sha" | gzip > "$work/images.tar.gz"
   git -C "$(git -C "$here" rev-parse --show-toplevel)" archive "$sha" infrastructure/homolog | gzip -n > "$work/app.tar.gz"
   layers "$sha" > "$work/layers.txt"
-  # The two that are used as published travel as digests: no registry can answer with something else.
-  { echo "commit $sha"; echo "run ${GITHUB_RUN_ID:-none}"; echo "postgres $POSTGRES_IMAGE"; echo "mail $MAIL_IMAGE"; } > "$work/manifest.txt"
+  # The one that is used as published travels as a digest: no registry can answer with something else.
+  { echo "commit $sha"; echo "run ${GITHUB_RUN_ID:-none}"; echo "postgres $POSTGRES_IMAGE"; } > "$work/manifest.txt"
   # shellcheck disable=SC2086 # one name per word
   ( cd "$work" && sha256sum $parts > SHA256SUMS )
   tar -C "$work" -cf - . | age -r "$IMAGE_AGE_RECIPIENT" -o "$part"
@@ -51,7 +51,7 @@ load() {
   [[ $(awk '{print $2}' "$work/SHA256SUMS") == "$parts" ]] || die 'refused: unexpected list of files'
   ( cd "$work" && sha256sum --quiet -c SHA256SUMS ) > /dev/null 2>&1 || die 'refused: the package is damaged'
   grep -qx "commit $sha" "$work/manifest.txt" || die 'refused: the package of another commit'
-  # What the archive would bring, before it brings it: these three names and no other.
+  # What the archive would bring, before it brings it: these names and no other.
   found=$(gunzip -c "$work/images.tar.gz" | tar -xOf - manifest.json | python3 -c 'import json, sys; print("\n".join(sorted(tag for image in json.load(sys.stdin) for tag in image["RepoTags"] or ["untagged"])))')
   [[ $found == "$(for name in $names; do echo "signport-$name:$sha"; done | LC_ALL=C sort)" ]] || die 'refused: other images in the package'
   for name in $names; do
@@ -59,7 +59,6 @@ load() {
   done
   # What needs the network comes first.
   docker pull -q "$(sed -n 's/^postgres //p' "$work/manifest.txt")" > /dev/null
-  docker pull -q "$(sed -n 's/^mail //p' "$work/manifest.txt")" > /dev/null
   importing=$sha
   gunzip -c "$work/images.tar.gz" | docker load > /dev/null
   layers "$sha" | cmp -s - "$work/layers.txt" || die 'refused: the imported images are not the ones described; they were removed'

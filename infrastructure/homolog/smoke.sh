@@ -21,7 +21,7 @@ network mail --internal --subnet 172.30.50.0/24
 network maildesk --subnet 172.30.60.0/24
 for v in pgdata hubkeys artifacts signed enginestate; do docker volume create "signport-homolog_$v" > /dev/null; done
 dc() { docker compose -f "$here/compose.yaml" "$@"; }
-trap 'status=$?; [[ $status == 0 ]] || { dc ps -a; dc logs --tail 40 hub web engine db; }; exit $status' EXIT
+trap 'status=$?; [[ $status == 0 ]] || { dc ps -a; dc logs --tail 40 hub web engine db mail; }; exit $status' EXIT
 dc config -q
 out=$(mktemp -d); chmod 777 "$out"
 dc run --rm --no-deps -v "$out:/out" engine /venv/bin/python /src/tools/lab/lab_pki.py init --state /signport/engine-state --hub-env /out/token.env
@@ -115,6 +115,10 @@ dc exec -T hub sh -c 'echo kept > /signport/storage/restore-probe; head -c 30000
 dc exec -T hub sh -c 'echo kept > /signport/signed/restore-probe'
 # The Engine starts healthy on an empty volume, with another PKI and token: its state is compared, not its health.
 engine_state() { dc exec -T engine sha256sum /signport/engine-state/instance.json; }
+# A message goes from the Hub to the test mailbox, which only this machine can read.
+dc exec -T hub php -r '$s = stream_socket_client("tcp://mail:1025"); foreach (["", "HELO hub\r\n", "MAIL FROM:<a@signport.test>\r\n", "RCPT TO:<b@signport.test>\r\n", "DATA\r\n", "Subject: smoke\r\n\r\nsmoke\r\n.\r\n"] as $line) { fwrite($s, $line); if (! preg_match("/^[23]/", (string) fgets($s))) { exit(1); } }' \
+  || { echo 'the test mailbox refused a message'; exit 1; }
+curl -sf http://127.0.0.1:8025/api/v1/messages | jq -e '.messages[] | select(.Subject == "smoke")' > /dev/null || { echo 'the message is not in the test mailbox'; exit 1; }
 engine_before=$(engine_state)
 installation=$(dc exec -T hub php artisan signport:installation:show --no-ansi)
 [[ -n $installation ]]
@@ -145,7 +149,7 @@ USER root
 RUN printf '<?php return new class extends Illuminate\\\\Database\\\\Migrations\\\\Migration { public function up(): void { Illuminate\\\\Support\\\\Facades\\\\DB::statement("create table next_version (id int)"); } };' > database/migrations/2099_01_01_000000_next_version.php
 USER www-data
 EOF
-for name in web engine; do docker tag "signport-$name:$IMAGE_TAG" "signport-$name:next"; done
+for name in web engine mail; do docker tag "signport-$name:$IMAGE_TAG" "signport-$name:next"; done
 (export IMAGE_TAG=next; dc run --rm hub sh /usr/local/bin/signport-init; dc up -d --wait --wait-timeout 180)
 sql 'drop table restore_probe'
 [[ $(sql "select to_regclass('next_version')") == next_version ]] || { echo 'the new version did not migrate'; exit 1; }

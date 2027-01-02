@@ -17,11 +17,14 @@ for name in hub web engine; do
   [[ -z $found ]] || { echo "$name: $found"; exit 1; }
   docker save "signport-$name:$sha" -o "$out/scan/$name.tar"
 done
-# The two that are used as published: the same ones the composition ran.
+# One program and nothing else: no shell to look around with, so its files are listed from outside.
+box=$(docker create "signport-mail:$sha"); files=$(docker export "$box" | tar -tf - | grep -v '/$' | grep -vE '^(\.dockerenv|dev/console|etc/(hostname|hosts|resolv\.conf|mtab))$'); docker rm "$box" > /dev/null
+[[ $files == mailpit ]] || { echo "mail: $files"; exit 1; }
+docker save "signport-mail:$sha" -o "$out/scan/mail.tar"
+# The one that is used as published: the same one the composition ran.
 docker save "$POSTGRES_IMAGE" -o "$out/scan/postgres.tar"
-docker save "$MAIL_IMAGE" -o "$out/scan/mailpit.tar"
 chmod -R a+rX "$out/scan"
-for name in hub web engine postgres mailpit; do
+for name in hub web engine postgres mail; do
   docker run --rm -v "$out/scan:/scan:ro" "$GRYPE_IMAGE" "docker-archive:/scan/$name.tar" -o json -q > "$out/$name.json"
   jq -e '.source.type == "image" and (.matches | type == "array")' "$out/$name.json" > /dev/null
 done
@@ -29,7 +32,7 @@ rm -r "$out/scan"
 # One line per finding and package source: severity, whether there is a fix, id, packages, version, fix.
 rows='[.matches[] | {s: .vulnerability.severity, f: .vulnerability.fix.state, i: .vulnerability.id, n: .artifact.name, v: .artifact.version, x: (.vulnerability.fix.versions // [] | join(" ")), p: .artifact.locations[0].path}]
   | group_by([.s, .f, .i, .v])[] | [.[0].s, .[0].f, .[0].i, ([.[].n] | unique | join(",")), .[0].v, .[0].x, .[0].p] | @tsv'
-for name in hub web engine postgres mailpit; do
+for name in hub web engine postgres mail; do
   # On its own: a report that jq cannot read stops here, and is never taken for one without findings.
   jq -r "$rows" "$out/$name.json" > "$out/$name.tsv"
   echo "== $name"; grep -E '^(Critical|High|Medium)' "$out/$name.tsv" || true
@@ -46,7 +49,7 @@ print("engine: OpenSSL", ssl.OPENSSL_VERSION, "| SQLite", sqlite3.sqlite_version
 print("engine, inside packages: libxml2", ".".join(map(str, etree.LIBXML_VERSION)), "(lxml) |", backend.openssl_version_text(), "(cryptography)")
 print("engine:", " ".join(sorted(d.name + "=" + d.version for d in m.distributions())))'
 in_image web nginx -V 2>&1 | grep -E '^nginx|^built with' | sed 's/^/web: /'
-for name in hub web engine postgres mailpit; do
+for name in hub web engine postgres mail; do
   jq -r '[.matches[] | select(.vulnerability.severity | IN("Critical", "High", "Medium")) | {i: .vulnerability.id, s: .vulnerability.severity}] | unique | group_by(.s)[] | "\(.[0].s) \(length)"' "$out/$name.json" | tr '\n' ' ' | sed "s/^/unique in $name: /"; echo
 done
 if grep -P '^High\tfixed' "$out/findings.txt" > /dev/null; then echo '::warning::high vulnerabilities with a fix available: see the list above'; fi

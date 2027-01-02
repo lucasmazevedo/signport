@@ -21,7 +21,7 @@ third=$(printf 'a%.0s' {1..40}) slow=$(printf '9%.0s' {1..40})
 printf '#!/usr/bin/env bash\nset -euo pipefail\n[[ -n ${BACKUP_CHECK_ONLY:-} || ! -e %q/no-backup ]] || exit 1\n%q/app/backup.sh %q > /dev/null\n' "$copies" "$RELEASE_ROOT" "$copies" > "$copies/backup"
 chmod +x "$copies/backup"; export RELEASE_BACKUP=$copies/backup
 version() { mkdir -p "$RELEASE_ROOT/versions/$1"; cp -R "$here" "$RELEASE_ROOT/versions/$1/app"; }
-images() { local name; for name in hub web engine; do docker tag "signport-$name:$new" "signport-$name:$1"; done; }
+images() { local name; for name in hub web engine mail; do docker tag "signport-$name:$new" "signport-$name:$1"; done; }
 version "$old"; version "$new"; version "$broken"; version "$unsafe"; version "$migrating"; version "$third"; version "$slow"
 images "$broken"; images "$lost"; images "$unsafe"; images "$migrating"; images "$third"; images "$slow"
 # Two that never answer, one of them after changing the database, and one whose composition would leave the staging mode.

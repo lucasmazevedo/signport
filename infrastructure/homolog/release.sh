@@ -147,7 +147,7 @@ up() {
   local tag=${1:?commit} current=${IMAGE_TAG:-} status=0
   complete "$tag"
   # Everything that may refuse comes before any service stops.
-  docker image inspect "signport-hub:$tag" "signport-web:$tag" "signport-engine:$tag" > /dev/null || die "the images of $tag are not here"
+  docker image inspect "signport-hub:$tag" "signport-web:$tag" "signport-engine:$tag" "signport-mail:$tag" > /dev/null || die "the images of $tag are not here"
   [[ -r $versions/$tag/app/compose.yaml ]] || die "load the package of $tag first"
   whole
   gate "$versions/$tag/app" "$tag"
