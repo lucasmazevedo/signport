@@ -6,12 +6,24 @@ ARG PHP_FPM_BASE
 ARG NODE_BASE
 ARG NGINX_BASE
 
-FROM ${NODE_BASE} AS front
+# npm and Yarn come inside the published image, are not used here and have open findings with a fix. They leave before
+# anything is installed, and the files are copied flat, so that no layer keeps them. check-images.sh scans this stage.
+FROM ${NODE_BASE} AS published-node
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /opt/yarn-v* /usr/local/bin/yarn /usr/local/bin/yarnpkg
+FROM scratch AS toolchain
+COPY --from=published-node / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+FROM toolchain AS front
 WORKDIR /app
 COPY apps/hub apps/hub
 COPY packages packages
 COPY LICENSES LICENSES
-RUN cd apps/hub && corepack enable && pnpm install --frozen-lockfile && pnpm run build
+# Corepack can start the program before its check of the registry's signature ends. With the SHA-512 it compares first, and
+# the project then uses this same copy. Another version in package.json changes this line too, or the build stops.
+ARG PNPM=pnpm@12.4.2+sha512.08adc6613180275c7c9edada39dcf08c9c61ad4e7eaf330a4f3461f102b0f907423454d117f98e72d47fef0616070644d7bffc973a6a57f5090a6d7c368b07c9
+RUN cd apps/hub && test "$(node -p 'require("./package.json").packageManager')" = "${PNPM%%+*}" \
+ && corepack enable && corepack install -g "$PNPM" && pnpm install --frozen-lockfile && pnpm run build
 
 FROM ${PHP_FPM_BASE} AS runtime
 # The snapshot fixes every Debian version (see apps/hub/docker/Dockerfile for the signature and expiry reasoning).
