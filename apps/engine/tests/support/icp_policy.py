@@ -338,6 +338,26 @@ def attach_lpa(
     )
 
 
+def ber_detached(detached: bytes, *, content: bytes = b"", certificates: bool = True) -> bytes:
+    """The ITI's detached representation of 2026-12-28: the same signature with BER indefinite lengths
+    on every wrapper the signature does not cover. ``content`` goes after the eContentType, for
+    malformed cases."""
+
+    def indefinite(tag: int, body: bytes) -> bytes:
+        return bytes([tag, 0x80]) + body + b"\x00\x00"
+
+    signed = cms.ContentInfo.load(detached)["content"]
+    certs = indefinite(0xA0, b"".join(c.dump() for c in signed["certificates"])) if certificates else b""
+    body = (
+        signed["version"].dump()
+        + signed["digest_algorithms"].dump()
+        + indefinite(0x30, oid("1.2.840.113549.1.7.1") + content)
+        + certs
+        + signed["signer_infos"].dump()
+    )
+    return indefinite(0x30, oid("1.2.840.113549.1.7.2") + indefinite(0xA0, indefinite(0x30, body)))
+
+
 def write_bundle(
     directory: Path,
     *,

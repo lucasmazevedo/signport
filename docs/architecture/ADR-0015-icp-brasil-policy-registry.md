@@ -37,7 +37,7 @@ E7a showed facts that make an implicit, download-based or library-driven approac
    - No official file is stored in Git or shipped in distributions until L08 is cleared.
    - Each provisioned file is checked before use: size limits, exact manifest members, duplicate and ambiguous entries, strict DER, hashes against the registry, and agreement between PA, registry and LPA.
 4. **LPA authentication** requires all of the following:
-   1. a valid CMS signature over the exact LPA bytes (detached DER; the only other accepted form is the attached BER of the amendment below);
+   1. a valid CMS signature over the exact LPA bytes (detached DER; the only other accepted forms are the two BER ones of the amendments below);
    2. the signer bound to the ITI by the CNPJ in the ICP-Brasil otherName 2.16.76.1.3.3 — never by Subject/CN/OU text;
    3. a certificate fit for the role: legal-person ICP-Brasil signature certificate, digitalSignature, no restricting EKU;
    4. a PKIX path to an allowed ICP-Brasil anchor of the explicit E5 trust store (no system roots; embedded or provisioned intermediates are never anchors);
@@ -108,6 +108,20 @@ The ITI republished `LPA_PAdES.p7s` on 2026-12-17 as an attached CMS in BER (ind
 - detached DER behaves exactly as before, and generic CMS handling elsewhere is unchanged.
 
 It adds no trust anchor and no cryptographic dependency and **activates no LPA identity**. Reviewed once independently (a model reading, not external assurance): no critical, high or medium finding. Evidence: [republication note](notes/P2-D7-lpa-republication-2026-12-17.md), [temporal note](notes/P2-D7-lpa-temporal-semantics.md).
+
+## Amendment (2026-12-28, approved by the maintainer): detached LPA signature with BER wrappers
+
+The ITI replaced `LPA_PAdES.p7s` again on 2026-12-28: detached, with indefinite lengths on the wrappers the signature does not cover. The code already accepted it, because the ASN.1 library reads BER, but nothing here said so and nothing bounded it. **Approved scope, and no more:** the LPA signature path (and only it) accepts that representation through the same bounded reader.
+
+- **RFC 5652.** CMS values are BER in general, indefinite lengths included (1 and 2). The signed attributes must be DER even then (5.3), and the signature is computed over their DER encoding (5.4). Only `ContentInfo`, `[0]`, `SignedData`, `encapContentInfo` and the `certificates` set may have an indefinite length, and only those are re-emitted.
+- **Signed bytes.** The LPA is hashed as provisioned. `digestAlgorithms` and `signerInfos` are copied, never re-encoded, and an indefinite or non-minimal length anywhere inside them is refused, whatever the outer encoding is.
+- **Stricter than before, in all three forms:** signed attributes that are not DER (order of a SET, constructed strings, BOOLEAN values, and the full re-encoding of the attributes the library knows) are `LPA_SIGNATURE_ATTRIBUTES_INVALID`; an indefinite length under a definite outer length is `LPA_SIGNATURE_MALFORMED`, except inside the unsigned certificates and `crls`, which no decision uses unverified. **Not a complete DER validator:** a default value written out, and, inside an attribute the library does not know, a non-minimal INTEGER, a time without seconds or wrong BIT STRING padding are not detected. The signature still covers those exact bytes, and the Engine reads only contentType, messageDigest and signingTime.
+- **Refused though CMS allows it:** BER, multi-byte tags or excessive size inside unsigned attributes, unknown attributes the library cannot read, a SET of mixed types inside an unknown attribute, and a signingCertificateV2 that writes out its default algorithm with NULL. Neither publication of the ITI has any of these.
+- **Limits:** 64 KiB, the nesting, element and certificate bounds of the reader, and bounds on the nodes and depth visited inside what is covered.
+- **Libraries:** the ASN.1 of the signature and the RSA verification stay with `asn1crypto` and `cryptography`. The reader handles the wrappers and the checks above; it parses no certificate and verifies no signature.
+- **Unchanged:** signature, integrity, signer identity and role, pinned path, revocation, policy, `nextUpdate` and the freshness horizon. No anchor, no hash and no LPA identity is activated.
+
+Without it, the published signature would be used in a form this record did not foresee, or the official basis would wait for another publication. The impact is limited to the operator's provisioning of the LPA. Evidence: [republication note, §11](notes/P2-D7-lpa-republication-2026-12-17.md).
 
 ## Clarification (2026-12-18, approved P-1): the 90-day check is a freshness horizon
 

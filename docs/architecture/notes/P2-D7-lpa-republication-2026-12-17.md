@@ -1,6 +1,6 @@
 # P2 D7 — Republication of the ICP-Brasil LPA (17/12/2026), finding F-11
 
-Plan: [`P2-D7-hardware-acceptance.md`](P2-D7-hardware-acceptance.md) §3.6 and §6. Baseline `f2b88d9`. **Decision pending: nothing in this note changes a pin, the Engine, a trust anchor or a gate.** The pinned LPA identity of `docs/references/icp-brasil/sources.json` stays as it was.
+Plan: [`P2-D7-hardware-acceptance.md`](P2-D7-hardware-acceptance.md) §3.6 and §6. Baseline `f2b88d9`. **Nothing in this note changes a trust anchor or a gate.** The pins of the republished pair are prepared as §10 records and take effect only when its conditions are met.
 
 ## 1. Result in one paragraph
 
@@ -88,3 +88,30 @@ Candidates, as publicly observed on 17/12/2026 and reported by the maintainer; *
 **Limits that remain:** the temporal interpretation of §4.3 is unresolved (the cycle comes from an unsigned HTML page), the previous bytes are no longer served, and the plain-HTTP transport proves nothing by itself.
 
 **Before any activation, repeat from scratch** on the day: artifact identity (published hashes, fresh download, pinned roots over HTTPS), the Engine's own verdict (signature, signer identity and role, pinned path, revocation from fresh CRLs, `nextUpdate` and the freshness horizon) without any change to the clock or the dates, the applicable policy entry (AD-RB 1.3 file digest and period), and a maintainer review of that evidence. Only then may pins, §3.6 and the Windows prompt be updated, in a separate PR.
+
+## 10. Pins prepared (27/12/2026; not activated)
+
+The pins of `docs/references/icp-brasil/sources.json` and of the hardware note §3.6 are prepared in a draft pull request, ahead of the order of §9, by maintainer decision. Observed on 27/12/2026: both hashes equal the ITI's published ones; the attached content equals the `.der`; the signature verifies to the pinned root with revocation checked; `provision` at the real time refuses the pair with `LPA_DATES_INCOHERENT` only as its reported failure.
+
+It is merged only from 2027-01-01T00:00:00Z, after a fresh download still matches, `provision` with fresh CRLs and no clock change reports `lpa_accepted` true and `lpa_next_update` 2027-04-01T00:00:00+00:00, the maintainer reviews that evidence and it is recorded here.
+
+## 11. The signature file was republished again (28/12/2026)
+
+`LPA_PAdES.der` is unchanged (`ba303ed7…`, same `nextUpdate`). `LPA_PAdES.p7s` was replaced (`Last-Modified` 28/12/2026 17:12:57 GMT): SHA-256 `7214b4313fc65749c70fc06b5f66958cc00c6469b9a824d44f19c9074f1dd17f`, equal to the ITI's published hash, `signingTime` 2026-12-28T16:30:21Z, same signer certificate (`6f32f3be…`). It is **detached** again, with BER indefinite lengths on the wrappers and definite lengths on everything the signature covers. The pin of §10 (`f13e8169…`) no longer matches what the ITI serves, so the pins of this pull request now name the new file.
+
+Observed on 28/12/2026: OpenSSL verifies the signature over the `.der` and the chain to the pinned root with current CRLs; the Engine accepts the CMS, both before and after the ADR-0015 amendment of the same day, refuses it over an altered LPA (`LPA_CONTENT_MISMATCH`) and with a trailing byte (`LPA_SIGNATURE_MALFORMED`), and `provision` at the real time fails only with `LPA_DATES_INCOHERENT`. That is not an acceptance. The conditions of §10 stay as they are, and a further republication stops the merge again.
+
+## 12. Repeated from scratch inside the window (01/01/2027, about 20:15 America/Fortaleza)
+
+Run on the tree that joins this pull request with `main`, with the real clock (compared with three HTTPS servers) and no check relaxed:
+
+| Check | Result |
+|---|---|
+| Fresh download | the ITI serves the same files: `LPA_PAdES.der` of 17/12/2026, `LPA_PAdES.p7s` of 28/12/2026, `PA_PAdES_AD_RB_v1_3.der` of 23/07/2025. All equal the pins, and the LPA pair equals the ITI's published hashes |
+| OpenSSL, outside the product | signature over the `.der`; signer chained to the pinned AC Raiz v5; not revoked, with the lists of that moment |
+| Applicable policy | AD-RB 1.3, signing period 23/07/2025 to 22/10/2037, not revoked, file digest equal |
+| Engine, `provision` | `lpa_accepted` true, `lpa_next_update` 2027-04-01T00:00:00+00:00 |
+
+**Found on the way:** the pilot's `pilot_official.py` gave the Engine neither the intermediate authority of the LPA's signer nor the revocation lists, and the Engine refused with `LPA_SIGNER_CHAIN_INDETERMINATE`. Until this day the date refusal came first and hid it. The Engine was right: ADR-0015 forbids an implicit download, and the operator provisions that evidence. The script now downloads AC Presidência da República v5 and the two lists from the addresses that the certificates name. They are verified by the Engine up to the pinned root, never trusted. The list of AC Presidência da República v5 lasts about six hours, and the Engine authenticates the LPA again when it completes and validates a signature, so the script refuses to start with less than two hours left. Two tests that altered the month of a `signingTime` also failed by date alone; they now alter the seconds.
+
+Several normative texts that `sources.json` cites for reference (DOC-ICP-15.03 among them) no longer match the recorded hashes: the ITI rewrote these HTML files on 08 and 09/12/2026. They are not inputs of the Engine; the comparison of their text is pending.

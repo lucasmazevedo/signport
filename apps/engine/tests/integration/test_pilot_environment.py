@@ -3,6 +3,7 @@
 """ADR-0025: the pilot's Engine launcher exports what the running Engine prepares for the approval step."""
 
 import base64
+import datetime as dt
 import hashlib
 import json
 import os
@@ -219,6 +220,44 @@ def test_a_provisioned_basis_accepts_only_a_certificate_valid_under_it(tmp_path:
     ):  # no revocation data: refused, not assumed
         pilot.prepare(certificate, "--chain", *issuers)
     assert not pilot.out.exists()
+
+
+def test_the_path_of_the_lpa_signer_is_handed_over_while_its_lists_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Engine refuses the official LPA without them, and downloads nothing for it (ADR-0015). A list
+    that would end during a session stops the pilot before anything is signed."""
+    from cryptography.hazmat.primitives.serialization import pkcs7
+
+    chain = json.loads((laboratory(tmp_path, "state") / "instance.json").read_text())["chain_der_b64"]
+    certificates = [x509.load_der_x509_certificate(base64.b64decode(der)) for der in chain]
+    intermediate = next(c for c in certificates if c.subject != c.issuer)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def listing(left: dt.timedelta) -> bytes:
+        now = dt.datetime.now(dt.UTC)
+        made = x509.CertificateRevocationListBuilder().issuer_name(intermediate.subject)
+        made = made.last_update(now - dt.timedelta(hours=1)).next_update(now + left)
+        return made.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+
+    official = runpy.run_path(str(ROOT / "tools" / "pilot" / "pilot_official.py"))
+    authority, (first, second) = official["SIGNER_AUTHORITY"], official["SIGNER_CRLS"]
+    served = {
+        authority: pkcs7.serialize_certificates(certificates, serialization.Encoding.DER),
+        first: listing(dt.timedelta(hours=3)),
+        second: listing(dt.timedelta(days=30)),
+    }
+    fetch_signer_path = official["fetch_signer_path"]
+    monkeypatch.setitem(fetch_signer_path.__globals__, "fetch", served.__getitem__)
+    authorities, lists = fetch_signer_path(tmp_path)
+    assert [Path(p).read_bytes() for p in authorities] == [
+        intermediate.public_bytes(serialization.Encoding.DER)
+    ]  # the root is the pinned one, never the copy that came along
+    assert [Path(p).read_bytes() for p in lists] == [served[first], served[second]]
+
+    served[first] = listing(dt.timedelta(minutes=110))
+    with pytest.raises(ValueError, match="ends too soon"):
+        fetch_signer_path(tmp_path)
 
 
 def test_a_basis_other_than_the_one_provisioned_does_not_start(tmp_path: Path) -> None:
